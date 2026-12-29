@@ -1,5 +1,3 @@
-import { RuntimeLimitError } from '@cardstack/bxl/jqtools/evaluate/runtimeState';
-
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { computeContentHash } from '../content-hash.ts';
 import type {
@@ -31,7 +29,11 @@ import { rri } from '../realm-identifiers.ts';
 import type { LooseCardResource } from '../resource-types.ts';
 import type { ComputedFieldContext } from './base-computeds.ts';
 import { computeCardRow, lineageOf, typesOf } from './card-row.ts';
-import { ComputedFieldsPass } from './computed-fields.ts';
+import {
+  ComputedFieldsPass,
+  EvaluationTimeoutError,
+  type FailedField,
+} from './computed-fields.ts';
 import {
   DefinitionUnavailableError,
   DefinitionUnsupportedError,
@@ -95,11 +97,14 @@ export interface NodeIndexVisitOutput
   // the process is and says nothing about the card, so there is no `card`, and
   // nothing may be written for it: a comparison takes the visit as `timeout`.
   // The file's extract stands.
-  timedOut?: { message: string };
+  timedOut?: { field: string; message: string };
   // The card's fields that are `null` because their formula failed, by path as
   // in `nulledFields`. The browser gives `null` only for a spreadsheet error,
   // such as `#DIV/0!`, and for any other fails to index the card.
-  failedFields?: { field: string; error: string }[];
+  failedFields?: FailedField[];
+  // The exported definitions the visit used, those of linked cards and of the
+  // file's own type included.
+  definitions: ResolvedCodeRef[];
   // Set when the file's extract lacks something that takes running realm code
   // or a browser to make, with what: `skill-tool-definitions` for a skill that
   // declares tools, and `audio-waveform` for audio that only a browser decodes.
@@ -137,6 +142,8 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   // What the running visit has looked up, by the definition's key, and whether
   // it had to be built.
   #lookups = new Map<string, boolean>();
+  // The exported definitions it has used, by key.
+  #used = new Map<string, ResolvedCodeRef>();
   #linkLoads = 0;
   // What a lookup or a link read threw, which is no fault of the card's.
   #failures = new WeakSet<object>();
@@ -168,6 +175,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     let startedAt = performance.now();
     this.#clock.take();
     this.#lookups.clear();
+    this.#used.clear();
     this.#linkLoads = 0;
     let statsBefore = this.#pass?.computed.stats();
 
@@ -177,7 +185,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
           if (isTimeout(error)) {
             return {
               card: undefined,
-              timedOut: { message: error.message },
+              timedOut: { field: error.field, message: error.message },
               brokenLinks: [],
             };
           }
@@ -216,6 +224,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       ...(unsupported
         ? { fileRejected: { reasons: [unsupported.reason] } }
         : {}),
+      definitions: [...this.#used.values()],
       // The worker takes a row's icon from its definition.
       fileRender: undefined,
       pageUnusableError: undefined,
@@ -233,7 +242,11 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   ): Promise<
     Omit<
       NodeIndexVisitOutput,
-      'fileExtract' | 'fileRender' | 'pageUnusableError' | 'diagnostics'
+      | 'definitions'
+      | 'diagnostics'
+      | 'fileExtract'
+      | 'fileRender'
+      | 'pageUnusableError'
     > & {
       brokenLinks: NonNullable<
         RenderResponse['diagnostics']
@@ -512,6 +525,10 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     if (!this.#lookups.has(key)) {
       this.#lookups.set(key, isNew && read.built);
     }
+    let usedRef = 'error' in read ? codeRef : read.definition.codeRef;
+    if (!('type' in usedRef)) {
+      this.#used.set(internalKeyOf(usedRef), usedRef as ResolvedCodeRef);
+    }
     if ('error' in read) {
       throw new DefinitionUnavailableError(read.error);
     }
@@ -538,8 +555,8 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   }
 }
 
-function isTimeout(error: unknown): error is RuntimeLimitError {
-  return error instanceof RuntimeLimitError && error.limit === 'maxMillis';
+function isTimeout(error: unknown): error is EvaluationTimeoutError {
+  return error instanceof EvaluationTimeoutError;
 }
 
 // The same bytes, telling `onFailure` of a read that fails. It reads no further

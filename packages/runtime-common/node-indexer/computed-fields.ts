@@ -1,6 +1,7 @@
 import {
   createLinkedEvaluationPass,
   LinkedCompound,
+  type EvaluationLimit,
   type LinkedCard,
   type LinkedCardMeta,
   type LinkedCardRead,
@@ -13,6 +14,7 @@ import {
   type LinkedFormula,
   type LinkedStoredFields,
 } from '@cardstack/bxl';
+import { RuntimeLimitError } from '@cardstack/bxl/jqtools/evaluate/runtimeState';
 
 import type { CodeRef } from '../code-ref.ts';
 import type {
@@ -68,6 +70,25 @@ export interface ComputedFieldsInput
   pass?: ComputedFieldsPass;
 }
 
+export interface FailedField {
+  field: string;
+  error: string;
+  // The limit the formula went over, when that is why it failed.
+  limit?: EvaluationLimit;
+}
+
+// A formula that ran out of time. That depends on how busy the process is, so
+// it fails the card's visit rather than the field.
+export class EvaluationTimeoutError extends Error {
+  name = 'EvaluationTimeoutError';
+  readonly field: string;
+
+  constructor(field: string, cause: RuntimeLimitError) {
+    super(cause.message, { cause });
+    this.field = field;
+  }
+}
+
 // What the evaluation of a card gives beside the values of its computed fields.
 // A path is the search doc's, such as `items[0].total`, and one in a linked
 // card that the search doc expands starts at the link, as in `customer.total`.
@@ -92,7 +113,7 @@ export interface ComputedFieldFacts {
   // The fields that are `null` because their evaluation failed. The browser
   // gives `null` only for a spreadsheet error, such as `#DIV/0!`, and for any
   // other fails to index the card.
-  failedFields: { field: string; error: string }[];
+  failedFields: FailedField[];
   // Every link target the card's computed fields and searchable routes read,
   // found, missing or broken, in the order first read, then the target of each
   // broken link that nothing read, as `computeCardDeps` takes them. Each joins
@@ -714,8 +735,17 @@ export class ComputedFieldsPass {
       tainted,
       reason,
       error,
+      limit,
       cardsRead,
-    } = await this.#run(() => this.#pass.evaluateField(card, name, compound));
+    } = await this.#run(async () => {
+      try {
+        return await this.#pass.evaluateField(card, name, compound);
+      } catch (error) {
+        throw error instanceof RuntimeLimitError && error.limit === 'maxMillis'
+          ? new EvaluationTimeoutError(path, error)
+          : error;
+      }
+    });
     // The browser runs a field before it finds that it read a query's
     // results, so what it read is still a dependency.
     for (let read of cardsRead) {
@@ -730,7 +760,11 @@ export class ComputedFieldsPass {
     if (reason === 'computed-cycle') {
       evaluation.nulledFields.push({ field: path, reason });
     } else if (reason) {
-      evaluation.failedFields.push({ field: path, error: error ?? '' });
+      evaluation.failedFields.push({
+        field: path,
+        error: error ?? '',
+        ...(limit ? { limit } : {}),
+      });
     } else if (value === null && field.computed?.caught) {
       let { text } = field.computed.caught;
       evaluation.nulledFields.push({
