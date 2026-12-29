@@ -390,6 +390,15 @@ async function recordVerdicts(
        platform_hash = EXCLUDED.platform_hash,
        types = EXCLUDED.types,
        builder_changed_version = NULL,
+       sources_changed_at = CASE
+         WHEN EXCLUDED.verdict = 'match' THEN NULL
+         WHEN shadow_definitions.sources_changed_at IS NULL
+              AND shadow_definitions.verdict = 'match'
+              AND (shadow_definitions.source_hash, shadow_definitions.platform_hash)
+                  IS DISTINCT FROM (EXCLUDED.source_hash, EXCLUDED.platform_hash)
+           THEN EXCLUDED.node_built_at
+         ELSE shadow_definitions.sources_changed_at
+       END,
        confirmed_versions = '[]'::jsonb
      WHERE shadow_definitions.indexer_version <> EXCLUDED.indexer_version
         OR shadow_definitions.node_built_at <= EXCLUDED.node_built_at`,

@@ -26,8 +26,10 @@ description: >-
   for a realm or a card; why shadow jobs pile up; how far behind the shadow
   is; what verdicts and reasons a realm's cards get and what the browser cost
   per card is; why a card's rows mismatched and at which path; which formulas
-  go over a time, memory or regex limit; why a definition mismatched the browser-built one, or was
-  rejected, and where; which definitions have no verdict yet; where a realm
+  go over a time, memory or regex limit; why a definition mismatched the
+  browser-built one, or was rejected, and where; which definitions have no
+  verdict yet; why a definition routes to the browser, and which definition
+  holds it back; where a realm
   stands with the codemod, why the codemod left a definition unconverted, and how
   to start a dry run; where a slow Node row spent its time
   (`shadow_index.node_visit`); how to reproduce and read a row-parity failure in
@@ -44,7 +46,7 @@ description: >-
 
 # Node index diagnosis
 
-**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes, per-definition routing and readiness all get sections then.
+**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes and readiness get sections then. Nothing acts on a definition's route yet, but it can be worked out ("Why does this definition route to the browser?").
 
 The job runs the Node indexer only when the shadow-index worker has `SHADOW_DEFINITIONS=true`. Without it, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`: a realm full of those is that flag being off, not a fault.
 
@@ -340,6 +342,7 @@ A new test file that indexes cards to check what a pass writes calls `testRowPar
 | `definition_hash`                 | Hash of what parity covers in the Node builder's definition, `types` and the list of parts compared included. Null when Node has no definition |
 | `types`                           | The adoption chain that was checked, in order, as an index row's `types` holds one. Null when Node has no definition                           |
 | `builder_changed_version`         | The `indexer_version` that built a different definition from the same sources; null otherwise                                                  |
+| `sources_changed_at`              | When the first Node entry with other sources than the last match was built; null after a match                                                 |
 | `job_id`, `checked_at`            | The `shadow_index` job, and when, epoch ms                                                                                                     |
 
 Each definition in a Node entry in `modules` carries the same two hashes, `sourceHash` and `definitionHash`, in `definitions`. A verdict on an export that only the tab's entry has records the module's `source_hash`. A verdict without hashes was recorded before verdicts had them.
@@ -418,6 +421,65 @@ SELECT d.module_url, d.name, d.indexer_version,
 ```
 
 A definition stays due until a shadow job reaches its module, which happens when an index pass indexes the module. How long that takes is shadow lag ("How far behind is the shadow?").
+
+### Why does this definition route to the browser?
+
+A definition's route says which indexer handles its cards. ADR 076 has the rule: it is `node` when the definition is trusted and so is every definition its cards reach, which are its ancestors, the types of its fields and of their fields, and the types of linked cards that a formula or a searchable route reads. A link that nothing reads doesn't count, unless its type's parents can't be followed far enough to tell a card from a file. A read past a computed field counts what the field's formula returned. No table holds a route: `DefinitionRoutes.routeOf` in `runtime-common/node-definitions/definition-route.ts` works it out from the verdicts when it is asked, and the `route` in a `modules` entry always says `browser`.
+
+For a `browser` route it answers a `blocker`: the nearest `definition` that isn't ready, the `path` of steps to it, and the `cause`:
+
+| Cause                            | Meaning, and what ends it                                                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rejected`                       | Node can't express it. `reasons` has the codes; `no-node-computed` is a base realm field without a Node implementation. Mending the source, then a check |
+| `mismatch`                       | Its last check found a difference ("Why did a definition mismatch?")                                                                                     |
+| `never-checked`                  | No shadow job has reached its module. A field type or a base realm type needs a verdict too                                                              |
+| `builder-changed`, `new-builder` | A deploy changed the builder ("When is a definition trusted?"). A check                                                                                  |
+| `unserved-realm`                 | It builds on a definition that no realm on this server holds, such as one in a realm on another realm server                                             |
+| `not-built`                      | Its module is gone, doesn't parse, or doesn't export it                                                                                                  |
+
+An edit doesn't change a route: the definition stays trusted until a check. When the check finds a difference, `sourcesChangedAt` on the blocker (`sources_changed_at` on the verdict) says since when Node's definition went unchecked. Cards that reach the definition and that Node indexed since then need the browser.
+
+From SQL, this lists what one definition reaches that has no `match`, nearest first. It follows ancestors, field types and links from the Node entries in `modules`, so a restart or a deploy leaves it incomplete until they are built again. It can't tell which links are read, so it follows every link that isn't a query's and marks what it finds behind one `through_link`: for those, check that a formula's `reads` or a `searchable` on the way names the link.
+
+```sql
+WITH RECURSIVE defs AS (
+  SELECT DISTINCT ON (key) e.key, e.value->'definition' AS def,
+         m.resolved_realm_url AS realm_url, m.file_alias AS module_url,
+         regexp_replace(e.key, '^.*/', '') AS name
+    FROM modules m, jsonb_each(m.definitions) AS e(key, value)
+   WHERE m.builder = 'node' AND e.value->>'type' = 'definition'
+   ORDER BY key, m.created_at::bigint DESC
+), steps AS (
+  SELECT d.key AS from_key, a->>'module' || '/' || (a->>'name') AS to_key,
+         'extends' AS step, false AS is_link
+    FROM defs d, jsonb_array_elements(d.def->'extends') a
+  UNION ALL
+  SELECT d.key, f.value->'fieldOrCard'->>'module' || '/' || (f.value->'fieldOrCard'->>'name'),
+         n.key, f.value->>'type' LIKE 'linksTo%'
+    FROM defs d, jsonb_each_text(d.def->'fields') n
+    JOIN LATERAL (SELECT d.def->'fieldDefs'->n.value AS value) f ON true
+   WHERE NOT f.value ? 'query'
+), reached AS (
+  SELECT '<module URL without extension>/<export>' AS key, '' AS path,
+         false AS through_link, 0 AS depth
+  UNION
+  SELECT s.to_key, r.path || ' > ' || s.step, r.through_link OR s.is_link, r.depth + 1
+    FROM reached r JOIN steps s ON s.from_key = r.key
+   WHERE r.depth < 4 AND s.to_key IS NOT NULL
+)
+SELECT DISTINCT ON (r.key) r.key, r.path, r.through_link, r.depth,
+       coalesce(v.verdict, 'never-checked') AS verdict, v.reasons,
+       v.builder_changed_version,
+       to_timestamp(v.sources_changed_at / 1000) AS sources_changed_at
+  FROM reached r
+  LEFT JOIN defs d ON d.key = r.key
+  LEFT JOIN shadow_definitions v
+    ON v.realm_url = d.realm_url AND v.module_url = d.module_url AND v.name = d.name
+ WHERE v.verdict IS DISTINCT FROM 'match' OR v.builder_changed_version IS NOT NULL
+ ORDER BY r.key, r.through_link, r.depth;
+```
+
+A key with a null `verdict` row can also be one with no Node entry in `modules`. A type its module doesn't export has no key of its own, and is left out: its reasons are on the definition that names it. A `match` can be untrusted too; the queries under "When is a definition trusted?" find those.
 
 ### What verdicts do a realm's definitions get?
 

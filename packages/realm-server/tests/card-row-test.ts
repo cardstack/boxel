@@ -5,6 +5,7 @@ import { basename, join } from 'path';
 import {
   rri,
   type BrokenLinkSummary,
+  type CodeRef,
   type LooseCardResource,
   type SingleCardDocument,
   type VirtualNetwork,
@@ -31,7 +32,11 @@ import {
   withLinkedCardSnapshot,
   type LinkedCardReader,
 } from '@cardstack/runtime-common/index-runner/linked-card-reader';
-import { baseComputed } from '@cardstack/runtime-common/node-indexer/base-computeds';
+import {
+  baseComputed,
+  baseComputedReads,
+} from '@cardstack/runtime-common/node-indexer/base-computeds';
+import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
 import { internalKeyOf } from '@cardstack/runtime-common/internal-key';
 import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { readStoredFields } from '@cardstack/runtime-common/node-indexer/stored-fields';
@@ -1847,6 +1852,165 @@ export class Flags extends CardDef {
       }
     }
     assert.deepEqual([...missing], []);
+  });
+
+  test('lists what every computed field of the base realm reads', async function (assert) {
+    let context = contextFor(REALM, {});
+    let definitions = new Map<string, ResolvedDefinition>();
+    let computeds: { definition: ResolvedDefinition; name: string }[] = [];
+    // Every compound and linked type is resolved ahead, since the
+    // implementations are synchronous.
+    let pending: CodeRef[] = [];
+    for (let file of baseModulesWithComputeds()) {
+      let module = rri(`@cardstack/base/${file.replace(/\.gts$/, '')}`);
+      let resolved = await resolveModuleDefinitions(
+        (await context.lookupModule(module)) as ModuleSource,
+        context,
+      );
+      for (let entry of Object.values(
+        'definitions' in resolved ? resolved.definitions : {},
+      )) {
+        if ('definition' in entry) {
+          pending.push(entry.definition.codeRef);
+        }
+      }
+    }
+    for (let ref of pending) {
+      let key = internalKeyOf(ref);
+      if (definitions.has(key)) {
+        continue;
+      }
+      let resolved = await resolveDefinition(ref, context);
+      if (!resolved || !('definition' in resolved)) {
+        continue;
+      }
+      let { definition } = resolved;
+      definitions.set(key, definition);
+      for (let [name, id] of Object.entries(definition.fields)) {
+        let { computedBy, isPrimitive, fieldOrCard } = definition.fieldDefs[id];
+        if (computedBy && internalKeyOf(computedBy) === key) {
+          computeds.push({ definition, name });
+        }
+        if (!isPrimitive && !('type' in fieldOrCard)) {
+          pending.push(fieldOrCard);
+        }
+      }
+    }
+
+    // Stands in for a card or value, noting each path read of it and which of
+    // those hold a link. Every field has a value but the primitives and links
+    // that are `absent`: a compound value is never missing.
+    function standIn(
+      definition: ResolvedDefinition | undefined,
+      at: string,
+      absent: (path: string) => boolean,
+      mode: string,
+      reads: Map<string, { isLink: boolean }>,
+    ): unknown {
+      let { fields = {}, fieldDefs = {} } = definition ?? {};
+      return new Proxy(
+        {},
+        {
+          get(_target, name) {
+            if (name === Symbol.for('cardstack.getFields')) {
+              return () =>
+                Object.fromEntries(
+                  Object.entries(fields).filter(
+                    ([, id]) => !fieldDefs[id].isComputed,
+                  ),
+                );
+            }
+            if (typeof name !== 'string' || !Object.hasOwn(fields, name)) {
+              return undefined;
+            }
+            let path = `${at}${name}`;
+            let field = fieldDefs[fields[name]];
+            let isLink = field.type.startsWith('linksTo');
+            reads.set(path, { isLink });
+            if ((isLink || field.isPrimitive) && absent(path)) {
+              return undefined;
+            }
+            let key = internalKeyOf(field.fieldOrCard);
+            let value =
+              name === 'inclusionMode'
+                ? mode
+                : !field.isPrimitive
+                  ? standIn(
+                      definitions.get(key),
+                      `${path}.`,
+                      absent,
+                      mode,
+                      reads,
+                    )
+                  : /number/i.test(key)
+                    ? 1234.5
+                    : /code-ref/.test(key)
+                      ? { module: 'https://a.test/b', name: 'c' }
+                      : '## text';
+            return field.type.endsWith('Many') ? [value] : value;
+          },
+        },
+      );
+    }
+
+    let unlisted = new Set<string>();
+    let reached = new Set<string>();
+    for (let { definition, name } of computeds) {
+      let listed = baseComputedReads(definition.codeRef, name);
+      let label = `${internalKeyOf(definition.codeRef)} ${name}`;
+      if (!listed) {
+        unlisted.add(label);
+        continue;
+      }
+      let reads = new Map<string, { isLink: boolean }>();
+      let run = (absent: (path: string) => boolean, mode = 'full') =>
+        baseComputed(definition.codeRef, name)!(
+          standIn(definition, '', absent, mode, reads),
+          {
+            displayName: 'Name',
+            base: 'https://a.test/card',
+            meta: undefined,
+            resolveURL: (reference, base) => new URL(reference, base),
+          },
+        );
+      run(() => false);
+      run(() => false, 'essential');
+      let whenPresent = [...reads.keys()];
+      // Each absent in turn, then all but what leads to others, for what is
+      // read only when something else is missing.
+      for (let missing of whenPresent) {
+        run((path) => path === missing);
+      }
+      run((path) => !whenPresent.some((p) => p.startsWith(`${path}.`)));
+      for (let path of reads.keys()) {
+        let isListed = listed.some((entry) => {
+          if (entry === path || entry.startsWith(`${path}.`)) {
+            return true;
+          }
+          // A path to a compound value stands for the fields in it, but not
+          // for what is behind a link.
+          let links = [...reads].filter(
+            ([link, { isLink }]) =>
+              isLink && link.length >= entry.length && path.startsWith(link),
+          );
+          return path.startsWith(`${entry}.`) && links.length === 0;
+        });
+        if (!isListed) {
+          unlisted.add(`${label}: ${path}`);
+        }
+        if (path.includes('.')) {
+          reached.add(path);
+        }
+      }
+    }
+    assert.deepEqual([...unlisted], []);
+    for (let path of [
+      'cardInfo.theme',
+      'relatedSkills.skill.instructions',
+      'brandImageAttachments.image.url',
+    ]) {
+      assert.true(reached.has(path), `the check saw ${path} read`);
+    }
   });
 
   test('reads computed fields one and two links away', async function (assert) {
