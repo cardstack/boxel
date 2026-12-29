@@ -907,6 +907,32 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('the report says when a page of the site is still to be rendered', async function (assert) {
+    let forget = async (path: string) =>
+      await query(db, [
+        `DELETE FROM prerendered_html WHERE url =`,
+        param(`${SITE}${path}`),
+      ]);
+    await settlePrerenderHtmlJobs(db, SITE, { timeout: 120_000 });
+    assert.false((await reportOf(SITE)).isRendering, 'all are rendered');
+
+    await forget('posts/draft.json');
+    assert.false(
+      (await reportOf(SITE)).isRendering,
+      'a card the site doesn’t lead to isn’t waited for',
+    );
+
+    // A home card indexed again since its render shows what the render did not.
+    await query(db, [
+      `UPDATE boxel_index SET generation = generation + 1 WHERE type = 'instance' AND url =`,
+      param(`${SITE}index.json`),
+    ]);
+    assert.true((await reportOf(SITE)).isRendering, 'the render is older');
+
+    await forget('index.json');
+    assert.true((await reportOf(SITE)).isRendering, 'there is no render');
+  });
+
   test('a site that leads to more than 500 cards makes 500 public, and says there are more', async function (assert) {
     // The cards are index rows copied from the first post, which the home
     // card's row then names.

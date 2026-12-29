@@ -101,6 +101,10 @@ export interface VisitorAccessReport {
   // Whether the site leads to more cards than the walk visited, or a page's
   // search returned more than its render recorded.
   truncated: boolean;
+  // Whether a page of the site hasn't been rendered since it last changed.
+  // What a page shows is known only from its render, so a card the site leads
+  // to may be missing until then.
+  isRendering: boolean;
   // Whether the policy already holds exactly the wizard's rules, so there is
   // nothing to save. False for rules the site has outgrown, such as after the
   // home card links to one more card, and for ones that open a folder.
@@ -120,6 +124,8 @@ interface IndexRow {
   searchResults: string[];
   // Whether those searches returned more cards than the render recorded.
   searchTruncated: boolean;
+  // Whether it is still to be rendered since it was last indexed.
+  isRendering: boolean;
   // What its own relationships link to, as URLs.
   links: Set<string>;
   title: string | undefined;
@@ -135,7 +141,13 @@ export async function visitorAccess(
   let policyCard = (await realm.getRealmPolicy())?.card;
   let policyCardInRealm = isPolicyCardInRealm(realm, policyCard);
   let base = { everyoneCanRead, policyCard, policyCardInRealm };
-  let nothing = { cards: [], files: [], truncated: false, isSaved: false };
+  let nothing = {
+    cards: [],
+    files: [],
+    truncated: false,
+    isRendering: false,
+    isSaved: false,
+  };
 
   let home = await homePage(realm);
   if ('redirectTo' in home) {
@@ -168,6 +180,7 @@ export async function visitorAccess(
     }),
     files: plan.files,
     truncated: plan.truncated,
+    isRendering: plan.isRendering,
     isSaved: !everyoneCanRead && sameRules(policy.wizardRules, plan.rules),
   };
 }
@@ -230,6 +243,7 @@ interface VisitorAccessPlan {
   publicIds: Set<string>;
   files: string[];
   truncated: boolean;
+  isRendering: boolean;
   rules: VisitorAccessRule[];
 }
 
@@ -266,6 +280,7 @@ async function planFor(
     publicIds: site.publicIds,
     files,
     truncated: site.truncated,
+    isRendering: site.isRendering,
     rules: rulesFor(realm, publicRows, site.searched, files),
   };
 }
@@ -287,6 +302,9 @@ async function indexRows(
     `SELECT i.url, i.type, i.types, i.deps, ph.deps AS render_deps,`,
     `ph.diagnostics->'templateSearchResults' AS search_results,`,
     `ph.diagnostics->'templateSearchResultsTruncated' AS search_truncated,`,
+    // A card whose index entry failed isn't rendered until it is fixed, so it
+    // isn't waited for.
+    `(i.has_error IS NOT TRUE AND (ph.url IS NULL OR ph.generation < i.generation)) AS is_rendering,`,
     `i.pristine_doc->'relationships' AS relationships,`,
     `i.search_doc->>'cardTitle' AS title,`,
     `i.search_doc->>'_cardType' AS type_name`,
@@ -302,6 +320,7 @@ async function indexRows(
     render_deps: string[] | string | null;
     search_results: string[] | string | null;
     search_truncated: boolean | string | null;
+    is_rendering: boolean | number | null;
     relationships: Record<string, unknown> | null;
     title: string | null;
     type_name: string | null;
@@ -323,6 +342,7 @@ async function indexRows(
       deps: [...new Set([...jsonList(row.deps), ...jsonList(row.render_deps)])],
       searchResults: jsonList(row.search_results),
       searchTruncated: String(row.search_truncated) === 'true',
+      isRendering: Boolean(row.is_rendering),
       links: linksOf(realm, key, row.relationships),
       title: row.title ?? undefined,
       typeName: row.type_name ?? undefined,
@@ -652,6 +672,7 @@ async function siteCards(
   publicIds: Set<string>;
   searched: Set<string>;
   truncated: boolean;
+  isRendering: boolean;
 }> {
   let listed = new Set(cards.map(({ url }) => url.href));
   let isLeftToPolicy = (row: IndexRow) =>
@@ -667,6 +688,7 @@ async function siteCards(
       .map(({ url }) => url.href),
   );
   let truncated = false;
+  let isRendering = false;
   let visited = new Set<string>();
   let queue = [
     homeCardId,
@@ -691,6 +713,7 @@ async function siteCards(
       publicIds.add(id);
     }
     truncated ||= row.searchTruncated;
+    isRendering ||= row.isRendering;
     for (let found of await searchedCards(realm, rows, row)) {
       searched.add(found);
       queue.push(found);
@@ -701,7 +724,7 @@ async function siteCards(
       }
     }
   }
-  return { publicIds, searched, truncated };
+  return { publicIds, searched, truncated, isRendering };
 }
 
 // The cards and files a row's deps name, without those that only a hidden card

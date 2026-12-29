@@ -112,6 +112,8 @@ export class FakeHostURLs {
   everyoneCanRead = false;
   cards: FakeCard[] = visitorAccessCards();
   files: string[] = [];
+  // Whether a page of the site is still to be rendered.
+  isRendering = false;
   // The cards that are public without a rule in the realm's policy card. With
   // the home card public, the site counts as saved and the wizard starts at its
   // last step.
@@ -158,6 +160,7 @@ export class FakeHostURLs {
         cards,
         files: this.files,
         truncated: false,
+        isRendering: this.isRendering,
         everyoneCanRead: this.everyoneCanRead,
         isSaved: await this.#isSaved(),
         ...(policyCard ? { policyCard } : {}),

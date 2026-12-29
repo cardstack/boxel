@@ -84,11 +84,27 @@ export default class HostURLWizard extends Component<Signature> {
     try {
       this.report = await this.realmServer.visitorAccess(this.args.realmURL);
       // The cards were made public before, so only the address is left.
-      if (this.report.isSaved && this.isHomePageViewable) {
+      if (
+        this.report.isSaved &&
+        !this.report.isRendering &&
+        this.isHomePageViewable
+      ) {
         this.step = ADDRESS_STEP;
       }
     } catch (error) {
       this.loadError = messageOf(error);
+    }
+  });
+
+  // The button goes away once the site is prepared, so focus moves to the step
+  // it was in.
+  private checkCardsTask = task(async (event: MouseEvent) => {
+    let step = (event.currentTarget as HTMLElement).closest<HTMLElement>(
+      '[data-access-step]',
+    );
+    await this.loadTask.perform();
+    if (!this.report?.isRendering) {
+      step?.focus();
     }
   });
 
@@ -290,7 +306,12 @@ export default class HostURLWizard extends Component<Signature> {
               @address={{@exampleAddress}}
             />
           {{else if (eq step.id 'access')}}
-            <div class='access' data-test-visitor-access>
+            <div
+              class='access'
+              tabindex='-1'
+              data-access-step
+              data-test-visitor-access
+            >
               <h3 class='step-title'>Who can see your site</h3>
               {{#if this.redirects}}
                 {{#if @homePage}}
@@ -354,6 +375,25 @@ export default class HostURLWizard extends Component<Signature> {
                     {{this.whatTheButtonDoes}}
                   </p>
                 </div>
+                {{#if this.report.isRendering}}
+                  <Alert
+                    @tone='info'
+                    @title='Boxel is still preparing your site'
+                    data-test-visitor-access-rendering
+                  >
+                    <:default>Some cards your site leads to may be missing
+                      below. Wait a minute, then check again.</:default>
+                    <:action>
+                      <Button
+                        @appearance='outlined'
+                        @size='sm'
+                        @busy={{this.checkCardsTask.isRunning}}
+                        {{on 'click' (perform this.checkCardsTask)}}
+                        data-test-visitor-access-check-cards
+                      >Check again</Button>
+                    </:action>
+                  </Alert>
+                {{/if}}
                 <VisitorCards @realmURL={{@realmURL}} @report={{this.report}} />
                 {{#if this.report.truncated}}
                   <p class='muted' data-test-visitor-access-truncated>
@@ -480,6 +520,10 @@ export default class HostURLWizard extends Component<Signature> {
         flex-direction: column;
         gap: var(--boxel-sp-sm);
         min-width: 0;
+      }
+      /* It takes focus only from code, after the cards are checked again. */
+      .access:focus {
+        outline: none;
       }
       .muted {
         color: var(--muted-foreground);

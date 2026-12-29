@@ -501,6 +501,10 @@ export interface VisitorAccessReport {
   // Whether the site leads to more cards than the server follows. The rest
   // stay private.
   truncated: boolean;
+  // Whether a page of the site hasn't been rendered since it last changed.
+  // What a page shows is known only from its render, so a card the site leads
+  // to may be missing until then.
+  isRendering: boolean;
   // Whether the policy already holds exactly the wizard's rules.
   isSaved: boolean;
 }

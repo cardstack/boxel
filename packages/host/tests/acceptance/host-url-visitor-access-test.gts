@@ -96,6 +96,30 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-host-url-address-step]').doesNotExist();
   });
 
+  test('while the site is still being prepared, the lists can be checked again', async function (assert) {
+    let { cards } = fake;
+    fake.isRendering = true;
+    fake.cards = cards.map((card) =>
+      PEOPLE.includes(card.id) ? { ...card, access: 'private' } : card,
+    );
+    await openAccessStep();
+    assert
+      .dom('[data-test-visitor-access-rendering]')
+      .containsText('Some cards your site leads to may be missing below.');
+    assert.dom('[data-test-visitor-access-save]').hasText('Make 1 card public');
+
+    fake.isRendering = false;
+    fake.cards = cards;
+    await click('[data-test-visitor-access-check-cards]');
+    assert.dom('[data-test-visitor-access-rendering]').doesNotExist();
+    assert
+      .dom('[data-test-visitor-access-save]')
+      .hasText('Make 3 cards public');
+    assert
+      .dom('[data-test-visitor-access]')
+      .isFocused('focus stays in the step when the button is gone');
+  });
+
   test('the cards are listed by name, and one button makes the home page and what it leads to public', async function (assert) {
     fake.files = ['photos/candle.png'];
     await openAccessStep();
