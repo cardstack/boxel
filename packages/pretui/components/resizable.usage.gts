@@ -27,6 +27,7 @@ const ResizableUsage: TemplateOnlyComponent = <template>
     <:api as |Args|>
       <Args.String @name='orientation' @defaultValue='horizontal' @description='horizontal lays panes left to right.' />
       <Args.Bool @name='reverseCollapse' @defaultValue={{false}} @description='With two panes, a double-click or Enter on the handle closes the last one instead of the first.' />
+      <Args.Bool @name='bordered' @defaultValue={{true}} @description='Off leaves out the line, and between open panes shows the grip only on hover, keyboard focus or drag.' />
       <Args.Action @name='onLayoutChange' @description='Called with the pane sizes as percentages.' />
       <Args.Yield @name='default' @description='Yields the Panel and Handle components.' />
     </:api>

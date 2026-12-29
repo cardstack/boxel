@@ -7,7 +7,7 @@
 ```
 @orientation? ('horizontal' | 'vertical'; default 'horizontal')
 @reverseCollapse?   — with two panes, a double-click or Enter on the handle closes the last one instead of the first
-@bordered?          — default true; false leaves out the line and shows the grip only on hover, focus or drag
+@bordered?          — default true; false leaves out the line, and between open panes shows the grip only on hover, focus or drag
 @onLayoutChange?    — called with the pane sizes, as percentages
 <:default as |Panel Handle|>
 Element: HTMLDivElement

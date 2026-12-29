@@ -357,6 +357,10 @@ class SplitHandle extends Component<SplitHandleSignature> {
           block-size: var(--pretui-split-panes-handle-size, 0.5rem);
           cursor: row-resize;
         }
+        /* Still a 24px target, all of its reach over the open pane. */
+        .pretui-split-handle[data-closed='before'] {
+          --_pretui-split-handle-reach-after: 1rem;
+        }
         /* The hit area reaches over the panes on both sides. */
         .pretui-split-handle::before,
         .pretui-split-handle::after {
@@ -396,8 +400,15 @@ class SplitHandle extends Component<SplitHandleSignature> {
           block-size: 1px;
         }
         .pretui-split-handle[data-borderless='true'] {
-          --_pretui-split-handle-grip: transparent;
           --_pretui-split-handle-grip-length: 6.25rem;
+        }
+        /* The grip stays where nothing else would show the divider: beside a
+           closed pane, and without a pointer that hovers. :where keeps the
+           weight low, so the focus, drag and hover rules below still win. */
+        @media (hover: hover) {
+          .pretui-split-handle[data-borderless='true']:where(:not([data-closed])) {
+            --_pretui-split-handle-grip: transparent;
+          }
         }
         .pretui-split-handle[data-borderless='true']::after {
           content: none;
@@ -453,6 +464,9 @@ class SplitHandle extends Component<SplitHandleSignature> {
             --_pretui-split-handle-reach-before: 0.9375rem;
             --_pretui-split-handle-reach-after: 0.9375rem;
           }
+          .pretui-split-handle[data-closed='after'] {
+            --_pretui-split-handle-reach-before: 1rem;
+          }
         }
         /* Forced colors replace backgrounds, which are all that draw these. */
         @media (forced-colors: active) {
@@ -477,8 +491,8 @@ export interface SplitPanesSignature {
      * pane instead of the first */
     reverseCollapse?: boolean;
     /** Draws a line and a grip on each handle (default true). `false` leaves
-     * out the line, and shows the grip only on hover, focus or drag, for
-     * panes that already look separate. */
+     * out the line, and between open panes shows the grip only on hover,
+     * focus or drag, for panes that already look separate. */
     bordered?: boolean;
     /** Receives every pane's size, percent, whenever the layout changes */
     onLayoutChange?: (layout: number[]) => void;

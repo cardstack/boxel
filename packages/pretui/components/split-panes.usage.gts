@@ -101,7 +101,7 @@ class SplitPanesUsage extends Component {
           @name='bordered'
           @defaultValue={{true}}
           @value={{this.bordered}}
-          @description='Draws a line and a grip on each handle. When false, there is no line, and the grip shows only on hover, focus or drag.'
+          @description='Draws a line and a grip on each handle. When false, there is no line, and between open panes the grip shows only on hover, focus or drag.'
           @onInput={{this.setBordered}}
         />
         <Args.Action
