@@ -32,6 +32,7 @@ import {
   setupTestDatabaseTemplate,
   waitUntil,
 } from '../helpers/index.ts';
+import { testRowParity } from '../helpers/row-parity.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import {
   setHostRouteTelemetrySink,
@@ -344,6 +345,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     'Realm Server Endpoints (not specific to one realm)',
     function (hooks) {
       let request: SuperTest<Test>;
+      let testRealm: Realm;
       let dbAdapter: DBAdapter;
 
       function onRealmSetup(args: {
@@ -352,6 +354,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         dbAdapter: DBAdapter;
       }) {
         request = args.request;
+        testRealm = args.testRealm;
         dbAdapter = args.dbAdapter;
       }
 
@@ -699,6 +702,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         },
         onRealmSetup,
       });
+
+      testRowParity(() => ({
+        realm: testRealm,
+        dbAdapter: dbAdapter as PgAdapter,
+      }));
 
       test('startup indexing uses system initiated queue priority', async function (assert) {
         let [job] = (await dbAdapter.execute(

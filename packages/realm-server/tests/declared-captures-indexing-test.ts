@@ -9,7 +9,9 @@ import {
   type CaptureManifest,
 } from '@cardstack/runtime-common';
 import type { DBAdapter, Realm } from '@cardstack/runtime-common';
+import type { PgAdapter } from '@cardstack/postgres';
 import { setupPermissionedRealmCached } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
 import {
   maxPrerenderHtmlJobId,
@@ -449,6 +451,8 @@ module(basename(import.meta.filename), function (hooks) {
       realm = r;
     },
   });
+
+  testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }));
 
   async function writeAndSettle(path: string, doc: string) {
     let baseline = await maxPrerenderHtmlJobId(testDbAdapter, realm.url);

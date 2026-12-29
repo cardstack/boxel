@@ -28,6 +28,7 @@ import {
   setupDB,
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 
 // The realm's reads that come straight from its index, as a caller the realm's
@@ -183,6 +184,8 @@ module(basename(import.meta.filename), function (hooks) {
     },
     afterEach: stop,
   });
+
+  testRowParity(() => ({ realm: education, dbAdapter: db }));
 
   function teacherIn(realm: Realm) {
     return `Bearer ${createJWT(realm, TEACHER, [])}`;

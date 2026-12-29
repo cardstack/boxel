@@ -27,13 +27,16 @@ description: >-
   rejected, and where; which definitions have no verdict yet; where a realm
   stands with the codemod, why the codemod left a definition unconverted, and how
   to start a dry run; where a slow Node row spent its time
-  (`diagnostics.nodeVisit`). Until the job runs the Node producer every
+  (`diagnostics.nodeVisit`); how to reproduce and read a row-parity failure in
+  an indexing test ("both indexers give the same rows for the fixture"), and
+  what may go in its known-gaps list. Until the job runs the Node producer every
   checked URL records verdict `rejected` with reason
   `node-producer-unavailable`. For staging and
   production it layers on `aws-access` (AWS session, read-only database over
   SSM, Loki auth) and `tail-logs` (the Loki wrapper). Use when someone asks
   about the shadow indexer, `shadow_index` rows or jobs, definition parity,
-  `shadow_definitions`, shadow lag, the shadow-index lane, the codemod, a
+  `shadow_definitions`, a failing row-parity test, `testRowParity`,
+  `knownGaps`, shadow lag, the shadow-index lane, the codemod, a
   codemod dry run, `realm_codemods`, or the
   `SHADOW_INDEX` and `SHADOW_DEFINITIONS` flags.
 ---
@@ -183,7 +186,7 @@ What to know before reading them:
 
 ## Where a slow Node row spent its time
 
-The Node producer (`NodeIndexVisitProducer`, `packages/runtime-common/node-indexer/index-visit.ts`) reports a breakdown of each file it visits as `diagnostics.nodeVisit` (`NodeIndexVisitTimings`). The browser's rows have none. No index pass or shadow job runs the producer yet, so no deployed row holds one; the parity test (`packages/realm-server/tests/node-index-visit-producer-test.ts`) is where to read one today.
+The Node producer (`NodeIndexVisitProducer`, `packages/runtime-common/node-indexer/index-visit.ts`) reports a breakdown of each file it visits as `diagnostics.nodeVisit` (`NodeIndexVisitTimings`). The browser's rows have none. No index pass or shadow job runs the producer yet, so no deployed row holds one. The `.node.json` files of a row-parity test's dump (below) are where to read one today.
 
 | Key                                  | Meaning                                                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -218,6 +221,45 @@ A card's `instance` and `file` rows come from one visit and hold the same breakd
 - **`linksMs` with a high `linkLoads`:** the card's formulas or searchable routes read many cards. With a low count, one read was slow, which for a card on another server is a request to it.
 - **`evaluationMs`:** a formula is expensive, or many run. Evaluation runs on the worker's own thread, so other work there is in it too.
 - **None of them:** the card has many stored fields or a large search doc.
+
+## A row-parity failure in an indexing test
+
+The realm-server indexing tests each have a test named `both indexers give the same rows for the fixture`, added by `testRowParity` (`packages/realm-server/tests/helpers/row-parity.ts`). It visits every file of the fixture's realm with the browser producer and with the Node one, compares the results as the shadow does, and fails on any difference the test file doesn't list. It compares visits, before anything is written, so it says nothing about the shadow job or its tables.
+
+### Reproduce it
+
+1. Build the host from your checkout (`pnpm build` in `packages/host`) and start the test stack from it (`mise run test-services:realm-server`). The browser side renders in the host at `BOXEL_HOST_URL`, `https://localhost:4200` by default. Another checkout's host there, or an old build, gives differences that aren't real. `curl -sk https://localhost:4200/ | grep -o 'assets/main-[^"]*'` must name a file in your `packages/host/dist`.
+2. From `packages/realm-server`, run the failing file's comparison and keep both results:
+
+   ```bash
+   ROW_PARITY_DUMP=/tmp/parity TEST_FILES=read-index-drain-test \
+     QUNIT_FILTER='both indexers give' pnpm test 2>&1 | tee /tmp/parity.log
+   ```
+
+   For a module set up with `mode: 'before'`, filter by the module's name instead, as `QUNIT_FILTER='indexing (read only)'` does. QUnit skips a module's `after` hook when a filter leaves out some of its tests, so its server keeps the port and the next module fails with `EADDRINUSE`.
+
+3. Read the failure. `actual.differences` has a line for each difference, by row, column and path. `actual.allowed` has the codes of the allowed differences. The values are in `/tmp/parity`, as `<file>.browser.json` and `<file>.node.json`, with `/` in a path written `__`:
+
+   ```bash
+   cd /tmp/parity
+   diff <(jq -S '.card.deps | map(select(contains("glimmer-scoped") | not)) | sort' person.json.browser.json) \
+        <(jq -S '.card.deps | sort' person.json.node.json)
+   ```
+
+   The diff also shows what the comparison allows, such as a module that only a template uses. A card that failed has its error, with its deps, under `.card.error.error`. A file row is under `.fileExtract`. Files of the same name in two fixtures overwrite each other, so run one test file at a time.
+
+### Settle it
+
+Find out which side is wrong before you list anything.
+
+- **Node is wrong:** fix the Node producer (`packages/runtime-common/node-indexer`), with a test beside its others. A bug is never a known gap.
+- **`allowed` has a code the test doesn't expect:** when the fixture really has what the code describes (`AllowedDifferenceCode` in `index-runner/compare-index-results.ts` defines each), add the file to `expectedCodes`.
+- **The browser is wrong, or Node can't do it by design:** add the file to `knownGaps`, with why and the exact lines. `sharesNameWithModule` makes the entry for a card named like its module, `home.json` beside `home.gts`.
+- **`failedReads` isn't empty:** a link's realm didn't answer. When the fixture links to a server that doesn't exist, add the link to `unansweredLinks`. Otherwise the run was at fault: check that the test stack is up.
+
+A listed gap that changes or goes away fails the test too, so take its entry out when it closes.
+
+A new indexing test that brings up a realm with cards calls `testRowParity` after its setup. Pass `write` to give a fixture without cards some. In a module set up with `mode: 'before'`, call it after the module's other tests, since it writes to the realm's permissions.
 
 ## Definition verdicts
 

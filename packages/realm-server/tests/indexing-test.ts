@@ -53,6 +53,7 @@ import {
   settlePrerenderHtmlJobs,
   typeForIndexEntry,
 } from './helpers/indexing.ts';
+import { sharesNameWithModule, testRowParity } from './helpers/row-parity.ts';
 import stripScopedCSSAttributes from '@cardstack/runtime-common/helpers/strip-scoped-css-attributes';
 import { basename, join } from 'path';
 import { utimesSync } from 'fs';
@@ -1954,10 +1955,34 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    // Last of the tests on this realm: it writes to the realm's permissions.
+    testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
+      knownGaps: {
+        ...Object.fromEntries(
+          ['atom-boom', 'boom', 'embedded-boom', 'fitted-boom'].map((name) => [
+            `${name}.json`,
+            sharesNameWithModule(`${testRealm}${name}`),
+          ]),
+        ),
+        'boom2.json': {
+          why: 'a template that does not compile fails the whole module in the browser, and Node compiles none',
+          differences: ['error_doc (whole column)'],
+        },
+        'random-file.mismatch': {
+          why: 'the extension’s type is one of the realm’s own, as only tests have, and Node does not run its extractor',
+          differences: ['file row error_doc (whole column)'],
+        },
+      },
+      unansweredLinks: {
+        'bad-link.json': ['http://localhost:9000/this-is-a-link-to-nowhere'],
+      },
+    });
+
     module('permissioned realm', function () {
       let testRealm1URL = 'http://127.0.0.1:4447/test/';
       let testRealm2URL = 'http://127.0.0.1:4448/test/';
       let permissionedDbAdapter: PgAdapter;
+      let consumer: Realm;
 
       function setupRealms(
         hooks: NestedHooks,
@@ -2008,8 +2033,9 @@ module(basename(import.meta.filename), function () {
               },
             },
           ],
-          onRealmSetup({ dbAdapter }) {
+          onRealmSetup({ dbAdapter, realms }) {
             permissionedDbAdapter = dbAdapter;
+            consumer = realms[1].realm;
           },
         });
       }
@@ -2044,6 +2070,11 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(instanceRows.length, 1, 'indexed instances');
           assert.strictEqual(rows.length, 3, 'total entries are correct');
         });
+
+        testRowParity(() => ({
+          realm: consumer,
+          dbAdapter: permissionedDbAdapter,
+        }));
       });
 
       module('un-readable realm', function (hooks) {
@@ -2082,6 +2113,23 @@ module(basename(import.meta.filename), function () {
             'no successfully indexed instances',
           );
         });
+
+        testRowParity(
+          () => ({ realm: consumer, dbAdapter: permissionedDbAdapter }),
+          {
+            knownGaps: {
+              'website-1.json': {
+                why: 'a module its realm may not read is missing (404) to Node and unauthorized (401) to the browser, which stops there, and fails the file’s extract too',
+                differences: [
+                  'error_doc (whole column)',
+                  'deps (whole column) @cardstack/base/card-api',
+                  `deps (whole column) ${testRealm1URL}article`,
+                  'file row error_doc (whole column)',
+                ],
+              },
+            },
+          },
+        );
       });
     });
   });
