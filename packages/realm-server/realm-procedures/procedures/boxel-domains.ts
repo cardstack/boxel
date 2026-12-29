@@ -47,7 +47,11 @@ type Cleared = ServerClearance<AdmittedRequester<'user'>>;
 export interface BoxelDomainAvailability {
   available: boolean;
   hostname: string;
+  // Why the name can never be claimed, such as an invalid subdomain.
   error?: string;
+  // Why a valid name isn't free: the caller's own workspace that holds it.
+  // Absent when someone else holds it.
+  reason?: string;
 }
 
 // A site name the caller claimed, for the realm it names.
@@ -171,6 +175,7 @@ async function checkBoxelDomainAvailabilityRun(
   let hostname = `${subdomain}.${boxelSiteDomain}`;
   let available = false;
   let error: string | undefined;
+  let reason: string | undefined;
   if (!validation.valid) {
     error = validation.error;
   } else {
@@ -185,12 +190,12 @@ async function checkBoxelDomainAvailabilityRun(
         deps.dbAdapter,
         clearance.requester.bearer,
       );
-      error = user
+      reason = user
         ? await heldByCallerReason(deps.dbAdapter, hostname, user.id)
         : undefined;
     }
   }
-  return { available, hostname, error };
+  return { available, hostname, error, reason };
 }
 
 // Why the caller can't claim a site name they already claimed, naming the

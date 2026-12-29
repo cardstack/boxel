@@ -259,6 +259,11 @@ module(basename(import.meta.filename), function () {
       assert.false(response.body.available, 'Should be unavailable');
       assert.strictEqual(
         response.body.error,
+        undefined,
+        'Should not say the name can never be claimed',
+      );
+      assert.strictEqual(
+        response.body.reason,
         `Your workspace https://test-realm.com/first/ holds ${hostname}. Release the site name there before you claim it for another workspace.`,
         'Should name the workspace that holds it',
       );
