@@ -157,9 +157,7 @@ export interface ComparedCardResult {
   brokenLinks: BrokenLinkSummary[];
   // On the browser's result, when the visit that built its committed row
   // started, before it read any linked card: the row's
-  // `diagnostics.indexedAt` less the visit's elapsed time. Not the
-  // `indexed_at` column, which a render-only restamp moves without a new
-  // visit. Absent when unknown, and then every cross-realm read counts as
+  // `diagnostics.visitStartedAt`. Absent when unknown, and then every cross-realm read counts as
   // newer.
   visitStartedAt?: number;
   // On the browser's result, its committed row's generation. Absent when
@@ -617,7 +615,8 @@ function isWithinField(
   return at === dotted(field) || at.startsWith(`${dotted(field)}.`);
 }
 
-const supersedingCodes = new Set<AllowedDifferenceCode | undefined>([
+// The codes of differences that show the two producers read different inputs.
+export const supersedingCodes = new Set<AllowedDifferenceCode | undefined>([
   'off-snapshot-read',
   'unreadable-under-policy',
   'stale-cross-realm-read',
