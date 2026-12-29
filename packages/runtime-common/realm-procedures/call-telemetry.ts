@@ -135,8 +135,10 @@ export interface ProcedureCallEvent {
   realm: string | null;
   transport: Transport;
   callId?: string;
-  // `answered`: the work returned a result. `refused`: a step returned a
-  // refusal. `failed`: Clear or the work threw.
+  // `answered`: the work returned a result, which includes a card a caller
+  // who may not read the realm is told isn't there; `gate: deny` beside it
+  // says the policy denied them. `refused`: a step returned a refusal.
+  // `failed`: Clear or the work threw.
   outcome: 'answered' | 'refused' | 'failed';
   // The refusal's code, and the step that returned it.
   refusal?: string;

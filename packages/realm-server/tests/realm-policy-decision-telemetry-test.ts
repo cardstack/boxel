@@ -985,7 +985,10 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a read through /mcp leaves lines on boxel:mcp, boxel:procedures and boxel:operations that share its call id', async function (assert) {
       let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+        // A search names a type for the policy to judge it by: one on no
+        // type is one no rule could admit, and the policy isn't asked.
         let response = await callTool(TEACHER, SEARCH_CARDS_TOOL_NAME, {
+          query: { filter: { type: BULLETIN } },
           realms: [EDUCATION],
         });
         assert.strictEqual(response.status, 200, response.text);
@@ -1022,16 +1025,15 @@ module(basename(import.meta.filename), function (hooks) {
           transport: 'mcp',
           outcome: 'answered',
           clearance: 'policy',
-          gate: 'allow',
+          gate: 'deny',
         },
-        'a search of a realm the teacher reaches only through its policy, which the policy scoped',
+        'a search of a realm the teacher reaches only through its policy, which grants no ad-hoc search of bulletins',
       );
 
-      let scoped = searches.filter(({ realmURL }) => realmURL === EDUCATION);
-      assert.strictEqual(scoped.length, 1, 'the policy scoped the search');
+      let judged = searches.filter(({ realmURL }) => realmURL === EDUCATION);
       assert.deepEqual(
-        scoped.map((event) => [event.transport, event.callId]),
-        [['mcp', callId]],
+        judged.map((event) => [event.transport, event.outcome, event.callId]),
+        [['mcp', 'none', callId]],
         "the gate's search-scope record shares the call's id",
       );
     });
@@ -1117,12 +1119,12 @@ module(basename(import.meta.filename), function (hooks) {
           gate: route?.gate,
         },
         {
-          outcome: 'refused',
-          refusedBy: 'work',
+          outcome: 'answered',
+          refusedBy: undefined,
           clearance: 'policy',
           gate: 'deny',
         },
-        'Clear left the teacher to the policy, which denied the read',
+        'Clear left the teacher to the policy, which denied the read: a caller who may not read the realm is answered not found, a result rather than a refusal',
       );
     });
   });
