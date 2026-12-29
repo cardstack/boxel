@@ -34,7 +34,7 @@ import { modifier } from 'ember-modifier';
 // How many rows a list shows before its reader asks for the rest.
 const FIRST_ROWS = 10;
 
-const HIDDEN_MODULE = 'a workspace you can’t read';
+const HIDDEN_MODULE = 'a file in a workspace you can’t read';
 
 // One row of a list: a place in the code, with the file to open for it.
 interface Place {
@@ -144,7 +144,7 @@ class ReportView {
       let name = this.name(unread.module);
       toChange.add(
         'unread',
-        'Boxel can’t read these files, so Boxel leaves them as they are.',
+        'Boxel can’t read the files below, so Boxel rewrites nothing in the files.',
         null,
         {
           title: name,
@@ -185,7 +185,7 @@ class ReportView {
     return this.report.stopsWorking.map(({ module, definition, because }) => ({
       title: definition,
       detail: `Change ${because.map((cause) => this.causeName(cause)).join(', ')}`,
-      file: this.file(module),
+      file: this.file(because.find((cause) => cause.module)?.module ?? module),
     }));
   }
 
@@ -234,7 +234,7 @@ class ReportView {
       return {
         title: `${definition}.${field}`,
         detail: copies.length
-          ? `${this.name(module)}. The formula holds a copy of ${copies.join(', ')}, so change the formula when you change the original.`
+          ? `${this.name(module)}. The formula holds a copy of ${copies.join(', ')}. After you change the original, change the formula too.`
           : this.name(module),
         file: this.file(module),
       };
@@ -259,17 +259,19 @@ class ReportView {
     return convertsAfter !== null && Date.parse(convertsAfter) > now();
   }
 
+  // What the conversion does, after "Boxel will".
   get rewriteLabel(): string {
     return this.toRewriteCount
-      ? `rewrites ${count(this.toRewriteCount, 'field')}`
-      : 'marks each place that needs a change with a comment';
+      ? `rewrite ${count(this.toRewriteCount, 'field')} in this workspace`
+      : 'add a comment to each place in this workspace that needs a change';
   }
 
+  // What the conversion did, after "Boxel".
   get rewrittenLabel(): string {
     let { files, fields } = this.report.conversion!;
     return fields.length
-      ? `rewrote ${count(fields.length, 'field')}`
-      : `added comments to ${count(files.length, 'file')}`;
+      ? `rewrote ${count(fields.length, 'field')} in this workspace`
+      : `added comments to ${count(files.length, 'file')} in this workspace`;
   }
 
   get toRewriteHeading(): string {
@@ -298,7 +300,7 @@ class ReportView {
     if (this.stops.length) {
       return {
         tone: 'warning',
-        title: `Cards of ${count(this.stops.length, 'type')} will stop being indexed`,
+        title: `Boxel will stop indexing cards of ${count(this.stops.length, 'type')}`,
       };
     }
     if (this.differencesCount) {
@@ -324,7 +326,7 @@ class ReportView {
   }
 
   get revertedHeading(): string {
-    return `${count(this.report.reverted.length, 'file')} put back`;
+    return `${count(this.report.reverted.length, 'file')} Boxel leaves alone`;
   }
 
   get undoCommand(): string | undefined {
@@ -483,6 +485,7 @@ const NoteList: TemplateOnlyComponent<NoteListSignature> = <template>
     .note {
       display: grid;
       gap: var(--boxel-sp-4xs);
+      --pretui-link-ink: var(--primary-ink);
     }
   </style>
 </template>;
@@ -620,27 +623,31 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
               </Alert>
             {{/if}}
 
+            {{! A date renders with a space after it, so none comes before a
+                comma or a full stop. }}
             <Paragraph @size='md' data-test-codemod-summary>
               Boxel is rewriting computed fields written in JavaScript as
-              formulas, so that cards index faster.
+              formulas to index cards faster.
               {{#if summary.report.conversion}}
-                Boxel
-                {{summary.rewrittenLabel}}
-                in this workspace{{#if summary.report.conversion.at}}
-                  on
+                {{#if summary.report.conversion.at}}
+                  On
                   <FormatDate
                     @date={{summary.report.conversion.at}}
                     @dateStyle='long'
-                  />{{/if}}.
+                  />
+                {{/if}}
+                Boxel
+                {{summary.rewrittenLabel}}.
               {{else if summary.isDatePending}}
-                The turn of this workspace comes on or after
+                On or after
                 <FormatDate
                   @date={{summary.report.convertsAfter}}
                   @dateStyle='long'
-                />, when Boxel
+                />
+                Boxel will
                 {{summary.rewriteLabel}}.
               {{else if summary.report.convertsAfter}}
-                The turn of this workspace can come any day now, when Boxel
+                Boxel will soon
                 {{summary.rewriteLabel}}.
               {{else if summary.toRewriteCount}}
                 Boxel hasn’t set a date for this workspace. The date shows here
@@ -659,9 +666,10 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                 <h3 class='part-title'>What you need to change</h3>
                 <Paragraph @size='md' @tone='muted'>
                   Boxel can’t rewrite the code below. Change the code as each
-                  note says, or ask the AI assistant to.
+                  note says, or paste the note into a chat with the AI
+                  assistant.
                   {{#if summary.isConverted}}
-                    A comment that starts with
+                    A comment starting with
                     <Code>@boxel-codemod</Code>
                     marks each place.
                   {{/if}}
@@ -675,15 +683,15 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
 
             {{#if summary.stops.length}}
               <div class='part' data-test-codemod-stops>
-                <h3 class='part-title'>Cards that will stop being indexed</h3>
+                <h3 class='part-title'>Cards Boxel will stop indexing</h3>
                 <Paragraph @size='md' @tone='muted'>
-                  Once Boxel finishes the rewrite in every workspace, changes to
-                  cards of these types stop reaching search, until the files
-                  named here change.
+                  Once Boxel finishes the rewrite in every workspace, search
+                  shows no new changes to cards of the types below until you
+                  change the files named here.
                 </Paragraph>
                 <Places
                   @places={{summary.stops}}
-                  @label='Cards that will stop being indexed'
+                  @label='Cards Boxel will stop indexing'
                   @onOpen={{this.openFile}}
                 />
               </div>
@@ -751,8 +759,8 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
               >
                 <div class='part'>
                   <Paragraph @size='md' @tone='muted'>
-                    A realm administrator put these files back after the
-                    rewrite, so Boxel leaves the files alone.
+                    A realm administrator put the files below back after the
+                    rewrite, so Boxel rewrites nothing more in the files.
                   </Paragraph>
                   <Places
                     @places={{summary.reverted}}
@@ -768,9 +776,9 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                 <h3 class='part-title'>Undo the rewrite</h3>
                 {{#if summary.undoCommand}}
                   <Paragraph @size='md' @tone='muted'>
-                    Run the command with the Boxel CLI to put the whole
-                    workspace back to the way the workspace was before the
-                    rewrite. The command also undoes every edit made since.
+                    Run the command below with the Boxel CLI to put the whole
+                    workspace back to the last revision before the rewrite. The
+                    command also undoes every later edit.
                   </Paragraph>
                   <CodeBlock
                     @code={{summary.undoCommand}}
@@ -790,12 +798,13 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
             {{/if}}
 
             <Paragraph @size='sm' @tone='muted' data-test-codemod-read-at>
-              Boxel last checked the code on
+              Boxel checked the code on
               <FormatDate
                 @date={{summary.report.reportedAt}}
                 @dateStyle='long'
                 @timeStyle='short'
-              />. Later edits show here after the next check.
+              />
+              and will list later edits after the next check.
             </Paragraph>
           {{/let}}
         </RealmConfigSection>

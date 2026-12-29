@@ -2,7 +2,7 @@ import { click, find, findAll, waitFor, waitUntil } from '@ember/test-helpers';
 
 import { module, test } from 'qunit';
 
-import { testRealmInfo } from '@cardstack/runtime-common';
+import { now, testRealmInfo } from '@cardstack/runtime-common';
 import type { CodemodReport } from '@cardstack/runtime-common/codemod-notices';
 import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 
@@ -170,7 +170,7 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
   test('before the conversion, with nothing for the owner to do', async function (assert) {
     await visitConfig(
       reportOf({
-        convertsAfter: new Date(Date.now() + 5 * DAY).toISOString(),
+        convertsAfter: new Date(now() + 5 * DAY).toISOString(),
         definitions: [
           plant({
             converts: [
@@ -187,8 +187,8 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
 
     assert
       .dom('[data-test-codemod-summary]')
-      .containsText('comes on or after')
-      .containsText('rewrites 2 fields');
+      .containsText('On or after')
+      .containsText('Boxel will rewrite 2 fields');
     assert
       .dom('[data-test-codemod-verdict=success]')
       .containsText('Nothing for you to do');
@@ -210,7 +210,7 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
   test('before the conversion, each place the owner has to change says why, links to the reference and opens the file', async function (assert) {
     await visitConfig(
       reportOf({
-        convertsAfter: new Date(Date.now() - DAY).toISOString(),
+        convertsAfter: new Date(now() - DAY).toISOString(),
         definitions: [
           plant({
             converts: [
@@ -251,7 +251,9 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
       }),
     );
 
-    assert.dom('[data-test-codemod-summary]').containsText('any day now');
+    assert
+      .dom('[data-test-codemod-summary]')
+      .containsText('Boxel will soon rewrite 1 field');
     assert
       .dom('[data-test-codemod-verdict=warning]')
       .containsText('4 places in the code need a change from you');
@@ -276,7 +278,7 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
       .doesNotExist();
     assert
       .dom('[data-test-codemod-stops] [data-test-codemod-place=Plant]')
-      .containsText('Change plant.gts, a workspace you can’t read');
+      .containsText('Change plant.gts, a file in a workspace you can’t read');
     assert.deepEqual(placesIn('[data-test-codemod-differences]'), [
       'Plant.total',
     ]);
