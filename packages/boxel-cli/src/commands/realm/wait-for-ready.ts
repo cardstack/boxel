@@ -36,7 +36,8 @@ function parseTimeoutOption(value: string): number {
 
 /**
  * Poll a realm's `_readiness-check` endpoint until it responds OK or the
- * timeout is reached.
+ * timeout is reached. A realm whose index failed answers `index-failed`,
+ * which no amount of waiting clears, so the poll stops there at once.
  *
  * Uses the per-realm JWT via `ProfileManager.authedRealmFetch`.
  */
@@ -80,6 +81,18 @@ export async function waitForReady(
       if (response.ok) {
         return { ready: true };
       }
+      // `X-Boxel-Not-Ready` names the stage the realm waits on. Every stage
+      // but `index-failed` clears by itself; that one carries its reason in
+      // the body.
+      if (response.headers.get('X-Boxel-Not-Ready') === 'index-failed') {
+        let reason = (await response.text().catch(() => '')).trim();
+        return {
+          ready: false,
+          error:
+            `Realm can't become ready: its index failed, and waiting won't fix it` +
+            (reason ? `. ${reason}` : '.'),
+        };
+      }
     } catch {
       // retry
     }
@@ -98,7 +111,7 @@ export function registerWaitForReadyCommand(realm: Command): void {
   realm
     .command('wait-for-ready')
     .description(
-      'Poll a realm readiness-check endpoint until it responds OK or the timeout is reached',
+      "Poll a realm readiness-check endpoint until it responds OK or the timeout is reached. Stops at once with an error when the realm's index failed",
     )
     .requiredOption('--realm <realm-url>', 'The realm URL to check')
     .option(
