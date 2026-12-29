@@ -87,16 +87,18 @@ export async function resolveModuleDefinitions(
 // definitions have an entry for: a class its module doesn't export, which is
 // named by the field that holds it or the class that extends it. Undefined
 // when the ref names something that isn't a card or field definition.
+//
+// `declaredAs` is the same for every ref that names the class. A class that
+// isn't exported has as many refs as there are ways to reach it.
 export async function resolveDefinition(
   codeRef: CodeRef,
   context: ResolverContext,
-): Promise<ResolvedModuleDefinitions[string] | undefined> {
+): Promise<
+  (ResolvedModuleDefinitions[string] & { declaredAs?: string }) | undefined
+> {
   let graph = new ClassGraph(context);
   try {
-    let definition = await new DefinitionResolver(graph, context).resolveRef(
-      codeRef,
-    );
-    return definition && { definition };
+    return await new DefinitionResolver(graph, context).resolveRef(codeRef);
   } catch (error) {
     return { error: resolutionErrorOf(error) };
   }
@@ -131,10 +133,21 @@ class DefinitionResolver {
     this.#context = context;
   }
 
-  async resolveRef(codeRef: CodeRef): Promise<ResolvedDefinition | undefined> {
+  async resolveRef(
+    codeRef: CodeRef,
+  ): Promise<
+    { definition: ResolvedDefinition; declaredAs?: string } | undefined
+  > {
     let target = await this.#targetOf(codeRef);
+    let definition =
+      target && (await this.resolve(target, await this.#canonicalRef(codeRef)));
     return (
-      target && (await this.resolve(target, await this.#canonicalRef(codeRef)))
+      definition && {
+        definition,
+        ...(target?.kind === 'class'
+          ? { declaredAs: `${moduleOf(target.ir)}#${target.cls.local}` }
+          : {}),
+      }
     );
   }
 

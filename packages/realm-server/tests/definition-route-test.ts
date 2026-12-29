@@ -116,7 +116,102 @@ const FILES: Record<string, string> = {
       });
     }
   `,
+  'returned.gts': `${IMPORTS}
+    import { JsonField } from "@cardstack/base/json-field";
+    import { TargetCard } from "./target";
+    export class Mid extends CardDef {
+      static displayName = "Mid";
+      @field t = linksTo(TargetCard);
+      @field tName = contains(StringField, { computeVia: bxl(jq\`.t.name\`) });
+      @field cardTitle = contains(StringField, { computeVia: bxl(jq\`.t.name\`) });
+    }
+    class Base extends CardDef {
+      @field m = linksTo(Mid);
+      @field snap = contains(JsonField, { computeVia: bxl(jq\`.m\`) });
+      @field built = contains(JsonField, { computeVia: bxl(jq\`{ inner: .m }\`) });
+      @field again = contains(JsonField, { computeVia: bxl(jq\`.snap\`) });
+      @field who = linksTo(CardDef, { computeVia: bxl(jq\`.m\`) });
+    }
+    export class Holds extends Base { static displayName = "Holds"; }
+    export class PastValue extends Base {
+      static displayName = "Past value";
+      @field text = contains(StringField, { computeVia: bxl(jq\`.snap.tName\`) });
+    }
+    export class PastBuilt extends Base {
+      static displayName = "Past built";
+      @field text = contains(StringField, { computeVia: bxl(jq\`.built.inner.tName\`) });
+    }
+    export class PastTwo extends Base {
+      static displayName = "Past two";
+      @field text = contains(StringField, { computeVia: bxl(jq\`.again.tName\`) });
+    }
+    export class PastWhole extends Base {
+      static displayName = "Past whole";
+      @field text = contains(StringField, { computeVia: bxl(jq\`.snap | tostring\`) });
+    }
+    export class PastLink extends Base {
+      static displayName = "Past link";
+      @field text = contains(StringField, { computeVia: bxl(jq\`.who.cardTitle\`) });
+    }
+    export class PastRoute extends Base {
+      static displayName = "Past route";
+      @field shown = linksTo(CardDef, { searchable: true, computeVia: bxl(jq\`.m\`) });
+    }
+    export class Endless extends CardDef {
+      static displayName = "Endless";
+      @field next = linksTo(() => Endless);
+      @field loop = contains(JsonField, { computeVia: bxl(jq\`.next.loop.deeper\`) });
+      @field text = contains(StringField, { computeVia: bxl(jq\`.loop.name\`) });
+    }
+  `,
+  'shaped.gts': `${IMPORTS}
+    import { TargetCard } from "./target";
+    export class Inner extends FieldDef { @field t = linksTo(TargetCard); }
+    export class Outer extends FieldDef {
+      @field t = linksTo(TargetCard);
+      @field inner = contains(Inner);
+    }
+    export class Nested extends CardDef {
+      static displayName = "Nested";
+      @field o = contains(Outer);
+      @field made = contains(Outer, {
+        computeVia: bxl(jq\`{ inner: .o }\`, { as: Outer }),
+      });
+    }
+    export class Same extends CardDef {
+      static displayName = "Same";
+      @field i = contains(Inner);
+      @field made = contains(Inner, { computeVia: bxl(jq\`.i\`, { as: Inner }) });
+    }
+  `,
+  'tainted.gts': `${IMPORTS}
+    import { TargetCard } from "./target";
+    export class Money extends FieldDef {
+      @field t = linksTo(TargetCard);
+      @field text = contains(StringField, { computeVia: bxl(jq\`.t.name\`) });
+    }
+    export class LeftOut extends CardDef {
+      static displayName = "Left out";
+      @field all = linksToMany(TargetCard, { query: { filter: { eq: { name: "x" } } } });
+      @field latest = linksTo(TargetCard, {
+        searchable: true,
+        computeVia: bxl(jq\`.all[0]\`),
+      });
+      @field money = contains(Money, {
+        computeVia: bxl(jq\`{ t: .all[0] }\`, { as: Money }),
+      });
+    }
+  `,
+  'unknown-parent.gts': `${IMPORTS}
+    import { Away } from "https://another-server.test/away";
+    export class Unknown extends Away {}
+    export class StoresUnknown extends CardDef {
+      static displayName = "Stores unknown";
+      @field link = linksTo(Unknown);
+    }
+  `,
   'unexported.gts': `${IMPORTS}
+    import { TargetField } from "./target";
     class Hidden extends FieldDef {
       @field now = contains(StringField, {
         computeVia: function () { return String(Date.now()); },
@@ -129,6 +224,16 @@ const FILES: Record<string, string> = {
     class Chain extends CardDef {
       static displayName = "Chain";
       @field next = linksTo(() => Chain);
+    }
+    class Deep5 extends FieldDef { @field held = contains(TargetField); }
+    class Deep4 extends FieldDef { @field inner = contains(Deep5); }
+    class Deep3 extends FieldDef { @field inner = contains(Deep4); }
+    class Deep2 extends FieldDef { @field inner = contains(Deep3); }
+    class Deep1 extends FieldDef { @field inner = contains(Deep2); }
+    class Deep0 extends FieldDef { @field inner = contains(Deep1); }
+    export class HasDeep extends CardDef {
+      static displayName = "Has deep";
+      @field deep = contains(Deep0);
     }
     export class HasChain extends CardDef {
       static displayName = "Has chain";
@@ -458,8 +563,74 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a read past a computed field reaches what its formula returned', async function (assert) {
+    await matchAll('target', 'returned');
+    await onVerdicts(['TargetCard'], `verdict = 'mismatch'`);
+    let pass = routes();
+    for (let name of [
+      'PastValue',
+      'PastBuilt',
+      'PastTwo',
+      'PastWhole',
+      'PastLink',
+      'PastRoute',
+    ]) {
+      let { route, blocker } = await pass.routeOf(ref('returned', name));
+      assert.strictEqual(route, 'browser', name);
+      assert.deepEqual(blocker?.definition, targetCard, name);
+    }
+    assert.strictEqual(
+      (await pass.routeOf(ref('returned', 'Holds'))).route,
+      'node',
+      'one that only holds the values reads nothing inside them',
+    );
+    assert.strictEqual(
+      (await pass.routeOf(ref('returned', 'Endless'))).route,
+      'node',
+      'a computed field that reads itself ends',
+    );
+  });
+
+  test('a value made an instance of another class inside what a formula builds counts as read', async function (assert) {
+    await matchAll('target', 'shaped');
+    await onVerdicts(['TargetCard'], `verdict = 'mismatch'`);
+    let pass = routes();
+    let { blocker } = await pass.routeOf(ref('shaped', 'Nested'));
+    assert.deepEqual(blocker?.definition, targetCard);
+    assert.strictEqual(
+      (await pass.routeOf(ref('shaped', 'Same'))).route,
+      'node',
+      'one that is already an instance of it is not copied',
+    );
+  });
+
+  test('a computed field that depends on a query does not count', async function (assert) {
+    await matchAll('target', 'tainted');
+    await onVerdicts(['TargetCard'], `verdict = 'mismatch'`);
+    let leftOut = ref('tainted', 'LeftOut');
+    assert.strictEqual((await routes().routeOf(leftOut)).route, 'node');
+    await onVerdicts(['Money'], `verdict = 'mismatch'`);
+    assert.deepEqual(
+      (await routes().routeOf(leftOut)).blocker?.definition,
+      ref('tainted', 'Money'),
+      'but the type of one that is a compound value does',
+    );
+  });
+
+  test('a link that nothing reads counts when its type could be a card’s or a file’s', async function (assert) {
+    await matchAll('unknown-parent');
+    let { blocker } = await routes().routeOf(
+      ref('unknown-parent', 'StoresUnknown'),
+    );
+    let unknown = ref('unknown-parent', 'Unknown');
+    assert.deepEqual(blocker?.definition, unknown);
+    assert.deepEqual(blocker?.path, [
+      { by: 'stored-link', field: 'link', definition: unknown },
+    ]);
+  });
+
   test('a type its module does not export is judged by itself and by the definition that names it', async function (assert) {
-    await matchAll('unexported');
+    await matchAll('target', 'unexported');
     let pass = routes();
     let hidden: CodeRef = {
       type: 'fieldOf',
@@ -486,6 +657,12 @@ module(basename(import.meta.filename), function (hooks) {
       'one that links to itself, read whole',
     );
     assert.strictEqual((await pass.routeOf(chain)).route, 'node');
+    let deep = ref('unexported', 'HasDeep');
+    assert.strictEqual((await pass.routeOf(deep)).route, 'node');
+    await onVerdicts(['TargetField'], `verdict = 'mismatch'`);
+    let { blocker } = await routes().routeOf(deep);
+    assert.deepEqual(blocker?.definition, targetField, 'however deep it is');
+    assert.strictEqual(blocker?.path.length, 7);
     await onVerdicts(['HasChain'], `verdict = 'mismatch'`);
     assert.deepEqual((await routes().routeOf(chain)).blocker, {
       definition: ref('unexported', 'HasChain'),
@@ -520,6 +697,22 @@ module(basename(import.meta.filename), function (hooks) {
   test('an edit leaves the route on Node until a check finds a difference, which says when the sources changed', async function (assert) {
     await matchAll('target', 'reaches');
     let byRoute = ref('reaches', 'ByRoute');
+
+    // An edit that is undone leaves no time behind.
+    let changedAt = async () =>
+      (
+        (await dbAdapter.execute(
+          `SELECT sources_changed_at FROM shadow_definitions
+           WHERE name = 'TargetCard'`,
+        )) as { sources_changed_at: string | null }[]
+      )[0].sources_changed_at;
+    await edit('target.gts', TARGETS.replaceAll('@field name', '@field title'));
+    assert.strictEqual((await routes().routeOf(targetCard)).route, 'node');
+    assert.notStrictEqual(await changedAt(), null);
+    await edit('target.gts', TARGETS);
+    assert.strictEqual((await routes().routeOf(targetCard)).route, 'node');
+    assert.strictEqual(await changedAt(), null);
+
     let beforeEdit = Date.now();
     await edit(
       'target.gts',

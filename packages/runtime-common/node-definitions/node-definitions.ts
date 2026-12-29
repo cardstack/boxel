@@ -561,11 +561,13 @@ export class NodeDefinitions {
   }
 
   // The definition of a class its module doesn't export, read as the owner of
-  // the realm that holds the module its ref starts from. Undefined when it
-  // can't be built.
+  // the realm that holds the module its ref starts from. `declaredAs` is the
+  // same for every ref that names the class. Undefined when it can't be built.
   async unexportedDefinition(
     codeRef: CodeRef,
-  ): Promise<ResolvedDefinition | undefined> {
+  ): Promise<
+    { definition: ResolvedDefinition; declaredAs?: string } | undefined
+  > {
     let realm = await this.#modules.owningRealm(moduleFrom(codeRef));
     if (!realm) {
       return undefined;
@@ -573,7 +575,9 @@ export class NodeDefinitions {
     let read = await this.#resolveUnexported(codeRef, (module) =>
       this.#modules.read(module, realm.ownerUserId),
     );
-    return 'definition' in read ? read.definition : undefined;
+    return 'definition' in read
+      ? { definition: read.definition, declaredAs: read.declaredAs }
+      : undefined;
   }
 
   // What an index visit reads definitions and modules through, as `userId`: a
@@ -649,7 +653,7 @@ export class NodeDefinitions {
   async #resolveUnexported(
     codeRef: CodeRef,
     lookupModule: ResolverContext['lookupModule'],
-  ): Promise<DefinitionRead> {
+  ): Promise<DefinitionRead & { declaredAs?: string }> {
     let reached = new Map<string | undefined, ModuleIR | 'missing'>();
     let resolved = await resolveDefinition(codeRef, {
       lookupModule: async (identifier) => {
@@ -666,7 +670,7 @@ export class NodeDefinitions {
       lowerOperations: lowerOperationDeclarations as LowerOperations,
     });
     if (resolved && 'definition' in resolved) {
-      return { built: true, definition: resolved.definition };
+      return { built: true, ...resolved };
     }
     let module = trimExecutableExtension(moduleFrom(codeRef));
     return {

@@ -348,7 +348,7 @@ A definition stays due until a shadow job reaches its module, which happens when
 
 ### Why does this definition route to the browser?
 
-A definition's route says which indexer handles its cards. ADR 076 has the rule: it is `node` when the definition is trusted and so is every definition its cards reach, which are its ancestors, the types of its fields and of their fields, and the types of linked cards that a formula or a searchable route reads. A link that nothing reads doesn't count. No table holds a route: `DefinitionRoutes.routeOf` in `runtime-common/node-definitions/definition-route.ts` works it out from the verdicts when it is asked, and the `route` in a `modules` entry always says `browser`.
+A definition's route says which indexer handles its cards. ADR 076 has the rule: it is `node` when the definition is trusted and so is every definition its cards reach, which are its ancestors, the types of its fields and of their fields, and the types of linked cards that a formula or a searchable route reads. A link that nothing reads doesn't count, unless its type's parents can't be followed far enough to tell a card from a file. A read past a computed field counts what the field's formula returned. No table holds a route: `DefinitionRoutes.routeOf` in `runtime-common/node-definitions/definition-route.ts` works it out from the verdicts when it is asked, and the `route` in a `modules` entry always says `browser`.
 
 For a `browser` route it answers a `blocker`: the nearest `definition` that isn't ready, the `path` of steps to it, and the `cause`:
 

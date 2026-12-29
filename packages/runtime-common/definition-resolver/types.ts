@@ -86,8 +86,13 @@ export interface ComputedField {
   reads: string[];
   // The paths whose value the formula may read everything inside of, through
   // the links in it too, as `tostring` or a comparison does. `''` is the card
-  // itself. A primitive's path isn't listed. Absent when there are none.
+  // itself. A stored primitive's path isn't listed. Absent when there are none.
   wholeReads?: string[];
+  // The paths whose value the formula may return, itself or inside an object or
+  // array it builds, so a read that goes on past the field reads inside them.
+  // Stored primitives are left out, as in `wholeReads`. Absent when there are
+  // none.
+  returnedReads?: string[];
   tainted?: Taint;
   // On a formula the translator gave, present when a `catch` in the
   // JavaScript returns something where the formula gives `null`.

@@ -3,6 +3,7 @@ status: proposed
 date: 2026-12-29
 scope:
   - packages/runtime-common/node-definitions/**
+  - packages/runtime-common/definition-resolver/formulas.ts
   - packages/runtime-common/definition-resolver/types.ts
   - packages/runtime-common/node-indexer/search-doc.ts
   - packages/runtime-common/node-indexer/computed-fields.ts
@@ -31,8 +32,15 @@ that reaches it is held back by it too.
 A route MUST count the definition's ancestors, the types of its fields and of
 their fields, the types its formulas make their values, and the type of each
 linked card that a formula or a searchable route reads, with what that read
-reaches in turn. It MUST NOT count a link that nothing reads, or a computed
-field the indexer doesn't run.
+reaches in turn. A read past a computed field MUST count what the field's
+formula returned, whatever type the field declares. The subtypes that the
+definition's cards hold in place of a declared type MUST count as that type
+does.
+
+A route MUST NOT count a link that nothing reads, unless its type doesn't say
+whether it is a card's or a file's, or the value of a computed field the
+indexer doesn't run. Where a formula's analysis can't tell how much of a value
+is read, the route MUST count all of it.
 
 ### 1.3. Trust, not routes, is asked of what is reached
 
@@ -48,7 +56,8 @@ verdict. An index pass SHOULD use one `DefinitionRoutes` for all its cards.
 
 A `browser` route MUST name the definition that holds it back, the path to it
 and the cause. When the sources of that definition changed while it was
-trusted, the route MUST say when they first did.
+trusted, the route MUST say when they first did. That time is about that
+definition alone.
 
 ### 1.6. The walk follows what the indexer reads
 

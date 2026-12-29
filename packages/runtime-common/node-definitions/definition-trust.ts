@@ -122,7 +122,9 @@ export async function readVerdicts(
 // that builds them the same way is added to the verdict's confirmed versions,
 // so that a later edit keeps the trust under it, as under the others. The time
 // of a trusted definition's first change is recorded too, since a check that
-// then finds a difference replaces what the verdict says of the match.
+// then finds a difference replaces what the verdict says of the match. It is
+// cleared when the definition is again the one that was checked, as after an
+// edit is undone, since no check follows to clear it.
 export async function definitionTrust(
   dbAdapter: DBAdapter,
   node: ModuleEntry,
@@ -166,6 +168,15 @@ export async function definitionTrust(
         'sources_changed_at = coalesce(sources_changed_at,',
         param(node.entry.createdAt),
         '::bigint)',
+      ]);
+    } else if (
+      verdict &&
+      answer.trusted &&
+      !answer.due &&
+      verdict.sourcesChangedAt !== null
+    ) {
+      await recordOnVerdict(dbAdapter, node, verdict, [
+        'sources_changed_at = NULL',
       ]);
     }
     trust.set(

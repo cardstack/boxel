@@ -23,7 +23,8 @@ import type { NodeDefinitions } from './node-definitions.ts';
 // Node does when the definition is trusted (`definitionTrust`) and so is every
 // definition its cards reach: ancestors, field types, and the types of the
 // linked cards that a formula or a searchable route reads. A link that nothing
-// reads doesn't count. Only trust is asked of a definition reached, not its own
+// reads counts only when Node can't tell whether its type is a card's or a
+// file's, which it needs to store the link. Only trust is asked of a definition reached, not its own
 // route, so definitions that reach each other route to Node together, and a
 // linked card that the browser indexes for a reason of its own holds nothing
 // back. ADR 076 records the rule.
@@ -45,13 +46,15 @@ export interface RouteStep {
   // `formula-type`      the formula of `field` makes its value one of it.
   // `link`              `field` links to it, and a formula reads the link.
   // `searchable-link`   `field` links to it, and a searchable route names it.
+  // `stored-link`       `field` links to it, and nothing reads the link.
   by:
     | 'ancestor'
     | 'field'
     | 'formula'
     | 'formula-type'
     | 'link'
-    | 'searchable-link';
+    | 'searchable-link'
+    | 'stored-link';
   field?: string;
   // The definition the step leads to.
   definition: CodeRef;
@@ -69,7 +72,9 @@ export interface RouteBlocker {
   reasons: string[];
   // When the definition's sources first changed since the check it last passed,
   // in epoch milliseconds, for one that stayed on Node through the change.
-  // Cards that reach it and that Node indexed since then need the browser.
+  // Cards that reach it and that Node indexed since then need the browser. It
+  // is about this definition alone: another one reached can have changed
+  // earlier, which the route of that one says.
   sourcesChangedAt?: number;
   // The shortest way from the definition asked about.
   path: RouteStep[];
@@ -87,12 +92,17 @@ export interface DefinitionRoute {
 type Reads =
   // Nothing beyond the definition itself.
   | { kind: 'nothing' }
+  // Whether it is a card's or a file's.
+  | { kind: 'kind' }
   // The value as the search doc has it: every computed field runs, and the
   // links the routes name are expanded.
   | { kind: 'indexed'; routes: string[] }
   // The field at the end of a path, or the value itself for ''. When `whole`,
-  // everything inside what the path leads to as well.
-  | { kind: 'path'; path: string; whole: boolean };
+  // everything inside what the path leads to as well. With `routes`, the search
+  // doc has what the path leads to, expanded along them.
+  | { kind: 'path'; path: string; whole: boolean; routes?: string[] };
+
+type ValueReads = Extract<Reads, { kind: 'indexed' | 'path' }>;
 
 interface Edge {
   step: RouteStep;
@@ -101,6 +111,8 @@ interface Edge {
 
 interface Found {
   definition?: ResolvedDefinition;
+  // What tells the class from others, whichever ref named it.
+  identity: string;
   notReady?: Pick<RouteBlocker, 'cause' | 'reasons' | 'sourcesChangedAt'> & {
     // Whether all that is wrong comes from other definitions, which its
     // reasons name.
@@ -114,9 +126,10 @@ interface Module {
   trust: Map<string, DefinitionTrust>;
 }
 
-// A type its module doesn't export is named by the field that holds it, so one
-// that holds itself has a longer name each time around, without end.
-const MAX_UNEXPORTED_DEPTH = 5;
+// A computed field that reads itself can make the path read past it longer each
+// time around, without end. A longer path than this is cut to it, and what it
+// then leads to counts as read whole, which covers the rest.
+const MAX_PATH_FIELDS = 24;
 
 // The routes of definitions, worked out as they are asked for.
 //
@@ -169,13 +182,6 @@ export class DefinitionRoutes {
     // An array grows safely while it is iterated.
     let visits: Visit[] = [];
     let seen = new Set<string>();
-    let take = (visit: Visit) => {
-      let key = visitKey(visit.ref, visit.reads);
-      if (!seen.has(key) && depthOf(visit.ref) <= MAX_UNEXPORTED_DEPTH) {
-        seen.add(key);
-        visits.push(visit);
-      }
-    };
     let blockerAt = (
       { ref, step, from }: Visit,
       { isInherited: _, ...notReady }: NonNullable<Found['notReady']>,
@@ -188,7 +194,7 @@ export class DefinitionRoutes {
     };
 
     let root = definition?.codeRef ?? codeRef;
-    take({
+    visits.push({
       ref: root,
       reads: {
         kind: 'indexed',
@@ -198,11 +204,25 @@ export class DefinitionRoutes {
     // The verdict on a definition is what vouches for the types only it can
     // name.
     for (let ref = root; 'type' in ref; ref = ref.card) {
-      take({ ref: ref.card, reads: { kind: 'nothing' } });
+      visits.push({ ref: ref.card, reads: { kind: 'nothing' } });
     }
     let inherited: RouteBlocker | undefined;
     for (let visit of visits) {
-      let { definition, notReady } = await this.#find(visit.ref);
+      let { definition, identity, notReady } = await this.#find(visit.ref);
+      // A type its module doesn't export is named by the field that holds it,
+      // so one that holds itself has a longer ref each time around. Its class
+      // is what ends the loop.
+      let key = visitKey(identity, visit.reads);
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      if (visit.reads.kind === 'kind') {
+        if (notReady && !saysKind(definition)) {
+          return blockerAt(visit, notReady);
+        }
+        continue;
+      }
       if (notReady && !notReady.isInherited) {
         return blockerAt(visit, notReady);
       }
@@ -215,7 +235,7 @@ export class DefinitionRoutes {
           definition,
           visit.reads,
         )) {
-          take({ ref: step.definition, reads, step, from: visit });
+          visits.push({ ref: step.definition, reads, step, from: visit });
         }
       }
     }
@@ -223,7 +243,7 @@ export class DefinitionRoutes {
   }
 
   #edgesFrom(ref: CodeRef, definition: ResolvedDefinition, reads: Reads) {
-    let key = visitKey(ref, reads);
+    let key = visitKey(internalKeyOf(ref), reads);
     let edges = this.#edges.get(key);
     if (!edges) {
       edges = edgesFrom(definition, reads);
@@ -235,13 +255,17 @@ export class DefinitionRoutes {
   #find(ref: CodeRef): Promise<Found> {
     return memoized(this.#found, internalKeyOf(ref), async () => {
       if ('type' in ref) {
-        let definition = await this.#nodeDefinitions.unexportedDefinition(ref);
-        return found(definition, undefined);
+        let read = await this.#nodeDefinitions.unexportedDefinition(ref);
+        return {
+          identity: read?.declaredAs ?? internalKeyOf(ref),
+          ...found(read?.definition, undefined),
+        };
       }
+      let identity = internalKeyOf(ref);
       let { isServed, definitions, trust } = await this.#module(ref.module);
       return isServed
-        ? found(definitions.get(ref.name), trust.get(ref.name))
-        : { notReady: notReadyFor('unserved-realm') };
+        ? { identity, ...found(definitions.get(ref.name), trust.get(ref.name)) }
+        : { identity, notReady: notReadyFor('unserved-realm') };
     });
   }
 
@@ -280,7 +304,7 @@ export class DefinitionRoutes {
 function found(
   definition: ResolvedDefinition | undefined,
   trust: DefinitionTrust | undefined,
-): Found {
+): Omit<Found, 'identity'> {
   if (!definition) {
     return { notReady: notReadyFor('not-built') };
   }
@@ -343,6 +367,16 @@ function rejectionOf({
   };
 }
 
+// Whether a definition tells a card from a file. A rejected one does unless its
+// parents couldn't be followed to either.
+function saysKind(definition: ResolvedDefinition | undefined): boolean {
+  return (
+    definition !== undefined &&
+    (definition.type !== 'field-def' ||
+      definition.translation.status !== 'rejected')
+  );
+}
+
 // The searchable routes of a definition's own cards.
 function ownRoutes({ fields, fieldDefs }: ResolvedDefinition): string[] {
   return Object.entries(fields).flatMap(([name, id]) =>
@@ -353,96 +387,161 @@ function ownRoutes({ fields, fieldDefs }: ResolvedDefinition): string[] {
 // The definitions one reaches in a single step, given what of its cards is
 // read. This follows `buildSearchDoc` and `ComputedFieldsPass`, which read a
 // card by the same rules.
+//
+// Types are the declared ones: a field or link can hold a value of a subtype,
+// which only the card that holds it says.
 function edgesFrom(definition: ResolvedDefinition, reads: Reads): Edge[] {
-  if (reads.kind === 'nothing') {
+  if (reads.kind === 'nothing' || reads.kind === 'kind') {
     return [];
   }
   let edges: Edge[] = definition.extends.map((ancestor) => ({
     step: { by: 'ancestor', definition: ancestor },
     reads: { kind: 'nothing' },
   }));
-  let [head, ...tail] = reads.kind === 'path' ? reads.path.split('.') : [];
   let readsAll = reads.kind === 'indexed' || (reads.path === '' && reads.whole);
   for (let [name, id] of Object.entries(definition.fields)) {
     let field = definition.fieldDefs[id];
     let { type, fieldOrCard, query, computed } = field;
+    let isLink = type === 'linksTo' || type === 'linksToMany';
+    // A query's results, and a computed field that depends on them, are left
+    // out of the row and never read.
+    let isLeftOut = query !== undefined || computed?.tainted !== undefined;
+    let inside = isLeftOut ? undefined : readsInside(reads, name, isLink);
     if (computed?.as) {
       // Building a type builds what its formulas make, whether or not they run.
       edges.push({
         step: { by: 'formula-type', field: name, definition: computed.as },
-        reads: { kind: 'path', path: '', whole: false },
+        reads: inside ?? { kind: 'path', path: '', whole: false },
       });
     }
-    if (readsAll || name === head) {
-      for (let read of formulaReads(name, field)) {
+    if (!isLeftOut && (readsAll || inside)) {
+      for (let read of [
+        ...formulaReads(name, field),
+        ...(inside ? readsOfReturned(name, field, inside) : []),
+      ]) {
         edges.push({
           step: { by: 'formula', field: name, definition: definition.codeRef },
           reads: read,
         });
       }
     }
-    if (type === 'contains' || type === 'containsMany') {
+    if (!isLink) {
+      // A card needs the type of a contained value either way.
       edges.push({
         step: { by: 'field', field: name, definition: fieldOrCard },
-        reads: readsOfValue(reads, name, head, tail),
+        reads: inside ?? { kind: 'path', path: '', whole: false },
       });
-      continue;
-    }
-    if (query) {
-      // A field that depends on a query's results is left out of the row.
-      continue;
-    }
-    if (reads.kind === 'indexed') {
-      let { matched, tails } = matchSearchableRoutes(reads.routes, name);
-      if (matched) {
-        edges.push({
-          step: { by: 'searchable-link', field: name, definition: fieldOrCard },
-          reads: { kind: 'indexed', routes: tails },
-        });
-      }
-    } else if (readsAll || name === head) {
+    } else if (inside) {
       edges.push({
-        step: { by: 'link', field: name, definition: fieldOrCard },
-        reads: {
-          kind: 'path',
-          path: readsAll ? '' : tail.join('.'),
-          whole: reads.whole,
+        step: {
+          by: reads.kind === 'indexed' ? 'searchable-link' : 'link',
+          field: name,
+          definition: fieldOrCard,
         },
+        reads: inside,
+      });
+    } else if (!field.isComputed && !query) {
+      edges.push({
+        step: { by: 'stored-link', field: name, definition: fieldOrCard },
+        reads: { kind: 'kind' },
       });
     }
   }
   return edges;
 }
 
-// What is read of a contained value, whose type a card needs either way.
-function readsOfValue(
-  reads: Exclude<Reads, { kind: 'nothing' }>,
+// What is read of the value of one field, given what is read of the value that
+// has the field. Undefined when nothing is.
+function readsInside(
+  reads: ValueReads,
   name: string,
-  head: string | undefined,
-  tail: string[],
-): Reads {
+  isLink: boolean,
+): ValueReads | undefined {
   if (reads.kind === 'indexed') {
+    let { matched, tails } = matchSearchableRoutes(reads.routes, name);
+    return isLink && !matched ? undefined : { kind: 'indexed', routes: tails };
+  }
+  let { path, whole, routes } = reads;
+  if (path === '') {
+    return whole ? { kind: 'path', path: '', whole } : undefined;
+  }
+  let [head, ...tail] = path.split('.');
+  if (name !== head) {
+    return undefined;
+  }
+  // A formula can return a contained value, and its computed fields then run
+  // where it ends up.
+  return !isLink && tail.length === 0 && !whole
+    ? { kind: 'indexed', routes: routes ?? [] }
+    : readsAt(tail, whole, routes);
+}
+
+function readsAt(
+  path: string[],
+  whole: boolean,
+  routes?: string[],
+): ValueReads {
+  if (path.length > MAX_PATH_FIELDS) {
     return {
-      kind: 'indexed',
-      routes: matchSearchableRoutes(reads.routes, name).tails,
+      kind: 'path',
+      path: path.slice(0, MAX_PATH_FIELDS).join('.'),
+      whole: true,
     };
   }
-  let { path, whole } = reads;
-  if (path === '') {
-    return { kind: 'path', path: '', whole };
-  }
-  if (name !== head) {
-    return { kind: 'path', path: '', whole: false };
-  }
-  return tail.length === 0 && !whole
-    ? // A formula can return the value, and its computed fields then run where
-      // it ends up.
-      { kind: 'indexed', routes: [] }
-    : { kind: 'path', path: tail.join('.'), whole };
+  return path.length === 0 && routes
+    ? { kind: 'indexed', routes }
+    : {
+        kind: 'path',
+        path: path.join('.'),
+        whole,
+        ...(routes ? { routes } : {}),
+      };
+}
+
+// What a read inside the value of a computed field reads of the values its
+// formula returned, whose types can say more than the one the field declares.
+// The formula can have put a returned value anywhere inside what it built, so
+// the read may go on into it from any point along its path.
+function readsOfReturned(
+  name: string,
+  field: ResolvedFieldDefinition,
+  inside: ValueReads,
+): Reads[] {
+  let { computed, computedBy, isPrimitive } = field;
+  let returned = computedBy
+    ? isPrimitive
+      ? []
+      : (baseComputedReads(computedBy, name) ?? [])
+    : (computed?.returnedReads ?? []);
+  let isLink = field.type === 'linksTo' || field.type === 'linksToMany';
+  // A compound value is in the doc without a route, and the formula's own reads
+  // cover that. A route leads on from it, or expands a link.
+  let routes =
+    inside.kind === 'path' || isLink || inside.routes.length > 0
+      ? inside.routes?.flatMap(suffixesOf)
+      : undefined;
+  let path = inside.kind === 'path' ? inside.path : '';
+  let whole = inside.kind === 'path' && inside.whole;
+  let rests = [...suffixesOf(path), ...(whole || routes ? [''] : [])];
+  return returned.flatMap((from) =>
+    rests.map((rest) =>
+      readsAt([...namesIn(from), ...namesIn(rest)], whole, routes),
+    ),
+  );
+}
+
+// `a.b.c`, `b.c` and `c`.
+function suffixesOf(path: string): string[] {
+  let names = namesIn(path);
+  return names.map((_, i) => names.slice(i).join('.'));
+}
+
+function namesIn(path: string): string[] {
+  return path === '' ? [] : path.split('.');
 }
 
 // What the formula of a computed field reads of the card or value it is on.
-// None for a field that isn't computed, or that the indexer doesn't run.
+// None for a field that isn't computed.
 function formulaReads(
   name: string,
   { computed, computedBy }: ResolvedFieldDefinition,
@@ -454,7 +553,7 @@ function formulaReads(
       whole: false,
     }));
   }
-  if (!computed || computed.tainted) {
+  if (!computed) {
     return [];
   }
   return [
@@ -467,18 +566,10 @@ function formulaReads(
   ];
 }
 
-function visitKey(ref: CodeRef, reads: Reads): string {
-  let read =
-    reads.kind === 'indexed'
-      ? [...new Set(reads.routes)].sort()
-      : reads.kind === 'path'
-        ? [reads.path, reads.whole]
-        : [];
-  return JSON.stringify([internalKeyOf(ref), reads.kind, ...read]);
-}
-
-function depthOf(ref: CodeRef): number {
-  return 'type' in ref ? 1 + depthOf(ref.card) : 0;
+function visitKey(identity: string, reads: Reads): string {
+  let routes =
+    'routes' in reads && reads.routes && [...new Set(reads.routes)].sort();
+  return JSON.stringify([identity, { ...reads, routes }]);
 }
 
 // A read that throws is tried again the next time it is asked for.
