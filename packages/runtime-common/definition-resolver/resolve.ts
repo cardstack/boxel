@@ -91,16 +91,18 @@ export async function resolveModuleDefinitions(
 // definitions have an entry for: a class its module doesn't export, which is
 // named by the field that holds it or the class that extends it. Undefined
 // when the ref names something that isn't a card or field definition.
+//
+// `declaredAs` is the same for every ref that names the class. A class that
+// isn't exported has as many refs as there are ways to reach it.
 export async function resolveDefinition(
   codeRef: CodeRef,
   context: ResolverContext,
-): Promise<ResolvedModuleDefinitions[string] | undefined> {
+): Promise<
+  (ResolvedModuleDefinitions[string] & { declaredAs?: string }) | undefined
+> {
   let graph = new ClassGraph(context);
   try {
-    let definition = await new DefinitionResolver(graph, context).resolveRef(
-      codeRef,
-    );
-    return definition && { definition };
+    return await new DefinitionResolver(graph, context).resolveRef(codeRef);
   } catch (error) {
     return { error: resolutionErrorOf(error) };
   }
@@ -118,13 +120,15 @@ export interface DefinitionNeeds {
   // Why Node rejects the class, inherited reasons included. The modules are the
   // ones to change.
   rejectedFor: Pick<RejectReason, 'module'>[];
-  // The types of its fields that Node reads too, a base realm's included.
+  // The types of its fields that Node reads too, a base realm's included. A
+  // link that is only stored needs nothing of its type but whether it is a
+  // card's or a file's, so its type is here only when its parents don't say.
   types: {
     node: ClassNode;
     // Whether Node reads everything the type needs, as it does for a contained
     // value and for a card that a formula or a searchable route leads to. For
-    // any other link it reads only the type's own definition, once a card
-    // holds the link.
+    // a link that is only stored it reads the type's own definition, once a
+    // card holds the link.
     whole: boolean;
   }[];
 }
@@ -186,10 +190,21 @@ class DefinitionResolver {
     this.#context = context;
   }
 
-  async resolveRef(codeRef: CodeRef): Promise<ResolvedDefinition | undefined> {
+  async resolveRef(
+    codeRef: CodeRef,
+  ): Promise<
+    { definition: ResolvedDefinition; declaredAs?: string } | undefined
+  > {
     let target = await this.#targetOf(codeRef);
+    let definition =
+      target && (await this.resolve(target, await this.#canonicalRef(codeRef)));
     return (
-      target && (await this.resolve(target, await this.#canonicalRef(codeRef)))
+      definition && {
+        definition,
+        ...(target?.kind === 'class'
+          ? { declaredAs: `${moduleOf(target.ir)}#${target.cls.local}` }
+          : {}),
+      }
     );
   }
 
@@ -297,13 +312,13 @@ class DefinitionResolver {
       ) {
         continue;
       }
-      types.push({
-        node: type.target,
-        whole:
-          !isLink ||
-          field.options.searchable !== undefined ||
-          reads.some((path) => path === name || path.startsWith(`${name}.`)),
-      });
+      let whole =
+        !isLink ||
+        field.options.searchable !== undefined ||
+        reads.some((path) => path === name || path.startsWith(`${name}.`));
+      if (whole || familyOf(type.lineage!).type === 'field-def') {
+        types.push({ node: type.target, whole });
+      }
     }
     for (let { as } of formulas) {
       let target = as && (await this.#targetOf(as));

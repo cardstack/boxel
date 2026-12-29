@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import jwt from 'jsonwebtoken';
 
 import {
+  changeCodemodBatch,
   releaseCodemodNotices,
+  startCodemodBatch,
   startCodemodDryRuns,
 } from '../../src/commands/realm-server/codemod.js';
 
@@ -38,6 +40,45 @@ describe('boxel realm-server codemod', () => {
       });
     },
   );
+
+  it('starts a batch and changes the open one', async () => {
+    let requests: unknown[] = [];
+    let options = {
+      realmServerUrl: 'https://realms.example.test',
+      realmSecretSeed: SEED,
+      fetch: (async (url: string, init: RequestInit) => {
+        requests.push([init.method, url, JSON.parse(init.body as string)]);
+        return Response.json({});
+      }) as unknown as typeof globalThis.fetch,
+    };
+
+    await startCodemodBatch({
+      ...options,
+      realms: { next: 10 },
+      atOnce: 2,
+      waiveNotice: true,
+    });
+    await startCodemodBatch({
+      ...options,
+      realms: { realmURLs: ['https://realms.example.test/a/b/'] },
+      includeReverted: true,
+    });
+    await changeCodemodBatch({ ...options, action: 'pause' });
+
+    let batches = 'https://realms.example.test/_codemod/batches';
+    expect(requests).toEqual([
+      ['POST', batches, { next: 10, atOnce: 2, waiveNotice: true }],
+      [
+        'POST',
+        batches,
+        {
+          realmURLs: ['https://realms.example.test/a/b/'],
+          includeReverted: true,
+        },
+      ],
+      ['PATCH', `${batches}/open`, { action: 'pause' }],
+    ]);
+  });
 
   it('asks the realm server to release notices with an operator token for codemod', async () => {
     let request: { url: string; init: RequestInit } | undefined;

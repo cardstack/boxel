@@ -20,6 +20,7 @@ import {
   omittedGiven,
   translateBody,
   translateHelper,
+  undefinedResult,
   type ArgumentPart,
   type ComputedFieldType,
   type ComputeViaTranslation,
@@ -452,6 +453,7 @@ export class HelperTranslator {
       helpers,
       constants: [...constants.values()],
       differences: distinctDifferences(differences),
+      ...undefinedResult(body.returned),
       ...caughtFallback(body.fallbacks),
     };
   }

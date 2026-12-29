@@ -17,6 +17,7 @@ import type {
   CodemodReport,
 } from '@cardstack/runtime-common/codemod-notices';
 import type { RealmReport } from '@cardstack/runtime-common/codemod/realm-report';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import { setCodemodVersion } from '@cardstack/runtime-common/indexer-version';
 import type { PgAdapter } from '@cardstack/postgres';
 import { insertSourceRealmInRegistry } from '../lib/realm-registry-writes.ts';
@@ -250,10 +251,19 @@ module(basename(import.meta.filename), function (hooks) {
     ).send(JSON.stringify(body));
   }
 
-  async function markApplied(applied: AppliedCodemod[]) {
+  async function markApplied(
+    applied: (AppliedCodemod & {
+      files?: { path: string; from: string; to: string }[];
+    })[],
+  ) {
     await dbAdapter.execute(
       `UPDATE realm_codemods SET applied = $2::jsonb WHERE realm_url = $1`,
-      { bind: [garden, JSON.stringify(applied)] },
+      {
+        bind: [
+          garden,
+          JSON.stringify(applied.map((entry) => ({ files: [], ...entry }))),
+        ],
+      },
     );
   }
 
@@ -506,8 +516,19 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(await releasedAt(), released, 'skipped');
     await setArchived(false);
 
-    await markApplied([CONVERSION]);
     await realm.write('plant.gts', NOTHING_TO_CONVERT);
+    await dbAdapter.execute(
+      `UPDATE realm_codemods SET applying = '{}' WHERE realm_url = $1`,
+      { bind: [garden] },
+    );
+    await dryRun();
+    assert.strictEqual(await releasedAt(), released, 'not recorded yet');
+
+    await dbAdapter.execute(
+      `UPDATE realm_codemods SET applying = NULL WHERE realm_url = $1`,
+      { bind: [garden] },
+    );
+    await markApplied([CONVERSION]);
     await dryRun();
     assert.strictEqual(await releasedAt(), released, 'converted');
   });
@@ -547,6 +568,32 @@ module(basename(import.meta.filename), function (hooks) {
           left: [['age', 'reads-clock']],
         },
       ],
+    );
+  });
+
+  test('the report names the files somebody put back after the conversion', async function (assert) {
+    await reportAndRelease();
+    assert.deepEqual((await reportFor(OWNER)).reverted, []);
+    await markApplied([
+      {
+        ...CONVERSION,
+        files: [
+          {
+            path: 'plant.gts',
+            from: computeContentHash(PLANT),
+            to: 'converted',
+          },
+        ],
+      },
+    ]);
+    await dryRun();
+
+    let report = await reportFor(OWNER);
+
+    assert.deepEqual(report.reverted, ['plant.gts']);
+    assert.deepEqual(
+      report.definitions.flatMap(({ converts }) => converts),
+      [],
     );
   });
 

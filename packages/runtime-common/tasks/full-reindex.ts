@@ -211,7 +211,7 @@ async function startOrMergeFullReindexSweep(
 // `unfulfilled`. A render job names the pass that spawned it in
 // `spawningIndexPasses`, which survives its coalescing with other render jobs.
 // The jobs of `finishedJobIds` count as ended (see `FullReindexAdvanceArgs`).
-async function stillInFlight(
+export async function stillInFlight(
   txQuery: Querier,
   inFlight: number[],
   finishedJobIds: number[],

@@ -142,7 +142,13 @@ import {
   TREE_MODE,
   type Identity,
 } from './git-objects.ts';
-import { EMPTY_TREE_ID, HeadTree, type FileEntry } from './head-tree.ts';
+import {
+  EMPTY_TREE_ID,
+  HeadTree,
+  pathStateAt,
+  type FileEntry,
+  type PathState,
+} from './head-tree.ts';
 import { PackWriter } from './pack-writer.ts';
 import {
   closedByClock,
@@ -161,12 +167,10 @@ import {
   initRepo,
   MAIN_REF,
   parseJournalSeq,
-  parseSizeOnlyMarker,
   readMain,
   readRevisions,
   repoPath,
   revisionMessage,
-  runGit,
   unrecordableReason,
   updateMain,
   writeSizeOnlyEntry,
@@ -375,13 +379,6 @@ interface Group {
 interface Final {
   change: CapturedChange;
   captured: CapturedEvent;
-}
-
-interface PathState {
-  path: string;
-  contentHash: string;
-  size: number;
-  objectId: string;
 }
 
 // A revision that left a path out as superseded, and the `seq` of the first
@@ -2367,7 +2364,7 @@ export class Recorder implements ManagedRecorder {
       if (previous?.id === entry.id && previous.mode === entry.mode) {
         continue;
       }
-      upserts.push(await this.#pathStateOf(after, path, entry));
+      upserts.push(await pathStateAt(this.#gitDir, after, path, entry));
     }
     for (let path of before.files.keys()) {
       if (!after.entry(path)) {
@@ -2375,39 +2372,6 @@ export class Recorder implements ManagedRecorder {
       }
     }
     return { upserts, deletes };
-  }
-
-  async #pathStateOf(
-    tree: HeadTree,
-    path: string,
-    entry: FileEntry,
-  ): Promise<PathState> {
-    if (entry.mode === TREE_MODE) {
-      let marker = tree.marker(path);
-      let sizeOnly = marker
-        ? parseSizeOnlyMarker(
-            await runGit(this.#gitDir, ['cat-file', 'blob', marker]),
-          )
-        : undefined;
-      if (!sizeOnly) {
-        throw new Error(
-          `${path} at HEAD is neither a file nor a size-only entry`,
-        );
-      }
-      return {
-        path,
-        contentHash: sizeOnly.fingerprint,
-        size: sizeOnly.size,
-        objectId: entry.id,
-      };
-    }
-    let bytes = await runGit(this.#gitDir, ['cat-file', 'blob', entry.id]);
-    return {
-      path,
-      contentHash: computeContentHash(bytes),
-      size: bytes.byteLength,
-      objectId: entry.id,
-    };
   }
 
   // Moves the cursor, HEAD and path state in one transaction, after checking

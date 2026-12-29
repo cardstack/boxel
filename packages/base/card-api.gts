@@ -7,10 +7,7 @@ import { Input } from '@cardstack/pretui/components/input';
 import { Textarea } from '@cardstack/pretui/components/textarea';
 import { Tooltip } from '@cardstack/pretui/components/tooltip';
 import { not } from '@cardstack/pretui/helpers';
-import {
-  markdownEscape,
-  type MenuItemOptions,
-} from '@cardstack/boxel-ui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import {
   getBoxComponent,
@@ -224,7 +221,11 @@ import {
   type RelationshipState,
 } from './field-support';
 import { TextInputValidator } from './text-input-validator';
-import { type GetMenuItemParams, getDefaultCardMenuItems } from './menu-items';
+import {
+  type GetMenuItemParams,
+  type MenuItemOptions,
+  getDefaultCardMenuItems,
+} from './menu-items';
 import { getDefaultFileMenuItems } from './file-menu-items';
 import type {
   LinkableDocument,
@@ -284,6 +285,7 @@ export {
   type DeserializeOpts,
   type GetMenuItemParams,
   type JSONAPISingleResourceDocument,
+  type MenuItemOptions,
   type RelationshipStatus,
   type RelationshipState,
   type ResourceID,
