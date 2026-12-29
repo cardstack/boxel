@@ -1257,6 +1257,62 @@ export class Calls extends CardDef {
       });
     });
 
+    test('says which values a formula may read everything inside of', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+import { JsonField } from '@cardstack/base/json-field';
+export class Part extends FieldDef { @field label = contains(StringField); }
+export class SubPart extends Part {}
+export class Holder extends FieldDef { @field inner = contains(Part); }
+export class OtherPart extends FieldDef { @field label = contains(StringField); }
+export class Card extends CardDef {
+  @field title = contains(StringField);
+  @field part = contains(Part);
+  @field parts = containsMany(Part);
+  @field subPart = contains(SubPart);
+  @field owner = linksTo(() => Card);
+
+  @field primitive = contains(StringField, { computeVia: bxl(jq\`.title | tostring\`) });
+  @field inside = contains(StringField, { computeVia: bxl(jq\`.owner.part.label\`) });
+  @field elements = contains(StringField, { computeVia: bxl(jq\`[.parts[]] | length\`) });
+  @field samePart = contains(Part, { computeVia: bxl(jq\`.subPart\`, { as: Part }) });
+
+  @field wholePart = contains(StringField, { computeVia: bxl(jq\`.part | tostring\`) });
+  @field nestedSame = contains(Holder, { computeVia: bxl(jq\`{ inner: .part }\`, { as: Holder }) });
+  @field wholeComputed = contains(StringField, { computeVia: bxl(jq\`.copy | tostring\`) });
+  @field copy = contains(JsonField, { computeVia: bxl(jq\`{ kept: .owner, title: .title }\`) });
+  @field wholeParts = contains(StringField, { computeVia: bxl(jq\`.parts | tostring\`) });
+  @field entries = contains(StringField, { computeVia: bxl(jq\`[.part[]] | length\`) });
+  @field otherPart = contains(OtherPart, { computeVia: bxl(jq\`.part\`, { as: OtherPart }) });
+  @field throughLink = contains(StringField, { computeVia: bxl(jq\`.owner.part | tostring\`) });
+  @field wholeLink = contains(StringField, { computeVia: bxl(jq\`.owner | tostring\`) });
+}
+`,
+      };
+      let card = await resolveOne(files, 'a.gts', 'Card');
+      for (let [name, wholeReads] of [
+        ['primitive', undefined],
+        ['inside', undefined],
+        ['nestedSame', ['part']],
+        ['elements', undefined],
+        ['samePart', undefined],
+        ['wholePart', ['part']],
+        ['wholeParts', ['parts']],
+        ['entries', ['part']],
+        ['otherPart', ['part']],
+        ['throughLink', ['owner.part']],
+        ['wholeLink', ['owner']],
+        ['wholeComputed', ['copy']],
+      ] as [string, string[] | undefined][]) {
+        let computed = computedOf(card, name);
+        assert.ok(computed, `${name} has a formula`);
+        assert.deepEqual(computed?.wholeReads, wholeReads, name);
+      }
+      assert.deepEqual(computedOf(card, 'copy')?.returnedReads, ['owner']);
+    });
+
     test('taints a computed field that depends on a query field or an unknown path', async function (assert) {
       let files = {
         'person.gts': `

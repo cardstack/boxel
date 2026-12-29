@@ -74,16 +74,27 @@ const DEFAULT_ORBIT: OrbitState = { azimuth: 0, elevation: 12, zoom: 1 };
 const NO_WEBGL_MESSAGE =
   "This browser doesn't have WebGL, which 3D models need. Turning on hardware acceleration usually fixes it.";
 
+let webGL2Available = false;
+
 /** Whether this browser can create the WebGL2 context model-viewer's
- * renderer needs. The probe's context is released at once, since a page may
- * hold only a few live contexts. */
+ * renderer needs. Only success is remembered: a browser can fail briefly, as
+ * Chrome does while its GPU process restarts, and a failed check creates no
+ * context. When a viewer loses its context, the remembered success is cleared,
+ * since WebGL2 may be gone for good. A successful check's context is released
+ * at once, because past the browser's limit a new context evicts the oldest. */
 function canCreateWebGL2(): boolean {
-  const gl = document.createElement('canvas').getContext('webgl2');
-  if (!gl) {
-    return false;
+  if (!webGL2Available) {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    webGL2Available = gl !== null;
   }
-  gl.getExtension('WEBGL_lose_context')?.loseContext();
-  return true;
+  return webGL2Available;
+}
+
+/** Makes the next ModelViewer check for WebGL2 again. Exported for tests that
+ * stub `getContext`. */
+export function resetWebGL2Check(): void {
+  webGL2Available = false;
 }
 
 /** The slice of `<model-viewer>` this module uses. */
@@ -151,6 +162,9 @@ const modelElement = modifier((el: Element, [host]: [ModelHost]) => {
     const detail = (event as CustomEvent).detail as
       | { type?: string; sourceError?: { message?: string } }
       | undefined;
+    if (detail?.type === 'webglcontextlost') {
+      resetWebGL2Check();
+    }
     host.onPhase(
       'error',
       detail?.sourceError?.message ??

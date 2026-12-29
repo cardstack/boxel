@@ -1,7 +1,4 @@
-import {
-  copyCardURLToClipboard,
-  type MenuItemOptions,
-} from '@cardstack/boxel-ui/helpers';
+import { copyCardURLToClipboard } from '@cardstack/boxel-ui/helpers';
 
 import ArrowLeft from '@cardstack/boxel-icons/arrow-left';
 import ClipboardCopy from '@cardstack/boxel-icons/clipboard-copy';
@@ -17,7 +14,7 @@ import ShowFileTool from '@cardstack/boxel-host/commands/show-file';
 import SwitchSubmodeTool from '@cardstack/boxel-host/commands/switch-submode';
 
 import { openableURLOf, type FileDef } from './card-api';
-import type { GetMenuItemParams } from './menu-items';
+import type { GetMenuItemParams, MenuItemOptions } from './menu-items';
 
 export function getDefaultFileMenuItems(
   fileDefInstance: FileDef,

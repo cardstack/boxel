@@ -67,6 +67,9 @@ export class Plant extends CardDef {
 }
 `;
 
+// What a commit leaves in `applied`, as far as a dry run reads it.
+const APPLIED = { revision: 'abc123', files: [] };
+
 interface CodemodRow {
   realm_url: string;
   state: string;
@@ -275,9 +278,8 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function markApplied() {
     await dbAdapter.execute(
-      `UPDATE realm_codemods SET applied = '[{"revision":"abc123"}]'
-        WHERE realm_url = $1`,
-      { bind: [garden] },
+      'UPDATE realm_codemods SET applied = $2::jsonb WHERE realm_url = $1',
+      { bind: [garden, JSON.stringify([APPLIED])] },
     );
   }
 
@@ -414,19 +416,19 @@ module(basename(import.meta.filename), function (hooks) {
     let partly = (await row())!;
     assert.strictEqual(partly.state, 'partly-converted');
     assert.deepEqual(partly.report!.summary.reasons, { 'reads-clock': 1 });
-    assert.deepEqual(partly.applied, [{ revision: 'abc123' }]);
+    assert.deepEqual(partly.applied, [APPLIED]);
 
     await realm.write('plant.gts', NOTHING_TO_CONVERT);
     await run();
     let converted = (await row())!;
     assert.strictEqual(converted.state, 'converted');
-    assert.deepEqual(converted.applied, [{ revision: 'abc123' }]);
+    assert.deepEqual(converted.applied, [APPLIED]);
 
     await realm.write('plant.gts', PLANT);
     await run();
     let edited = (await row())!;
     assert.strictEqual(edited.state, 'reported', 'there is more to convert');
-    assert.deepEqual(edited.applied, [{ revision: 'abc123' }]);
+    assert.deepEqual(edited.applied, [APPLIED]);
   });
 
   test('a realm whose files come from a repo is skipped, with no report', async function (assert) {

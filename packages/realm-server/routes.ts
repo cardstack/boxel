@@ -46,8 +46,16 @@ import {
   readDataKeyStatus,
   startReseal,
 } from './realm-procedures/procedures/data-keys.ts';
-import { startCodemodDryRunsCodec } from './handlers/handle-codemod.ts';
-import { startCodemodDryRuns } from './realm-procedures/procedures/codemod.ts';
+import {
+  changeCodemodBatchCodec,
+  startCodemodBatchCodec,
+  startCodemodDryRunsCodec,
+} from './handlers/handle-codemod.ts';
+import {
+  changeCodemodBatch,
+  startCodemodBatch,
+  startCodemodDryRuns,
+} from './realm-procedures/procedures/codemod.ts';
 import {
   codemodNoticesCodec,
   codemodReportCodec,
@@ -1248,12 +1256,23 @@ export function createRoutes(args: CreateRoutesArgs) {
     serve(startReseal, server, dataKeyResealCodec),
   );
 
-  // Starting the BXL codemod's dry run on one realm or on all of them. Only an
-  // operator token for `codemod` reaches it.
+  // Starting the BXL codemod's dry run on one realm or on all of them, and
+  // starting, pausing, resuming and canceling a batch that applies it. Only an
+  // operator token for `codemod` reaches these.
   router.post(
     '/_codemod/dry-runs',
     operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
     serve(startCodemodDryRuns, server, startCodemodDryRunsCodec),
+  );
+  router.post(
+    '/_codemod/batches',
+    operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
+    serve(startCodemodBatch, server, startCodemodBatchCodec),
+  );
+  router.patch(
+    '/_codemod/batches/open',
+    operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
+    serve(changeCodemodBatch, server, changeCodemodBatchCodec),
   );
   // Letting realms' administrators see what the codemod reported, which starts
   // their notice period. Only an operator token for `codemod` reaches it.
