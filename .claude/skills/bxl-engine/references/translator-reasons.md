@@ -51,12 +51,12 @@ to the statements after them; `switch`, with cases held to the same rule as
 `!==` against a literal, or between two values that are always primitives;
 `== null` and `!= null`; `Number()`, `String()`, `Boolean()`, and
 `Math.round`, `floor`, `ceil`, `trunc`, `abs`, `pow`, `max` and `min`;
-`parseFloat`, `isNaN`, `isFinite`, `Number.isNaN` and `Number.isFinite`;
-`toFixed`, and `toLocaleString('en-US')`, on a number; `new Date(value)`,
+`parseFloat`, `isNaN`, `isFinite`, `Number.isNaN`, `Number.isFinite` and
+`Array.isArray`; `toFixed`, and `toLocaleString('en-US')`, on a number; `new Date(value)`,
 `Date.UTC(…)`, `getTime`, `toISOString` and the `getUTC…` methods; template
 literals; array literals, spreads included; and `map`, `filter`, `reduce`,
-`find`, `some`, `every`, `flatMap`, `flat`, `join` and `sort` on a list, where a
-callback is written inline, is a helper, or is `Boolean`, `Number`, `String` or
+`find`, `some`, `every`, `flatMap`, `flat`, `join`, `sort` and `reverse` on a
+list, where a callback is written inline, is a helper, or is `Boolean`, `Number`, `String` or
 `parseFloat`. `.length` translates, and so do `slice`, `includes` and
 `indexOf`, on a string or a list, and `trim`, `toUpperCase`, `toLowerCase`,
 `substring`, `split`, `startsWith`, `endsWith`, `padStart` and `replace` on a
@@ -119,6 +119,8 @@ leave out the test for a list that may be `null`:
 | `this.a.some((x) => x.n > 1)`                     | `any(.a[] as $x \| js_lt(1; $x.n); .)`, and `all` for `every`                             |
 | `this.a.flatMap((x) => x.tags)`                   | `js_flat([.a[] as $x \| $x.tags]; 1)`                                                     |
 | `[...this.a, this.b]`                             | `[js_spread(.a)[], .b]`                                                                   |
+| `[...this.a].reverse()`                           | `(js_spread(.a) \| reverse)`                                                              |
+| `Array.isArray(this.a)`                           | `((.a \| type) == "array")`                                                               |
 
 In a `reduce` body jq's `.` is the accumulator, so a body that reads the
 card's fields reads them through `$card`, bound before the `reduce`, and the
@@ -170,8 +172,9 @@ These stay rejected, because the translation would give another value:
   would give a sum in BXL. The same goes for any `undefined` the body names,
   such as `n = undefined` or `this.a ? undefined : 2`, and for passing one as
   `reduce`'s initial value, or as text a string method searches for or inserts.
-  It goes for putting one in a list, with a literal or `push`, for comparing one
-  in a `sort` comparator, and for returning one from a callback such as `map`'s,
+  It goes for putting one in a list, with a literal or `push`, though not in
+  `[a, b].filter(Boolean)`, which drops it before anything reads it. It goes
+  for comparing one in a `sort` comparator, and for returning one from a callback such as `map`'s,
   since the code that reads it there can't tell. Reading one otherwise
   translates, and so does returning one as the field's value, unless the body
   builds a [compound value](#compound-values), or from a callback that is only
@@ -186,11 +189,11 @@ These stay rejected, because the translation would give another value:
 
 ### Sorting
 
-`sort` changes its list in place, so it translates only on a list the
-expression itself just built, which nothing else can read: a spread, or what
-`slice`, `map`, `filter`, `split` and the other methods that give a new list
-return. On anything else it is a `mutation`: the card's own list is saved in
-the index row in the order the sort leaves it.
+`sort` and `reverse` change their list in place, so they translate only on a
+list the expression itself just built, which nothing else can read: a spread, or
+what `slice`, `map`, `filter`, `split` and the other methods that give a new list
+return. On anything else they are a `mutation`: the card's own list is saved in
+the index row in the order it is left in.
 
 A comparator becomes the keys it compares, worked out once for each element,
 and the order it puts them in:
@@ -298,9 +301,12 @@ what the field holds. `as` is a `Ref`, as in the module IR.
   the left is `undefined`, card-api gives the field its empty value, and when it
   is `null` it doesn't, and BXL holds both as `null`. Use a ternary. For a `containsMany` it is
   an element of a returned array literal, or what the inline callback of a
-  returned `map` returns. One made with `new` and held in a constant, filtered, sorted, spread into
-  a list, returned from a `flatMap`, read from or nested in another is
-  rejected, and so is one a helper returns.
+  returned `map` returns. One held in a variable translates when the
+  statements up to its `return` only set its fields:
+  `let m = new Money(); m.amount = this.a; return m;` gives `{ amount: .a }`.
+  One made with `new` and held in a variable in any other way, filtered,
+  sorted, spread into a list, returned from a `flatMap`, read from or nested in
+  another is rejected, and so is one a helper returns.
 - **The class is the field's declared type,** which an object literal takes
   too. Any other class is rejected, a subclass included: the formula reads its
   class when the card's module loads, where `new` reads it when the field is

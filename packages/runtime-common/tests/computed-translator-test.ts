@@ -1188,6 +1188,50 @@ const translates: Record<string, Translates> = {
       },
     ],
   },
+  'reverse of a list the body just built': {
+    source: `function() {
+      const names = this.names.map((name) => name.first);
+      return [[...this.tags].reverse(), names.slice().reverse().join(' '), this.tags.filter(Boolean).reverse(), this.extra?.slice().reverse()];
+    }`,
+    bxl: '(if .names == null then null else [.names[] as $name | $name.first] end) as $names | [(js_spread(.tags) | reverse), ((js_slice($names; 0)) as $list | if $list == null then null else js_join(($list | reverse); " ") end), if .tags == null then null else ([.tags[] as $item | if js_truthy($item) then $item else empty end] | reverse) end, ((js_slice(.extra; 0)) as $list_2 | if $list_2 == null then null else ($list_2 | reverse) end)]',
+    inputs: [
+      { names: [{ first: 'A' }, { first: 'B' }], tags: ['x', '', 'y'] },
+      { names: [], tags: [], extra: [] },
+      { names: [{ first: null }], tags: [3, 1, 2], extra: [1, 2] },
+    ],
+  },
+  'Array.isArray of a list, text, an object and nothing': {
+    source: `function() {
+      if (Array.isArray(this.value) && this.value.length > 0) { return this.value[0]; }
+      return [Array.isArray(this.value), !Array.isArray(this.value) || this.none, Array.isArray(undefined)];
+    }`,
+    bxl: 'if (((.value | type) == "array") and js_lt(0; js_length(.value))) then js_index(.value; 0) else [((.value | type) == "array"), (((((.value | type) == "array") | not)) as $value | if $value then $value else .none end), ((null | type) == "array")] end',
+    inputs: [
+      { value: ['first', 'second'] },
+      { value: [] },
+      { value: 'text' },
+      { value: { length: 2, 0: 'a' } },
+      { value: 4 },
+      { value: null },
+      {},
+    ],
+  },
+  'a list of variables that may have no value, keeping the ones that do': {
+    source: `function() {
+      let route;
+      let flight;
+      if (this.from && this.to) { route = \`${'${this.from}'} to ${'${this.to}'}\`; }
+      if (this.number) { flight = 'Flt. ' + this.number; }
+      return [route, flight, undefined].filter(Boolean).join(' ');
+    }`,
+    bxl: '(if js_truthy(if js_truthy(.from) then .to else .from end) then "\\(js_string(.from)) to \\(js_string(.to))" else null end) as $route_2 | (if js_truthy(.number) then js_add("Flt. "; .number) else null end) as $flight_2 | js_join([[$route_2, $flight_2, null][] as $item | if js_truthy($item) then $item else empty end]; " ")',
+    inputs: [
+      { from: 'JFK', to: 'LAX', number: '101' },
+      { from: 'JFK', number: '101' },
+      { from: 'JFK', to: 'LAX' },
+      {},
+    ],
+  },
   'sort through an optional chain and inside a reduce': {
     source: `function() {
       return [this.gone?.map((x) => x).sort((a, b) => a - b) ?? 'none', this.items.reduce((acc, i) => [...acc, i].sort((a, b) => b * this.k - a * this.k).slice(0, 2), [])];
@@ -4603,6 +4647,34 @@ const buildsValues: Record<
       { price: null, count: 3, code: 'EUR', tags: [] },
     ],
   },
+  'a value held in a variable and filled in by assignment': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: `function (this: Order) {
+      if (this.free) { const none = new Money(); return none; }
+      let price = new Money({ amount: 0, code: 'USD' });
+      price.amount = this.price ?? 1;
+      price['tags'] = this.tags;
+      return price;
+    }`,
+    bxl: 'if js_truthy(.free) then {} else { amount: 0, code: "USD", amount: (if .price == null then 1 else .price end), tags: .tags } end',
+    as: 'Money',
+    inputs: [
+      { price: 2, tags: ['a'] },
+      { price: null, tags: [] },
+      { free: true, price: 2, tags: [] },
+    ],
+  },
+  'values filled in by assignment in a map': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      return this.lines.map((line) => { const m = new Money(); m.amount = line.n; return m; });
+    }`,
+    bxl: 'if .lines == null then null else [.lines[] as $line | { amount: $line.n }] end',
+    as: 'Money',
+    inputs: [{ lines: [{ n: 1 }, { n: 2 }] }, { lines: [] }],
+  },
   'a class with no values, through a namespace': {
     modules: { ...MODULES, card: `${BASE} import * as f from './fields';` },
     field: 'contains(f.Money)',
@@ -4928,6 +5000,24 @@ const buildsRejected: Record<string, Builds & { reasons: string[][] }> = {
       ['new-expression', 'new Other()'],
       ['new-expression', 'new Fee()'],
       ['new-expression', 'new Map()'],
+    ],
+  },
+  'a value filled in on some path only, from itself, or by a computed key': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: `function () {
+      if (this.a) { const m = new Money(); if (this.b) { m.amount = 1; } return m; }
+      if (this.b) { const m = new Money({ amount: 1 }); m.code = m.amount; return m; }
+      const m = new Money(); m[this.key] = 1; return m;
+    }`,
+    reasons: [
+      ['new-expression', 'new Money()'],
+      ['mutation', 'm.amount = 1'],
+      ['new-expression', 'new Money({ amount: 1 })'],
+      ['object-literal', '{ amount: 1 }'],
+      ['mutation', 'm.code = m.amount'],
+      ['new-expression', 'new Money()'],
+      ['mutation', 'm[this.key] = 1'],
     ],
   },
   "a local that hides the field's type": {
@@ -5966,6 +6056,23 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     reasons: [
       ['mutation', 'a.push(1)'],
       ['mutation', 'b.sort()'],
+    ],
+  },
+  'a reverse of a list the card holds, or one with a name': {
+    source:
+      'function() { const a = [1, 2]; return [this.xs.reverse(), a.reverse(), this.xs?.reverse()]; }',
+    reasons: [
+      ['mutation', 'this.xs.reverse()'],
+      ['mutation', 'a.reverse()'],
+      ['mutation', 'this.xs?.reverse()'],
+    ],
+  },
+  'an unassigned element that a callback reads, or a later filter drops': {
+    source:
+      'function() { let n; if (this.a) n = 1; const all = [n]; return [[n].filter((x) => x !== 0), all.filter(Boolean)]; }',
+    reasons: [
+      ['unassigned-variable', 'n'],
+      ['unassigned-variable', 'n'],
     ],
   },
   'a push through another name for a list': {
