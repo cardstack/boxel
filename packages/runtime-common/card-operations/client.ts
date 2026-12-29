@@ -711,7 +711,7 @@ async function invokeOne(
   let realmURL =
     subject.scope === 'instance'
       ? instanceRealm(subject, name)
-      : classRealm(options.realm, name);
+      : classRealm(options.realm, name, info.declared);
   let entry: WireInvocation = {
     op: 'invoke',
     'boxel:name': name,
@@ -1172,12 +1172,20 @@ function instanceRealm(subject: InstanceSubject, name: string): string {
 // Where a class-scoped call lands: the realm the caller named. There is no
 // default. Card code can't know what else is on screen or which realm a session
 // writes to, so a default would land the card somewhere its author couldn't
-// predict. A card that creates beside itself calls the operation on itself,
-// `operations(this.args.model)`, which runs in that card's own realm.
-function classRealm(realm: string | URL | undefined, name: string): string {
+// predict. A declared create can be called on a card instead,
+// `operations(this.args.model)`, to run in that card's own realm; the plain
+// `create` is carried only by the class, so it names its realm.
+function classRealm(
+  realm: string | URL | undefined,
+  name: string,
+  declared: boolean,
+): string {
   if (!realm) {
     throw new Error(
-      `operation "${name}" targets a type rather than a card, so it needs to be told which realm to run in: pass { realm }, or call it on a card, as operations(card), to run in that card's realm`,
+      `operation "${name}" targets a type rather than a card, so it needs to be told which realm to run in: pass { realm }` +
+        (declared
+          ? `, or call it on a card, as operations(card), to run in that card's realm`
+          : ''),
     );
   }
   return realmHref(realm);
