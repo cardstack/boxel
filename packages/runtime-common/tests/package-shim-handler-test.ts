@@ -846,60 +846,51 @@ const tests: SharedTests<Record<string, never>> = Object.freeze({
     );
   },
 
-  'a VirtualNetwork retries a shim resolver while the global setTimeout is disabled':
+  'a VirtualNetwork runs the retry and the deadline of a shim resolver on its fetch timer':
     async (assert) => {
-      let nativeSetTimeout = globalThis.setTimeout;
-      let nativeClearTimeout = globalThis.clearTimeout;
-      // Wired the way the host wires its network: the fetch timer is the
-      // native one, which a prerender leaves running.
+      // The host passes a native fetch timer, which keeps running during a
+      // prerender while the global setTimeout is disabled. Record what is
+      // scheduled on the fetch timer rather than disabling the global one
+      // here: other code in the test process is using it.
+      let fetchTimerDelays: number[] = [];
       let network = new VirtualNetwork(
         async () => new Response(null, { status: 404 }),
         {
-          scheduleFetchTimer: (callback, ms) => nativeSetTimeout(callback, ms),
+          scheduleFetchTimer: (callback, ms) => {
+            fetchTimerDelays.push(ms);
+            return setTimeout(callback, ms);
+          },
         },
       );
       let attempts = 0;
-      network.shimAsyncModule({
-        id: 'chunk-blip-during-prerender',
-        resolve: async () => {
-          attempts++;
-          if (attempts === 1) {
-            throw new TypeError(
-              'Failed to fetch dynamically imported module: https://host.example/assets/chunk.js',
-            );
-          }
-          return { served: true };
+      network.shimAsyncModule(
+        {
+          id: 'chunk-blip-during-prerender',
+          resolve: async () => {
+            attempts++;
+            if (attempts === 1) {
+              throw new TypeError(
+                'Failed to fetch dynamically imported module: https://host.example/assets/chunk.js',
+              );
+            }
+            return { served: true };
+          },
         },
-      });
-      let hung = Symbol('hung');
-      let bound: ReturnType<typeof setTimeout> | undefined;
-      let outcome: unknown;
-      // What render-timer-stub does to the global setTimeout during a
-      // prerender: the call is accepted and the callback never runs.
-      globalThis.setTimeout = (() => 0) as unknown as typeof setTimeout;
-      try {
-        outcome = await Promise.race([
-          network.getShimmedModule(
-            `${PACKAGES_FAKE_ORIGIN}chunk-blip-during-prerender`,
-          ),
-          new Promise((resolve) => {
-            bound = nativeSetTimeout(() => resolve(hung), 5000);
-          }),
-        ]);
-      } finally {
-        globalThis.setTimeout = nativeSetTimeout;
-        nativeClearTimeout(bound);
-      }
-      assert.notStrictEqual(
-        outcome,
-        hung,
-        'the retry fired instead of waiting on the disabled global setTimeout',
+        { retryDelaysMs: [5], resolveDeadlineMs: 5000 },
+      );
+      let served = await network.getShimmedModule(
+        `${PACKAGES_FAKE_ORIGIN}chunk-blip-during-prerender`,
       );
       assert.true(
-        (outcome as { served?: boolean } | undefined)?.served,
+        (served as { served?: boolean } | undefined)?.served,
         'the module the second attempt resolved is served',
       );
       assert.strictEqual(attempts, 2, 'one retry recovered the blip');
+      assert.deepEqual(
+        fetchTimerDelays.sort((a, b) => a - b),
+        [5, 5000],
+        'the retry backoff and the deadline were both scheduled on the fetch timer',
+      );
     },
 
   'the retry log says which attempt a resolver recovered on, and when it gave up':
