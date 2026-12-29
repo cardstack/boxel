@@ -3654,17 +3654,17 @@ export interface RealmFileRewrite {
   baseContentHash: string;
 }
 
-// What a platform rewrite did with each file it was given. Every file is in
-// exactly one of the lists.
+// What a platform rewrite did with the files it was given. The files of one
+// rewrite can rely on each other, so when any of them conflicts none is
+// stored, and `written` is empty.
 export interface RealmRewriteResult {
   // Stored by this rewrite.
   written: { path: LocalPath; contentHash: string }[];
   // Already held the content the rewrite would have stored, as every file
   // does when a rewrite that landed is sent again.
   alreadyApplied: LocalPath[];
-  // Left as they are, because the file no longer holds the content the
-  // rewrite was computed from. `contentHash` is what it holds now, or null
-  // when it is gone.
+  // The files that no longer hold the content the rewrite was computed from.
+  // `contentHash` is what the file holds now, or null when it is gone.
   conflicts: { path: LocalPath; contentHash: string | null }[];
 }
 
@@ -8153,10 +8153,14 @@ export class Realm {
   // records it as a revision of its own.
   //
   // Each file is compared, under the write locks, with the content the caller
-  // computed its rewrite from. A file that has changed since is left alone and
-  // named in the result, and the rest are committed. The bytes are stored as
-  // given: no card is serialized again, so a card document has to arrive in
-  // the 2-space form a realm stores (ADR 035 §1.1).
+  // computed its rewrite from. When one has changed since, nothing is written
+  // and the result names it: a rewritten file can import what another file of
+  // the rewrite adds. The bytes are stored as given: no card is serialized
+  // again, so a card document has to arrive in the 2-space form a realm stores
+  // (ADR 035 §1.1).
+  //
+  // `correlationId` goes on the rewrite's revision, so the caller can find it
+  // in the realm's history once realm-historian has recorded it.
   //
   // It returns once the files are durable and their index pass is queued. The
   // pass runs at the system tier in `boxel-system`'s own lanes, so it never
@@ -8184,7 +8188,10 @@ export class Realm {
   // both, for the one procedure that calls it (`rewriteRealmFiles`). A rewrite
   // that can't be made as asked is refused with a `CardError` before anything
   // is written.
-  async rewriteFiles(files: RealmFileRewrite[]): Promise<RealmRewriteResult> {
+  async rewriteFiles(
+    files: RealmFileRewrite[],
+    { correlationId }: { correlationId?: string } = {},
+  ): Promise<RealmRewriteResult> {
     this.#assertRewritable(files);
     let result = await this.#withFileWriteLocksAfterDrain(
       files.map(({ path }) => path),
@@ -8207,13 +8214,16 @@ export class Realm {
             writes.set(path, content);
           }
         }
-        if (writes.size === 0) {
+        if (writes.size === 0 || conflicts.length > 0) {
           return { written: [], alreadyApplied, conflicts };
         }
         let results = await this._batchWriteUnlocked(writes, {
           initiatingUser: SYSTEM_AUTHOR,
           requestActor: null,
-          history: { channel: 'system' },
+          history: {
+            channel: 'system',
+            ...(correlationId ? { correlationId } : {}),
+          },
           indexPriority: systemInitiatedIndexPriority(this.url),
           broadcastRealmEvents: false,
           waitForIndex: false,

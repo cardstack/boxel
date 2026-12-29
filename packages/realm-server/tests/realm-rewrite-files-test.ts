@@ -103,7 +103,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a file changed or removed since the rewrite was computed is left alone and named, and the rest are written', async function (assert) {
+  test('a rewrite writes nothing when a file changed or was removed since it was computed, and names each one', async function (assert) {
     await recording.write('a.txt', 'a, edited since\n');
 
     let result = await recording.realm.rewriteFiles([
@@ -113,9 +113,7 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
 
     assert.deepEqual(result, {
-      written: [
-        { path: 'b.txt', contentHash: computeContentHash('b, rewritten\n') },
-      ],
+      written: [],
       alreadyApplied: [],
       conflicts: [
         {
@@ -127,7 +125,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.strictEqual(await onDisk('a.txt'), 'a, edited since\n');
     await assert.rejects(onDisk('gone.txt'), /ENOENT/);
-    assert.strictEqual(await onDisk('b.txt'), 'b, rewritten\n');
+    assert.strictEqual(await onDisk('b.txt'), 'b, by hand\n');
   });
 
   test('a rewrite that fails partway is recorded as partial, and sending it again writes the rest', async function (assert) {

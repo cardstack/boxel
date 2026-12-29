@@ -342,6 +342,22 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSON,
   },
   {
+    label: 'POST /_codemod/batches',
+    lands: 'POST /_codemod/batches',
+    method: 'POST',
+    path: '/_codemod/batches',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'PATCH /_codemod/batches/open',
+    lands: 'PATCH /_codemod/batches/open',
+    method: 'PATCH',
+    path: '/_codemod/batches/open',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: `GET ${PLATFORM_SECRETS_PATH}`,
     lands: `GET ${PLATFORM_SECRETS_PATH}`,
     method: 'GET',

@@ -246,12 +246,14 @@ export function dispatchWorkerRequest(
 export async function requestRealmRewrite({
   realmURL,
   files,
+  correlationId,
   urlMappings,
   secret,
   fetch = globalThis.fetch,
 }: {
   realmURL: string;
   files: RealmFileRewrite[];
+  correlationId?: string;
   urlMappings: [URL | string, URL][];
   secret: string;
   fetch?: typeof globalThis.fetch;
@@ -267,6 +269,7 @@ export async function requestRealmRewrite({
     payload: {
       realmURL: target.realmURL,
       files,
+      ...(correlationId ? { correlationId } : {}),
     } satisfies RewriteRealmFilesPayload,
     fetch,
   });

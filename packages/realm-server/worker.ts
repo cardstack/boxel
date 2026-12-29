@@ -317,10 +317,11 @@ let autoMigrate = migrateDB || undefined;
     reportStatus,
     reportProgress,
     reportRealmEvent,
-    rewriteRealmFiles: (realmURL, files) =>
+    rewriteRealmFiles: (realmURL, files, opts) =>
       requestRealmRewrite({
         realmURL,
         files,
+        ...opts,
         urlMappings,
         secret: REALM_SECRET_SEED,
       }),

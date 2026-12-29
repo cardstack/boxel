@@ -1,6 +1,7 @@
 import type * as JSONTypes from 'json-typescript';
 
 import type { RealmReport } from '../codemod/realm-report.ts';
+import { computeContentHash } from '../content-hash.ts';
 import {
   fetchRealmOwnerUserId,
   getMatrixUsername,
@@ -8,6 +9,7 @@ import {
   jobIdentity,
   param,
   query,
+  RealmPaths,
   rri,
   type DBAdapter,
 } from '../index.ts';
@@ -19,6 +21,7 @@ import {
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
 import { heartbeatJob, throwIfJobReleased } from '../queue.ts';
+import type { ValueDifference } from '../translator/translate.ts';
 import type { Task, TaskArgs } from './index.ts';
 
 export { codemodDryRun };
@@ -48,7 +51,8 @@ export type CodemodSkipReason =
 
 export interface CodemodDryRunResult extends JSONTypes.Object {
   realmURL: string | null;
-  // Null when the realm no longer exists.
+  // Null when nothing was stored: the realm no longer exists, or a run that
+  // read it later stored its outcome first.
   state: CodemodState | null;
 }
 
@@ -77,8 +81,8 @@ const codemodDryRun: Task<CodemodDryRunArgs, CodemodDryRunResult> = (
     if (rest.length > 0) {
       await enqueueCodemodDryRuns(queuePublisher, rest);
     }
-    let startedAt = Date.now();
-    let outcome = await dryRun(realmURL, taskArgs, () => {
+    let readAt = Date.now();
+    let outcome = await dryRunRealm(realmURL, taskArgs, () => {
       throwIfJobReleased(jobInfo?.reservationId);
       heartbeatJob(jobInfo?.reservationId);
     });
@@ -88,8 +92,9 @@ const codemodDryRun: Task<CodemodDryRunArgs, CodemodDryRunResult> = (
     let translatorVersion = codemodVersion();
     let state =
       outcome &&
-      (await store(dbAdapter, realmURL, {
+      (await storeDryRun(dbAdapter, realmURL, {
         ...outcome,
+        readAt,
         translatorVersion,
         jobId: jobInfo?.jobId ?? null,
       }));
@@ -118,11 +123,11 @@ const codemodDryRun: Task<CodemodDryRunArgs, CodemodDryRunResult> = (
             }
           : {}),
         translatorVersion,
-        dryRunMs: Date.now() - startedAt,
+        dryRunMs: Date.now() - readAt,
       });
     } else {
       log.info(
-        `${jobIdentity(jobInfo)} no codemod dry run stored: ${realmURL} no longer exists`,
+        `${jobIdentity(jobInfo)} no codemod dry run stored: ${realmURL} no longer exists, or was read again since`,
       );
     }
     reportStatus(jobInfo, 'finish');
@@ -132,15 +137,105 @@ const codemodDryRun: Task<CodemodDryRunArgs, CodemodDryRunResult> = (
 interface Outcome {
   skipReason: CodemodSkipReason | null;
   report: RealmReport | null;
+  // The paths of the files whose owner put back what the codemod converted.
+  reverted: string[];
 }
 
-// Undefined when the realm doesn't exist.
-async function dryRun(
+// One commit the codemod made to a realm: an entry of the realm's `applied`.
+export interface AppliedCodemod {
+  // The correlation id of the commit's revision.
+  id: string;
+  // In epoch milliseconds.
+  at: number;
+  jobId: number | null;
+  translatorVersion: string;
+  // The revision the commit was recorded as, and the one before it, which is
+  // what `boxel realm revert` takes to undo the commit. realm-historian records
+  // a commit after the fact, so both are null at first.
+  revision: string | null;
+  previousRevision: string | null;
+  // The files it changed, with the content hashes it changed them from and to.
+  files: { path: string; from: string; to: string }[];
+  // The fields it converted. `module` is a path.
+  fields: {
+    module: string;
+    definition: string;
+    field: string;
+    differsWhenEmpty: ValueDifference[];
+  }[];
+  // Set on a commit that only added helpers, for the fields of this other realm.
+  forRealm?: string;
+  noticeWaived?: true;
+}
+
+// Reads the realm and runs the codemod over it. Undefined when the realm
+// doesn't exist.
+export async function dryRunRealm(
+  realmURL: string,
+  taskArgs: TaskArgs,
+  beforeEach: () => void,
+): Promise<Outcome | undefined> {
+  let realm = await openCodemodRealm(realmURL, taskArgs, beforeEach);
+  if (!realm) {
+    return undefined;
+  }
+  let { applied, reverted } = await codemodHistory(
+    taskArgs.dbAdapter,
+    realmURL,
+  );
+  if (typeof realm === 'string') {
+    return { skipReason: realm, report: null, reverted };
+  }
+  reverted = await realm.revertedFiles(applied, reverted);
+  let { report } = await realm.convert({ leave: new Set(reverted) });
+  return { skipReason: null, report, reverted };
+}
+
+// What the realm's row says was applied to it, and which files were reverted.
+export async function codemodHistory(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<{ applied: AppliedCodemod[]; reverted: string[] }> {
+  let [row] = (await query(dbAdapter, [
+    'SELECT applied, reverted FROM realm_codemods WHERE realm_url =',
+    param(realmURL),
+  ])) as unknown as { applied: AppliedCodemod[]; reverted: string[] }[];
+  return row ?? { applied: [], reverted: [] };
+}
+
+// A realm the codemod can run over, read as the realm's owner.
+export interface CodemodRealm {
+  // Runs the codemod over the realm's files as they are now. `leave` names, by
+  // path, files that are read and never changed. `canWriteRealm` answers for
+  // another realm's URL.
+  convert(opts: {
+    leave: Set<string>;
+    canWriteRealm?: (realmURL: string) => boolean;
+  }): Promise<{ files: FileToWrite[]; report: RealmReport }>;
+  // The content hash of one of the realm's modules, or undefined when it's gone.
+  hashOf(path: string): Promise<string | undefined>;
+  // `known`, and the files that are back at the content a commit converted them
+  // from.
+  revertedFiles(applied: AppliedCodemod[], known: string[]): Promise<string[]>;
+  // The URL of the realm a module in a report belongs to, and its path there.
+  locate(module: string, realm: string): { realmURL: string; path: string };
+}
+
+export interface FileToWrite {
+  realmURL: string;
+  path: string;
+  content: string;
+  baseContentHash: string;
+}
+
+// Undefined when the realm doesn't exist, or why the codemod doesn't run over
+// it.
+export async function openCodemodRealm(
   realmURL: string,
   taskArgs: TaskArgs,
   // Called ahead of each read. It throws to end the run.
   beforeEach: () => void,
-): Promise<Outcome | undefined> {
+): Promise<CodemodRealm | CodemodSkipReason | undefined> {
   let {
     dbAdapter,
     matrixServerName,
@@ -148,10 +243,6 @@ async function dryRun(
     getAuthedFetch,
     getReader,
   } = taskArgs;
-  let skipped = (skipReason: CodemodSkipReason) => ({
-    skipReason,
-    report: null,
-  });
   let [realm] = (await query(dbAdapter, [
     `SELECT r.kind, m.archived_at IS NOT NULL AS archived
        FROM realm_registry r LEFT JOIN realm_metadata m ON m.url = r.url
@@ -162,21 +253,22 @@ async function dryRun(
     return undefined;
   }
   if (realm.kind === 'bootstrap') {
-    return skipped('repo-backed');
+    return 'repo-backed';
   }
   if (realm.archived) {
-    return skipped('archived');
+    return 'archived';
   }
-  let owner = await fetchRealmOwnerUserId(
+  let fetchedOwner = await fetchRealmOwnerUserId(
     dbAdapter,
     realmURL,
     matrixServerName,
   );
   // A worker names the user it reads as by localpart, which would name another
   // account for an owner on another homeserver.
-  if (!owner || !isUserOfMatrixServer(owner, matrixServerName)) {
-    return skipped('no-local-owner');
+  if (!fetchedOwner || !isUserOfMatrixServer(fetchedOwner, matrixServerName)) {
+    return 'no-local-owner';
   }
+  let owner = fetchedOwner;
 
   let reader = getReader(
     await getAuthedFetch({
@@ -184,9 +276,6 @@ async function dryRun(
       realmUsername: getMatrixUsername(owner),
     }),
     realmURL,
-  );
-  let urls = Object.keys(await reader.mtimes({ throwOnFailure: true })).filter(
-    (url) => hasExecutableExtension(url),
   );
   let archived = new Set(
     (
@@ -204,30 +293,107 @@ async function dryRun(
   ]);
   let modules = new RealmModules(taskArgs, MAX_CACHED_IRS);
   let limit = limiter(MAX_CONCURRENT_READS);
-  let { report } = await convertRealm({
-    realm: virtualNetwork.unresolveURL(realmURL),
-    modules: urls.map((url) => virtualNetwork.unresolveURL(url)),
-    lookupModule: (identifier) =>
-      limit(async () => {
-        beforeEach();
-        // An archived realm refuses every read, its owner's too. A module in
-        // one is reported as missing, as one the owner may not read is.
-        let url = modules.depFor(identifier);
-        let holder = url && (await modules.owningRealm(url));
-        if (holder && archived.has(holder.realmURL)) {
-          return 'missing';
-        }
-        let found = await modules.readSource(rri(identifier), owner);
-        return typeof found === 'string'
-          ? found
-          : {
-              moduleURL: virtualNetwork.unresolveURL(found.url),
-              realm: virtualNetwork.unresolveURL(found.realmURL),
-              source: found.source,
-            };
-      }),
-  });
-  return { skipReason: null, report };
+  let paths = new RealmPaths(new URL(realmURL));
+  // The URL of each realm a module was read from, by the realm's identifier.
+  let realmURLs = new Map([
+    [virtualNetwork.unresolveURL(realmURL) as string, realmURL],
+  ]);
+  let read = (identifier: string) =>
+    limit(async () => {
+      beforeEach();
+      // An archived realm refuses every read, its owner's too. A module in
+      // one is reported as missing, as one the owner may not read is.
+      let url = modules.depFor(identifier);
+      let holder = url && (await modules.owningRealm(url));
+      if (holder && archived.has(holder.realmURL)) {
+        return 'missing';
+      }
+      let found = await modules.readSource(rri(identifier), owner);
+      if (typeof found === 'string') {
+        return found;
+      }
+      let foundIn = virtualNetwork.unresolveURL(found.realmURL);
+      realmURLs.set(foundIn, found.realmURL);
+      return {
+        moduleURL: virtualNetwork.unresolveURL(found.url),
+        realm: foundIn,
+        source: found.source,
+      };
+    });
+  let locate = (module: string, realm: string) => {
+    let holder = realmURLs.get(realm)!;
+    return {
+      realmURL: holder,
+      path: new RealmPaths(new URL(holder)).local(virtualNetwork.toURL(module)),
+    };
+  };
+  let hashOf = async (path: string) => {
+    let url = paths.fileURL(path).href;
+    let found = await read(virtualNetwork.unresolveURL(url));
+    // An import finds a module without its extension, so a file that is gone
+    // can have another found in its place.
+    return typeof found === 'string' ||
+      locate(found.moduleURL, found.realm).path !== path
+      ? undefined
+      : computeContentHash(found.source);
+  };
+  return {
+    locate,
+    hashOf,
+    async revertedFiles(applied, known) {
+      // Later commits replace earlier ones.
+      let last = new Map(
+        applied.flatMap(({ files }) => files).map((file) => [file.path, file]),
+      );
+      let candidates = [...last.values()].filter(
+        ({ path }) => !known.includes(path),
+      );
+      let found = await Promise.all(
+        candidates.map(async ({ path, to }) => {
+          let hash = await hashOf(path);
+          // The codemod can itself bring a file back to what it once was, by
+          // removing a comment it no longer has a reason for.
+          let isReverted =
+            hash !== undefined &&
+            hash !== to &&
+            applied.some(({ files }) =>
+              files.some((file) => file.path === path && file.from === hash),
+            );
+          return isReverted ? [path] : [];
+        }),
+      );
+      return [...known, ...found.flat()].sort();
+    },
+    async convert({ leave, canWriteRealm }) {
+      let urls = Object.keys(
+        await reader.mtimes({ throwOnFailure: true }),
+      ).filter(
+        (url) =>
+          hasExecutableExtension(url) && !leave.has(paths.local(new URL(url))),
+      );
+      let { files, report } = await convertRealm({
+        realm: virtualNetwork.unresolveURL(realmURL),
+        modules: urls.map((url) => virtualNetwork.unresolveURL(url)),
+        lookupModule: read,
+        ...(canWriteRealm
+          ? {
+              canWriteRealm: (realm) => canWriteRealm(realmURLs.get(realm)!),
+            }
+          : {}),
+      });
+      let hashes = new Map(
+        report.files.map(({ module, contentHash }) => [module, contentHash]),
+      );
+      return {
+        report,
+        files: files.map(({ moduleURL, realm, source }) => ({
+          ...locate(moduleURL, realm),
+          content: source,
+          baseContentHash: hashes.get(moduleURL)!,
+        })),
+      };
+    },
+  };
 }
 
 // Runs at most `max` of the functions it is given at once, in the order given.
@@ -255,7 +421,7 @@ function limiter(max: number) {
 }
 
 function stateOf(
-  { skipReason, report }: Outcome,
+  { skipReason, report, reverted }: Outcome,
   hasApplied: boolean,
 ): CodemodState {
   if (skipReason || !report) {
@@ -265,6 +431,7 @@ function stateOf(
     return 'reported';
   }
   let isAnythingLeft =
+    reverted.length > 0 ||
     report.definitions.length > 0 ||
     report.outsideDefinitions.length > 0 ||
     report.skipped.length > 0;
@@ -275,30 +442,36 @@ function stateOf(
 }
 
 // Replaces what the realm's row says of its last dry run, and leaves what it
-// says was applied. Answers the realm's state, or undefined when the realm was
-// deleted meanwhile, which leaves nothing to store it on. The lock on the
-// realm's registry row waits for a deletion in progress, which would otherwise
-// fail the insert's foreign key.
-async function store(
+// says was applied. Answers the realm's state, or undefined when nothing was
+// stored: the realm was deleted meanwhile, which leaves nothing to store it on,
+// or the row holds a later reading of the realm, such as one made after a
+// commit. The lock on the realm's registry row waits for a deletion in progress,
+// which would otherwise fail the insert's foreign key.
+export async function storeDryRun(
   dbAdapter: DBAdapter,
   realmURL: string,
   {
+    readAt,
     translatorVersion,
     jobId,
     ...outcome
-  }: Outcome & { translatorVersion: string; jobId: number | null },
+  }: Outcome & {
+    // When the run began to read the realm, in epoch milliseconds.
+    readAt: number;
+    translatorVersion: string;
+    jobId: number | null;
+  },
 ): Promise<CodemodState | undefined> {
-  let [row] = (await query(dbAdapter, [
-    `SELECT jsonb_array_length(applied) > 0 AS has_applied
-       FROM realm_codemods WHERE realm_url =`,
-    param(realmURL),
-  ])) as { has_applied: boolean }[];
-  let state = stateOf(outcome, row?.has_applied ?? false);
-  let { skipReason, report } = outcome;
+  let { applied } = await codemodHistory(dbAdapter, realmURL);
+  let state = stateOf(
+    outcome,
+    applied.some(({ forRealm }) => !forRealm),
+  );
+  let { skipReason, report, reverted } = outcome;
   let stored = await query(dbAdapter, [
     `INSERT INTO realm_codemods
        (realm_url, state, skip_reason, report, translator_version, job_id,
-        dry_run_at)
+        dry_run_at, reverted)
      SELECT url,`,
     param(state),
     '::varchar,',
@@ -310,8 +483,10 @@ async function store(
     '::varchar,',
     param(jobId),
     '::integer,',
-    param(Date.now()),
-    `::bigint
+    param(readAt),
+    '::bigint,',
+    param(JSON.stringify(reverted)),
+    `::jsonb
        FROM realm_registry WHERE url =`,
     param(realmURL),
     `FOR KEY SHARE
@@ -321,7 +496,9 @@ async function store(
        report = EXCLUDED.report,
        translator_version = EXCLUDED.translator_version,
        job_id = EXCLUDED.job_id,
-       dry_run_at = EXCLUDED.dry_run_at
+       dry_run_at = EXCLUDED.dry_run_at,
+       reverted = EXCLUDED.reverted
+       WHERE realm_codemods.dry_run_at <= EXCLUDED.dry_run_at
      RETURNING realm_url`,
   ]);
   return stored.length > 0 ? state : undefined;

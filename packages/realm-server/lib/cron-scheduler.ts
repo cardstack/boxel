@@ -73,6 +73,12 @@ import {
   FULL_REINDEX_ADVANCE_CRON_TZ,
   createFullReindexAdvanceCronJob,
 } from './full-reindex-advance-config.ts';
+import { enqueueCodemodBatchAdvanceIfOpen } from '../scripts/codemod-batch-advance.ts';
+import {
+  CODEMOD_BATCH_ADVANCE_CRON_SCHEDULE,
+  CODEMOD_BATCH_ADVANCE_CRON_TZ,
+  createCodemodBatchAdvanceCronJob,
+} from './codemod-batch-advance-config.ts';
 import {
   TRANSIENT_RENDER_RETRY_CRON_SCHEDULE,
   TRANSIENT_RENDER_RETRY_CRON_TZ,
@@ -124,6 +130,8 @@ export function startCronJobs(): void {
   jobs.push(startAIBatchSettleCron());
 
   jobs.push(startFullReindexAdvanceCron());
+
+  jobs.push(startCodemodBatchAdvanceCron());
 }
 
 export function stopCronJobs(): void {
@@ -410,6 +418,23 @@ function startFullReindexAdvanceCron(): CronJob {
   job.start();
   log.info(
     `full-reindex-advance cron scheduled for ${FULL_REINDEX_ADVANCE_CRON_SCHEDULE} ${FULL_REINDEX_ADVANCE_CRON_TZ}, and once at startup`,
+  );
+  return job;
+}
+
+function startCodemodBatchAdvanceCron(): CronJob {
+  let job = createCodemodBatchAdvanceCronJob(async () => {
+    try {
+      await enqueueCodemodBatchAdvanceIfOpen();
+    } catch (error) {
+      Sentry.captureException(error);
+      log.error('codemod-batch-advance cron failed to enqueue job', error);
+    }
+  });
+
+  job.start();
+  log.info(
+    `codemod-batch-advance cron scheduled for ${CODEMOD_BATCH_ADVANCE_CRON_SCHEDULE} ${CODEMOD_BATCH_ADVANCE_CRON_TZ}`,
   );
   return job;
 }

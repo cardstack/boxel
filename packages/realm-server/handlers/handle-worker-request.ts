@@ -1,9 +1,5 @@
 import type Koa from 'koa';
-import {
-  logger,
-  SupportedMimeType,
-  type RealmFileRewrite,
-} from '@cardstack/runtime-common';
+import { logger, SupportedMimeType } from '@cardstack/runtime-common';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import {
   ClearFailed,
@@ -31,7 +27,10 @@ import {
   targetRefusal,
   type ServeCodec,
 } from '../realm-procedures/http.ts';
-import { rewriteRealmFiles } from '../realm-procedures/procedures/rewrite-realm-files.ts';
+import {
+  rewriteRealmFiles,
+  type RewriteRealmFilesInput,
+} from '../realm-procedures/procedures/rewrite-realm-files.ts';
 import type { WorkerRequest } from '../realm-procedures/procedures/worker-request.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 import { invalidInput } from '../realm-procedures/work-refusals.ts';
@@ -128,7 +127,10 @@ async function answerRewrite(
   payload: unknown,
   server: RealmServerDeps,
 ): Promise<void> {
-  let { realmURL, files } = (payload ?? {}) as Record<string, unknown>;
+  let { realmURL, files, correlationId } = (payload ?? {}) as Record<
+    string,
+    unknown
+  >;
   try {
     let target = await registeredRealm(server.dbAdapter, realmURL);
     if ('refused' in target) {
@@ -141,7 +143,7 @@ async function answerRewrite(
       {
         requester: WORKER,
         target,
-        input: async () => rewritesIn(files),
+        input: async () => rewriteIn(files, correlationId),
         transport: 'http',
       },
       noLimits,
@@ -158,7 +160,10 @@ async function answerRewrite(
   }
 }
 
-function rewritesIn(files: unknown): RealmFileRewrite[] | Refusal {
+function rewriteIn(
+  files: unknown,
+  correlationId: unknown,
+): RewriteRealmFilesInput | Refusal {
   let wellFormed =
     Array.isArray(files) &&
     files.every(
@@ -167,12 +172,13 @@ function rewritesIn(files: unknown): RealmFileRewrite[] | Refusal {
         file.path !== '' &&
         typeof file.content === 'string' &&
         typeof file.baseContentHash === 'string',
-    );
+    ) &&
+    (correlationId === undefined || typeof correlationId === 'string');
   return wellFormed
-    ? (files as RealmFileRewrite[])
+    ? ({ files, correlationId } as RewriteRealmFilesInput)
     : invalidInput(
         WORKER,
-        `${REWRITE_REALM_FILES} payload must list "files", each with a "path", its "content" and its "baseContentHash"`,
+        `${REWRITE_REALM_FILES} payload must list "files", each with a "path", its "content" and its "baseContentHash", and any "correlationId" must be a string`,
       );
 }
 

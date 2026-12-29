@@ -28,15 +28,21 @@ export const rewriteRealmFilesDescriptor: ServerDescriptor<'worker'> = {
   posture: { callers: 'worker', refuseArchived: true },
 };
 
+export interface RewriteRealmFilesInput {
+  files: RealmFileRewrite[];
+  // Put on the rewrite's revision (see `Realm.rewriteFiles`).
+  correlationId?: string;
+}
+
 export const rewriteRealmFiles: ServerProcedure<
-  RealmFileRewrite[],
+  RewriteRealmFilesInput,
   RealmRewriteResult,
   'worker',
   Host
 > = defineProcedure(rewriteRealmFilesDescriptor, rewriteRealmFilesRun);
 
 async function rewriteRealmFilesRun(
-  files: RealmFileRewrite[],
+  { files, correlationId }: RewriteRealmFilesInput,
   { requester, subject }: ServerClearance<WorkerRequester>,
   { reconciler }: Host,
 ): Promise<RealmRewriteResult | Refusal> {
@@ -51,7 +57,7 @@ async function rewriteRealmFilesRun(
     );
   }
   try {
-    return await realm.rewriteFiles(files);
+    return await realm.rewriteFiles(files, { correlationId });
   } catch (e: unknown) {
     if (isCardError(e) && e.status < 500) {
       return unprocessable(requester, e.message);

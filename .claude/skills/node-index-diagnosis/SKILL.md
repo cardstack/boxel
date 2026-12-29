@@ -17,7 +17,9 @@ description: >-
   latest parity verdict: `match`, `mismatch` or `rejected`, with reason codes,
   differing paths and its translation status), the BXL codemod's dry run (the
   `codemod-dry-run` job and its `realm_codemods` table: each realm's state,
-  report and the history of what was applied), shadow lag (from a pass's commit
+  report and the history of what was applied), the batches that apply it (the
+  `codemod-apply` and `codemod-batch-advance` jobs and the `codemod_batches`
+  table), shadow lag (from a pass's commit
   to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
   panels of the "Indexing speedup" Grafana dashboard. Answers: is the shadow on
   in this environment and is anything running it; why no shadow rows appear
@@ -25,8 +27,9 @@ description: >-
   is; what verdicts and reasons a realm's cards get and what the browser cost
   per card is; why a definition mismatched the browser-built one, or was
   rejected, and where; which definitions have no verdict yet; where a realm
-  stands with the codemod, why the codemod left a definition unconverted, and how
-  to start a dry run; where a slow Node row spent its time
+  stands with the codemod, why the codemod left a definition unconverted, how
+  to start a dry run, how to start, pause, resume or cancel a batch, why a batch
+  paused or left a realm alone, and how to undo one realm's conversion; where a slow Node row spent its time
   (`diagnostics.nodeVisit`). Until the job runs the Node producer every
   checked URL records verdict `rejected` with reason
   `node-producer-unavailable`. For staging and
@@ -34,7 +37,7 @@ description: >-
   SSM, Loki auth) and `tail-logs` (the Loki wrapper). Use when someone asks
   about the shadow indexer, `shadow_index` rows or jobs, definition parity,
   `shadow_definitions`, shadow lag, the shadow-index lane, the codemod, a
-  codemod dry run, `realm_codemods`, or the
+  codemod dry run or batch, `realm_codemods`, `codemod_batches`, or the
   `SHADOW_INDEX` and `SHADOW_DEFINITIONS` flags.
 ---
 
@@ -409,8 +412,11 @@ One row per realm that has had a dry run. Deleting the realm deletes it.
 | `report`             | The codemod's report: outcomes, reason codes, counts, module URLs and hashes, never source or card values. `files` has the `contentHash` of each file read and whether it would be `changed`. Null when skipped    |
 | `translator_version` | The version of the codemod that ran: the worker's `indexer_version`, which covers the translator, then a hash of `runtime-common/codemod`. A row with another value than the newest rows have came from other code |
 | `job_id`             | The job that ran it                                                                                                                                                                                                |
-| `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                              |
-| `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                          |
+| `dry_run_at`         | When it began to read the realm, epoch ms. An older reading never replaces a newer one                                                                                                                             |
+| `applied`            | One entry per commit the codemod made to the realm (see "Applying the codemod"). A dry run never changes it                                                                                                        |
+| `reverted`           | Paths of the files whose owner put back what the codemod had converted. They are read but never changed again, unless a batch is started with `--include-reverted`                                                 |
+| `applying`           | A commit that is being made; null otherwise. One left by a job that died is settled by the realm's next conversion                                                                                                 |
+| `notice_released_at` | When the realm's owner could first see the report, epoch ms. Null until it is released to them                                                                                                                     |
 
 ### What state is a realm in?
 
@@ -468,6 +474,87 @@ SELECT reason.key AS code, sum(reason.value::int) AS definitions, count(*) AS re
  GROUP BY 1 ORDER BY 2 DESC;
 ```
 
+## Applying the codemod
+
+A batch converts realms, one after another unless told otherwise. Each realm's files are written as one commit, which realm-historian records as one revision, so its owner can undo it. Nothing starts a batch but an operator, and one is open at a time.
+
+### Start a batch
+
+```bash
+boxel realm-server codemod apply --realm-server <url> --realm <realmURL> [<realmURL>...]
+boxel realm-server codemod apply --realm-server <url> --next 10
+```
+
+`--next` takes that many of the realms that are ready: they have something to convert, their owners have had the report for the notice period, and nothing below refuses them. `--at-once <count>` has more than one realm under way, which speeds up a batch that mostly waits for indexing; conversions themselves never overlap. `--waive-notice` leaves out the notice period, for realms with no one to notify; the commit's entry then says `noticeWaived`. `--include-reverted`, with `--realm`, converts again the files their owners put back.
+
+The notice period is 14 days, or `CODEMOD_NOTICE_PERIOD_DAYS` on the realm server when the batch is started.
+
+A stored dry run says which realms to convert, and never what to write. The `codemod-apply` job runs the codemod again over the files as they are, so an edit made since the dry run is kept. If a file changes between that reading and the commit, nothing is written and the realm is read again. After three tries, a file that keeps changing is left out (`leftOut` in the realm's result), with every field that needs a helper in it. A field that needs a helper in another realm gets it committed there first, when that realm may be written to and has nothing of its own left to convert; its entry there has `forRealm`.
+
+### Follow, pause and resume a batch
+
+```sql
+SELECT id, paused_reason, finished_at, jsonb_array_length(waiting) AS waiting,
+       in_flight, results
+  FROM codemod_batches ORDER BY id DESC LIMIT 1;
+```
+
+```bash
+boxel realm-server codemod pause --realm-server <url>
+boxel realm-server codemod resume --realm-server <url>
+boxel realm-server codemod cancel --realm-server <url>
+```
+
+A realm that is being converted when a batch is paused or canceled is finished: a commit is never cut short. A paused batch keeps its waiting realms, and a canceled one drops them.
+
+`codemod-apply` converts a realm and `codemod-batch-advance` starts the next, both on the ordinary workers. An advance runs when a conversion ends and every minute. A realm stays in `in_flight` until the index passes its commit queued, and their renders, have ended and its revision is recorded. No realm is started while an index pass has waited more than 120 seconds for a worker (`CODEMOD_MAX_INDEX_QUEUE_WAIT_SEC` on the worker).
+
+| `paused_reason`    | What happened, and what to do                                                                                                                                                                                                                                                                |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `operator`         | Someone paused it                                                                                                                                                                                                                                                                            |
+| `canceled`         | Someone canceled it. It finishes once the realms under way have                                                                                                                                                                                                                              |
+| `failed`           | A conversion failed: `message` in the realm's result. A commit may have landed; the realm's next conversion finds out and records it                                                                                                                                                         |
+| `index-failed`     | An index pass of a commit was rejected. Read `jobs.result`, and `indexing-diagnostics`                                                                                                                                                                                                       |
+| `new-error-rows`   | The URLs in `newErrors` had no error row before the commit and have one now. A module that doesn't load shows here through its cards, so one without cards doesn't show. The owner may have caused it with an edit at the same time: compare the module with the commit's entry in `applied` |
+| `revision-missing` | A commit didn't show in the realm's history within ten minutes. Check that realm-historian is recording before you resume: until it is, the owner can't undo                                                                                                                                 |
+
+The realms after it wait until you resume or cancel. Fix or undo the realm first, then resume. When no realm is left, the batch finishes and keeps its `paused_reason`, so read the last batch's reason even when it has a `finished_at`.
+
+The realm's `outcome` in `results`:
+
+| Outcome              | Meaning                                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------------------------- |
+| `converted`          | A commit was made. `leftOut` names files that kept changing                                           |
+| `nothing-to-convert` | Nothing was written                                                                                   |
+| `refused`            | Left alone, for the `refusal` below. The batch goes on                                                |
+| `conflicts`          | Files kept changing while the realm was converted, a helper realm's included. Convert it another time |
+| `failed`             | See above                                                                                             |
+
+Refusals: `repo-backed` and `archived` (as for a dry run), `no-local-owner`, `published` (a published copy has no history), `no-dry-run`, `in-notice-period`, `no-history` (the realm's revisions aren't recorded, so its owner couldn't undo the commit) and `no-such-realm`.
+
+### Undo one realm
+
+Each entry of `applied` has the commit's `revision` and `previousRevision`, the `files` it changed with their hashes before and after, and the `fields` it converted, each with what can differ when an input is unset (`differsWhenEmpty`).
+
+```sql
+SELECT e->>'id' AS id, to_timestamp((e->>'at')::bigint / 1000) AS at, e->>'revision' AS revision,
+       e->>'previousRevision' AS previous_revision, e->>'forRealm' AS for_realm,
+       jsonb_array_length(e->'files') AS files, jsonb_array_length(e->'fields') AS fields
+  FROM realm_codemods, jsonb_array_elements(applied) AS e
+ WHERE realm_url = '<realmURL>' ORDER BY at DESC;
+```
+
+`boxel realm revert` restores a realm to a revision, so give it `previous_revision`:
+
+```bash
+boxel realm revert <previous_revision> --realm <realmURL> --dry-run --diff
+boxel realm revert <previous_revision> --realm <realmURL>
+```
+
+It restores every file to that revision, so it also undoes what was written since. When the preview lists files the commit didn't change, revert the commit's files one at a time by adding each path after the revision. It needs write access to the realm, so the owner runs it, or someone they gave access to.
+
+The next dry run or conversion finds the files that are back as they were and lists them in `reverted`. A commit with `for_realm` added helpers for that realm's fields. Undo the realm that uses them first, or its fields import what is gone.
+
 ## The `boxel:node-index` log channel
 
 Each shadow job that succeeds emits one `shadow-job` JSON line, on the worker (`service="worker"`). A failed job emits none; find it in `jobs` with `status = 'rejected'`. With definition builds on, each verdict a job records also emits a `definition-verdict` line, as it is recorded.
@@ -493,6 +580,8 @@ The `shadow-job` line:
 The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's.
 
 Each codemod dry run that stores its outcome emits one `codemod-dry-run` line: `realmURL`, `jobId`, `state`, `skipReason` when skipped, otherwise the report's counts (`definitionsConverted`, `definitionsPartlyConverted`, `definitionsCommented`, `definitionsNotConverted`, `fieldsConverted`, `fieldsLeft`, `reasons` by code, `filesToChange`, `filesUnread`), `translatorVersion` and `dryRunMs`.
+
+Each realm a batch reaches emits one `codemod-apply` line: `realmURL`, `jobId`, `batchId`, `outcome`, `refusal` when refused, `filesLeftOut`, `translatorVersion` and `applyMs`. What its indexing led to is in the batch's `results`.
 
 ```bash
 packages/observability/scripts/tail-logs.sh --env staging --service worker \

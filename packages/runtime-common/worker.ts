@@ -31,6 +31,10 @@ import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import type { NodeDefinitions } from './node-definitions/node-definitions.ts';
+import {
+  CODEMOD_APPLY_JOB_TYPE,
+  CODEMOD_BATCH_ADVANCE_JOB_TYPE,
+} from './jobs/codemod-batch.ts';
 import { CODEMOD_DRY_RUN_JOB_TYPE } from './jobs/codemod-dry-run.ts';
 import * as Tasks from './tasks/index.ts';
 import type {
@@ -476,6 +480,16 @@ export class Worker {
         this.#queue.register(
           CODEMOD_DRY_RUN_JOB_TYPE,
           Tasks['codemodDryRun'](taskArgs),
+        ),
+      [CODEMOD_APPLY_JOB_TYPE]: () =>
+        this.#queue.register(
+          CODEMOD_APPLY_JOB_TYPE,
+          Tasks['codemodApply'](taskArgs),
+        ),
+      [CODEMOD_BATCH_ADVANCE_JOB_TYPE]: () =>
+        this.#queue.register(
+          CODEMOD_BATCH_ADVANCE_JOB_TYPE,
+          Tasks['codemodBatchAdvance'](taskArgs),
         ),
       'media-cache-gc': () =>
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),

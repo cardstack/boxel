@@ -119,6 +119,7 @@ export const REWRITE_REALM_FILES = 'rewrite-realm-files';
 export interface RewriteRealmFilesPayload {
   realmURL: string;
   files: RealmFileRewrite[];
+  correlationId?: string;
 }
 
 // What the realm server answers a rewrite with. A refusal wrote nothing, and
