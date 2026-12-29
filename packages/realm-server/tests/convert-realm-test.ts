@@ -984,6 +984,7 @@ export const Local = class Money extends CardDef {
   test("leaves a field that reads a member that isn't a field", async function (assert) {
     let { files, report } = await convert({
       [`${REALM}part.gts`]: `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 export class Price extends FieldDef {
   @field amount = contains(StringField);
@@ -991,6 +992,7 @@ export class Price extends FieldDef {
 }
 export class Part extends CardDef {
   @field name = contains(StringField);
+  @field rank = contains(NumberField);
   @field price = contains(Price);
   get label(): string { return 'Part'; }
 }
@@ -1010,6 +1012,9 @@ export class Kit extends Part {
   @field property = contains(StringField, { computeVia() { return this.color; } });
   @field linked = contains(StringField, { computeVia() { return this.main?.price?.shown; } });
   @field listed = contains(StringField, { computeVia() { return this.parts.map((p) => p.label).join(); } });
+  @field first = contains(StringField, { computeVia() { return this.parts[0]?.label; } });
+  @field lowest = contains(StringField, { computeVia() { return [...this.parts].sort((a, b) => a.rank - b.rank)[0]?.label; } });
+  @field firstName = contains(StringField, { computeVia() { return this.parts[0]?.name; } });
   @field helped = contains(StringField, { computeVia() { return labelOf(this.main); } });
   @field plain = contains(StringField, { computeVia() { return this.main?.price?.amount; } });
   @field length = contains(StringField, { computeVia() { return this.name.length; } });
@@ -1043,6 +1048,9 @@ export class BigKit extends Kit {
       property: left,
       linked: left,
       listed: left,
+      first: left,
+      lowest: left,
+      firstName: 'converted',
       helped: left,
       plain: 'converted',
       length: 'converted',
@@ -1052,7 +1060,7 @@ export class BigKit extends Kit {
       bigOwn: left,
     });
     let kit = files.find(({ moduleURL }) => moduleURL === `${REALM}kit.gts`)!;
-    assert.strictEqual(kit.source.split('reads-getter: ').length - 1, 7);
+    assert.strictEqual(kit.source.split('reads-getter: ').length - 1, 9);
     assert.true(realmReportMarkdown(report).includes('### reads-getter\n'));
   });
 

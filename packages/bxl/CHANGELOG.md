@@ -254,6 +254,9 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- `analyzeBxlFormula` follows `js_index` to the element it picks, so
+  `js_index(.items; 0).price` reads `items.price`. It gave only `items`.
+
 - `js_spread`, `js_sort` and the other list builtins keep a query-backed
   list's cards readable. Such a field returns a tracked array, whose iterator
   handed the builtins raw cards, so every field a formula then read from one
