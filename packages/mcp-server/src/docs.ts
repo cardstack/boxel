@@ -58,6 +58,9 @@ export interface Docs {
   files: ReadonlyMap<string, string>;
   // The top files the index lists.
   listedFiles: readonly DocsListedFile[];
+  // The release's skills marked `boxel.surface: app`, which are not served,
+  // so a topic in one can be refused with where to look instead.
+  appOnlySkills: ReadonlySet<string>;
 }
 
 export interface DocsListedFile {
@@ -72,6 +75,7 @@ export const NO_DOCS: Docs = {
   skills: [],
   files: new Map(),
   listedFiles: [],
+  appOnlySkills: new Set(),
 };
 
 export interface LoadDocsOptions {
@@ -88,14 +92,19 @@ export interface LoadDocsOptions {
 export function loadDocs({ ownSkillsDir, boxelSkills }: LoadDocsOptions): Docs {
   let files = new Map<string, string>();
   let skills: DocsSkill[] = [];
-  let own = readSkills(ownSkillsDir, files, new Set());
+  let appOnlySkills = new Set<string>();
+  let own = readSkills(ownSkillsDir, files, new Set(), appOnlySkills);
   let ownNames = new Set(own.map((skill) => skill.name));
   skills.push(...own.sort(byName));
   let listedFiles: DocsListedFile[] = [];
   let source: string | undefined;
   if (boxelSkills && existsSync(boxelSkills.dir)) {
     source = boxelSkills.source;
-    skills.push(...readSkills(boxelSkills.dir, files, ownNames).sort(byName));
+    skills.push(
+      ...readSkills(boxelSkills.dir, files, ownNames, appOnlySkills).sort(
+        byName,
+      ),
+    );
     for (let file of LISTED_TOP_FILES) {
       if (readTopFile(boxelSkills.dir, file.path, files)) {
         listedFiles.push(file);
@@ -105,7 +114,7 @@ export function loadDocs({ ownSkillsDir, boxelSkills }: LoadDocsOptions): Docs {
       readTopFile(boxelSkills.dir, path, files);
     }
   }
-  return { source, skills, files, listedFiles };
+  return { source, skills, files, listedFiles, appOnlySkills };
 }
 
 // Adds a file at the top of the release to `files`, if it is there.
@@ -128,11 +137,13 @@ function byName(a: DocsSkill, b: DocsSkill): number {
 
 // The skills in `dir`, one per folder holding a `SKILL.md`, with each served
 // file of theirs added to `files`. A skill marked for the app only, and one
-// named in `skip`, is left out with all its files.
+// named in `skip`, is left out with all its files; the app-only ones are
+// added to `appOnly`.
 function readSkills(
   dir: string,
   files: Map<string, string>,
   skip: ReadonlySet<string>,
+  appOnly: Set<string>,
 ): DocsSkill[] {
   if (!existsSync(dir)) {
     return [];
@@ -151,6 +162,7 @@ function readSkills(
     let text = readFileSync(entry, 'utf8');
     let frontMatter = readFrontMatter(text);
     if (frontMatter.surface === 'app') {
+      appOnly.add(name);
       continue;
     }
     skills.push({ name, description: frontMatter.description ?? '' });
@@ -323,6 +335,15 @@ export function topicPath(docs: Docs, topic: string): string | undefined {
   return [path, `${path}/README.md`, `${path}/${SKILL_FILE}`].find((file) =>
     docs.files.has(file),
   );
+}
+
+// The app-only skill a topic names or lies in, such as `source-code-editing`
+// for `source-code-editing/SKILL.md` or `boxel/../source-code-editing`, or
+// undefined when it names none.
+export function appOnlySkillOf(docs: Docs, topic: string): string | undefined {
+  let path = posix.normalize(topic.trim().replace(/^\/+|\/+$/g, ''));
+  let skill = path.split('/')[0];
+  return docs.appOnlySkills.has(skill) ? skill : undefined;
 }
 
 // A file's text cut into pages, each at most `budget` bytes once written as

@@ -207,8 +207,6 @@ test('refuses a topic it does not serve: unknown, app-only, binary or outside th
   let docs = docsFor();
   for (let topic of [
     'no-such-skill',
-    'boxel-environment',
-    'boxel-environment/SKILL.md',
     'catalog-reuse/references/picture.png',
     '../catalog-reuse/SKILL.md',
     'index.json',
@@ -217,6 +215,23 @@ test('refuses a topic it does not serve: unknown, app-only, binary or outside th
     assert.equal(result.isError, true, topic);
     assert.equal(value.refused, 'not-found', topic);
     assert.match(value.next, /no arguments/);
+    assert.equal(report.refused, 'not-found');
+  }
+  // A topic in an app-only skill says so, and points at the connector's own
+  // skill; a skill's link into one resolves to it too.
+  for (let topic of [
+    'boxel-environment',
+    'boxel-environment/SKILL.md',
+    'catalog-reuse/../boxel-environment/references/x.md',
+  ]) {
+    let { result, value, report } = await call(docs, { topic });
+    assert.equal(result.isError, true, topic);
+    assert.equal(value.refused, 'not-found', topic);
+    assert.match(
+      value.message,
+      /`boxel-environment`, a skill for the Boxel app/,
+    );
+    assert.match(value.next, /`boxel-mcp`/);
     assert.equal(report.refused, 'not-found');
   }
 });
