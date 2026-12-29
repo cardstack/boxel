@@ -254,13 +254,12 @@ module('Acceptance | markdown BFM card references', function (hooks) {
           ...SYSTEM_CARD_FIXTURE_CONTENTS,
           'pet.gts': `
             import { CardDef, Component, contains, field, StringField } from '@cardstack/base/card-api';
+            import { bxl, jq } from '@cardstack/bxl';
             export class Pet extends CardDef {
               static displayName = 'Pet';
               @field name = contains(StringField);
               @field cardTitle = contains(StringField, {
-                computeVia: function () {
-                  return this.name;
-                },
+                computeVia: bxl(jq\`.name\`),
               });
               static embedded = class Embedded extends Component {
                 <template>

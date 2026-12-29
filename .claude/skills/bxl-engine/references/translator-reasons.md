@@ -51,12 +51,12 @@ to the statements after them; `switch`, with cases held to the same rule as
 `!==` against a literal, or between two values that are always primitives;
 `== null` and `!= null`; `Number()`, `String()`, `Boolean()`, and
 `Math.round`, `floor`, `ceil`, `trunc`, `abs`, `pow`, `max` and `min`;
-`parseFloat`, `isNaN`, `isFinite`, `Number.isNaN` and `Number.isFinite`;
-`toFixed`, and `toLocaleString('en-US')`, on a number; `new Date(value)`,
+`parseFloat`, `isNaN`, `isFinite`, `Number.isNaN`, `Number.isFinite` and
+`Array.isArray`; `toFixed`, and `toLocaleString('en-US')`, on a number; `new Date(value)`,
 `Date.UTC(…)`, `getTime`, `toISOString` and the `getUTC…` methods; template
 literals; array literals, spreads included; and `map`, `filter`, `reduce`,
-`find`, `some`, `every`, `flatMap`, `flat`, `join` and `sort` on a list, where a
-callback is written inline, is a helper, or is `Boolean`, `Number`, `String` or
+`find`, `some`, `every`, `flatMap`, `flat`, `join`, `sort` and `reverse` on a
+list, where a callback is written inline, is a helper, or is `Boolean`, `Number`, `String` or
 `parseFloat`. `.length` translates, and so do `slice`, `includes` and
 `indexOf`, on a string or a list, and `trim`, `toUpperCase`, `toLowerCase`,
 `substring`, `split`, `startsWith`, `endsWith`, `padStart` and `replace` on a
@@ -119,6 +119,8 @@ leave out the test for a list that may be `null`:
 | `this.a.some((x) => x.n > 1)`                     | `any(.a[] as $x \| js_lt(1; $x.n); .)`, and `all` for `every`                             |
 | `this.a.flatMap((x) => x.tags)`                   | `js_flat([.a[] as $x \| $x.tags]; 1)`                                                     |
 | `[...this.a, this.b]`                             | `[js_spread(.a)[], .b]`                                                                   |
+| `[...this.a].reverse()`                           | `(js_spread(.a) \| reverse)`                                                              |
+| `Array.isArray(this.a)`                           | `((.a \| type) == "array")`                                                               |
 
 In a `reduce` body jq's `.` is the accumulator, so a body that reads the
 card's fields reads them through `$card`, bound before the `reduce`, and the
@@ -170,8 +172,9 @@ These stay rejected, because the translation would give another value:
   would give a sum in BXL. The same goes for any `undefined` the body names,
   such as `n = undefined` or `this.a ? undefined : 2`, and for passing one as
   `reduce`'s initial value, or as text a string method searches for or inserts.
-  It goes for putting one in a list, with a literal or `push`, for comparing one
-  in a `sort` comparator, and for returning one from a callback such as `map`'s,
+  It goes for putting one in a list, with a literal or `push`, though not in
+  `[a, b].filter(Boolean)`, which drops it before anything reads it. It goes
+  for comparing one in a `sort` comparator, and for returning one from a callback such as `map`'s,
   since the code that reads it there can't tell. Reading one otherwise
   translates, and so does returning one as the field's value, unless the body
   builds a [compound value](#compound-values), or from a callback that is only
@@ -186,11 +189,11 @@ These stay rejected, because the translation would give another value:
 
 ### Sorting
 
-`sort` changes its list in place, so it translates only on a list the
-expression itself just built, which nothing else can read: a spread, or what
-`slice`, `map`, `filter`, `split` and the other methods that give a new list
-return. On anything else it is a `mutation`: the card's own list is saved in
-the index row in the order the sort leaves it.
+`sort` and `reverse` change their list in place, so they translate only on a
+list the expression itself just built, which nothing else can read: a spread, or
+what `slice`, `map`, `filter`, `split` and the other methods that give a new list
+return. On anything else they are a `mutation`: the card's own list is saved in
+the index row in the order it is left in.
 
 A comparator becomes the keys it compares, worked out once for each element,
 and the order it puts them in:
@@ -298,9 +301,12 @@ what the field holds. `as` is a `Ref`, as in the module IR.
   the left is `undefined`, card-api gives the field its empty value, and when it
   is `null` it doesn't, and BXL holds both as `null`. Use a ternary. For a `containsMany` it is
   an element of a returned array literal, or what the inline callback of a
-  returned `map` returns. One made with `new` and held in a constant, filtered, sorted, spread into
-  a list, returned from a `flatMap`, read from or nested in another is
-  rejected, and so is one a helper returns.
+  returned `map` returns. One held in a variable translates when the
+  statements up to its `return` only set its fields:
+  `let m = new Money(); m.amount = this.a; return m;` gives `{ amount: .a }`.
+  One made with `new` and held in a variable in any other way, filtered,
+  sorted, spread into a list, returned from a `flatMap`, read from or nested in
+  another is rejected, and so is one a helper returns.
 - **The class is the field's declared type,** which an object literal takes
   too. Any other class is rejected, a subclass included: the formula reads its
   class when the card's module loads, where `new` reads it when the field is
@@ -310,8 +316,8 @@ what the field holds. `as` is a `Ref`, as in the module IR.
 - **A path that returns nothing gives the field's empty value,** as card-api
   does for `undefined`: `{}`, an instance with no values, or `[]` for a
   `containsMany`. That covers `return;`, `return undefined`, the end of the
-  body, a returned `list?.map(…)`, `filter`, `flatMap`, `flat`, `slice` or
-  `sort` with no list, and a returned `find` that finds nothing, or finds a
+  body, a returned `list?.map(…)`, `filter`, `flatMap`, `flat`, `slice`, `sort`
+  or `reverse` with no list, and a returned `find` that finds nothing, or finds a
   `null`. Any other returned `null` stays `null`, including the result of one of
   those calls that a variable held first, where card-api gives JavaScript's
   `undefined` the empty value.
@@ -429,7 +435,7 @@ or an array or object of literals, nested to any depth.
   gives `null`. `??`, `||`, `&&`, a truthiness test, `===` with a literal,
   `== null`, `join` and returning the value treat the two alike. Arithmetic,
   `<`, string building, `String()`, `Number()` and `Math` don't, and neither
-  may a helper it is passed to, so there the lookup is a `computed-member`
+  may a helper it is passed to, alone or in a list, so there the lookup is a `computed-member`
   until it has a fallback. `Held` (`translate.ts`) carries what is known of a
   value through names, conditions, list items and what a helper returns. A
   variable that is assigned again, or that a loop changes, may hold any of the
@@ -489,7 +495,7 @@ again.
 | `reduce-without-initial-value` | calls `reduce` without an initial value, which throws on an empty list                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Pass the initial value                                                                                                                                                      |
 | `nullable-separator`           | gives `join` a separator that may be `null` or `undefined`: JavaScript joins with "null" for one and a comma for the other, and BXL holds both as `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Give it a fallback: `separator ?? ','`                                                                                                                                      |
 | `unassigned-variable`          | converts a variable that may not have been assigned yet, or another `undefined` the body gives, to text or a number, puts it in a list, passes it as `reduce`'s initial value, or returns it from a callback whose value isn't only tested, where JavaScript has `undefined` and BXL has `null`                                                                                                                                                                                                                                                                                                                                                                                                          | Give it a first value, such as `let total = 0`                                                                                                                              |
-| `mutation`                     | assigns to a property or a constant, changes a variable from inside a callback other than `forEach`'s, deletes, pushes to a list something else may hold, sorts in place a list it didn't just build, such as `this.items.sort()` or a local variable, uses `++` or `--` on a value that may not be a number, or declares a `var` inside a block, which assigns to the function's `var` of that name; see [Loops](#loops-and-variables-that-change)                                                                                                                                                                                                                                                      | Rewrite as constants, or a list `reduce`; copy a list before sorting it: `[...list].sort()`                                                                                 |
+| `mutation`                     | assigns to a constant, or to a property other than one of a compound value it fills in and returns, changes a variable from inside a callback other than `forEach`'s, deletes, pushes to a list something else may hold, sorts or reverses in place a list it didn't just build, such as `this.items.sort()` or a local variable, uses `++` or `--` on a value that may not be a number, or declares a `var` inside a block, which assigns to the function's `var` of that name; see [Loops](#loops-and-variables-that-change)                                                                                                                                                                           | Rewrite as constants, or a list `reduce`; copy a list before sorting or reversing it: `[...list].sort()`                                                                    |
 | `loop`                         | has a loop other than `for…of` or `forEach`, leaves one early with `return` or `break`, or uses `break` or a labeled `continue` elsewhere than at the end of a `switch` case                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | A list `map`, `filter` or `reduce`                                                                                                                                          |
 | `try-catch`                    | has a `finally` or a `catch` that does more than return a value, or a `try` block that can throw and either wouldn't give `null` there or has a `catch` that returns something other than text or `null`; see [`try` and `catch`](#try-and-catch)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Drop the `try`: the Node indexer turns an evaluation error into `null`, so a fallback the `catch` returned becomes a blank field                                            |
 | `throw`                        | throws                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | None: a formula can't raise an error                                                                                                                                        |
@@ -522,6 +528,14 @@ has the value that causes it:
   JavaScript and `true` in BXL. `startsWith`, `endsWith`, `indexOf` and the text
   `replace` looks for do the same. They differ only when the text holds one of
   those words, or part of one, so `differsWhenEmpty` leaves them out.
+- **A read after a write, in the same microtask, gives the old value.** A
+  formula keeps its result for a card until the current microtask ends, so code
+  that reads a computed field, writes a field it depends on and reads it again
+  without an `await` gets the first result, where JavaScript works out the new
+  one. Indexing doesn't write to a card, so row parity never shows this. Look
+  for it in the card's actions and components. `await Promise.resolve()` before
+  the second read gives the new value, and so does
+  `expression(…, { memoize: false })`, which works the field out on every read.
 - **A property of `null` reads as `null`.** Where `this.customer.name`
   throws in JavaScript because `customer` is empty, the translation reads
   `null` and goes on, since a formula can't raise an error.

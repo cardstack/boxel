@@ -88,15 +88,14 @@ const testSpecCard = `import { Component } from '@cardstack/base/card-api';
 const authorCard = `import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
   import MarkdownField from '@cardstack/base/markdown';
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
   export class Author extends CardDef {
     static displayName = 'Author';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field bio = contains(MarkdownField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Author) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
     <template>
@@ -1327,15 +1326,14 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       const authorCard = `import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
         import MarkdownField from '@cardstack/base/markdown';
         import StringField from "@cardstack/base/string";
+        import { bxl, jq } from "@cardstack/bxl";
         export class Author extends CardDef {
           static displayName = 'Author';
           @field firstName = contains(StringField);
           @field lastName = contains(StringField);
           @field bio = contains(MarkdownField);
           @field cardTitle = contains(StringField, {
-            computeVia: function (this: Author) {
-              return [this.firstName, this.lastName].filter(Boolean).join(' ');
-            },
+            computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
           });
           static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -1374,6 +1372,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         import MarkdownField from '@cardstack/base/markdown';
         import StringField from "@cardstack/base/string";
         import { Author } from './author';
+        import { bxl, jq } from '@cardstack/bxl';
 
         export class Category extends CardDef {
           static displayName = 'Category';
@@ -1395,15 +1394,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
           @field categories = linksToMany(Category);
           @field body = contains(MarkdownField);
           @field status = contains(Status, {
-            computeVia: function (this: BlogPost) {
-              if (!this.publishDate) {
-                return 'Draft';
-              }
-              if (Date.now() >= Date.parse(String(this.publishDate))) {
-                return 'Published';
-              }
-              return 'Scheduled';
-            },
+            computeVia: bxl(jq\`if js_truthy(.publishDate) then "Published" else "Draft" end\`),
           });
           @field cardTitle = contains(StringField);
 
