@@ -442,6 +442,20 @@ export default class MatrixService extends Service {
     this.holdForOtherAccount(user);
   };
 
+  // Another tab may have switched accounts without this tab having heard of it
+  // yet. Holds this tab if so, and says whether it is held.
+  private holdIfAccountChanged(): boolean {
+    let storedUser = this.persistedUserId;
+    if (
+      !this.otherTabAccount &&
+      storedUser &&
+      storedUser !== this.loadedUserId
+    ) {
+      this.holdForOtherAccount(storedUser);
+    }
+    return Boolean(this.otherTabAccount);
+  }
+
   private holdForOtherAccount(user: string) {
     holdSharedSessions();
     stopWorkerAuthorizingThisTab();
@@ -1689,7 +1703,7 @@ export default class MatrixService extends Service {
     window.addEventListener('pagehide', onLeave);
     try {
       let outcome = await this.boot(opts, () => isLeavingPage);
-      while (outcome === 'interrupted' && !this.otherTabAccount) {
+      while (outcome === 'interrupted') {
         let client = this._client;
         // Returning here would render the sign-in page, whose redirect
         // replaces the navigation the user started. A page that stays, because
@@ -1700,14 +1714,8 @@ export default class MatrixService extends Service {
         if (this.isDestroying || this.isDestroyed || this._client !== client) {
           return;
         }
-        // Another tab may have switched accounts without this tab having heard
-        // of it yet. Booting would then act as that account in this page
-        // (ADR 060 §1.1).
-        let storedUser = this.persistedUserId;
-        if (storedUser && storedUser !== this.loadedUserId) {
-          this.holdForOtherAccount(storedUser);
-        }
-        if (this.otherTabAccount) {
+        // Booting would act as the other account in this page (ADR 060 §1.1).
+        if (this.holdIfAccountChanged()) {
           return;
         }
         isLeavingPage = false;
@@ -1756,11 +1764,16 @@ export default class MatrixService extends Service {
     }
 
     this.configureClientWithAuth(auth);
+    let client = this._client;
 
     if (this.client.isLoggedIn()) {
       this.realmServer.setClient(this.client);
       if (isTesting()) console.warn('[start-phase] realmServer.login');
       await this.realmServer.login();
+      // Saving this session would sign the other tab's account out.
+      if (this.holdIfAccountChanged()) {
+        return;
+      }
       this.subscribeToRealmsListUpdatesOnce();
       this.saveAuth(auth);
       this.bindEventListeners();
@@ -2074,14 +2087,20 @@ export default class MatrixService extends Service {
         // already populated and resets postLoginCompleted, which would strand
         // the index route on the login form.
         if (!loginCompletedThisRun) {
+          // Another boot took over, and this failure is not about its session.
+          if (this._client !== client) {
+            return;
+          }
+          // Signing out would clear the other account's session, and drop the
+          // open cards from the address that Reload loads.
+          if (this.holdIfAccountChanged()) {
+            return;
+          }
           // The Matrix SDK's error for a request no server answered. It also
           // covers a page left without a `beforeunload`, which not every
           // mobile browser fires.
           let isUnanswered = (e as Error)?.name === 'ConnectionError';
-          // The tab that switched accounts has already ended a held tab's
-          // session, so its requests fail. Signing out here would also drop
-          // the open cards from the address that Reload loads.
-          if (isLeavingPage() || isUnanswered || this.otherTabAccount) {
+          if (isLeavingPage() || isUnanswered) {
             return 'interrupted';
           }
           await this.logout();

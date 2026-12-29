@@ -626,9 +626,9 @@ module('Integration | matrix-service | a boot that fails', function (hooks) {
     await (getService('matrix-service') as MatrixService).ready;
   });
 
-  function failReads(failure: () => Error) {
+  function failReads(failure: () => Error | Promise<Error>) {
     MockClient.prototype.getAccountDataFromServer = async () => {
-      throw failure();
+      throw await failure();
     };
   }
 
@@ -636,7 +636,7 @@ module('Integration | matrix-service | a boot that fails', function (hooks) {
   // fails with `retryFailure`. A second wait fails the test, which would
   // otherwise boot forever.
   function failFirstBoot(
-    failure: () => Error,
+    failure: () => Error | Promise<Error>,
     {
       retryFailure,
       whileWaiting,
@@ -808,21 +808,50 @@ module('Integration | matrix-service | a boot that fails', function (hooks) {
     await assertHeld(matrixService);
   });
 
-  test('does not sign out, which would reset the address, when the switch is what fails the boot', async function (assert) {
-    let { matrixService, waits } = failFirstBoot(() => {
-      storeOtherAccount();
-      announceOtherAccount();
-      return new Error('this device was signed out');
+  for (let heard of [true, false]) {
+    test(`does not sign out when the switch is what fails the boot, ${heard ? 'after' : 'before'} this tab hears of it`, async function (assert) {
+      let { matrixService, waits } = failFirstBoot(() => {
+        storeOtherAccount();
+        if (heard) {
+          announceOtherAccount();
+        }
+        return new Error('this device was signed out');
+      });
+      // Signing out would also reset the address that Reload loads.
+      let logout = matrixService.logout;
+      matrixService.logout = async function (...args) {
+        assert.step('logout');
+        await logout.apply(matrixService, args);
+      };
+      await matrixService.start();
+
+      assert.verifySteps([]);
+      assert.strictEqual(waits(), 0, 'a held tab does not wait to boot again');
+      await assertHeld(matrixService);
     });
-    matrixService.logout = async () => {
-      assert.step('logout');
-    };
+  }
+
+  test('does not store its session over the one another tab switched to', async function () {
+    let matrixService = getService('matrix-service') as MatrixService;
+    let realmServer = getService('realm-server') as RealmServerService;
+    realmServer.login = async () => storeOtherAccount();
     await matrixService.start();
 
-    assert.verifySteps([]);
-
-    assert.strictEqual(waits(), 0, 'a held tab does not wait to boot again');
     await assertHeld(matrixService);
+  });
+
+  test('leaves the session alone when another boot took over before the first one failed', async function (assert) {
+    let { matrixService, waits } = failFirstBoot(async () => {
+      MockClient.prototype.getAccountDataFromServer = readAccountData;
+      await matrixService.start();
+      // Would sign out a boot that ran after this one.
+      failReads(() => new Error('refused'));
+      return connectionError();
+    });
+    await matrixService.start();
+
+    assert.strictEqual(waits(), 0, 'the first boot does not wait to run again');
+    assert.true(matrixService.isLoggedIn, 'the session is still up');
   });
 
   test('leaves the session alone when another boot took over while it waited', async function (assert) {
