@@ -1,4 +1,5 @@
 import { FileContentMismatchError } from './file-content-mismatch-error.ts';
+import { inflate } from './inflate.ts';
 
 // The document facts the shells surface for a PDF: how long it is, what it calls
 // itself, and who made it. Every field is optional — a PDF need not carry an
@@ -37,23 +38,6 @@ const OBJSTM_INFLATE_BUDGET = 16 * 1024 * 1024;
 // the original bytes by a position it found in the string.
 function latin1(bytes: Uint8Array): string {
   return new TextDecoder('latin1').decode(bytes);
-}
-
-// Inflate a zlib stream (PDF FlateDecode is RFC 1950). Returns undefined when no
-// decompressor is available or the bytes won't inflate, so one bad stream never
-// fails the whole read.
-async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array | undefined> {
-  if (typeof DecompressionStream === 'undefined') {
-    return undefined;
-  }
-  try {
-    let stream = new Blob([bytes as BlobPart])
-      .stream()
-      .pipeThrough(new DecompressionStream('deflate'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
-  } catch {
-    return undefined;
-  }
 }
 
 // The searchable text of a PDF: its raw bytes as Latin-1, plus the inflated
@@ -101,7 +85,16 @@ async function buildCorpus(bytes: Uint8Array): Promise<string> {
     ) {
       end--;
     }
-    let decoded = await inflateZlib(bytes.subarray(start, end));
+    // PDF FlateDecode is a zlib stream. One that won't inflate is passed over,
+    // and one that would take more than the rest of the budget ends the scan.
+    let decoded = await inflate(
+      bytes.subarray(start, end),
+      'deflate',
+      OBJSTM_INFLATE_BUDGET - inflated,
+    );
+    if (decoded === 'too-large') {
+      break;
+    }
     if (decoded) {
       inflated += decoded.byteLength;
       parts.push(latin1(decoded));

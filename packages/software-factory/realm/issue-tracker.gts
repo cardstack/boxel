@@ -28,13 +28,13 @@ import {
   FittedCard,
   KanbanColumnConfigSidebar,
   KanbanPlane,
-  ContextButton,
   Menu,
   Tooltip,
   type KanbanColumnConfig,
   type KanbanPlacement,
 } from '@cardstack/boxel-ui/components';
 import { bool, cn, cssVar, eq, MenuItem } from '@cardstack/boxel-ui/helpers';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Switch } from '@cardstack/pretui/components/switch';
 
 import BookOpen from '@cardstack/boxel-icons/book-open';
@@ -226,7 +226,7 @@ class IssueIsolated extends Component<typeof Issue> {
         </div>
         <div class='header-title-row'>
           <h1 class='issue-title'><@fields.cardTitle /></h1>
-          <ContextButton
+          <IconButton
             class='sidebar-toggle'
             @icon={{if
               this.showSidebar
@@ -234,9 +234,11 @@ class IssueIsolated extends Component<typeof Issue> {
               LayoutSidebarRightExpand
             }}
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
-            @variant='ghost'
-            @isToggle={{true}}
-            @isActive={{this.showSidebar}}
+            @appearance='plain'
+            @size='l'
+            @iconWidth='1.25rem'
+            @iconHeight='1.25rem'
+            @pressed={{this.showSidebar}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -404,6 +406,10 @@ class IssueIsolated extends Component<typeof Issue> {
       .sidebar-toggle {
         margin-left: auto;
         flex-shrink: 0;
+        --pretui-button-bg-hover: var(--hover);
+      }
+      .sidebar-toggle[aria-pressed='true'] {
+        background-color: var(--hover);
       }
       .id-chip {
         font-size: 0.75rem;
@@ -723,7 +729,7 @@ class IssueEdit extends Component<typeof Issue> {
           >
             <@fields.summary />
           </FieldContainer>
-          <ContextButton
+          <IconButton
             class='sidebar-toggle'
             @icon={{if
               this.showSidebar
@@ -731,9 +737,11 @@ class IssueEdit extends Component<typeof Issue> {
               LayoutSidebarRightExpand
             }}
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
-            @variant='ghost'
-            @isToggle={{true}}
-            @isActive={{this.showSidebar}}
+            @appearance='plain'
+            @size='l'
+            @iconWidth='1.25rem'
+            @iconHeight='1.25rem'
+            @pressed={{this.showSidebar}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -891,7 +899,11 @@ class IssueEdit extends Component<typeof Issue> {
       .sidebar-toggle {
         margin-left: auto;
         flex-shrink: 0;
+        --pretui-button-bg-hover: var(--hover);
         align-self: end;
+      }
+      .sidebar-toggle[aria-pressed='true'] {
+        background-color: var(--hover);
       }
       .issue-body {
         flex: 1;
@@ -1486,7 +1498,7 @@ class ProjectIsolated extends Component<typeof Project> {
         </div>
         <div class='header-chips'>
           <h1 class='project-title'><@fields.cardTitle /></h1>
-          <ContextButton
+          <IconButton
             class='sidebar-toggle'
             @icon={{if
               this.showSidebar
@@ -1494,9 +1506,11 @@ class ProjectIsolated extends Component<typeof Project> {
               LayoutSidebarRightExpand
             }}
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
-            @variant='ghost'
-            @isToggle={{true}}
-            @isActive={{this.showSidebar}}
+            @appearance='plain'
+            @size='l'
+            @iconWidth='1.25rem'
+            @iconHeight='1.25rem'
+            @pressed={{this.showSidebar}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -1681,6 +1695,10 @@ class ProjectIsolated extends Component<typeof Project> {
       .sidebar-toggle {
         margin-left: auto;
         flex-shrink: 0;
+        --pretui-button-bg-hover: var(--hover);
+      }
+      .sidebar-toggle[aria-pressed='true'] {
+        background-color: var(--hover);
       }
       .project-title {
         margin: 0;
@@ -2033,7 +2051,7 @@ class ProjectEdit extends Component<typeof Project> {
           >
             <@fields.projectName />
           </FieldContainer>
-          <ContextButton
+          <IconButton
             class='sidebar-toggle'
             @icon={{if
               this.showSidebar
@@ -2041,9 +2059,11 @@ class ProjectEdit extends Component<typeof Project> {
               LayoutSidebarRightExpand
             }}
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
-            @variant='ghost'
-            @isToggle={{true}}
-            @isActive={{this.showSidebar}}
+            @appearance='plain'
+            @size='l'
+            @iconWidth='1.25rem'
+            @iconHeight='1.25rem'
+            @pressed={{this.showSidebar}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -2275,7 +2295,11 @@ class ProjectEdit extends Component<typeof Project> {
       .sidebar-toggle {
         margin-left: auto;
         flex-shrink: 0;
+        --pretui-button-bg-hover: var(--hover);
         align-self: end;
+      }
+      .sidebar-toggle[aria-pressed='true'] {
+        background-color: var(--hover);
       }
       .project-body {
         flex: 1;
@@ -3167,9 +3191,15 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
                 <:trigger as |bindings|>
                   <Tooltip @placement='top'>
                     <:trigger>
-                      <ContextButton
+                      <IconButton
+                        class='group-by-btn'
                         @icon={{ListFilter}}
                         @label='Group by'
+                        @appearance='plain'
+                        @size='l'
+                        @iconWidth='1.25rem'
+                        @iconHeight='1.25rem'
+                        title=''
                         {{bindings}}
                       />
                     </:trigger>
@@ -3216,7 +3246,7 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
             </FieldContainer>
             <Tooltip @placement='top'>
               <:trigger>
-                <ContextButton
+                <IconButton
                   class='configure-btn'
                   @icon={{Settings}}
                   @label={{if
@@ -3224,9 +3254,12 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
                     'Close config sidebar'
                     'Open config sidebar'
                   }}
-                  @variant='highlight'
-                  @isToggle={{true}}
-                  @isActive={{this.isSidebarOpen}}
+                  @appearance='plain'
+                  @size='l'
+                  @iconWidth='1.25rem'
+                  @iconHeight='1.25rem'
+                  @pressed={{this.isSidebarOpen}}
+                  title=''
                   data-test-configure-columns-btn
                   {{on 'click' this.toggleSidebar}}
                 />
@@ -3458,6 +3491,16 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
       .compact-group-by-btn {
         display: none;
         position: relative;
+      }
+      .group-by-btn,
+      .configure-btn {
+        --pretui-button-bg-hover: var(--primary);
+        --pretui-button-fg-hover: var(--primary-foreground);
+      }
+      .group-by-btn[aria-expanded='true'],
+      .configure-btn[aria-pressed='true'] {
+        background-color: var(--primary);
+        color: var(--primary-foreground);
       }
 
       /* ── Narrow (< 640px): stack toolbar, overlay config sidebar ── */

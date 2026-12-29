@@ -23,6 +23,7 @@ import type { OAuthProviderCleanup } from './oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from '../ai-batches.ts';
 import type { CreateIndexVisitProducer } from '../index-runner/index-visit-producer.ts';
 import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
+import type { NodeVisitSettings } from '../shadow-index/check-rows.ts';
 export type * from './lint.ts';
 export * from '#lint-task';
 export * from './full-reindex.ts';
@@ -88,6 +89,9 @@ export interface TaskArgs {
   // Builds the Node indexer's definition entries. Optional: without it a
   // `shadow_index` job builds none.
   nodeDefinitions?: NodeDefinitions;
+  // How the Node indexer visits files. Optional: without it, or without
+  // `nodeDefinitions`, a `shadow_index` job compares no rows.
+  nodeVisitSettings?: NodeVisitSettings;
   virtualNetwork: VirtualNetwork;
   log: LoggerInstance;
   matrixURL: string;
