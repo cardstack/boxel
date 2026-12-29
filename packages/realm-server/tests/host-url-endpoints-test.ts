@@ -1,6 +1,8 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { basename, join } from 'path';
+import fsExtra from 'fs-extra';
+import { v4 as uuidv4 } from 'uuid';
 import type { SuperTest, Test } from 'supertest';
 import type { Realm, RealmAdapter } from '@cardstack/runtime-common';
 import {
@@ -21,6 +23,9 @@ import {
   testRealmURL,
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+import { upsertPublishedRealmInRegistry } from '../lib/realm-registry-writes.ts';
+
+const { ensureDirSync, pathExistsSync, writeFileSync } = fsExtra;
 import {
   testOAuthProviderConfig,
   testOAuthSecureOriginURL,
@@ -64,6 +69,7 @@ module(basename(import.meta.filename), function () {
     let request: SuperTest<Test>;
     let dbAdapter: PgAdapter;
     let realmId: string;
+    let realmsRootPath: string;
     let previousOverrides: string | undefined;
 
     // The server reads the custom domains it allows when it starts.
@@ -109,7 +115,11 @@ module(basename(import.meta.filename), function () {
         testRealmAdapter = args.testRealmAdapter;
         request = args.request;
         dbAdapter = args.dbAdapter;
+        realmsRootPath = join(args.dir.name, 'realm_server_1');
       },
+      // Taking over a legacy address waits this long, and a second more, before it
+      // deletes the copy.
+      hostURLCacheTTLMs: 0,
     });
 
     hooks.beforeEach(async function () {
@@ -219,6 +229,56 @@ module(basename(import.meta.filename), function () {
         param(Math.floor(Date.now() / 1000)),
         `)`,
       ]);
+    }
+
+    // A copy of the realm published with v1 at `url`, as publishing leaves
+    // one: its files under the published directory, a `published` registry
+    // row naming the realm as its source, and its permissions.
+    async function publishLegacyCopy(url: string): Promise<string> {
+      let diskId = uuidv4();
+      let copyDir = join(realmsRootPath, '_published', diskId);
+      ensureDirSync(copyDir);
+      writeFileSync(
+        join(copyDir, 'realm.json'),
+        realmConfigCardJSON({ name: 'Test' }),
+      );
+      writeFileSync(join(copyDir, 'hello.txt'), 'hello from the old copy');
+      await upsertPublishedRealmInRegistry(dbAdapter, {
+        publishedRealmURL: url,
+        publishedRealmId: diskId,
+        ownerUsername: 'mango',
+        sourceRealmURL: REALM_URL,
+        lastPublishedAt: Date.now(),
+      });
+      await insertPermissions(dbAdapter, new URL(url), {
+        '*': ['read'],
+        [OWNER]: ['read', 'realm-owner'],
+      });
+      return copyDir;
+    }
+
+    function takeOver(publishedRealmURL: string, caller: Caller = OWNER) {
+      return request
+        .post('/_host-urls/take-over-legacy-address')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Content-Type', 'application/json')
+        .set('Authorization', auth(caller))
+        .send(
+          JSON.stringify({
+            data: {
+              type: 'legacy-address-takeover',
+              attributes: { realmURL: REALM_URL, publishedRealmURL },
+            },
+          }),
+        );
+    }
+
+    async function isPublished(url: string): Promise<boolean> {
+      let rows = await query(dbAdapter, [
+        `SELECT 1 FROM realm_registry WHERE kind = 'published' AND url =`,
+        param(url),
+      ]);
+      return rows.length > 0;
     }
 
     async function claimOf(hostname: string) {
@@ -712,6 +772,139 @@ module(basename(import.meta.filename), function () {
         null,
         'the site name is free to claim again',
       );
+    });
+
+    test('takes over a legacy address in the owner’s Space, which serves throughout, and deletes the copy', async function (assert) {
+      let copyDir = await publishLegacyCopy(SPACE_URL);
+      let listed = await list();
+      assert.deepEqual(listed.body.meta.legacySites, [
+        { url: SPACE_URL, canTakeOver: true },
+      ]);
+      let before = await getOnHost('mango.localhost', '/test/hello.txt');
+      assert.strictEqual(before.text, 'hello from the old copy');
+
+      let takeover = takeOver(SPACE_URL).then((response) => response);
+      let settled = false;
+      takeover.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      let served: string[] = [];
+      while (!settled) {
+        let response = await getOnHost('mango.localhost', '/test/hello.txt');
+        served.push(`${response.status} ${response.text}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      let response = await takeover;
+
+      assert.strictEqual(response.status, 201, 'HTTP 201 status');
+      assert.deepEqual(response.body.data.attributes, {
+        realmURL: REALM_URL,
+        url: SPACE_URL,
+        kind: 'boxel-space',
+        isCanonical: true,
+        connect: false,
+      });
+      assert.true(served.length > 1, 'the address was read while it ran');
+      assert.deepEqual(
+        served.filter(
+          (line) =>
+            line !== '200 hello from the old copy' &&
+            line !== '200 hello from the realm',
+        ),
+        [],
+        'every read while it ran got the copy or the realm',
+      );
+      let after = await getOnHost('mango.localhost', '/test/hello.txt');
+      assert.strictEqual(after.text, 'hello from the realm');
+      assert.false(await isPublished(SPACE_URL), 'the copy is unregistered');
+      assert.false(pathExistsSync(copyDir), 'the copy’s files are gone');
+      assert.deepEqual((await list()).body.meta.legacySites, []);
+    });
+
+    test('taking over a legacy address at an unclaimed site name claims the name for the caller', async function (assert) {
+      let siteURL = 'http://oldshop.localhost/';
+      await publishLegacyCopy(siteURL);
+
+      let response = await takeOver(siteURL);
+      assert.strictEqual(response.status, 201, 'HTTP 201 status');
+      assert.strictEqual(response.body.data.attributes.kind, 'site-name');
+      let claim = await claimOf('oldshop.localhost');
+      assert.strictEqual(claim?.realm_id, realmId, 'the claim is the realm’s');
+      assert.strictEqual(claim?.removed_at, null);
+      assert.false(await isPublished(siteURL));
+    });
+
+    test('refuses to take over a legacy address while a visitor who is not signed in can’t view the home page, and the copy keeps serving', async function (assert) {
+      await publishLegacyCopy(SPACE_URL);
+      await query(dbAdapter, [
+        `DELETE FROM realm_user_permissions WHERE username = '*' AND realm_url =`,
+        param(REALM_URL),
+      ]);
+
+      let response = await takeOver(SPACE_URL);
+      assert.strictEqual(response.status, 422, 'HTTP 422 status');
+      assert.true(
+        response.body.errors[0].startsWith("The address can't be used yet"),
+        response.body.errors[0],
+      );
+      assert.strictEqual((await list()).body.data.length, 0, 'no host URL');
+      assert.true(await isPublished(SPACE_URL), 'the copy stays');
+      let served = await getOnHost('mango.localhost', '/test/hello.txt');
+      assert.strictEqual(served.text, 'hello from the old copy');
+    });
+
+    test('a legacy address the realm can’t be mounted at is listed as such, and taking it over is refused', async function (assert) {
+      let unlistedURL = 'http://mango.localhost/k3j4h5g6/';
+      await publishLegacyCopy(unlistedURL);
+
+      assert.deepEqual((await list()).body.meta.legacySites, [
+        { url: unlistedURL, canTakeOver: false },
+      ]);
+      let response = await takeOver(unlistedURL);
+      assert.strictEqual(response.status, 422, 'HTTP 422 status');
+      assert.true(
+        response.body.errors[0].includes("can't keep its address"),
+        response.body.errors[0],
+      );
+      assert.true(await isPublished(unlistedURL), 'the copy stays');
+    });
+
+    test('a takeover that stopped after storing the host URL is finished by taking over again, and can’t be unmounted while the copy is there', async function (assert) {
+      await publishLegacyCopy(SPACE_URL);
+      let [{ id }] = (await query(dbAdapter, [
+        `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) VALUES (`,
+        param(realmId),
+        `, 'boxel-space', 'mango.localhost', '/test/', true,`,
+        param(OWNER),
+        `) RETURNING id`,
+      ])) as { id: string }[];
+
+      // Unmounting would let the copy answer at the address again.
+      let unmounted = await unmount(id);
+      assert.strictEqual(unmounted.status, 422, 'HTTP 422 status');
+      assert.true(
+        unmounted.body.errors[0].startsWith('The legacy workspace at'),
+        unmounted.body.errors[0],
+      );
+      let [stillMounted] = (await query(dbAdapter, [
+        `SELECT id FROM realm_host_urls WHERE id =`,
+        param(id),
+      ])) as { id: string }[];
+      assert.ok(stillMounted, 'the host URL stays');
+
+      let response = await takeOver(SPACE_URL);
+      assert.strictEqual(response.status, 201, 'HTTP 201 status');
+      assert.strictEqual(response.body.data.id, id, 'the stored host URL');
+      assert.false(await isPublished(SPACE_URL), 'the copy is deleted');
+    });
+
+    test('only an administrator of the realm may take over a legacy address, and only of a copy it published', async function (assert) {
+      await publishLegacyCopy(SPACE_URL);
+      assert.strictEqual((await takeOver(SPACE_URL, READER)).status, 403);
+      let notACopy = await takeOver('http://mango.localhost/elsewhere/');
+      assert.strictEqual(notACopy.status, 404, 'HTTP 404 status');
+      assert.true(await isPublished(SPACE_URL), 'the copy stays');
     });
 
     // boxel-cli calls these routes with a Boxel API OAuth token. Each scope's

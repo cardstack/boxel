@@ -35,7 +35,10 @@ import { readUserDisplayName } from './realm-procedures/procedures/user-display-
 import { createUser, fetchUser } from './realm-procedures/procedures/user.ts';
 import { capture } from './realm-procedures/procedures/capture.ts';
 import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
-import { visitorAccess } from './realm-procedures/procedures/visitor-access.ts';
+import {
+  proposeVisitorAccess,
+  visitorAccess,
+} from './realm-procedures/procedures/visitor-access.ts';
 import { connectPreview } from './realm-procedures/procedures/connect-preview.ts';
 import { connectCode } from './realm-procedures/procedures/connect-code.ts';
 import {
@@ -174,6 +177,8 @@ import { runPostDeployment } from './realm-procedures/procedures/post-deployment
 import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-check-boxel-domain-availability.ts';
 import { realmAuthCodec } from './handlers/handle-realm-auth.ts';
 import { mintRealmSessions } from './realm-procedures/procedures/mint-realm-sessions.ts';
+import { editablePublishedRealmsCodec } from './handlers/handle-editable-published-realms.ts';
+import { openEditablePublishedRealms } from './realm-procedures/procedures/editable-published-realms.ts';
 import { realmEventRoomsCodec } from './handlers/handle-realm-event-rooms.ts';
 import { findRealmEventRooms } from './realm-procedures/procedures/realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
@@ -194,8 +199,10 @@ import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.
 import handleDeleteBoxelClaimedDomainRequest from './handlers/handle-delete-boxel-claimed-domain.ts';
 import {
   handleHostURLHomePageCheck,
+  proposeVisitorAccessCodec,
   visitorAccessCodec,
   handleListHostURLs,
+  handleTakeOverLegacyAddress,
   handleMountHostURL,
   handleUnmountHostURL,
   handleUpdateHostURL,
@@ -1411,6 +1418,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     serve(mintRealmSessions, server, realmAuthCodec),
   );
   router.post(
+    '/_editable-published-realms',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(openEditablePublishedRealms, server, editablePublishedRealmsCodec),
+  );
+  router.post(
     '/_realm-event-rooms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     serve(findRealmEventRooms, server, realmEventRoomsCodec),
@@ -1469,9 +1481,19 @@ export function createRoutes(args: CreateRoutesArgs) {
     serve(visitorAccess, server, visitorAccessCodec),
   );
   router.post(
+    '/_host-urls/visitor-access',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(proposeVisitorAccess, server, proposeVisitorAccessCodec),
+  );
+  router.post(
     '/_host-urls',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMountHostURL(server),
+  );
+  router.post(
+    '/_host-urls/take-over-legacy-address',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleTakeOverLegacyAddress(server),
   );
   router.patch(
     '/_host-urls/:id',

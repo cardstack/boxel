@@ -1,16 +1,22 @@
-// `visitorAccess`: what the Host URLs dialog could open to visitors who
-// aren't signed in, and what each choice would show them, as a procedure. The
-// work of `GET /_host-urls/visitor-access`, which the route's adapter
-// (`handlers/handle-host-urls.ts`) and any caller in the process call alike.
+// What the Host URLs wizard reads and proposes, as procedures: the realm's
+// cards and how a visitor who isn't signed in would reach each one
+// (`visitorAccess`), and the policy rules that open exactly the cards an owner
+// chose (`proposeVisitorAccess`). The work of `/_host-urls/visitor-access`,
+// which the route's adapters (`handlers/handle-host-urls.ts`) and any caller
+// in the process call alike. Neither writes anything.
 //
-// The report names the realm's cards, its policy card and the rules its
-// policy holds, so only someone who administers the realm may read it, as
-// only they may change its host URLs.
+// Both name the realm's cards, its policy card and the rules its policy
+// holds, so only someone who administers the realm may read them, as only
+// they may change its host URLs.
 
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import {
+  proposeVisitorAccess as proposeRules,
   visitorAccess as readVisitorAccess,
+  type VisitorAccessChoice,
   type VisitorAccessReport,
+  type VisitorAccessRule,
 } from '../../lib/visitor-access.ts';
 import type { ServerClearance } from '../clearance.ts';
 import type {
@@ -19,17 +25,23 @@ import type {
   ServerProcedure,
 } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
+import { notFound, unprocessable } from '../work-refusals.ts';
 
-// What the procedure reads: the database, and the realms it mounts the
+// What the procedures read: the database, and the realms they mount the
 // target realm from.
 type Reads = Pick<RealmServerDeps, 'dbAdapter' | 'reconciler'>;
+
+type Cleared = ServerClearance<AdmittedRequester<'user'>>;
 
 // The realm is registered but this server can't mount it.
 export type VisitorAccessOutcome = VisitorAccessReport | { notMounted: string };
 
+export interface VisitorAccessRules {
+  rules: VisitorAccessRule[];
+}
+
 // The call names one realm, and its caller must administer it.
-export const visitorAccessDescriptor: ServerDescriptor<'user'> = {
-  name: 'visitorAccess',
+const VISITOR_ACCESS: Omit<ServerDescriptor<'user'>, 'name'> = {
   level: 'administer',
   target: 'realm',
   posture: {
@@ -39,6 +51,16 @@ export const visitorAccessDescriptor: ServerDescriptor<'user'> = {
         `${caller} does not have enough permission to manage the host URLs of this realm`,
     },
   },
+};
+
+export const visitorAccessDescriptor: ServerDescriptor<'user'> = {
+  name: 'visitorAccess',
+  ...VISITOR_ACCESS,
+};
+
+export const proposeVisitorAccessDescriptor: ServerDescriptor<'user'> = {
+  name: 'proposeVisitorAccess',
+  ...VISITOR_ACCESS,
 };
 
 // A failure to read the realm, worded to the caller and named in the log line.
@@ -54,20 +76,48 @@ export const visitorAccess: ServerProcedure<
   Reads
 > = defineProcedure(visitorAccessDescriptor, visitorAccessRun);
 
+export const proposeVisitorAccess: ServerProcedure<
+  VisitorAccessChoice,
+  VisitorAccessRules,
+  'user',
+  Reads
+> = defineProcedure(proposeVisitorAccessDescriptor, proposeVisitorAccessRun);
+
 async function visitorAccessRun(
   _input: Record<string, never>,
-  clearance: ServerClearance<AdmittedRequester<'user'>>,
+  clearance: Cleared,
   { dbAdapter, reconciler }: Reads,
 ): Promise<VisitorAccessOutcome> {
-  if (clearance.subject.kind !== 'realm') {
-    throw new Error(
-      'visitorAccess was cleared for something other than a realm',
-    );
-  }
-  let realmURL = clearance.subject.realm;
+  let realmURL = clearedRealmURL(clearance);
   let realm = await reconciler.lookupOrMount(realmURL);
   if (!realm) {
     return { notMounted: realmURL };
   }
   return await readVisitorAccess(realm, dbAdapter);
+}
+
+async function proposeVisitorAccessRun(
+  choice: VisitorAccessChoice,
+  clearance: Cleared,
+  { dbAdapter, reconciler }: Reads,
+): Promise<VisitorAccessRules | Refusal> {
+  let { requester } = clearance;
+  let realmURL = clearedRealmURL(clearance);
+  let realm = await reconciler.lookupOrMount(realmURL);
+  if (!realm) {
+    return notFound(requester, `Realm not found: ${realmURL}`);
+  }
+  let proposal = await proposeRules(realm, dbAdapter, choice);
+  return 'refused' in proposal
+    ? unprocessable(requester, proposal.refused)
+    : proposal;
+}
+
+function clearedRealmURL({ subject }: Cleared): string {
+  if (subject.kind !== 'realm') {
+    throw new Error(
+      'a visitor access procedure was cleared for something other than a realm',
+    );
+  }
+  return subject.realm;
 }

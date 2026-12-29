@@ -87,6 +87,16 @@ export class PublishedRealmURLTakenError extends Error {
   }
 }
 
+// The published copy was edited after it was last published, and the caller
+// asked not to replace edits (`PublishRealmInput.refuseIfEdited`).
+export class PublishedRealmEditedError extends Error {
+  constructor(publishedRealmURL: string) {
+    super(
+      `${publishedRealmURL} was edited after it was last published, and publishing again replaces those edits`,
+    );
+  }
+}
+
 // A base CardDef can be referenced two equivalent ways in a
 // `meta.adoptsFrom.module` field — the absolute base-realm URL, or
 // the registered `@cardstack/base/` prefix form. `@cardstack/base/`
@@ -450,6 +460,38 @@ async function touchFilesModifiedSince(
   }
 }
 
+// How long after a publish a file's time still counts as the publish's own:
+// the filesystem and the database, whose times are compared, keep separate
+// clocks.
+const PUBLISH_CLOCK_TOLERANCE_MS = 5000;
+
+// Whether anything in a published copy changed after `publishedAt`, when its
+// last publish wrote its registry row, which is after it put the copy's files
+// in place. A publish leaves no file or directory with a later time, so one
+// that has it was written by an editor. A directory's own time says that a
+// file was added to it or deleted from it.
+async function editedSincePublish(
+  path: string,
+  publishedAt: number,
+): Promise<boolean> {
+  let isLater = async (path: string) =>
+    (await stat(path)).mtimeMs > publishedAt + PUBLISH_CLOCK_TOLERANCE_MS;
+  if (await isLater(path)) {
+    return true;
+  }
+  for (let { name, kind } of await listDirectory(path)) {
+    let entry = join(path, name);
+    if (
+      kind === 'directory'
+        ? await editedSincePublish(entry, publishedAt)
+        : await isLater(entry)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface PublishRealmInput {
   sourceRealmURL: string;
   // With one trailing slash, and on the override domain in override mode.
@@ -457,6 +499,9 @@ export interface PublishRealmInput {
   // The session room the source realm's session names: the caller's own
   // session's, or the one the user's account records.
   sessionRoom: string | undefined;
+  // Refuse, with `PublishedRealmEditedError`, to replace a copy that was
+  // edited after it was last published.
+  refuseIfEdited: boolean;
 }
 
 export interface PublishedRealm {
@@ -609,6 +654,7 @@ async function publish(
     sourceRealmURL,
     publishedRealmURL,
     sessionRoom: tokenSessionRoom,
+    refuseIfEdited,
   }: PublishRealmInput,
   clearance: ServerClearance<UserRequester>,
   {
@@ -704,15 +750,37 @@ async function publish(
   let { lastPublishedAt, publishedRealmId, isNewRealm, renderEveryCard } =
     await dbAdapter.withWriteLock(publishedRealmURL, async () => {
       let existingRows = (await query(dbAdapter, [
-        `SELECT disk_id, owner_username, source_url, last_published_at FROM realm_registry WHERE kind = 'published' AND url =`,
+        `SELECT disk_id, owner_username, source_url, last_published_at, updated_at FROM realm_registry WHERE kind = 'published' AND url =`,
         param(publishedRealmURL),
       ])) as {
         disk_id: string;
         owner_username: string;
         source_url: string;
         last_published_at: string | number | null;
+        updated_at: string;
       }[];
       let isNewRealm = existingRows.length === 0;
+
+      // Checked inside the write lock, which an edit of the copy takes too,
+      // so no edit lands between the check and the swap below. It comes before
+      // the check for a taken URL: a caller told the URL is taken may remove
+      // the copy, and its edits with it.
+      if (refuseIfEdited && !isNewRealm) {
+        let copyPath = join(
+          realmsRootPath,
+          PUBLISHED_DIRECTORY_NAME,
+          existingRows[0].disk_id,
+        );
+        if (
+          (await pathExists(copyPath)) &&
+          (await editedSincePublish(
+            copyPath,
+            new Date(existingRows[0].updated_at).getTime(),
+          ))
+        ) {
+          throw new PublishedRealmEditedError(publishedRealmURL);
+        }
+      }
 
       // A published URL belongs to the realm it was first published
       // from. Republishing it from any other source realm would replace

@@ -28099,8 +28099,9 @@ export class Realm {
 
   // Advance `realm_registry.updated_at` when this realm's content changes, so
   // the workspace chooser's "Updated" footer tracks real activity. Scoped to
-  // `kind = 'source'`: source rows are the only ones a user writes to, while
-  // published rows carry publish-time semantics via `last_published_at` and
+  // `kind = 'source'`: a published row's `updated_at` is the time of its last
+  // publish, which a publish compares the copy's files with to tell whether
+  // the copy was edited since (`editedSincePublish` in the realm server), and
   // bootstrap rows never change. Called from the incremental-index invalidation
   // hook — once per write batch, not once per file — so the cost is one cheap
   // single-row UPDATE per write. Best-effort: a failed touch must not fail the

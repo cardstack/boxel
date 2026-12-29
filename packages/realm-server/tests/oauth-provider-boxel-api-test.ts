@@ -518,6 +518,7 @@ module(basename(import.meta.filename), function (hooks) {
         ['get', '/_secure-window/realms'],
         // Minting a token.
         ['post', '/_realm-auth'],
+        ['post', '/_editable-published-realms'],
         // Connecting other services.
         ['get', '/_oauth/clients'],
         ['post', '/_oauth/connections'],
@@ -1804,6 +1805,7 @@ module(basename(import.meta.filename), function (hooks) {
         /^\/_sign-capture-urls$/,
         /^\/_server-session$/,
         /^\/_realm-auth$/,
+        /^\/_editable-published-realms$/,
         /^\/_delegate-session$/,
         /^\/_diagnostic-render-token$/,
         /^\/_(user-keys|key-|user-key-grants|system-keys|data-keys|platform-)/,

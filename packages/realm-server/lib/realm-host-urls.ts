@@ -129,6 +129,12 @@ export class HostURLResolver {
     this.#now = opts.now ?? Date.now;
   }
 
+  // How long a process trusts a host's cached entries without hearing of a
+  // change to them.
+  get ttlMs(): number {
+    return this.#ttlMs;
+  }
+
   // The host URL the request falls under, the one with the longest path
   // prefix when more than one does. Undefined when none does.
   async resolve(requestURL: URL): Promise<HostURLMatch | undefined> {
@@ -233,6 +239,10 @@ export class HostURLResolver {
       }
     }
     let invalidationsBefore = this.#invalidations;
+    // The entry's lifetime starts when the read starts, so a read that began
+    // before a change committed is never trusted past the change by more than
+    // `ttlMs`, however long the read took.
+    let readStartedAt = this.#now();
     // A host's entries name its realms' canonical host URLs, which can be on
     // other hosts. So a change to which host URL is canonical changes the
     // entries of every host the realm has, and is announced for each of them.
@@ -259,7 +269,7 @@ export class HostURLResolver {
       this.#entries.delete(host);
       this.#entries.set(host, {
         entries,
-        expiresAt: this.#now() + this.#ttlMs,
+        expiresAt: readStartedAt + this.#ttlMs,
       });
       for (let oldest of this.#entries.keys()) {
         if (this.#entries.size <= this.#maxHosts) {

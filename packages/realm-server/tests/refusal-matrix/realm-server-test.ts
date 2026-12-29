@@ -109,6 +109,15 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSON,
   },
   {
+    // It mints sessions as `/_realm-auth` does, and may give its caller
+    // `write` on a copy, so Clear admits a user's own session at write.
+    label: 'POST /_editable-published-realms (write, no OAuth scope maps it)',
+    lands: 'POST /_editable-published-realms',
+    method: 'POST',
+    path: '/_editable-published-realms',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     label: 'GET /_archived-realms (read)',
     lands: 'GET /_archived-realms',
     method: 'GET',
@@ -581,6 +590,28 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
       }),
   },
   {
+    // The realm is read from the body, then Clear checks that the caller
+    // administers it. No OAuth scope admits it, since it deletes the v1
+    // copy. The site named isn't one the realm published, so a caller it
+    // admits is answered 404 and nothing changes.
+    label: 'POST /_host-urls/take-over-legacy-address (realm-owner, no OAuth)',
+    lands: 'POST /_host-urls/take-over-legacy-address',
+    method: 'POST',
+    path: '/_host-urls/take-over-legacy-address',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: {
+          type: 'legacy-address-takeover',
+          attributes: {
+            realmURL,
+            publishedRealmURL: 'http://nowhere.example/not-a-copy/',
+          },
+        },
+      }),
+  },
+  {
     // A declared procedure: the server clears the caller to administer the
     // realm before the procedure runs.
     label: 'GET /_host-urls/visitor-access (realm-owner)',
@@ -588,6 +619,20 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     method: 'GET',
     path: '/_host-urls/visitor-access?realm=<realm-encoded>',
     accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // It answers the rules for a choice of cards and writes nothing, so it is
+    // admitted as the read above is.
+    label: 'POST /_host-urls/visitor-access (realm-owner)',
+    lands: 'POST /_host-urls/visitor-access',
+    method: 'POST',
+    path: '/_host-urls/visitor-access?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: () =>
+      JSON.stringify({
+        data: { type: 'visitor-access-choice', attributes: { public: [] } },
+      }),
   },
   {
     // Names the realm's published copy; the realm's administrators read it.

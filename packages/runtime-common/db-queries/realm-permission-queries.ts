@@ -581,6 +581,91 @@ export async function fetchUserPermissions(
   );
 }
 
+export interface EditablePublishedRealm {
+  url: string;
+  sourceRealmURL: string;
+  // The editor's own permissions there, `write` among them.
+  permissions: RealmAction[];
+  // Whether this call gave the editor `write`.
+  granted: boolean;
+}
+
+/**
+ * The published copies `userId` may edit, most recently published first, each
+ * one a realm they can write once this returns: a copy they hold `write` on,
+ * one they published first (the row `realm-owner` names them in), and one
+ * whose source realm they administer. The publish gives none of them `write`
+ * on the copy, and people become administrators of a source long after it, so
+ * an editor without `write` on a copy is given it here.
+ *
+ * Editors are people. A service account is given nothing, the copy's own
+ * among them, whose row is `realm-owner` too, and nor is a `*` or `users` row.
+ * Reading a copy or its source makes nobody an editor. Archived copies are
+ * left out.
+ */
+export async function admitPublishedRealmEditor(
+  dbAdapter: DBAdapter,
+  userId: string,
+  matrixServerName: string,
+): Promise<EditablePublishedRealm[]> {
+  if (wildcardUsernames.has(userId) || isBotAccount(userId, matrixServerName)) {
+    return [];
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT rr.url, rr.source_url,
+            COALESCE(own.write, false) AS write,
+            COALESCE(own.realm_owner, false) AS realm_owner
+     FROM realm_registry rr
+     LEFT JOIN realm_user_permissions own
+       ON own.realm_url = rr.url AND own.username =`,
+    param(userId),
+    `LEFT JOIN realm_user_permissions source
+       ON source.realm_url = rr.source_url AND source.username =`,
+    param(userId),
+    `WHERE rr.kind = 'published'
+       AND (own.write OR own.realm_owner OR source.write)
+       AND rr.url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)
+     ORDER BY rr.last_published_at DESC, rr.url`,
+  ])) as {
+    url: string;
+    source_url: string;
+    write: boolean;
+    realm_owner: boolean;
+  }[];
+
+  let ungranted = rows.filter(({ write }) => !write).map(({ url }) => url);
+  let granted = new Set<string>();
+  if (ungranted.length > 0) {
+    // The registry row is locked while the grant is written, so an unpublish
+    // running meanwhile either waits and then removes the grant with the
+    // copy's other rows, or has removed the copy, which is then given none.
+    let grantedRows = (await query(dbAdapter, [
+      `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+       SELECT url,`,
+      param(userId),
+      `, true, true, false FROM realm_registry
+       WHERE kind = 'published' AND url IN (`,
+      ...separatedByCommas(ungranted.map((url) => [param(url)])),
+      `) FOR SHARE
+       ON CONFLICT ON CONSTRAINT realm_user_permissions_pkey
+       DO UPDATE SET read = true, write = true
+       RETURNING realm_url`,
+    ] as Expression)) as { realm_url: string }[];
+    granted = new Set(grantedRows.map(({ realm_url }) => realm_url));
+  }
+
+  return rows
+    .filter(({ url, write }) => write || granted.has(url))
+    .map(({ url, source_url, realm_owner }) => ({
+      url,
+      sourceRealmURL: source_url,
+      permissions: realm_owner
+        ? ['read', 'write', 'realm-owner']
+        : ['read', 'write'],
+      granted: granted.has(url),
+    }));
+}
+
 export interface ReachableRealm {
   url: string;
   archived: boolean;

@@ -4201,6 +4201,9 @@ export class Workspace extends CardDef {
         new PublishRealmInput({
           realmURL: realm,
           publishedRealmURLs: urls,
+          // Republish has no step to agree to losing edits made to a
+          // published copy, so it replaces them without asking.
+          overwriteEdits: true,
         }),
       );
       // Per-destination outcomes come back on the result rather than as a

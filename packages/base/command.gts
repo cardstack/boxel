@@ -1560,6 +1560,10 @@ export class PublishRealmInput extends CardDef {
   // Bypass the pre-publish publishability gate (private-dependency and
   // error-document violations). Defaults to false.
   @field force = contains(BooleanField);
+  @field overwriteEdits = contains(BooleanField, {
+    description:
+      'Replace edits made to the published copy since it was last published. Without it, publishing over an edited copy is refused. Set it only after the user agrees to lose those edits.',
+  });
 }
 
 // Per-target outcome. 'status' is 'published' (the site is live),

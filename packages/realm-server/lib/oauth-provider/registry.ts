@@ -181,6 +181,8 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   server('GET', '/_host-urls'),
   server('GET', '/_host-urls/home-page-check'),
   server('GET', '/_host-urls/visitor-access'),
+  // The rules for a choice of cards. It writes none of them.
+  server('POST', '/_host-urls/visitor-access'),
   server('GET', '/_boxel-claimed-domains'),
   server('GET', '/_check-boxel-domain-availability'),
   // A capture only reads: its tab tokens allow reading whatever the grant

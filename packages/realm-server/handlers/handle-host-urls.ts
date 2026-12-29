@@ -35,6 +35,7 @@ import {
 import {
   checkHostURLHomePage,
   listHostURLs,
+  takeOverLegacyAddress,
   mountHostURL,
   unmountHostURL,
   updateHostURL,
@@ -43,6 +44,7 @@ import {
   type HostURL,
   type HostURLList,
   type MountHostURLInput,
+  type TakeOverLegacyAddressInput,
   type MountHostURLOutcome,
   type UnmountHostURLInput,
   type UpdateHostURLInput,
@@ -50,7 +52,9 @@ import {
 import {
   VISITOR_ACCESS_FAILURE,
   type VisitorAccessOutcome,
+  type VisitorAccessRules,
 } from '../realm-procedures/procedures/visitor-access.ts';
+import type { VisitorAccessChoice } from '../lib/visitor-access.ts';
 
 // The endpoints that list, add (mount) and remove (unmount) a realm's host
 // URLs, and mark one canonical (ADR 033): the routes' adapters over the host
@@ -59,13 +63,22 @@ import {
 //
 //   GET    /_host-urls?realm=<realm URL>  the realm's host URLs, with the
 //                                         Boxel Space URL it can be mounted
-//                                         at as `meta.boxelSpaceURL`
+//                                         at as `meta.boxelSpaceURL`, and
+//                                         its legacy sites as `meta.legacySites`
 //   GET    /_host-urls/home-page-check?realm=<realm URL>
 //                                         whether the realm can be mounted
 //   GET    /_host-urls/visitor-access?realm=<realm URL>
-//                                         what the realm can open to
-//                                         visitors who aren't signed in
+//                                         the realm's cards, and which of them
+//                                         visitors who aren't signed in reach
+//                                         and see
+//   POST   /_host-urls/visitor-access?realm=<realm URL>
+//                                         the policy rules that would open
+//                                         exactly the cards the body names
 //   POST   /_host-urls                    mount: add a host URL
+//   POST   /_host-urls/take-over-legacy-address
+//                                         mount the realm at the address of a
+//                                         site it published with v1, and
+//                                         delete the site's copy
 //   PATCH  /_host-urls/:id                mark a host URL canonical, or turn
 //                                         its Connect switch on or off
 //   DELETE /_host-urls/:id                unmount: remove a host URL
@@ -86,6 +99,8 @@ import {
 const log = logger('realm-server:host-urls');
 
 const HOST_URL_TYPE = 'host-url';
+const LEGACY_TAKEOVER_TYPE = 'legacy-address-takeover';
+const VISITOR_ACCESS_CHOICE_TYPE = 'visitor-access-choice';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -101,10 +116,10 @@ export function handleListHostURLs(server: RealmServerDeps): Handler {
     async input() {
       return {};
     },
-    async encode(ctxt, { hostURLs, boxelSpaceURL }) {
+    async encode(ctxt, { hostURLs, boxelSpaceURL, legacySites }) {
       await sendDocument(ctxt, 200, {
         data: hostURLs.map(resource),
-        meta: boxelSpaceURL ? { boxelSpaceURL } : {},
+        meta: { ...(boxelSpaceURL ? { boxelSpaceURL } : {}), legacySites },
       });
     },
   };
@@ -148,10 +163,9 @@ export function handleHostURLHomePageCheck(server: RealmServerDeps): Handler {
 }
 
 // `GET /_host-urls/visitor-access?realm=…`: the adapter over the
-// `visitorAccess` procedure. The answer is a `visitor-access` resource: what
-// the Host URLs dialog can open to visitors who aren't signed in
-// (`lib/visitor-access.ts`), and the cards it would show and keep private. It
-// writes nothing.
+// `visitorAccess` procedure. The answer is a `visitor-access` resource: the
+// realm's cards, how a visitor who isn't signed in would reach each, and
+// whether they may see it now (`lib/visitor-access.ts`).
 export const visitorAccessCodec: ServeCodec<
   Record<string, never>,
   VisitorAccessOutcome,
@@ -180,6 +194,50 @@ export const visitorAccessCodec: ServeCodec<
   failure: VISITOR_ACCESS_FAILURE,
 };
 
+// `POST /_host-urls/visitor-access?realm=…`: the adapter over the
+// `proposeVisitorAccess` procedure. The body is a `visitor-access-choice`
+// resource whose attributes `public` and `signedIn` list card ids; every card
+// in neither stays private. The answer is a `visitor-access-rules` resource
+// with the rules, which the caller writes to the realm's policy card itself.
+export const proposeVisitorAccessCodec: ServeCodec<
+  VisitorAccessChoice,
+  VisitorAccessRules,
+  AdmittedRequester<'user'>
+> = {
+  target: realmTarget((ctxt) => ctxt.query.realm),
+  async input(ctxt) {
+    let body = await jsonBody(ctxt);
+    if ('refused' in body) {
+      return body.refused;
+    }
+    let { public: publicIds, signedIn = [] } =
+      resourceAttributes(body.json, VISITOR_ACCESS_CHOICE_TYPE) ?? {};
+    if (!isStringList(publicIds) || !isStringList(signedIn)) {
+      return invalid(
+        ctxt,
+        `The request body must be a ${VISITOR_ACCESS_CHOICE_TYPE} resource whose attributes public and signedIn are lists of card ids`,
+      );
+    }
+    return { public: publicIds, signedIn };
+  },
+  async encode(ctxt, { rules }, clearance) {
+    await sendDocument(ctxt, 200, {
+      data: {
+        type: 'visitor-access-rules',
+        id: clearance.subject.kind === 'realm' ? clearance.subject.realm : '',
+        attributes: { rules },
+      },
+    });
+  },
+  failure: VISITOR_ACCESS_FAILURE,
+};
+
+function isStringList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === 'string')
+  );
+}
+
 // `POST /_host-urls`: mount the realm the body names at a host URL.
 export function handleMountHostURL(server: RealmServerDeps): Handler {
   let codec: ServeCodec<MountHostURLInput, MountHostURLOutcome, UserRequester> =
@@ -206,6 +264,44 @@ export function handleMountHostURL(server: RealmServerDeps): Handler {
   return answeringFailures(
     serve(mountHostURL, server, codec),
     answerFailure('Error mounting a host URL:'),
+  );
+}
+
+// `POST /_host-urls/take-over-legacy-address`: mount the realm the body names
+// at the address of the site it names, which that realm published with v1,
+// and delete the site's copy. The body is a `legacy-address-takeover` resource
+// with the attributes `realmURL` and `publishedRealmURL`; the answer is the
+// host URL, as a mount's is.
+export function handleTakeOverLegacyAddress(server: RealmServerDeps): Handler {
+  let codec: ServeCodec<
+    TakeOverLegacyAddressInput,
+    MountHostURLOutcome,
+    UserRequester
+  > = {
+    async target(ctxt, deps) {
+      let read = await takeoverAttributes(ctxt);
+      if ('refused' in read) {
+        return read.refused;
+      }
+      return await registeredTarget(ctxt, deps, read.realmURL.href);
+    },
+    async input(ctxt) {
+      let read = await takeoverAttributes(ctxt);
+      return 'refused' in read
+        ? read.refused
+        : { publishedRealmURL: read.publishedRealmURL.href };
+    },
+    async encode(ctxt, outcome) {
+      if ('checkUnavailable' in outcome) {
+        await sendCheckUnavailable(ctxt, outcome);
+        return;
+      }
+      await sendDocument(ctxt, 201, { data: resource(outcome.mounted) });
+    },
+  };
+  return answeringFailures(
+    serve(takeOverLegacyAddress, server, codec),
+    answerFailure('Error taking over a legacy address:'),
   );
 }
 
@@ -404,6 +500,35 @@ async function mountAttributes(
   return { realmURL, url };
 }
 
+// A takeover's body: the realm URL and the legacy site it names, or why it
+// names none.
+async function takeoverAttributes(
+  ctxt: Koa.Context,
+): Promise<{ realmURL: URL; publishedRealmURL: URL } | { refused: Refusal }> {
+  let body = await jsonBody(ctxt);
+  if ('refused' in body) {
+    return body;
+  }
+  let attributes = resourceAttributes(body.json, LEGACY_TAKEOVER_TYPE);
+  let realmURL =
+    typeof attributes?.realmURL === 'string'
+      ? normalizeRealmURL(attributes.realmURL)
+      : null;
+  let publishedRealmURL =
+    typeof attributes?.publishedRealmURL === 'string'
+      ? normalizeRealmURL(attributes.publishedRealmURL)
+      : null;
+  if (!realmURL || !publishedRealmURL) {
+    return {
+      refused: invalid(
+        ctxt,
+        `The request body must be a ${LEGACY_TAKEOVER_TYPE} resource with the URL attributes realmURL and publishedRealmURL`,
+      ),
+    };
+  }
+  return { realmURL, publishedRealmURL };
+}
+
 // An update's body: what to change, or why it names nothing to change.
 async function updateAttributes(
   ctxt: Koa.Context,
@@ -464,12 +589,13 @@ async function parseJSONBody(ctxt: Koa.Context): Promise<JSONBody> {
 
 function resourceAttributes(
   body: Record<string, unknown>,
+  type = HOST_URL_TYPE,
 ): Record<string, unknown> | undefined {
   let data = body.data as Record<string, unknown> | undefined;
   if (
     !data ||
     typeof data !== 'object' ||
-    data.type !== HOST_URL_TYPE ||
+    data.type !== type ||
     !data.attributes ||
     typeof data.attributes !== 'object'
   ) {

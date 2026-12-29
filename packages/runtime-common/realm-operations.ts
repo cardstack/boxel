@@ -78,6 +78,40 @@ export class ReadinessTimeoutError extends Error {
 export interface PublishRealmInput {
   sourceRealmURL: string;
   publishedRealmURL: string;
+  // Asks the server to refuse the publish, with `PublishedCopyEditedError`,
+  // when the published copy was edited after it was last published. A publish
+  // that doesn't ask replaces those edits.
+  refuseIfEdited?: boolean;
+}
+
+// The `code` of the server's 409 for a publish that asked `refuseIfEdited`.
+export const PUBLISHED_COPY_EDITED = 'published-copy-edited';
+
+// Thrown when a publish that asked `refuseIfEdited` would replace edits made
+// to the published copy. Nothing was published.
+export class PublishedCopyEditedError extends RealmOperationError {
+  readonly publishedRealmURL: string;
+
+  constructor(
+    publishedRealmURL: string,
+    options?: ConstructorParameters<typeof RealmOperationError>[1],
+  ) {
+    super(
+      `The site at ${publishedRealmURL} was edited after it was last published, and publishing again replaces those edits`,
+      options,
+    );
+    this.name = 'PublishedCopyEditedError';
+    this.publishedRealmURL = publishedRealmURL;
+  }
+}
+
+function namesPublishedCopyEdited(body: string): boolean {
+  try {
+    let errors = (JSON.parse(body) as { errors?: { code?: string }[] }).errors;
+    return errors?.[0]?.code === PUBLISHED_COPY_EDITED;
+  } catch {
+    return false;
+  }
 }
 
 export interface PublishRealmOutput {
@@ -118,7 +152,11 @@ export const publishRealm: RealmOperation<
     {
       method: 'POST',
       headers: { Accept: JSONAPI_MIME, 'Content-Type': JSON_MIME },
-      body: JSON.stringify({ sourceRealmURL, publishedRealmURL }),
+      body: JSON.stringify({
+        sourceRealmURL,
+        publishedRealmURL,
+        ...(input.refuseIfEdited ? { refuseIfEdited: true } : {}),
+      }),
     },
   );
 
@@ -128,6 +166,12 @@ export const publishRealm: RealmOperation<
     response.status !== 202
   ) {
     let body = await safeReadResponseText(response);
+    if (response.status === 409 && namesPublishedCopyEdited(body)) {
+      throw new PublishedCopyEditedError(publishedRealmURL, {
+        status: response.status,
+        body,
+      });
+    }
     throw new RealmOperationError(
       `Publish failed: HTTP ${response.status}: ${truncate(body, 1000)}`,
       { status: response.status, body },
@@ -275,12 +319,23 @@ export interface HostURL {
   isCanonical: boolean;
 }
 
+// A site the realm published with v1, and whether the realm can take over its
+// address. It can't take over a site at the root of a Space, or one published
+// under another name than the realm's (an Unlisted Link).
+export interface LegacySite {
+  url: string;
+  canTakeOver: boolean;
+}
+
 export interface HostURLList {
   hostURLs: HostURL[];
   // The Boxel Space URL the realm can be mounted at, in the Space of the
   // realm owner. Absent when the realm has no owner or the server has no
   // Boxel Space domain.
   boxelSpaceURL?: string;
+  // The sites the realm published with v1. Absent from a server that
+  // doesn't list them.
+  legacySites?: LegacySite[];
 }
 
 interface HostURLResource {
@@ -371,12 +426,16 @@ export const listHostURLs: RealmOperation<
   let response = await hostURLRequest(client, url.href, { method: 'GET' });
   let json = (await response.json()) as {
     data?: HostURLResource[];
-    meta?: { boxelSpaceURL?: unknown };
+    meta?: { boxelSpaceURL?: unknown; legacySites?: unknown };
   };
   let boxelSpaceURL = json.meta?.boxelSpaceURL;
+  let legacySites = json.meta?.legacySites;
   return {
     hostURLs: (json.data ?? []).map(hostURLFromResource),
     ...(typeof boxelSpaceURL === 'string' ? { boxelSpaceURL } : {}),
+    ...(Array.isArray(legacySites)
+      ? { legacySites: legacySites as LegacySite[] }
+      : {}),
   };
 };
 
@@ -411,69 +470,113 @@ export const checkHostURLHomePage: RealmOperation<
   return json.data.attributes;
 };
 
-// What the Host URLs dialog can open to visitors who aren't signed in, as
-// `GET /_host-urls/visitor-access` reports it. See `lib/visitor-access.ts` in
-// the realm server.
-export type VisitorAccessOption = 'linked';
-
+// A policy rule the Host URLs wizard writes. See `lib/visitor-access.ts` in the
+// realm server.
 export interface VisitorAccessRule {
   targetType: { module: string; name: string };
   paths: string[];
   grants: { operation: 'read' | 'query' | 'readSource'; where?: string }[];
-  // Marks the rule as one the Host URLs dialog wrote.
+  // Marks the rule as one the Host URLs wizard wrote.
   source: 'host-urls-dialog';
 }
 
 export interface VisitorAccessCard {
   id: string;
   title?: string;
-}
-
-export interface VisitorAccessPreview {
-  opened: VisitorAccessCard[];
-  openedCount: number;
-  private: VisitorAccessCard[];
-  privateCount: number;
-  refusedLinks: { from: string; to: string }[];
-  // The files, such as images, the rules open, by their path in the realm.
-  files: string[];
-  fileCount: number;
-  truncated: boolean;
-  unjudgedGrants: number;
+  typeName?: string;
+  // How a visitor comes to the card. Absent for a card nothing on the site
+  // leads to.
+  reachedBy?: 'home' | 'route' | 'link' | 'search';
+  // The start of the card's text, for a card a visitor reaches.
+  excerpt?: string;
+  // Whether a visitor who isn't signed in may see the card now.
+  isPublic: boolean;
+  // Whether a policy rule the wizard didn't write opens the card, so the
+  // wizard can't hide it.
+  openedByOtherRule: boolean;
 }
 
 export interface VisitorAccessReport {
   homeCardId?: string;
+  // Set when the realm's root redirects, so it serves no home page.
   redirectTo?: string;
+  // Whether the realm's permissions let everyone read the whole realm.
   everyoneCanRead: boolean;
   policyCard?: string;
   policyCardInRealm: boolean;
-  options: Partial<
-    Record<
-      VisitorAccessOption,
-      { rules: VisitorAccessRule[]; preview: VisitorAccessPreview }
-    >
-  >;
+  // Every card in the realm, except its config card and its policy card.
+  cards: VisitorAccessCard[];
+  // The paths the realm's routes serve, such as `/posts/:slug`.
+  routes: string[];
+  // Whether the realm has more cards that lead to one another than the server
+  // follows. The rest are listed without `reachedBy`.
+  truncated: boolean;
+  // How many grants in the policy's other rules may show a visitor more cards,
+  // on a condition the server can't judge.
+  unjudgedGrants: number;
 }
 
 export interface VisitorAccessInput {
   realmURL: string;
 }
 
-// Asks what the Host URLs dialog can open to visitors who aren't signed in,
-// with `GET /_host-urls/visitor-access?realm=`. Only the realm's
-// administrators may ask.
+function visitorAccessURL(client: RealmClient, realmURL: string): string {
+  let url = new URL(`${hostURLEndpoint(client)}/visitor-access`);
+  url.searchParams.set('realm', ensureTrailingSlash(realmURL));
+  return url.href;
+}
+
+// Reads the realm's cards, how a visitor who isn't signed in would reach each,
+// and whether they may see it now, with `GET /_host-urls/visitor-access?realm=`.
+// Only the realm's administrators may ask.
 export const visitorAccess: RealmOperation<
   VisitorAccessInput,
   VisitorAccessReport
 > = async (client, input) => {
-  let url = new URL(`${hostURLEndpoint(client)}/visitor-access`);
-  url.searchParams.set('realm', ensureTrailingSlash(input.realmURL));
-  let response = await hostURLRequest(client, url.href, { method: 'GET' });
+  let response = await hostURLRequest(
+    client,
+    visitorAccessURL(client, input.realmURL),
+    { method: 'GET' },
+  );
   let json = (await response.json()) as {
     data: { attributes: VisitorAccessReport };
   };
   return json.data.attributes;
+};
+
+export interface ProposeVisitorAccessInput {
+  realmURL: string;
+  // The ids of the cards to open: to everyone, and to signed-in users only.
+  // The home card is always opened to everyone. Every other card stays
+  // private.
+  public: string[];
+  signedIn?: string[];
+}
+
+// Asks for the policy rules that open exactly the given cards, with
+// `POST /_host-urls/visitor-access?realm=`. It changes nothing. The server
+// refuses when no rules would open those cards and no others.
+export const proposeVisitorAccess: RealmOperation<
+  ProposeVisitorAccessInput,
+  VisitorAccessRule[]
+> = async (client, { realmURL, public: publicIds, signedIn = [] }) => {
+  let response = await hostURLRequest(
+    client,
+    visitorAccessURL(client, realmURL),
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        data: {
+          type: 'visitor-access-choice',
+          attributes: { public: publicIds, signedIn },
+        },
+      }),
+    },
+  );
+  let json = (await response.json()) as {
+    data: { attributes: { rules: VisitorAccessRule[] } };
+  };
+  return json.data.attributes.rules;
 };
 
 export interface MountHostURLInput {
@@ -499,6 +602,42 @@ export const mountHostURL: RealmOperation<MountHostURLInput, HostURL> = async (
       },
     }),
   });
+  let json = (await response.json()) as { data: HostURLResource };
+  return hostURLFromResource(json.data);
+};
+
+export interface TakeOverLegacyAddressInput {
+  realmURL: string;
+  // The site's URL, as the realm's info lists it.
+  publishedRealmURL: string;
+}
+
+// Takes over the address of a site the realm published with v1, with
+// `POST /_host-urls/take-over-legacy-address`: the realm is served there, and
+// the copy is deleted once every server process serves the address from the
+// realm, which takes about half a minute. The server refuses when the realm
+// can't take over the address, or when a visitor who is not signed in can't
+// view the realm's home page, and then changes nothing.
+export const takeOverLegacyAddress: RealmOperation<
+  TakeOverLegacyAddressInput,
+  HostURL
+> = async (client, input) => {
+  let response = await hostURLRequest(
+    client,
+    `${hostURLEndpoint(client)}/take-over-legacy-address`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        data: {
+          type: 'legacy-address-takeover',
+          attributes: {
+            realmURL: ensureTrailingSlash(input.realmURL),
+            publishedRealmURL: ensureTrailingSlash(input.publishedRealmURL),
+          },
+        },
+      }),
+    },
+  );
   let json = (await response.json()) as { data: HostURLResource };
   return hostURLFromResource(json.data);
 };
