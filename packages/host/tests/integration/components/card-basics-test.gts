@@ -2930,9 +2930,9 @@ module('Integration | card-basics', function (hooks) {
         @field cardTitle = contains(StringField, {
           computeVia: bxl(
             jq`[
-              (if .origin and .destination then "\(.origin) to \(.destination)" else empty end),
-              (if .date then js_to_iso_string(.date) | "(\(.[5:7])/\(.[8:10])/\(.[2:4]))" else empty end),
-              (if .flightNumber then "Flt. \(.flightNumber)" else empty end)
+              (if js_truthy(.origin) and js_truthy(.destination) then "\(.origin) to \(.destination)" else empty end),
+              (if js_truthy(.date) then js_to_iso_string(.date) | "(\(.[5:7])/\(.[8:10])/\(.[2:4]))" else empty end),
+              (if js_truthy(.flightNumber) then "Flt. \(.flightNumber)" else empty end)
             ] | join(" ")`,
           ),
         });
