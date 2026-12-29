@@ -6,6 +6,7 @@
 import { md5 } from 'super-fast-md5';
 
 import {
+  differenceText,
   isCommented,
   reasonText,
   type FieldReport,
@@ -73,6 +74,13 @@ export interface AppliedCodemod {
   // that records none.
   revision?: string | null;
   previousRevision?: string | null;
+  // The files the commit changed, by path. Some only gained a comment.
+  files?: { path: string }[];
+  // The fields it converted. `module` is a path.
+  fields?: ({
+    module: string;
+    definition: string;
+  } & Pick<FieldReport, 'field' | 'differsWhenEmpty'>)[];
   // Set when the commit only added helpers that another realm's fields call.
   forRealm?: string;
 }
@@ -99,6 +107,16 @@ export interface CodemodLeftover {
   needsPerson: boolean;
 }
 
+// How a formula's value can differ from the JavaScript's when a card leaves
+// something out.
+export interface CodemodDifference {
+  kind: FieldReport['differsWhenEmpty'][number]['kind'];
+  // What the formula gives, and what to write for it to give something else.
+  message: string;
+  // Where the code that differs is, when it isn't in the field's module.
+  because: CodemodCause | null;
+}
+
 export interface CodemodDefinition {
   module: string;
   definition: string;
@@ -107,11 +125,7 @@ export interface CodemodDefinition {
     field: string;
     // Leaves out the constants of a realm the caller can't read.
     inlined: FieldReport['inlined'];
-    // `because` is where the code that differs is, when it isn't the field's.
-    differsWhenEmpty: {
-      kind: FieldReport['differsWhenEmpty'][number]['kind'];
-      because: CodemodCause | null;
-    }[];
+    differsWhenEmpty: CodemodDifference[];
   }[];
   left: CodemodLeftover[];
 }
@@ -123,6 +137,16 @@ export interface CodemodConversion {
   // The revision `boxel realm revert` takes to undo the conversion. It restores
   // the whole realm, so it undoes later edits too.
   revertTo: string | null;
+  // The files it changed, by path. Some only gained a comment.
+  files: string[];
+  // The fields it rewrote as formulas. The report no longer lists them in
+  // `converts`, since they are formulas now.
+  fields: {
+    module: string;
+    definition: string;
+    field: string;
+    differsWhenEmpty: CodemodDifference[];
+  }[];
 }
 
 export interface CodemodReport {
@@ -130,6 +154,11 @@ export interface CodemodReport {
   releasedAt: string;
   // When the realm's files were read for this report, ISO 8601.
   reportedAt: string;
+  // The end of the notice period of a realm that will be converted, ISO 8601.
+  // An operator starts the conversion some time after it, or sooner if they
+  // waive the period. Null when the period hasn't started, when the codemod
+  // has nothing to change, and once the realm was converted.
+  convertsAfter: string | null;
   // The newest conversion of the realm. Null before the first.
   conversion: CodemodConversion | null;
   // The files somebody put back after the codemod converted them, by path. The
@@ -185,9 +214,17 @@ export function realmsNamedIn(report: RealmReport): string[] {
 }
 
 export function codemodReport(
-  { report, applied, reverted, reportReleasedAt, dryRunAt }: ReleasedCodemod,
+  {
+    report,
+    applied,
+    reverted,
+    reportReleasedAt,
+    noticeReleasedAt,
+    dryRunAt,
+  }: ReleasedCodemod,
   // Whether the report's reader can read another realm, by identifier.
   canRead: (realm: string) => boolean,
+  noticePeriodMs: number,
 ): CodemodReport {
   let isReadable = (realm: string | null | undefined) =>
     realm === report.realm || (realm != null && canRead(realm));
@@ -195,6 +232,14 @@ export function codemodReport(
   let canSee = (module: string) => isReadable(realmOf.get(module));
   let causeIn = (module: string | undefined): CodemodCause | null =>
     module === undefined ? null : { module: canSee(module) ? module : null };
+  let differences = (
+    found: FieldReport['differsWhenEmpty'],
+  ): CodemodDifference[] =>
+    found.map(({ kind, module }) => ({
+      kind,
+      message: differenceText(kind),
+      because: causeIn(module),
+    }));
   let isOwn = ownModulesOf(report);
   let leftover = (
     reason: ReportedReason,
@@ -214,11 +259,24 @@ export function codemodReport(
   return {
     releasedAt: new Date(reportReleasedAt).toISOString(),
     reportedAt: new Date(dryRunAt).toISOString(),
+    convertsAfter:
+      !newest && noticeReleasedAt !== null && mayBeConverted(report)
+        ? new Date(noticeReleasedAt + noticePeriodMs).toISOString()
+        : null,
     conversion: newest
       ? {
           at: newest.at ? new Date(newest.at).toISOString() : null,
           revision: newest.revision ?? null,
           revertTo: newest.previousRevision ?? null,
+          files: (newest.files ?? []).map(({ path }) => path),
+          fields: (newest.fields ?? []).map(
+            ({ module, definition, field, differsWhenEmpty }) => ({
+              module: `${report.realm}${module}`,
+              definition,
+              field,
+              differsWhenEmpty: differences(differsWhenEmpty),
+            }),
+          ),
         }
       : null,
     reverted,
@@ -231,10 +289,7 @@ export function codemodReport(
           .map(({ field, inlined, differsWhenEmpty = [] }) => ({
             field,
             inlined: inlined.filter(({ module }) => canSee(module)),
-            differsWhenEmpty: differsWhenEmpty.map(({ kind, module }) => ({
-              kind,
-              because: causeIn(module),
-            })),
+            differsWhenEmpty: differences(differsWhenEmpty),
           })),
         left: [
           ...reasons.map((reason) => leftover(reason, null)),

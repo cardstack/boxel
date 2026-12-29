@@ -175,6 +175,15 @@ export function reasonText(code: ReportedCode): {
   return isWaiting(code) ? { text: WAITING_MESSAGES[code] } : messageFor(code);
 }
 
+// What a formula gives when a card leaves something out, and how to write the
+// code so that it gives something else.
+export function differenceText(kind: DifferenceKind): string {
+  let message = DIFFERENCE_MESSAGES[kind];
+  return kind === 'text'
+    ? `JavaScript writes "undefined" in the text, and the formula writes "null". To write neither, give the value a fallback. ${message}`
+    : message;
+}
+
 // Whether the codemod leaves a comment for a reason. `isOwn` says which modules
 // were to be converted.
 export function isCommented(

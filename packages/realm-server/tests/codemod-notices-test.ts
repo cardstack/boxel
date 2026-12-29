@@ -77,11 +77,11 @@ export class Plant extends CardDef {
 // Parses as no module, so the codemod changes nothing.
 const BROKEN = 'export class {';
 
-const CONVERSION: AppliedCodemod = {
+const CONVERSION = {
   at: Date.UTC(2027, 0, 15),
   revision: 'after',
   previousRevision: 'before',
-};
+} satisfies AppliedCodemod;
 
 module(basename(import.meta.filename), function (hooks) {
   let realm: Realm;
@@ -326,6 +326,11 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(Date.parse(report.releasedAt) >= before);
     assert.true(Date.parse(report.reportedAt) >= before);
     assert.strictEqual(report.conversion, null);
+    assert.strictEqual(
+      report.convertsAfter,
+      new Date((await releasedAt())! + 14 * 24 * 60 * 60 * 1000).toISOString(),
+      'two weeks after the notice was released',
+    );
     let plant = report.definitions.find((d) => d.definition === 'Plant')!;
     let pot = report.definitions.find((d) => d.definition === 'Pot')!;
     assert.strictEqual(plant.module, `${garden}plant.gts`);
@@ -538,9 +543,20 @@ module(basename(import.meta.filename), function (hooks) {
     await realm.write('plant.gts', ONLY_AGE);
     await markApplied([
       { at: 1, revision: 'older', previousRevision: 'oldest' },
-      CONVERSION,
       {
-        at: CONVERSION.at! + 1,
+        ...CONVERSION,
+        files: [{ path: 'plant.gts', from: 'before', to: 'after' }],
+        fields: [
+          {
+            module: 'plant.gts',
+            definition: 'Plant',
+            field: 'title',
+            differsWhenEmpty: [{ kind: 'number' }],
+          },
+        ],
+      },
+      {
+        at: CONVERSION.at + 1,
         revision: 'helpers',
         previousRevision: 'after',
         forRealm: `${ORIGIN}/elsewhere/`,
@@ -550,11 +566,27 @@ module(basename(import.meta.filename), function (hooks) {
 
     let report = await reportFor(OWNER);
 
-    assert.deepEqual(report.conversion, {
+    let {
+      fields: [{ differsWhenEmpty, ...converted }],
+      ...conversion
+    } = report.conversion!;
+    assert.deepEqual(conversion, {
       at: '2027-01-15T00:00:00.000Z',
       revision: 'after',
       revertTo: 'before',
+      files: ['plant.gts'],
     });
+    assert.deepEqual(converted, {
+      module: `${garden}plant.gts`,
+      definition: 'Plant',
+      field: 'title',
+    });
+    assert.deepEqual(
+      differsWhenEmpty.map(({ kind, because }) => ({ kind, because })),
+      [{ kind: 'number', because: null }],
+    );
+    assert.true(differsWhenEmpty[0].message.length > 0, 'it says how');
+    assert.strictEqual(report.convertsAfter, null, 'it was converted');
     assert.deepEqual(
       report.definitions.map(({ definition, converts, left }) => ({
         definition,
@@ -605,6 +637,8 @@ module(basename(import.meta.filename), function (hooks) {
       at: '2027-01-15T00:00:00.000Z',
       revision: null,
       revertTo: null,
+      files: [],
+      fields: [],
     });
   });
 
@@ -645,6 +679,7 @@ module(basename(import.meta.filename), function (hooks) {
     let [waiting] = await noticesFor(OWNER);
     assert.strictEqual(waiting.reason, 'report-waiting');
     assert.strictEqual(waiting.workLeft, 1, 'the file that does not parse');
+    assert.strictEqual((await reportFor(OWNER)).convertsAfter, null);
     assert.strictEqual(await releasedAt(), null);
     assert.deepEqual((await release()).body, {
       released: 0,
