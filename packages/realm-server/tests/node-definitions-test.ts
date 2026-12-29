@@ -25,6 +25,8 @@ import {
   shadowIndexConcurrencyGroup,
 } from '@cardstack/runtime-common/jobs/shadow-index';
 import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
+import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
+import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import { definitionTrust } from '@cardstack/runtime-common/node-definitions/definition-trust';
@@ -40,6 +42,7 @@ import {
 } from '@cardstack/postgres';
 import sinon from 'sinon';
 import { ModuleCacheInvalidationListener } from '../lib/module-cache-invalidation-listener.ts';
+import { NodeDefinitionPool } from '../lib/node-definition-pool.ts';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import {
   createVirtualNetwork,
@@ -219,13 +222,18 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // Reads public realms, noting what is read and as whom.
-  function makeNodeDefinitions(indexerVersion = VERSION): NodeDefinitions {
+  function makeNodeDefinitions(
+    indexerVersion = VERSION,
+    pool?: Partial<Pick<NodeDefinitionPool, 'parseModule' | 'resolveModule'>>,
+  ): NodeDefinitions {
     return new NodeDefinitions({
       dbAdapter,
       virtualNetwork,
       matrixServerName: 'localhost',
       indexerVersion,
       lookupIconModuleIR: lookupPlatformIconModuleIR,
+      parseModule: pool?.parseModule,
+      resolveModule: pool?.resolveModule,
       async getAuthedFetch({ realmUsername }) {
         return (async (input: URL, init?: RequestInit) => {
           fetched.push(`${realmUsername} ${input.href}`);
@@ -546,6 +554,176 @@ module(basename(import.meta.filename), function (hooks) {
       row!.deps.includes(`${clinic}money`),
       'the module that declares the helpers is a dep',
     );
+  });
+
+  // A card whose computed field calls a function of another module, served
+  // beside the clinic's files.
+  const billSources: Record<string, string> = {
+    [`${clinic}fees.ts`]: `
+      export const withFee = (amount: number) => amount + 5;
+    `,
+    [`${clinic}bill.gts`]: `
+      import { contains, field, CardDef } from "@cardstack/base/card-api";
+      import NumberField from "@cardstack/base/number";
+      import { withFee } from "./fees";
+      export class Bill extends CardDef {
+        @field price = contains(NumberField);
+        @field total = contains(NumberField, {
+          computeVia: function (this: Bill) {
+            return withFee(this.price);
+          },
+        });
+      }
+    `,
+  };
+
+  function serveBill(url: string) {
+    return billSources[url]
+      ? new Response(billSources[url], {
+          headers: { 'content-type': 'application/vnd.card+source' },
+        })
+      : undefined;
+  }
+
+  test('builds the same entries, errors included, when it parses and resolves on worker threads', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let modules = [
+      `${clinic}person.gts`,
+      `${clinic}visit.gts`,
+      `${clinic}clock.gts`,
+      `${clinic}bill.gts`,
+      `${clinic}patient.gts`,
+      `${clinic}unparsable.gts`,
+      `${clinic}orphan.gts`,
+    ];
+    let entries = async () =>
+      (await rows('node')).map(({ url, definitions, deps, error_doc }) => ({
+        url,
+        definitions,
+        deps,
+        error_doc,
+      }));
+
+    let inProcess = await nodeDefinitions.build(modules);
+    let expected = await entries();
+    assert.strictEqual(inProcess.errors, 2, 'two modules hold an error');
+    await dbAdapter.execute(`DELETE FROM modules WHERE builder = 'node'`);
+
+    let pool = new NodeDefinitionPool({ threads: 1 });
+    try {
+      let threaded = await makeNodeDefinitions(VERSION, pool).build(modules);
+      assert.deepEqual(threaded, inProcess, 'the same modules are built');
+      assert.deepEqual(await entries(), expected, 'into the same entries');
+      assert.strictEqual(
+        pool.takeStats().threadFailures,
+        0,
+        'with no thread lost',
+      );
+    } finally {
+      await pool.close();
+    }
+  });
+
+  test('reads of a parse whose thread fails share one more parse', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let parses = 0;
+    let definitions = makeNodeDefinitions(VERSION, {
+      // The first parse of fees.ts fails as one does when its pool thread
+      // dies, after a second read has joined it.
+      parseModule: async (moduleURL, source) => {
+        if (moduleURL.endsWith('fees.ts') && parses++ === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          throw new Error('the definition thread exited with code 1');
+        }
+        return await parseModuleIR(moduleURL, source);
+      },
+    });
+    let lookupModule = definitions.definitionsFor(clinicOwner).lookupModule;
+    let reads = await Promise.all([
+      lookupModule(rri(`${clinic}fees.ts`)),
+      lookupModule(rri(`${clinic}fees.ts`)),
+    ]);
+    assert.ok(
+      reads.every((read) => (read as ModuleSource).ir.exports),
+      'both reads get the IR',
+    );
+    assert.strictEqual(parses, 2, 'from one more parse');
+  });
+
+  test('a parse that fails twice is not tried again for a while', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let parses = 0;
+    let definitions = makeNodeDefinitions(VERSION, {
+      parseModule: async (moduleURL, source) => {
+        if (moduleURL.endsWith('fees.ts')) {
+          parses++;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          throw new Error(
+            `parsing ${moduleURL} ran out of its definition thread's 2048 MB heap limit`,
+          );
+        }
+        return await parseModuleIR(moduleURL, source);
+      },
+    });
+    let lookupModule = definitions.definitionsFor(clinicOwner).lookupModule;
+    let reads = await Promise.allSettled(
+      Array.from({ length: 10 }, () => lookupModule(rri(`${clinic}fees.ts`))),
+    );
+    assert.true(
+      reads.every(({ status }) => status === 'rejected'),
+      'every read fails',
+    );
+    assert.strictEqual(parses, 2, 'after one parse and one more');
+    await assert.rejects(
+      lookupModule(rri(`${clinic}fees.ts`)) as Promise<unknown>,
+      /ran out of its definition thread's 2048 MB heap limit/,
+      'a later read fails with the same error',
+    );
+    assert.strictEqual(parses, 2, 'without parsing again');
+  });
+
+  test('a resolve on a thread does not wait for a parse queued behind it', async function (assert) {
+    let pool = new NodeDefinitionPool({ threads: 1, timeLimitMs: 10_000 });
+    let definitions = makeNodeDefinitions(VERSION, pool);
+    let feesReads = 0;
+    let queuedRead: Promise<unknown> | undefined;
+    onFetch = async (url) => {
+      if (url === `${clinic}fees.ts` && feesReads++ === 0) {
+        // The resolve of bill.gts, holding the only thread, has asked for
+        // fees.ts. Before it is answered, an index visit reads fees.ts too,
+        // and its parse waits in the queue for that thread.
+        queuedRead = definitions
+          .definitionsFor(clinicOwner)
+          .lookupModule(rri(`${clinic}fees.ts`));
+        let deadline = Date.now() + 5_000;
+        while (pool.stats().queued === 0 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+      return serveBill(url);
+    };
+    try {
+      let built = await definitions.build([`${clinic}bill.gts`]);
+      assert.strictEqual(feesReads, 2, 'both read fees.ts');
+      assert.strictEqual(
+        built.modules[0],
+        `${clinic}bill.gts`,
+        'bill.gts is built',
+      );
+      assert.strictEqual(built.errors, 0, 'with no error');
+      assert.strictEqual(built.failed, 0, 'and nothing left unbuilt');
+      assert.ok(
+        ((await queuedRead) as ModuleSource).ir.exports,
+        'the queued parse completes too',
+      );
+      assert.strictEqual(
+        pool.takeStats().threadFailures,
+        0,
+        'and no thread was stopped for running past its limit',
+      );
+    } finally {
+      await pool.close();
+    }
   });
 
   test('a module that does not exist stores nothing', async function (assert) {

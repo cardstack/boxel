@@ -2,6 +2,7 @@ import { parseExpression } from '@babel/parser';
 import type * as t from '@babel/types';
 import { isEqual, sortBy, uniqWith } from 'lodash-es';
 
+import { MAX_FORMULA_NESTING, nestsDeeperThan } from '../syntax-nesting.ts';
 import { getBabelOptions } from '../babel-options.ts';
 import type { FieldIR, Ref, Span } from '../module-ir/types.ts';
 import {
@@ -1114,13 +1115,16 @@ class Translator {
   run(node: t.Node, translate: () => string): TranslatedFunction {
     let code: string;
     try {
+      // A body nested past the limit is too large to translate, whatever the
+      // stack would hold.
+      if (nestsDeeperThan(node, MAX_FORMULA_NESTING)) {
+        throw new TooLarge();
+      }
       this.changed = changedNames(node);
       code = translate();
       this.rejectSharedPushes();
     } catch (error) {
-      // A deeply nested expression exhausts the stack before the output
-      // limit; both are a body too large to translate.
-      if (!(error instanceof TooLarge) && !(error instanceof RangeError)) {
+      if (!(error instanceof TooLarge)) {
         throw error;
       }
       this.reject(node, 'too-large');

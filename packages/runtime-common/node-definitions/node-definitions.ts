@@ -30,7 +30,10 @@ import { lowerOperationDeclarations } from '../card-operations/index.ts';
 import { computeContentHash } from '../content-hash.ts';
 import { moduleFrom, type CodeRef } from '../code-ref.ts';
 import type { DefinitionCacheEntries } from '../definition-lookup.ts';
-import { resolveDefinition } from '../definition-resolver/resolve.ts';
+import {
+  resolveDefinition,
+  resolveModuleDefinitions,
+} from '../definition-resolver/resolve.ts';
 import type {
   LowerOperations,
   ResolvedDefinition,
@@ -50,7 +53,11 @@ import {
   buildDefinitionEntry,
   failureStatus,
   findModuleSource,
+  type ModuleParser,
+  type ModuleResolver,
 } from './build-entry.ts';
+
+export type { ModuleParser };
 
 const log = logger('node-definitions');
 
@@ -59,6 +66,10 @@ const log = logger('node-definitions');
 const REALMS_TTL_MS = 30_000;
 // How many module IRs a build's `RealmModules` keeps.
 const MAX_CACHED_IRS = 1_000;
+// How long a parse that failed twice in a row fails later reads at once. On a
+// pool thread such a parse ran out of memory or time, which takes up to the
+// pool's time limit each attempt.
+const FAILED_PARSE_MS = 10 * 60_000;
 // How long entries another `indexer_version` built are kept. During a rolling
 // deploy two versions run at once, and neither should delete what the other
 // is still using.
@@ -84,12 +95,21 @@ interface Realms {
 type RealmModulesArgs = Pick<
   TaskArgs,
   'dbAdapter' | 'virtualNetwork' | 'matrixServerName' | 'getAuthedFetch'
->;
+> & {
+  // `parseModuleIR` on the calling thread when omitted. The realm server
+  // passes one that parses on a worker thread (ADR 074 §1.6).
+  parseModule?: ModuleParser;
+};
 
 interface NodeDefinitionsArgs extends RealmModulesArgs {
   indexerVersion: string;
   // Reads the platform's icon modules, which are files of this repository.
   lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
+  // Resolves a module's definitions when building its entry, on the calling
+  // thread with `lookupIconModuleIR` when omitted. The realm server passes one
+  // that resolves on a worker thread (ADR 074 §1.6), since resolving parses
+  // again: formulas, and the JavaScript the translator reads.
+  resolveModule?: ModuleResolver;
 }
 
 // Reads modules as IR, each as the realm that owns it reads its own files.
@@ -99,18 +119,30 @@ interface NodeDefinitionsArgs extends RealmModulesArgs {
 // realms import it, and an IR is never stale: the source is read each time to
 // learn its hash. Its readers, the Node builder and the lint that looks up what
 // a module's definitions import, each keep their own, so it is not stored in
-// the `modules` table.
+// the `modules` table. The cache sits in front of `parseModule`, so a module
+// parsed on a thread is parsed once too, except when a resolve on a thread
+// reaches a module whose parse hasn't finished: that parse may be waiting for
+// the thread the resolve holds, so the module is parsed again on the
+// resolve's thread. A parse that fails is tried once more, and one that fails
+// twice is remembered for a while (`#parse`).
 export class RealmModules {
   #args: RealmModulesArgs;
   // The latest read of the realms, which may still be under way.
   #realms: { readAt: number; read: Promise<Realms> } | undefined;
   #runStartedAt = 0;
   #irs = new Map<string, Promise<ModuleIR>>();
+  // The IRs in `#irs` whose parse has finished.
+  #parsed = new WeakSet<Promise<ModuleIR>>();
+  // Parses that failed twice in a row, by the key of `#irs`, with the time
+  // until which a read fails at once with the same error.
+  #failed = new Map<string, { error: unknown; until: number }>();
   #maxCachedIRs: number;
+  #parseModule: ModuleParser;
 
   constructor(args: RealmModulesArgs, maxCachedIRs = MAX_CACHED_IRS) {
     this.#args = args;
     this.#maxCachedIRs = maxCachedIRs;
+    this.#parseModule = args.parseModule ?? parseModuleIR;
   }
 
   // A module's URL without its extension, as the definition cache spells it:
@@ -186,17 +218,21 @@ export class RealmModules {
   }
 
   // The IR and source of a module that a build or a lint running as `userId`
-  // reaches.
+  // reaches. `parseModule`, when given, parses one whose IR isn't cached in
+  // place of the parser this was made with.
   async read(
     identifier: RealmResourceIdentifier,
     userId: string,
-    signal?: AbortSignal,
+    {
+      signal,
+      parseModule,
+    }: { signal?: AbortSignal; parseModule?: ModuleParser } = {},
   ): Promise<ModuleSource | 'missing' | 'non-realm'> {
     let found = await this.readSource(identifier, userId, signal);
     return typeof found === 'string'
       ? found
       : {
-          ir: await this.#parse(found.url, found.source),
+          ir: await this.#parse(found.url, found.source, parseModule),
           source: found.source,
         };
   }
@@ -276,13 +312,33 @@ export class RealmModules {
     return file ?? { status };
   }
 
-  async #parse(url: string, source: string): Promise<ModuleIR> {
+  // `retried` is true for the second attempt at a parse that failed.
+  async #parse(
+    url: string,
+    source: string,
+    parseModule?: ModuleParser,
+    retried = false,
+  ): Promise<ModuleIR> {
     let identifier = this.#args.virtualNetwork.unresolveURL(url);
     let key = `${computeContentHash(source)} ${identifier}`;
+    let failed = this.#failed.get(key);
+    if (failed && failed.until > Date.now()) {
+      throw failed.error;
+    }
+    this.#failed.delete(key);
     let cached = this.#irs.get(key);
+    if (cached && parseModule && !this.#parsed.has(cached)) {
+      cached = undefined;
+    }
     // Moved to the end, so that the first key is the least recently used.
     this.#irs.delete(key);
-    let ir = cached ?? parseModuleIR(identifier, source);
+    let ir = cached ?? (parseModule ?? this.#parseModule)(identifier, source);
+    if (!cached) {
+      ir.then(
+        () => this.#parsed.add(ir),
+        () => {},
+      );
+    }
     this.#irs.set(key, ir);
     if (this.#irs.size > this.#maxCachedIRs) {
       this.#irs.delete(this.#irs.keys().next().value!);
@@ -290,7 +346,24 @@ export class RealmModules {
     try {
       return await ir;
     } catch (error) {
-      this.#irs.delete(key);
+      // A module that doesn't parse gets an IR holding its `parseError`, so a
+      // rejection is the parser's own failure: a pool thread that ran out of
+      // memory or time, or one that died and failed every job on it, some of
+      // them another module's. So a failed parse is tried once more, and the
+      // reads that waited for it all wait for that one. When it fails too,
+      // later reads fail at once until `FAILED_PARSE_MS` has passed, rather
+      // than hold a thread with another attempt.
+      if (this.#irs.get(key) === ir) {
+        this.#irs.delete(key);
+      }
+      if (!retried) {
+        return await this.#parse(url, source, parseModule, true);
+      }
+      this.#failed.delete(key);
+      this.#failed.set(key, { error, until: Date.now() + FAILED_PARSE_MS });
+      if (this.#failed.size > this.#maxCachedIRs) {
+        this.#failed.delete(this.#failed.keys().next().value!);
+      }
       throw error;
     }
   }
@@ -378,16 +451,28 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
   readonly version: string;
   #modules: RealmModules;
   #virtualNetwork: VirtualNetwork;
-  #lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
+  #resolveModule: ModuleResolver;
 
   constructor(
     modules: RealmModules,
-    { virtualNetwork, indexerVersion, lookupIconModuleIR }: NodeDefinitionsArgs,
+    {
+      virtualNetwork,
+      indexerVersion,
+      lookupIconModuleIR,
+      resolveModule,
+    }: NodeDefinitionsArgs,
   ) {
     this.#modules = modules;
     this.#virtualNetwork = virtualNetwork;
     this.version = indexerVersion;
-    this.#lookupIconModuleIR = lookupIconModuleIR;
+    this.#resolveModule =
+      resolveModule ??
+      ((module, lookupModule) =>
+        resolveModuleDefinitions(module, {
+          lookupModule,
+          lookupIconModuleIR,
+          lowerOperations: lowerOperationDeclarations as LowerOperations,
+        }));
   }
 
   async build({
@@ -399,15 +484,14 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
     // served there.
     let identifier = this.#virtualNetwork.unresolveURL(moduleURL);
     let entry = await buildDefinitionEntry(moduleURL, identifier, {
-      readModule: (module) =>
+      readModule: (module, parseModule) =>
         module === identifier && !hasExecutableExtension(module)
           ? Promise.resolve('missing')
-          : this.#modules.read(module, userId),
+          : this.#modules.read(module, userId, { parseModule }),
       depFor: (module) => this.#modules.depFor(module),
       keyFor: (ref) => internalKeyFor(ref, undefined, this.#virtualNetwork),
       isPlatformModule,
-      lowerOperations: lowerOperationDeclarations as LowerOperations,
-      lookupIconModuleIR: this.#lookupIconModuleIR,
+      resolveModule: this.#resolveModule,
     });
     return { ...entry, startedAt };
   }
