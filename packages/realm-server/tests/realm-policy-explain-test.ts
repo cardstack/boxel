@@ -159,12 +159,11 @@ const BULLETIN_MODULE = `
 const SYLLABUS_MODULE = `
   import { contains, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
   export class Syllabus extends CardDef {
     @field title = contains(StringField);
     @field code = contains(StringField, {
-      computeVia: function (this: Syllabus) {
-        return this.title + '-101';
-      },
+      computeVia: bxl(jq\`js_add(.title; "-101")\`),
     });
   }
 `;

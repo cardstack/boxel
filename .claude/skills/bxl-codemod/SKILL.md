@@ -125,7 +125,7 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 
 ### Guard what can be empty
 
-A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in three sections:
+A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The same goes for a callback that returns nothing on some path, as in `map((x) => { if (x.ok) return x.n; })`. The report lists the converted fields where that happens, in three sections:
 
 - **Fields that give a wrong value when an input is empty.** The formula gives a date, a number or an order that looks right, such as 1970 for `new Date(this.due)`. Guard every one before `--write`.
 - **Fields that become null when an input is empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list, a new instance of a compound type such as `Money`, or `false` for a `BooleanField`. The formula gives `null`. Code that loops over the field or reads a property of it can fail, and a search for `false` misses the card. Guard every one before `--write`, as in `this.friend?.pets ?? []`, `this.friend?.price ?? new Money()` or `this.friend?.active ?? false`.
@@ -255,14 +255,22 @@ A test file often gets its base classes from `loader.import` instead of an impor
 
 **A card written as source text** is a module of its own. Take the text between the backticks, undo its escapes (`` \` ``, `\$` and `\\`), convert it with `convertModules` (`runtime-common/codemod/convert-module.ts`), and escape the result again. In the file a formula then reads ``bxl(jq\`.firstName\`)``, and its import goes inside the text, not at the top of the test file. Look for assertions that compare that text or count its lines, because the import adds one. Look too for a card made by editing that text, such as `countrySource.replace('return this.name', 'return missing(this.name)')`: once the function is a formula, the edit finds nothing and changes nothing, without an error.
 
+- **The text has `${…}` in it.** Put a name such as `INTERPOLATED_0_` in place of each before converting, and put each back after. A formula may hold one: `js_index(.${rosterField}; 0)` is plain text by the time the card's module is parsed.
+- **The text is put together from pieces.** A class that a function such as `labelled('Item', '@field …')` writes has no module of its own to convert. Write its formula by hand, and add the import to the text around the pieces.
+- **The import isn't indented,** because the codemod adds it at the start of a line. Indent it to match the others.
+- **The text has its compiled form beside it,** as `cardSrc` and `compiledCard` in `runtime-common/etc/test-fixtures.ts` do. Change both.
+
+**A test that edits a constant the field imports needs a helper.** The codemod copies an imported constant's value into the formula, so an edit to the constant's module no longer changes the field. Export the value as a helper instead, ``export const versionLabel = jq`def versionLabel: "L1";` ``, and pass it with ``bxl.with({ versionLabel })(jq`versionLabel + " v1"`)``. The field still depends on that module. Don't name the helper after a jq keyword, such as `label`, `def` or `reduce`: `bxl.with` then throws, and the module doesn't load.
+
 **A field that gives a date needs a `Date`.** The value of a `DateField` is a `Date` at local midnight, and `new Date(year, month, day)` is left as `reads-zone-or-locale`. By hand, add days to the field it starts from: ``bxl(jq`js_date(js_get_time(.birthdate) + 7 * 24 * 60 * 60 * 1000)`)``. When clocks go back between the two dates it gives the day before, so use it for a fixture's fixed dates and not in a realm's cards. `DATE` gives a serial number, which the field doesn't read as a date, `EDATE` gives `null` for a `Date`, and `js_date_utc` gives midnight UTC, which is the day before in the Americas.
 
 **Keep the JavaScript when the test is about it.** The browser runs JavaScript computed fields until stage 3, so a test of how they run still needs one. These do:
 
-- a card that throws on purpose. A formula gives `null` instead;
+- a card that throws on purpose, or that throws because a link is broken or a query's rows are missing. A formula gives `null` instead;
 - a test of what card-api does with an `undefined` result, which it turns into the field's empty value. A formula can't give `undefined`;
 - a `computeVia` that counts its own calls;
-- one that reads what a formula can't, such as `this[realmURL]`;
+- one that reads what a formula can't, such as `this[realmURL]`, or calls `getRelationshipMembershipState`;
+- a test that gives the function to a tool as input, such as `ModuleSyntax.addField`;
 - a test that compares JavaScript with BXL.
 
 Read each test before you convert it, because the codemod doesn't warn about the first kind when the error comes from reading an empty value. `this.other.name` with no `other` throws in JavaScript, and its formula gives `null`.
@@ -272,6 +280,8 @@ Mark each one with a comment on the line above its `computeVia` that says what t
 ```sh
 grep -rn '@js-compute-fixture' packages/*/tests packages/test-realm-cards
 ```
+
+Tests of the translator, the codemod, the module IR parser, the definition resolver, the Node indexer and lint keep their JavaScript without the comment. It is their input, whichever indexer runs the cards.
 
 A test about something else, such as serialization or links, converts even when its name says "computed". List the marked tests in the pull request.
 

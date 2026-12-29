@@ -56,13 +56,12 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
       import StringField from "@cardstack/base/string";
       import { JsonField } from "@cardstack/base/json-field";
       import { operation, params, instance, actor, bxl } from "@cardstack/base/operations";
+      import { bxl as formula, jq } from "@cardstack/bxl";
 
       export class Repo extends CardDef {
         @field owner = contains(StringField);
         @field slug = contains(StringField, {
-          computeVia: function (this: Repo) {
-            return \`\${this.owner}-repo\`;
-          },
+          computeVia: formula(jq\`"\\(js_string(.owner))-repo"\`),
         });
 
         @operation static issues = {
