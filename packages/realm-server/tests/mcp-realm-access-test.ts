@@ -309,6 +309,7 @@ function callerOf(
     scopes,
     oauthCaller: caller,
     requester: requesterFromOAuthCaller(caller, MCP),
+    callId: 'test-call',
   };
 }
 

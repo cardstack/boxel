@@ -368,6 +368,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         scopes: oauthCaller.scopes,
         oauthCaller,
         requester: requesterFromOAuthCaller(oauthCaller, MCP),
+        callId: 'test-call',
       };
     }
 

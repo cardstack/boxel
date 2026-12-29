@@ -630,6 +630,7 @@ import {
   oauthRequester,
   refusalOf,
   refusalOfThrown,
+  refusalOfWork,
   requesterOf,
   sealRefusal,
   runRequester,
@@ -681,6 +682,10 @@ import {
   type Executed,
   type LimitsStep,
 } from './realm-procedures/contract.ts';
+import {
+  currentCallId,
+  type ProcedureCallFacts,
+} from './realm-procedures/call-telemetry.ts';
 import {
   clearRealmCall,
   type RealmClearHost,
@@ -1614,6 +1619,27 @@ function decisionEntryOf(request: Request): DecisionEntry {
     call: `${request.method} ${maskLoggedURL(request.url)}`,
     accept: request.headers.get('accept'),
   };
+}
+
+// How the decision's log lines name a call through `/mcp`: the procedure it
+// runs, the URL it names with any token masked, and the id the call's other
+// lines share, where it has one.
+function mcpCallLabel(
+  procedure: string,
+  url: string,
+  callId: string | undefined,
+): string {
+  let label = `MCP ${procedure} ${maskLoggedURL(url)}`;
+  return callId === undefined ? label : `${label} (call ${callId})`;
+}
+
+// A call as the decision's log lines describe it: as its entry names it, with
+// the media type it accepts where it has one, which a call through `/mcp`
+// never does.
+function describedCall(entry: DecisionEntry): string {
+  return entry.accept === null
+    ? entry.call
+    : `${entry.call} (accept: ${entry.accept})`;
 }
 
 // Opt-in signal a card-writing caller sets to say "don't block my write on the
@@ -5981,6 +6007,22 @@ export class Realm {
   #batchRefusals = new WeakSet<Refusal>();
   // What the realm's procedures read of it (`#hostForProcedures`).
   #procedureHost: RealmProcedureHost;
+  // What each procedure call's line says of it: every call is about this
+  // realm, its clearance says how Clear admitted it, and a refusal class the
+  // work throws is the refusal `#execute` answers. A caller the ACL
+  // declined runs only where the realm's policy may admit them; one who
+  // isn't signed in carries the caller the policy admitted.
+  #procedureCallFacts: ProcedureCallFacts<Clearance, RealmTarget> = {
+    realm: () => this.url,
+    admittedAs: (clearance) =>
+      clearance.anonymousCaller
+        ? 'anonymous'
+        : typeof clearance.coarse === 'object'
+          ? 'policy'
+          : 'allowed',
+    // As `#execute` answers it.
+    refusalOfThrown: refusalOfWork,
+  };
   // When the card+json read of each request began, for its serve-time line
   // (see `#cardReadInput`).
   #cardReadStarts = new WeakMap<Request, number>();
@@ -13084,11 +13126,12 @@ export class Realm {
       'mcp',
       this.#clearHost(
         {
-          // How the decision's log lines name an `/mcp` call: the operation
-          // and the URL it names. It has no `HEAD` and no media type.
+          // How the decision's log lines name an `/mcp` call: the operation,
+          // the URL it names and the id its other lines share. It has no
+          // `HEAD` and no media type.
           label: {
             method: 'MCP',
-            call: `MCP ${descriptor.name} ${maskLoggedURL(target.url)}`,
+            call: mcpCallLabel(descriptor.name, target.url, currentCallId()),
             accept: null,
           },
           automation: false,
@@ -17382,7 +17425,7 @@ export class Realm {
     requiredPermission: RequiredPermission,
     warnRefusal: (message: string) => void,
   ): Promise<Declined | undefined> {
-    let described = `${entry.call} (accept: ${entry.accept})`;
+    let described = describedCall(entry);
     // Every caller has applied the ceiling before asking here, at this level,
     // so this is not reached. It asserts that rather than deciding again: an
     // ask that skipped the ceiling fails as a fault, never with the ACL's yes.
@@ -26363,6 +26406,7 @@ export class Realm {
             this.#clearMcpCall(requester, descriptor, target, state)),
         limits,
         this.#procedureHost,
+        this.#procedureCallFacts,
       );
     } catch (e) {
       if (e instanceof ClearFailed || !state.context) {

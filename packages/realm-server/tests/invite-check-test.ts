@@ -11,8 +11,22 @@ import {
   isBotAccount,
   shareARealmGrant,
 } from '@cardstack/runtime-common';
-import handleInviteCheck from '../handlers/handle-invite-check.ts';
+import { noLimits } from '@cardstack/runtime-common/realm-procedures/contract';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
+import {
+  INVITE_CHECK_UNCONFIGURED,
+  inviteCheckCodec,
+} from '../handlers/handle-invite-check.ts';
+import {
+  HOMESERVER,
+  homeserverAuthorization,
+} from '../middleware/service-callers.ts';
+import { serve } from '../realm-procedures/http.ts';
+import { checkInvite } from '../realm-procedures/procedures/invite-check.ts';
+import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 import { setupDB } from './helpers/index.ts';
+import { clearedDepsFor } from './helpers/workspace-list.ts';
 
 // The vectors the homeserver's invite module (boxel_invite_check) runs too,
 // so it and `isBotAccount` apply one naming convention for service accounts.
@@ -33,6 +47,12 @@ const otherRealmURL = new URL('http://127.0.0.1:4444/other/');
 const owner = '@owner:localhost';
 const collaborator = '@collaborator:localhost';
 const stranger = '@stranger:localhost';
+const SERVER = 'http://127.0.0.1:4444/';
+// A realm server whose own Matrix account has a name of its own.
+const matrixClient = {
+  username: 'custom-named-server',
+  serverName: 'localhost',
+} as unknown as RealmServerDeps['matrixClient'];
 
 // The homeserver's invite module asks `/_invite-check` whether one user may
 // invite another. Two end users may share a room only when each holds a
@@ -139,14 +159,12 @@ module(basename(import.meta.filename), function () {
       let router = new Router();
       router.get(
         '/_invite-check',
-        handleInviteCheck({
-          dbAdapter,
-          matrixClient: {
-            username: 'custom-named-server',
-            serverName: 'localhost',
-          },
-          matrixModuleSecret: configuredSecret,
-        } as any),
+        homeserverAuthorization(configuredSecret, INVITE_CHECK_UNCONFIGURED),
+        serve(
+          checkInvite,
+          { ...clearedDepsFor(dbAdapter, SERVER), matrixClient },
+          inviteCheckCodec,
+        ),
       );
       app.use(router.routes());
       return app;
@@ -244,6 +262,47 @@ module(basename(import.meta.filename), function () {
         app: buildApp(undefined),
       });
       assert.strictEqual(response.status, 503);
+    });
+  });
+
+  module('checkInvite', function (hooks) {
+    let dbAdapter: PgAdapter;
+
+    setupDB(hooks, {
+      beforeEach: async (_dbAdapter) => {
+        dbAdapter = _dbAdapter;
+        await insertPermissions(dbAdapter, realmURL, {
+          [owner]: ['read', 'write', 'realm-owner'],
+          [collaborator]: ['read'],
+        });
+      },
+    });
+
+    async function outcomeFor(requester: Requester) {
+      let executed = await execute(
+        { ...clearedDepsFor(dbAdapter, SERVER), matrixClient },
+        checkInvite,
+        {
+          requester,
+          target: { kind: 'server' },
+          input: async () => ({ inviter: owner, invitee: collaborator }),
+          transport: 'http',
+        },
+        noLimits,
+      );
+      return isRefusal(executed) ? executed : executed.result;
+    }
+
+    test('admits only the homeserver', async function (assert) {
+      assert.deepEqual(await outcomeFor(HOMESERVER), { allowed: true });
+      assert.true(
+        isRefusal(await outcomeFor({ kind: 'service', service: 'monitoring' })),
+        'another service is refused',
+      );
+      assert.true(
+        isRefusal(await outcomeFor({ kind: 'anonymous' })),
+        'a caller with no credential is refused',
+      );
     });
   });
 });

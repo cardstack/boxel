@@ -1037,6 +1037,7 @@ export class Flyer extends CardDef {}
           scopes: lookup.caller.scopes,
           oauthCaller: lookup.caller,
           requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          callId: 'test-call',
         },
       );
       let route = await lint(AUTH.teacher());

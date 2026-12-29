@@ -2060,6 +2060,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           // Whether the caller reads the card every realm holds, so Clear
           // admits them to any card in this realm.
@@ -2219,6 +2220,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           },
         );
         return isRealmRefusal(read)
@@ -2395,6 +2397,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               scopes: lookup.caller.scopes,
               oauthCaller: lookup.caller,
               requester: requesterFromOAuthCaller(lookup.caller, mcp),
+              callId: 'test-call',
             };
             for (let [path, what] of [
               ['person.gts', 'a module'],
@@ -2488,6 +2491,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         scopes: lookup.caller.scopes,
         oauthCaller: lookup.caller,
         requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        callId: 'test-call',
       };
       // `é` and `ö` are two bytes each in UTF-8, so the text is 13 bytes and
       // a limit of 2 ends inside the `é`.
@@ -2618,6 +2622,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           scopes: lookup.caller.scopes,
           oauthCaller: lookup.caller,
           requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          callId: 'test-call',
         },
       );
       assert.strictEqual(
@@ -2671,6 +2676,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           // The realm's root, which every realm has; a directory only the
           // policy realm has (`policies/`); and one no realm has.
@@ -2815,6 +2821,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               scopes: lookup.caller.scopes,
               oauthCaller: lookup.caller,
               requester: requesterFromOAuthCaller(lookup.caller, mcp),
+              callId: 'test-call',
             },
           );
           assert.strictEqual(
@@ -3026,6 +3033,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [batch, operationsIn] of batches) {
             let at = `${kind} | ${label} | ${batch}`;
@@ -3216,6 +3224,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [batch, operationsIn] of batches) {
             let at = `${kind} | ${label} | ${batch}`;
@@ -3446,6 +3455,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [removal, call, name, holds] of removals) {
             let at = `${kind} | ${label} | ${removal}`;
@@ -3626,6 +3636,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           let response = await target.handle(
             new Request(`${target.url}_indexing-errors`, {
@@ -3712,6 +3723,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         scopes: lookup.caller.scopes,
         oauthCaller: lookup.caller,
         requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        callId: 'test-call',
       };
     }
 
@@ -3980,6 +3992,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [shape, source] of Object.entries(sources)) {
             let response = await target.handle(
