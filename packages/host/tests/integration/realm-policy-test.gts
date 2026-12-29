@@ -582,7 +582,7 @@ module('Integration | realm policy', function (hooks) {
 
   test('a rule a tool wrote says so in its view and its editor, and a rule a person wrote says nothing', async function (assert) {
     let note =
-      'Written by the Host URLs dialog. Saving the dialog again may replace this rule.';
+      'Written by the Host URLs dialog, which can replace or remove it. If you edit it, the dialog may stop managing it. To grant more access, add a separate rule instead.';
     let [toolRule, personRule] = educationPolicy.data.attributes!
       .rules as Record<string, unknown>[];
     await setupPolicyRealm({
