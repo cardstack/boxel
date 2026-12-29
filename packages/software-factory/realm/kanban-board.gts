@@ -415,6 +415,14 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
       .kanban-config-sidebar-wrap.is-open {
         width: 19rem;
       }
+      .configure-btn {
+        --pretui-button-bg-hover: var(--primary);
+        --pretui-button-fg-hover: var(--primary-foreground);
+      }
+      .configure-btn[aria-pressed='true'] {
+        background-color: var(--primary);
+        color: var(--primary-foreground);
+      }
     </style>
   </template>
 }

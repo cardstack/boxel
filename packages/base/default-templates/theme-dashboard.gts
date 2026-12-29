@@ -758,8 +758,9 @@ export class NavBar extends GlimmerComponent<{
   private navList: HTMLElement | null = null;
   private navToggle: HTMLElement | null = null;
 
-  // space kept free for the "more" trigger before items are dropped
-  private moreButtonReserve = 42;
+  // the "more" trigger's width, in rem because it scales with the root font
+  // size; kept free, with its gap, before items are dropped
+  private moreButtonWidthRem = 1.96;
 
   private compactMaxWidth = 400;
 
@@ -868,7 +869,10 @@ export class NavBar extends GlimmerComponent<{
       this.visibleCount = null;
       return;
     }
-    available -= this.moreButtonReserve;
+    let rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    available -=
+      this.moreButtonWidthRem * rem +
+      (parseFloat(containerStyle.columnGap) || 0);
     let used = 0;
     let count = 0;
     for (let width of widths) {
@@ -984,6 +988,7 @@ export class NavBar extends GlimmerComponent<{
           position: sticky;
           top: 0;
           height: var(--dsr-nav-height);
+          flex-shrink: 0;
           width: 100%;
           border-bottom: 1px solid var(--border);
           z-index: 10;

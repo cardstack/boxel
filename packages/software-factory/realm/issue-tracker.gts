@@ -239,7 +239,6 @@ class IssueIsolated extends Component<typeof Issue> {
             @iconWidth='1.25rem'
             @iconHeight='1.25rem'
             @pressed={{this.showSidebar}}
-            @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -407,6 +406,10 @@ class IssueIsolated extends Component<typeof Issue> {
       .sidebar-toggle {
         margin-left: auto;
         flex-shrink: 0;
+        --pretui-button-bg-hover: var(--hover);
+      }
+      .sidebar-toggle[aria-pressed='true'] {
+        background-color: var(--hover);
       }
       .id-chip {
         font-size: 0.75rem;
@@ -739,7 +742,6 @@ class IssueEdit extends Component<typeof Issue> {
             @iconWidth='1.25rem'
             @iconHeight='1.25rem'
             @pressed={{this.showSidebar}}
-            @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -897,7 +899,11 @@ class IssueEdit extends Component<typeof Issue> {
       .sidebar-toggle {
         margin-left: auto;
         flex-shrink: 0;
+        --pretui-button-bg-hover: var(--hover);
         align-self: end;
+      }
+      .sidebar-toggle[aria-pressed='true'] {
+        background-color: var(--hover);
       }
       .issue-body {
         flex: 1;
@@ -1505,7 +1511,6 @@ class ProjectIsolated extends Component<typeof Project> {
             @iconWidth='1.25rem'
             @iconHeight='1.25rem'
             @pressed={{this.showSidebar}}
-            @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -1690,6 +1695,10 @@ class ProjectIsolated extends Component<typeof Project> {
       .sidebar-toggle {
         margin-left: auto;
         flex-shrink: 0;
+        --pretui-button-bg-hover: var(--hover);
+      }
+      .sidebar-toggle[aria-pressed='true'] {
+        background-color: var(--hover);
       }
       .project-title {
         margin: 0;
@@ -2055,7 +2064,6 @@ class ProjectEdit extends Component<typeof Project> {
             @iconWidth='1.25rem'
             @iconHeight='1.25rem'
             @pressed={{this.showSidebar}}
-            @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -2287,7 +2295,11 @@ class ProjectEdit extends Component<typeof Project> {
       .sidebar-toggle {
         margin-left: auto;
         flex-shrink: 0;
+        --pretui-button-bg-hover: var(--hover);
         align-self: end;
+      }
+      .sidebar-toggle[aria-pressed='true'] {
+        background-color: var(--hover);
       }
       .project-body {
         flex: 1;
@@ -3180,6 +3192,7 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
                   <Tooltip @placement='top'>
                     <:trigger>
                       <IconButton
+                        class='group-by-btn'
                         @icon={{ListFilter}}
                         @label='Group by'
                         @appearance='plain'
@@ -3478,6 +3491,16 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
       .compact-group-by-btn {
         display: none;
         position: relative;
+      }
+      .group-by-btn,
+      .configure-btn {
+        --pretui-button-bg-hover: var(--primary);
+        --pretui-button-fg-hover: var(--primary-foreground);
+      }
+      .group-by-btn[aria-expanded='true'],
+      .configure-btn[aria-pressed='true'] {
+        background-color: var(--primary);
+        color: var(--primary-foreground);
       }
 
       /* ── Narrow (< 640px): stack toolbar, overlay config sidebar ── */
