@@ -1,5 +1,6 @@
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
+import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -11,7 +12,7 @@ import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { Wizard, type WizardStep } from '@cardstack/pretui/components/wizard';
-import { eq, not } from '@cardstack/pretui/helpers';
+import { and, eq, not } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
@@ -96,16 +97,16 @@ export default class HostURLWizard extends Component<Signature> {
     }
   });
 
-  // The button goes away once the site is prepared, so focus moves to the step
-  // it was in.
   private checkCardsTask = task(async (event: MouseEvent) => {
-    let step = (event.currentTarget as HTMLElement).closest<HTMLElement>(
-      '[data-access-step]',
-    );
+    let keepFocus = keepFocusInStep(event);
     await this.loadTask.perform();
-    if (!this.report?.isRendering) {
-      step?.focus();
-    }
+    keepFocus();
+  });
+
+  private checkHomePageTask = task(async (event: MouseEvent) => {
+    let keepFocus = keepFocusInStep(event);
+    await this.recheckTask.perform();
+    keepFocus();
   });
 
   private get isLoading() {
@@ -424,7 +425,7 @@ export default class HostURLWizard extends Component<Signature> {
                     data-test-visitor-access-save
                   >{{this.saveLabel}}</Button>
                   <span role='status'>
-                    {{#if this.isSaved}}
+                    {{#if (and this.isSaved this.isHomePageViewable)}}
                       <Chip
                         @tone='success'
                         @dot={{false}}
@@ -456,8 +457,8 @@ export default class HostURLWizard extends Component<Signature> {
                       <Button
                         @appearance='outlined'
                         @size='sm'
-                        @busy={{this.recheckTask.isRunning}}
-                        {{on 'click' (perform this.recheckTask)}}
+                        @busy={{this.checkHomePageTask.isRunning}}
+                        {{on 'click' (perform this.checkHomePageTask)}}
                         data-test-visitor-access-recheck
                       >Check again</Button>
                     </:action>
@@ -466,6 +467,17 @@ export default class HostURLWizard extends Component<Signature> {
                   {{#if @homePage}}
                     {{#unless @homePage.anonymousCanView}}
                       <HostURLHomePageProblem @homePage={{@homePage}} />
+                      <div class='actions'>
+                        <Button
+                          @appearance='outlined'
+                          @busy={{this.checkHomePageTask.isRunning}}
+                          {{on 'click' (perform this.checkHomePageTask)}}
+                          data-test-visitor-access-recheck
+                        >Check again</Button>
+                        <span class='muted'>
+                          A change can take a minute to reach visitors.
+                        </span>
+                      </div>
                     {{/unless}}
                   {{/if}}
                 {{/if}}
@@ -571,6 +583,20 @@ export default class HostURLWizard extends Component<Signature> {
       }
     </style>
   </template>
+}
+
+// A button that finds nothing left to fix goes away with the message it was in.
+// Focus then moves to the step, so a keyboard or screen reader user keeps their
+// place.
+function keepFocusInStep(event: MouseEvent) {
+  let button = event.currentTarget as HTMLElement;
+  let step = button.closest<HTMLElement>('[data-access-step]');
+  return () =>
+    schedule('afterRender', () => {
+      if (!button.isConnected) {
+        step?.focus();
+      }
+    });
 }
 
 function messageOf(error: unknown): string {

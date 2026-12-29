@@ -21,6 +21,7 @@ import { openManager, setupHostURLManager } from '../helpers/host-url-manager';
 // server's answers are faked (`FakeHostURLs`), and the policy rules the wizard
 // writes are written to the test realm itself.
 
+const HOME = `${testRealmURL}index`;
 const PEOPLE = [`${testRealmURL}Person/1`, `${testRealmURL}Person/2`];
 const DRAFT = `${testRealmURL}Drafts/1`;
 
@@ -330,11 +331,34 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       .dom('[data-test-visitor-access-recheck-error]')
       .containsText('The server didn’t answer');
     assert.dom('[data-test-visitor-access-save-error]').doesNotExist();
-    assert.dom('[data-test-visitor-access-saved]').exists();
+    assert.dom('[data-test-visitor-access-save]').isDisabled();
 
     failing = false;
     await click('[data-test-visitor-access-recheck]');
     assert.dom('[data-test-visitor-access-recheck-error]').doesNotExist();
+    await click('[data-test-wizard-next]');
+    assert.dom('[data-test-host-url-address-step]').exists();
+  });
+
+  test('when visitors can’t see the home page although its cards are public, offers to check again', async function (assert) {
+    fake.publicIds = [HOME];
+    fake.homePage = {
+      ...VIEWABLE,
+      homeCardReadable: false,
+      homeCardStatus: 401,
+      anonymousCanView: false,
+    };
+    await openAccessStep();
+    assert.dom('[data-test-home-page-not-viewable]').exists();
+    assert.dom('[data-test-visitor-access-saved]').doesNotExist();
+
+    fake.homePage = VIEWABLE;
+    await click('[data-test-visitor-access-recheck]');
+    assert.dom('[data-test-home-page-not-viewable]').doesNotExist();
+    assert.dom('[data-test-visitor-access-saved]').exists();
+    assert
+      .dom('[data-test-visitor-access]')
+      .isFocused('focus stays in the step when the button is gone');
     await click('[data-test-wizard-next]');
     assert.dom('[data-test-host-url-address-step]').exists();
   });
