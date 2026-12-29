@@ -26,6 +26,7 @@ import {
   WORKER_REQUEST_TIMESTAMP_HEADER,
 } from '@cardstack/runtime-common/worker-request';
 import { refusedStripeDelivery } from '@cardstack/billing/stripe-webhook-handlers';
+import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   INCOMING_WEBHOOK_SECRET_COLUMNS,
   readIncomingWebhookSecret,
@@ -38,11 +39,13 @@ import { isAuthorizedToViewMonitoring } from '../utils/monitoring.ts';
 import {
   fetchRequestFromContext,
   readRequestText,
+  sendResponseForError,
   sendResponseForNotFound,
   sendResponseForSystemError,
   sendResponseForUnauthorizedRequest,
   setContextResponse,
   setRequester,
+  sharedSecretAuthorization,
 } from './index.ts';
 
 type Middleware = (ctxt: Koa.Context, next: Koa.Next) => Promise<void>;
@@ -81,6 +84,40 @@ export function deployAuthorization(realmServerSecretSeed: string): Middleware {
     await next();
   };
   return tagGuard(guard, { guard: 'deployAuthorization' });
+}
+
+// The homeserver's Boxel modules, as Identify names them.
+export const HOMESERVER: ServiceRequester = {
+  kind: 'service',
+  service: 'homeserver',
+};
+
+// The homeserver's Boxel modules, with the Matrix module secret as
+// `Authorization: Bearer <secret>` (ADR 011 §1.6). Any other request is
+// refused as `sharedSecretAuthorization` refuses it. Without a configured
+// secret nothing can authenticate as the homeserver, so the route is off and
+// answers 503 with `unconfigured`, which the modules read as a denial.
+export function homeserverAuthorization(
+  secret: string | undefined,
+  unconfigured: string,
+): Middleware {
+  let authorization = secret ? sharedSecretAuthorization(secret) : undefined;
+  let guard: Middleware = async (ctxt, next) => {
+    if (!authorization) {
+      await sendResponseForError(
+        ctxt,
+        503,
+        'Service Unavailable',
+        unconfigured,
+      );
+      return;
+    }
+    await authorization(ctxt, async () => {
+      setRequester(ctxt, HOMESERVER);
+      await next();
+    });
+  };
+  return tagGuard(guard, { guard: 'homeserverAuthorization' });
 }
 
 const workerRequestLog = logger('realm:worker-request');
