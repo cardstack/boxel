@@ -1,3 +1,5 @@
+import { waitUntil } from '@ember/test-helpers';
+
 import {
   CardDef,
   FieldDef,
@@ -167,6 +169,57 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       undefined,
       'a computed chained off the query-derived aggregates is omitted too',
     );
+  });
+
+  test('a formula sorts a query-backed list by what its cards hold', async function (assert) {
+    // A field that holds one page of a longer result set returns the search's
+    // own tracked array, as every query-backed field does while prerendering.
+    // The index leaves out what a formula makes of one, so this evaluates on
+    // the live card.
+    await realm.write(
+      'claim-log.gts',
+      `
+        import { CardDef, field, linksToMany } from '@cardstack/base/card-api';
+        import { Claim } from './tracking';
+        export class ClaimLog extends CardDef {
+          @field claims = linksToMany(() => Claim, {
+            query: {
+              filter: {
+                type: {
+                  module: \`\${new URL('./tracking', import.meta.url).href}\`,
+                  name: 'Claim',
+                },
+              },
+              sort: [{ by: 'claimId', direction: 'asc' }],
+              page: { size: 2 },
+            },
+          });
+        }
+      `,
+    );
+    await realm.write(
+      'log.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          meta: { adoptsFrom: { module: './claim-log', name: 'ClaimLog' } },
+        },
+      }),
+    );
+    await getService('realm').login(testRealmURL);
+    let log = (await getService('store').get(
+      `${testRealmURL}log`,
+    )) as CardDef & { claims: { claimId: string }[] };
+    await waitUntil(() => log.claims.length === 2, { timeout: 5000 });
+    assert.deepEqual(
+      log.claims.map(({ claimId }) => claimId),
+      ['CLM-1', 'CLM-2'],
+      'the query orders claims by id',
+    );
+    let byAmount = expression(
+      jq`[js_sort(js_spread(.claims); [js_spread(.claims)[] | [.paidAmount]]; "a - b")[] | .claimId]`,
+    );
+    assert.deepEqual(byAmount.call(log), ['CLM-2', 'CLM-1']);
   });
 
   // ===========================================================================
