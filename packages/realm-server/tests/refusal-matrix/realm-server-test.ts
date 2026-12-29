@@ -100,6 +100,15 @@ const SERVER_PROBES: ServerProbe[] = [
     body: 'not json',
   },
   {
+    // A declared procedure no OAuth scope maps: Clear admits a user's own
+    // session at read, and the route answers a session for each realm.
+    label: 'POST /_realm-auth (read, no OAuth scope maps it)',
+    lands: 'POST /_realm-auth',
+    method: 'POST',
+    path: '/_realm-auth?include-public=false',
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: 'GET /_archived-realms (read)',
     lands: 'GET /_archived-realms',
     method: 'GET',
