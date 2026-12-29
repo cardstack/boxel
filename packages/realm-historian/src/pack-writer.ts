@@ -54,7 +54,8 @@ interface PackedObject {
 export class PackWriter extends ObjectStore {
   #temp: string;
   #handle: FileHandle | undefined;
-  #state: 'writing' | 'paused' | 'finished' | 'discarded' = 'writing';
+  #state: 'writing' | 'paused' | 'finishing' | 'finished' | 'discarded' =
+    'writing';
   #objects = new Map<string, PackedObject>();
   // The next object's offset: the pack's length so far.
   #offset = HEADER_BYTES;
@@ -136,6 +137,8 @@ export class PackWriter extends ObjectStore {
     if (this.#objects.size === 0) {
       throw new Error('a pack needs at least one object');
     }
+    // No write may append once the header's count is taken.
+    this.#state = 'finishing';
     let handle = this.#handle!;
     let checksum: Buffer;
     try {
@@ -165,11 +168,18 @@ export class PackWriter extends ObjectStore {
     } finally {
       await indexHandle.close();
     }
+    let pack = join(directory, `${name}.pack`);
+    await rename(this.#temp, pack).catch(async (error) => {
+      await unlink(index).catch(() => {});
+      throw error;
+    });
     try {
-      await rename(this.#temp, join(directory, `${name}.pack`));
       await rename(index, join(directory, `${name}.idx`));
     } catch (error) {
+      // Git can't read a pack without its index, and nothing else would
+      // remove it under its final name.
       await unlink(index).catch(() => {});
+      await unlink(pack).catch(() => {});
       throw error;
     }
     this.#state = 'finished';
@@ -205,10 +215,15 @@ export class PackWriter extends ObjectStore {
 
   async #reopen(): Promise<void> {
     if (this.#state === 'paused') {
-      this.#reopening ??= open(this.#temp, 'r+').then((handle) => {
+      this.#reopening ??= open(this.#temp, 'r+').then(async (handle) => {
+        this.#reopening = undefined;
+        if (this.#state !== 'paused') {
+          // Discarded while it reopened.
+          await handle.close();
+          return;
+        }
         this.#handle = handle;
         this.#state = 'writing';
-        this.#reopening = undefined;
       });
     }
     await this.#reopening;

@@ -101,8 +101,8 @@ and runs in the realm server. The package MUST write each revision's objects
 itself, in git's format: a realm's initial snapshot as one pack with its
 index, and every other revision as loose objects. Each object MUST be durable
 before `refs/heads/main` reaches it: written to a temporary file, fsynced, and
-renamed into place, a pack before its index. The package uses the `git` executable for ref updates, reads and
-maintenance. A process that runs those commands MUST check when it starts that
+renamed into place, a pack before its index. The package uses the `git`
+executable for ref updates, reads and maintenance. A process that runs those commands MUST check when it starts that
 its `git` supports the SHA-256 object format. Without that support, it MUST NOT
 read or write history. Maintenance MUST NOT remove an object that
 `refs/heads/main` reaches. The package's tests MUST run `git fsck --strict`

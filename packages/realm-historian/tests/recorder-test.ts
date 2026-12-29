@@ -2493,6 +2493,92 @@ module('recorder', (hooks) => {
       assert.strictEqual((await authorOf(second.id)).name, CREATOR);
     });
 
+    test("a recorder stopped between an initial snapshot's walk and its commit removes the snapshot's pack", async (assert) => {
+      await onDisk('a.json', '{"a":1}');
+      let target = recorder();
+      assert.strictEqual(
+        await target.runBackground({ ...sweepJob, kind: 'backfill' }),
+        'ran',
+      );
+      assert.strictEqual(
+        (await objectFiles()).temporary.length,
+        1,
+        'the walk has written its unfinished pack',
+      );
+      await target.stop();
+      assert.deepEqual(await objectFiles(), {
+        loose: 0,
+        packs: 0,
+        temporary: [],
+      });
+      assert.strictEqual(await readMain(gitDir), undefined);
+    });
+
+    test("a scan whose initial snapshot another writer's HEAD overtakes walks the realm again, and removes the snapshot's pack", async (assert) => {
+      await onDisk('realm.json', '{"name":"A new realm"}');
+      await onDisk('index.json', '{}');
+      let other: string | undefined;
+      let target = recorder({
+        before: async (step) => {
+          if (step !== 'commit' || other) {
+            return;
+          }
+          // Another writer's revision, of an empty tree, with no trailers.
+          let env = {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'boxel-system',
+            GIT_AUTHOR_EMAIL: 'boxel-system',
+            GIT_COMMITTER_NAME: 'realm-historian',
+            GIT_COMMITTER_EMAIL: 'realm-historian',
+          };
+          let tree = execFileSync('git', [`--git-dir=${gitDir}`, 'mktree'], {
+            input: '',
+            env,
+          })
+            .toString()
+            .trim();
+          other = execFileSync(
+            'git',
+            [`--git-dir=${gitDir}`, 'commit-tree', tree, '-m', 'Other'],
+            { env },
+          )
+            .toString()
+            .trim();
+          execFileSync('git', [
+            `--git-dir=${gitDir}`,
+            'update-ref',
+            'refs/heads/main',
+            other,
+          ]);
+        },
+      });
+      let scan = await event({
+        author: CREATOR,
+        channel: 'system',
+        intent: { kind: 'scan' },
+        changes: [],
+        occurredAt: at(0),
+      });
+      await feed(target, [scan], past());
+      await target.settled();
+
+      let [first, second, ...rest] = await history();
+      assert.deepEqual(rest, []);
+      assert.strictEqual(first.id, other);
+      assert.deepEqual(second.changedPaths, ['index.json', 'realm.json']);
+      assert.deepEqual(second.trailers.journalSeq, [`${scan.seq}`]);
+      assert.deepEqual(
+        (await objectFiles()).temporary,
+        [],
+        "the overtaken snapshot's pack is removed",
+      );
+      assert.strictEqual(
+        (await objectFiles()).packs,
+        0,
+        'the second walk, of a realm with a HEAD, writes loose objects',
+      );
+    });
+
     test('a realm with no HEAD whose first event is a write gets an initial snapshot by boxel-system first', async (assert) => {
       await onDisk('old.json', '{"old":true}');
       await onDisk(PATH, '{"v":"before recording"}');

@@ -1467,6 +1467,9 @@ export class Recorder implements ManagedRecorder {
     let { realm } = this.#options;
     let signal = this.#outsideAbort.signal;
     let release = await this.#walks.acquire(signal);
+    // The pack an initial snapshot's walk writes to, removed if the walk
+    // fails.
+    let pack: PackWriter | undefined;
     try {
       let [state] = await this.#query(
         `SELECT cursor_xid::text AS cursor_xid, cursor_seq::text AS cursor_seq,
@@ -1494,22 +1497,16 @@ export class Recorder implements ManagedRecorder {
       let started = performance.now();
       // A realm with no HEAD has every file to write, so its snapshot is
       // written as one pack rather than a loose object per file.
-      let pack = this.#head ? undefined : await PackWriter.create(this.#gitDir);
-      let result: WalkResult;
-      try {
-        result = await walkRealm({
-          directory: realm.directory,
-          store: pack ?? this.#store,
-          recorded,
-          sizeOnlyAboveBytes: this.#sizeOnlyAbove,
-          sizeOnlyThresholdBytes: this.#sizeOnlyThreshold,
-          signal,
-        });
-        await pack?.pause();
-      } catch (error) {
-        await pack?.discard();
-        throw error;
-      }
+      pack = this.#head ? undefined : await PackWriter.create(this.#gitDir);
+      let result = await walkRealm({
+        directory: realm.directory,
+        store: pack ?? this.#store,
+        recorded,
+        sizeOnlyAboveBytes: this.#sizeOnlyAbove,
+        sizeOnlyThresholdBytes: this.#sizeOnlyThreshold,
+        signal,
+      });
+      await pack?.pause();
       let [{ now }] = await this.#query(
         `SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
         [],
@@ -1542,6 +1539,9 @@ export class Recorder implements ManagedRecorder {
         endedAt: Number(now),
         ...(pack ? { pack } : {}),
       };
+    } catch (error) {
+      await pack?.discard();
+      throw error;
     } finally {
       release();
     }
@@ -1704,17 +1704,17 @@ export class Recorder implements ManagedRecorder {
     return 'committed';
   }
 
-  // Removes the unfinished pack of a sweep that won't be recorded.
+  // Removes the unfinished pack of a sweep that won't be recorded, once its
+  // walk ends, since a walk still under way writes to it.
   #abandon(pending: PendingSweep | undefined): void {
-    let pack = pending?.walk?.pack;
-    if (pack) {
-      this.#track(pack.discard());
+    if (pending) {
+      this.#track(pending.ended.then(() => pending.walk?.pack?.discard()));
     }
   }
 
-  // HEAD moved before a scan's walk was recorded. A walk written as a pack
-  // is recorded only as a realm's first revision, and its pack may already
-  // be finished, so the scan walks the realm again.
+  // HEAD moved before a scan's walk was recorded. Its pack may already be
+  // finished, and a finished pack takes no more objects, so the scan walks
+  // the realm again rather than record the walk on top of the new HEAD.
   #dropPackedWalk(pending: PendingSweep): void {
     if (pending.walk?.pack && this.#scanSweep === pending) {
       this.#abandon(pending);
