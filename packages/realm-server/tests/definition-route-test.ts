@@ -347,12 +347,12 @@ module(basename(import.meta.filename), function (hooks) {
       INSERT INTO shadow_definitions
         (realm_url, module_url, name, verdict, reasons, differences,
          indexer_version, node_built_at, checked_at, source_hash,
-         definition_hash, platform_hash)
+         definition_hash, platform_hash, types)
       SELECT m.resolved_realm_url, m.file_alias,
              regexp_replace(e.key, '^.*/', ''), 'match', '[]', '[]',
              m.indexer_version, m.created_at, m.created_at,
              e.value->>'sourceHash', e.value->>'definitionHash',
-             e.value->>'platformHash'
+             e.value->>'platformHash', e.value->'types'
       FROM modules m, jsonb_each(m.definitions) e
       WHERE m.builder = 'node' AND e.value->>'type' = 'definition'
       ON CONFLICT DO NOTHING`);
