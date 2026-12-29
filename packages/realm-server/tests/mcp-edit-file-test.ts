@@ -19,6 +19,7 @@ import {
 import { editFileTool } from '@cardstack/mcp-server/src/tools/edit-file';
 import { fetchTool } from '@cardstack/mcp-server/src/tools/fetch';
 import { CHECK_NEXT } from '@cardstack/mcp-server/src/write-check';
+import { RETRY_NEXT } from '@cardstack/mcp-server/src/write-core';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
@@ -39,7 +40,8 @@ import { inProcessHostFor } from './helpers/workspace-list.ts';
 // `boxel_edit_file` over the realm server's in-process access, against a
 // mounted realm with a card type and a card of it: edits saved through
 // `writeSource`, checked by the write's id with the cards that use the file,
-// linted by the realm's real lint first, and refused from a stale version.
+// linted by the realm's real lint first, and refused from a stale version,
+// as a retry of an edit that landed is.
 // The tool through `/mcp` with a provider token is
 // `mcp-edit-file-endpoint-test.ts`'s.
 // ============================================================================
@@ -347,5 +349,29 @@ module(basename(import.meta.filename), function (hooks) {
       JSON.stringify(answer),
     );
     assert.strictEqual(await source('person-1.json'), person('Paper'));
+  });
+
+  test('a retry of an edit that landed is refused version-conflict, saying the earlier attempt may have landed, and the file holds one edit', async function (assert) {
+    let call = {
+      path: 'person-1.json',
+      etag: await etagOf('person-1.json'),
+      edits: [{ oldText: '"Mango"', newText: '"Mango Mango"' }],
+    };
+    let first = await edit(call);
+    assert.strictEqual(first.refused, undefined, JSON.stringify(first));
+
+    let retry = await edit(call);
+    assert.strictEqual(
+      retry.refused,
+      'version-conflict',
+      JSON.stringify(retry),
+    );
+    assert.strictEqual(retry.next, RETRY_NEXT['version-conflict']);
+    assert.strictEqual(retry.saved, undefined, 'it claims nothing was saved');
+    assert.strictEqual(
+      await source('person-1.json'),
+      person('Mango Mango'),
+      'the edit was made once',
+    );
   });
 });

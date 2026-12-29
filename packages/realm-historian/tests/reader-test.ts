@@ -6,9 +6,11 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -408,7 +410,7 @@ module('reader', (hooks) => {
       committer: committerIdentity(new Date(T0)),
       message: 'Update card.json\n',
     });
-    for (let before of ['f'.repeat(40), 'main', 'HEAD~1', orphan]) {
+    for (let before of ['f'.repeat(64), 'main', 'HEAD~1', orphan]) {
       assert.deepEqual(
         await reader().readHistory(realm.id, { before }),
         { kind: 'revision-not-found' },
@@ -1036,7 +1038,7 @@ module('reader', (hooks) => {
       kind: 'directory',
       entries: [{ name: 'jane.json', kind: 'file' }],
     });
-    assert.deepEqual(await read('f'.repeat(40), 'notes.md'), {
+    assert.deepEqual(await read('f'.repeat(64), 'notes.md'), {
       kind: 'revision-not-found',
     });
     assert.deepEqual(await read('not-a-revision', 'notes.md'), {
@@ -1270,6 +1272,126 @@ module('reader', (hooks) => {
     assert.deepEqual(latest.trailers['Boxel-Gap'], ['true']);
     assert.strictEqual(earlier.gap, undefined);
   });
+
+  test('a read of a fresh HEAD whose objects are not visible yet waits for them, but answers an unknown revision at once', async (assert) => {
+    let first = await record([
+      await put('Author/jane.json', '{"v":1}', 'A'),
+      await put('big.log', 'a'.repeat(100), 'A'),
+    ]);
+    let second = await record([
+      await put('Post/hello.json', '{"v":2}', 'A'),
+      await grow('big.log', 'b'.repeat(2000)),
+    ]);
+    let store = new ObjectStore(gitDir);
+    let fresh = (
+      await git(
+        gitDir,
+        'rev-list',
+        '--objects',
+        '--no-object-names',
+        second,
+        '--not',
+        first,
+      )
+    )
+      .trim()
+      .split('\n');
+    let hello = await blobAt(second, 'Post/hello.json');
+    let marker = await blobAt(second, `big.log/${SIZE_ONLY_MARKER_NAME}`);
+    let hiddenDir = join(root, 'hidden');
+    await mkdir(hiddenDir);
+    // Hides the objects, as another host's file system client can when it
+    // already shows the new HEAD, and brings them back 300 ms later.
+    async function hiddenFor300ms(objects: string[]): Promise<void> {
+      for (let id of objects) {
+        await rename(store.pathOf(id), join(hiddenDir, id));
+      }
+      await sleep(300);
+      for (let id of objects) {
+        await rename(join(hiddenDir, id), store.pathOf(id));
+      }
+    }
+    let patient = reader({
+      missingObjectRetryDelaysMs: Array.from({ length: 40 }, () => 50),
+    });
+    let helloFile = {
+      kind: 'file' as const,
+      content: '{"v":2}',
+      binary: false,
+      size: 7,
+    };
+
+    // The commit, its trees, the new blob and the size-only marker.
+    assert.strictEqual(fresh.length, 6, 'the new revision wrote six objects');
+    let [listing, file, older] = await Promise.all([
+      history({}, patient),
+      patient.readAtRevision(realm.id, second, 'Post/hello.json'),
+      // `merge-base` fails on the new HEAD.
+      patient.readAtRevision(realm.id, first, 'Author/jane.json'),
+      hiddenFor300ms(fresh),
+    ]);
+    assert.deepEqual(ids(listing), [second, first]);
+    let change = listing.revisions[0].changes.find(
+      ({ path }) => path === 'Post/hello.json',
+    );
+    assert.strictEqual(change?.size, 7);
+    assert.true(
+      change?.diff?.includes('+{"v":2}'),
+      'the new revision has its diff',
+    );
+    assert.deepEqual(file, helloFile);
+    assert.strictEqual(older.kind, 'file');
+
+    // Only blobs, which `cat-file --batch-check` reports missing without
+    // failing.
+    let [again, directory] = await Promise.all([
+      patient.readAtRevision(realm.id, second, 'Post/hello.json'),
+      patient.readAtRevision(realm.id, second, '/'),
+      hiddenFor300ms([hello, marker]),
+    ]);
+    assert.deepEqual(again, helloFile);
+    assert.deepEqual(
+      directory.kind === 'directory'
+        ? directory.entries.find(({ name }) => name === 'big.log')
+        : directory,
+      { name: 'big.log', kind: 'file' },
+      'a size-only entry is still a file',
+    );
+
+    // A commit below a HEAD that is visible.
+    await record([await put('Author/jane.json', '{"v":3}')]);
+    let [below] = await Promise.all([
+      patient.readAtRevision(realm.id, second, 'Post/hello.json'),
+      hiddenFor300ms([second]),
+    ]);
+    assert.deepEqual(below, helloFile);
+
+    let began = Date.now();
+    assert.deepEqual(
+      await reader({ missingObjectRetryDelaysMs: [10_000] }).readAtRevision(
+        realm.id,
+        'abcdef1234',
+        'Post/hello.json',
+      ),
+      { kind: 'revision-not-found' },
+    );
+    assert.ok(Date.now() - began < 5000, 'an unknown revision is not retried');
+
+    // An object that never turns up fails the read after the last pause.
+    let head = (await readMain(gitDir))!;
+    await rename(store.pathOf(head), join(hiddenDir, head));
+    try {
+      await assert.rejects(
+        reader({ missingObjectRetryDelaysMs: [10, 10] }).readHistory(
+          realm.id,
+          {},
+        ),
+        /bad object/,
+      );
+    } finally {
+      await rename(join(hiddenDir, head), store.pathOf(head));
+    }
+  });
 });
 
 module('reader: git processes', (hooks) => {
@@ -1397,7 +1519,11 @@ module('reader: git processes', (hooks) => {
     await chmod(object, 0o644);
     await writeFile(object, 'not a git object');
 
-    let reader = new GitRealmHistoryReader({ historyRoot });
+    let reader = new GitRealmHistoryReader({
+      historyRoot,
+      missingObjectRetryDelaysMs: [10_000],
+    });
+    let began = Date.now();
     await assert.rejects(
       reader.readAtRevision(realmId, first, 'card.json'),
       GitCommandError,
@@ -1406,6 +1532,7 @@ module('reader: git processes', (hooks) => {
       reader.readHistory(realmId, { before: first }),
       GitCommandError,
     );
+    assert.ok(Date.now() - began < 5000, 'a corrupt object is not retried');
   });
 });
 
@@ -1426,5 +1553,62 @@ module('reader: a realm without history', () => {
       await unavailableHistoryReader.readTreeAtRevision('realm', 'abc1234'),
       { kind: 'history-unavailable' },
     );
+  });
+});
+
+module('reader: a repo in the SHA-1 object format', (hooks) => {
+  let root: string;
+
+  hooks.beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'realm-reader-sha1-'));
+  });
+
+  hooks.afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  test('answers history-unavailable to every read, without retrying', async (assert) => {
+    let realmId = '22222222-2222-2222-2222-222222222222';
+    let work = join(root, 'work');
+    let git = (...args: string[]) =>
+      execFileSync('git', args, { encoding: 'utf8' }).trim();
+    git('init', '--quiet', '--object-format=sha1', '-b', 'main', work);
+    await writeFile(join(work, 'card.json'), '{}');
+    git('-C', work, 'add', 'card.json');
+    git(
+      '-C',
+      work,
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '--quiet',
+      '--no-verify',
+      '-m',
+      'Add card.json',
+    );
+    let head = git('-C', work, 'rev-parse', 'HEAD');
+    let historyRoot = join(root, 'history');
+    git('clone', '--quiet', '--bare', work, repoPath(historyRoot, realmId));
+    // A read that took the repo's ids for missing objects would wait here.
+    let reader = new GitRealmHistoryReader({
+      historyRoot,
+      missingObjectRetryDelaysMs: [10_000],
+    });
+
+    let began = Date.now();
+    assert.deepEqual(await reader.readHistory(realmId, {}), {
+      kind: 'history-unavailable',
+    });
+    assert.deepEqual(await reader.readAtRevision(realmId, head, 'card.json'), {
+      kind: 'history-unavailable',
+    });
+    assert.deepEqual(await reader.readTreeAtRevision(realmId, head), {
+      kind: 'history-unavailable',
+    });
+    assert.ok(Date.now() - began < 5000, 'no read was retried');
   });
 });

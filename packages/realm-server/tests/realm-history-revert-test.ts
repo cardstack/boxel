@@ -330,7 +330,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(await lastSeq(), seq, 'the journal is unchanged');
 
     let missing = await history('dryRunRevert', '/docs/', {
-      revision: 'f'.repeat(40),
+      revision: 'f'.repeat(64),
     });
     assert.strictEqual(missing.kind, 'revision-not-found');
   });

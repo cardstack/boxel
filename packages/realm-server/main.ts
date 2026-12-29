@@ -3,6 +3,7 @@ import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
 import { readConnectEnabled } from './lib/boxel-connect.ts';
+import { readMcpProbeEnabled } from './lib/mcp-probe.ts';
 import {
   ACCOUNT_SETUP_LIMIT,
   ACCOUNT_SETUP_LIMIT_VAR,
@@ -46,6 +47,7 @@ import {
   startSessionSampling,
 } from '@cardstack/postgres';
 import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
+import { gitSupportsSha256 } from '@cardstack/realm-historian/src/repo-format';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 
 import 'decorator-transforms/globals';
@@ -843,13 +845,20 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // One history reader for every realm this server mounts, so its cap on git
   // processes is this task's. It reads the repos realm-historian writes under
   // `REALM_HISTORY_ROOT`, read-only, and never calls realm-historian. Without
-  // the variable the history operations answer `history-unavailable`.
-  let historyReader =
-    changeJournal && process.env.REALM_HISTORY_ROOT
-      ? new GitRealmHistoryReader({
-          historyRoot: process.env.REALM_HISTORY_ROOT,
-        })
-      : undefined;
+  // the variable, or with a git that can't read SHA-256 repos, the history
+  // operations answer `history-unavailable`.
+  let historyReader: GitRealmHistoryReader | undefined;
+  if (changeJournal && process.env.REALM_HISTORY_ROOT) {
+    if (await gitSupportsSha256()) {
+      historyReader = new GitRealmHistoryReader({
+        historyRoot: process.env.REALM_HISTORY_ROOT,
+      });
+    } else {
+      log.error(
+        'the git on PATH does not support the SHA-256 object format, so realm history is unavailable',
+      );
+    }
+  }
 
   // One card+json response cache for the whole process, shared across every
   // realm it mounts: entries are keyed on absolute card URLs, and the byte
@@ -1132,6 +1141,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     accountSwitcherEnabled: ACCOUNT_SWITCHER_ENABLED,
     ...(googleSignIn ? { googleSignIn } : {}),
     connectEnabled,
+    mcpProbe: readMcpProbeEnabled(process.env),
     ...(oauthProvider
       ? {
           oauthProvider,

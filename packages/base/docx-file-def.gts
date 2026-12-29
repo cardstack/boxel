@@ -4,8 +4,7 @@ import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import { OfficeMetadataField } from './file-formats/metadata-fields';
 import { OFFICE_FAMILY_CAPTURES } from './file-formats/office-captures';
 import { OfficePreview } from './file-formats/office-preview';
-import { extractDocxMetadata } from './docx-meta-extractor';
-import { extractOfficeMetadata } from './office-extract';
+import { extractDocxAttributes } from '@cardstack/runtime-common/file-extract/document';
 import type { OfficeMetadata } from './ooxml';
 import type { FilePreviewComponent } from './file-formats/file-preview-stage';
 
@@ -50,8 +49,7 @@ export class DocxDef extends FileDef {
     getStream: () => Promise<ByteStream>,
     options: { contentHash?: string; contentSize?: number } = {},
   ): Promise<SerializedFile<{ officeMetadata?: OfficeMetadata }>> {
-    let base = await super.extractAttributes(url, getStream, options);
-    return extractOfficeMetadata(base, getStream, options, extractDocxMetadata);
+    return extractDocxAttributes(url, getStream, options);
   }
 }
 

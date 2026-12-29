@@ -149,6 +149,9 @@ async function lintFileViaJob(
     args: {
       source: file.contents,
       filename: file.filename,
+      // A submitted file is complete, so every unused import goes, as the
+      // catalog's own lint requires.
+      final: true,
     } satisfies LintArgs,
   });
   try {

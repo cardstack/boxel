@@ -112,7 +112,11 @@ import { lowerQueryOperation } from './query.ts';
 // carries a policy card or the config card the row links to. Nothing here
 // narrows it. How far a grant reaches past its rows is an authoring
 // constraint rather than an enforced boundary: a named query may declare a
-// narrower `links`, and an ad-hoc search serves the full closure.
+// narrower `links`, and an ad-hoc search serves the full closure. The one
+// exception is a caller who isn't signed in: their search leaves out each
+// linked card in the realm they may not read or whose code they may not
+// load, and every relationship naming one (ADR 062 §1.5,
+// `SearchOpts.anonymousVisitor`).
 // ============================================================================
 
 // What a policy says about one caller's query. A realm the caller reads

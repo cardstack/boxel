@@ -70,6 +70,7 @@
     "ember-source": "catalog:",
     "eslint": "catalog:",
     "ethers": "catalog:",
+    "fflate": "^0.8.2",
     "flat": "catalog:",
     "glimmer-scoped-css": "catalog:",
     "http-status-codes": "catalog:",

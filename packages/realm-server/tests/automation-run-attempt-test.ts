@@ -71,6 +71,7 @@ import {
 import {
   TEST_AUTOMATION_PATH,
   automationFixture,
+  collectAutomationRunEvents,
   ROOMY_AUTOMATION_CAPS,
   ensureTestUser,
   waitUntil,
@@ -707,8 +708,7 @@ module(basename(import.meta.filename), function (hooks) {
   test('a run gives its tab call what is left of its time limit to wait for a tab, and one that never gets a tab fails as a platform failure, saying why', async function (assert) {
     let run = await newRun();
     let calls: TabCall[] = [];
-    let events: AutomationRunEvent[] = [];
-    setAutomationRunTelemetrySink((event) => events.push(event));
+    let events = collectAutomationRunEvents();
     try {
       await attempt(
         run,
@@ -758,8 +758,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a tab call that never gets a tab adds no tab time, however long the call takes and whatever measure its answer lacks', async function (assert) {
     let run = await newRun();
-    let events: AutomationRunEvent[] = [];
-    setAutomationRunTelemetrySink((event) => events.push(event));
+    let events = collectAutomationRunEvents();
     try {
       await attempt(
         run,
@@ -1335,7 +1334,6 @@ module(basename(import.meta.filename), function (hooks) {
     jobId = Number(jobId);
     reservationId = Number(reservationId);
 
-    let events: AutomationRunEvent[] = [];
     let milestones: AutomationMilestoneEvent[] = [];
     let lokiLines: string[] = [];
     let workerLines: string[] = [];
@@ -1349,7 +1347,7 @@ module(basename(import.meta.filename), function (hooks) {
       error: record('error'),
     };
     let scriptStartedAt = Date.now();
-    setAutomationRunTelemetrySink((event) => events.push(event));
+    let events = collectAutomationRunEvents();
     setAutomationMilestoneSink((event) => milestones.push(event));
     setRunLogLokiSink((line) => lokiLines.push(line));
     try {

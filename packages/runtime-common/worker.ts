@@ -8,7 +8,6 @@ import {
   fetcher,
   RealmPaths,
   SupportedMimeType,
-  fileContentToText,
   fileContentToBytes,
   unixTime,
   logger,
@@ -32,6 +31,7 @@ import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import type { NodeDefinitions } from './node-definitions/node-definitions.ts';
+import { CODEMOD_DRY_RUN_JOB_TYPE } from './jobs/codemod-dry-run.ts';
 import * as Tasks from './tasks/index.ts';
 import type {
   WorkerArgs,
@@ -184,7 +184,11 @@ export interface Reader {
     opts?: ReadFileOptions,
   ) => Promise<TextFileRef | undefined>;
   readStream: (url: URL) => Promise<StreamFileRef | undefined>;
-  mtimes: () => Promise<{ [url: string]: number }>;
+  // A listing the realm server fails to answer reads as no files, unless the
+  // caller asks for it to throw.
+  mtimes: (opts?: {
+    throwOnFailure?: boolean;
+  }) => Promise<{ [url: string]: number }>;
 }
 
 export interface JobInfo extends JSONTypes.Object {
@@ -467,6 +471,11 @@ export class Worker {
         this.#queue.register(
           SHADOW_INDEX_JOB_TYPE,
           Tasks['shadowIndex'](taskArgs),
+        ),
+      [CODEMOD_DRY_RUN_JOB_TYPE]: () =>
+        this.#queue.register(
+          CODEMOD_DRY_RUN_JOB_TYPE,
+          Tasks['codemodDryRun'](taskArgs),
         ),
       'media-cache-gc': () =>
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
@@ -887,28 +896,33 @@ export function getReader(
   };
 
   // The body half of a read: a response that serves the file at `url` is
-  // read to text; any other response reads as no file.
+  // read to text, with the byte length it was decoded from; any other
+  // response reads as no file.
   let readServedContent = async (
     url: URL,
     response: ResponseWithNodeStream,
     watchdog: StallWatchdog,
     progress: AttemptProgress,
     opts: ReadFileOptions | undefined,
-  ): Promise<string | undefined> => {
+  ): Promise<{ content: string; size: number } | undefined> => {
     if (!servesFileAt(url, response)) {
       opts?.onNoFile?.(response.status);
       await releaseBody(response);
       return undefined;
     }
     let content: string;
+    let size: number;
     try {
       if ('nodeStream' in response && response.nodeStream) {
         // An in-process realm's body is a local file stream with no
-        // network beneath it to stall.
+        // network beneath it to stall. A byte order mark stays in the
+        // text, as Node's own UTF-8 decoding of a buffer keeps it.
         watchdog.stop();
-        content = await fileContentToText({
+        let bytes = await fileContentToBytes({
           content: response.nodeStream,
         });
+        size = bytes.byteLength;
+        content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
       } else if (response.body) {
         progress.phase = 'body';
         let bytes: Uint8Array;
@@ -922,8 +936,10 @@ export function getReader(
           progress.failedInTransfer = true;
           throw error;
         }
+        size = bytes.byteLength;
         content = new TextDecoder().decode(bytes);
       } else {
+        size = 0;
         content = '';
       }
     } catch (err: any) {
@@ -942,7 +958,7 @@ export function getReader(
       }
       throw err;
     }
-    return content;
+    return { content, size };
   };
 
   let reader: Reader = {
@@ -962,9 +978,9 @@ export function getReader(
           }
         }
         let bodyStart = Date.now();
-        let content: string | undefined;
+        let served: { content: string; size: number } | undefined;
         try {
-          content = await readServedContent(
+          served = await readServedContent(
             url,
             response,
             watchdog,
@@ -976,7 +992,7 @@ export function getReader(
             timings.bodyMs += Date.now() - bodyStart;
           }
         }
-        if (content === undefined) {
+        if (served === undefined) {
           return undefined;
         }
         let metadataStart = Date.now();
@@ -990,7 +1006,8 @@ export function getReader(
         }
         let { lastModified, created, path } = metadata;
         return {
-          content,
+          content: served.content,
+          size: served.size,
           lastModified,
           created,
           path,
@@ -1051,7 +1068,7 @@ export function getReader(
         };
       }),
 
-    mtimes: async () => {
+    mtimes: async (opts) => {
       // Env-mode boot race: the realm-server writes its Traefik dynamic
       // route file in `registerService`, but Traefik picks the file up
       // via inotify a short moment later. A worker that begins indexing
@@ -1100,9 +1117,11 @@ export function getReader(
           responseText = '';
         }
         let details = responseText ? `: ${responseText}` : '';
-        console.warn(
-          `mtimes request failed for ${realmURL}_mtimes (${response!.status} ${response!.statusText})${details}`,
-        );
+        let message = `mtimes request failed for ${realmURL}_mtimes (${response!.status} ${response!.statusText})${details}`;
+        if (opts?.throwOnFailure) {
+          throw new Error(message);
+        }
+        console.warn(message);
         return {};
       }
       let {

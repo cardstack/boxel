@@ -74,18 +74,20 @@ export class Switch extends Component<SwitchSignature> {
   };
   <template>
     <button
-      type='button'
-      role='switch'
       id={{@controlId}}
-      aria-checked={{if this.on 'true' 'false'}}
       class='pretui-switch'
-      data-state={{if this.on 'checked' 'unchecked'}}
       data-size={{this.size}}
       disabled={{this.disabled}}
-      data-test-pretui-switch
       {{on 'click' this.toggle}}
       {{on 'keydown' this.ignoreHeldEnter}}
+      data-test-pretui-switch
       ...attributes
+      {{! after the splat, so a caller can't make the switch submit a form,
+        drop its role, or show or report the wrong on/off state }}
+      type='button'
+      role='switch'
+      aria-checked={{if this.on 'true' 'false'}}
+      data-state={{if this.on 'checked' 'unchecked'}}
     >{{! a span, not VisuallyHidden: a switch's children are presentational,
       and realm lint rejects any component inside one }}
       {{#if @label}}<span
@@ -104,6 +106,12 @@ export class Switch extends Component<SwitchSignature> {
           --_h: 1.44em;
           --_w: 2.4em;
           --_pad: 0.16em;
+          /* outlines the track and the thumb, since --input and --primary
+             can each be too faint against the page. 70% is about the
+             softest mix that keeps 3:1 on --background and --card in the
+             default theme, light and dark. */
+          --_edge: inset 0 0 0 1px
+            color-mix(in oklch, var(--muted-foreground) 70%, var(--background));
           position: relative;
           flex: none;
           box-sizing: border-box;
@@ -113,6 +121,7 @@ export class Switch extends Component<SwitchSignature> {
           background-color: var(--pretui-control-border, var(--input));
           cursor: pointer;
           border: 0;
+          box-shadow: var(--_edge);
           padding: 0;
           font-size: var(--pretui-size-m, 0.78rem);
           transition: background-color var(--pretui-dur-snap, 180ms)
@@ -143,10 +152,7 @@ export class Switch extends Component<SwitchSignature> {
           outline-offset: 2px;
         }
         .pretui-switch:active:not(:disabled) {
-          box-shadow: var(
-            --pretui-shadow-inset,
-            inset 0 1px 2px rgb(0 0 0 / 0.16)
-          );
+          box-shadow: var(--_edge), var(--shadow-inset);
         }
         .pretui-switch[data-state='checked'] {
           background-color: var(--primary);
@@ -175,11 +181,7 @@ export class Switch extends Component<SwitchSignature> {
           /* --background rather than --card, which in a dark theme sits
              too close to --input */
           background-color: var(--background);
-          /* the edge keeps the thumb visible in a theme whose --background
-             and --input meet; --foreground so it inverts in dark mode */
-          box-shadow:
-            0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent),
-            0 1px 2px var(--shadow-ink-mid, rgb(0 0 0 / 0.08));
+          box-shadow: var(--_edge);
           transition: transform var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
         }

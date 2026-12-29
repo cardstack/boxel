@@ -139,12 +139,14 @@ import {
 import { getSkillSourceTools, loadSkillSource } from '../lib/skill-tools';
 import { getUniqueValidToolDefinitions } from '../lib/tool-definitions';
 import { skillsIndexId } from '../lib/utils';
+import { withTimeout } from '../lib/with-timeout';
 import { importResource } from '../resources/import';
 
 import { getRoom } from '../resources/room';
 
 import type { RoomResource } from '../resources/room';
 import type CardService from './card-service';
+import type ClientTelemetryService from './client-telemetry';
 import type LoaderService from './loader-service';
 import type LocalPersistenceService from './local-persistence-service';
 import type {
@@ -208,6 +210,11 @@ const UNREACHABLE_RETRY_INTERVAL_MS = 10_000;
 const MAX_UNREACHABLE_RETRY_ATTEMPTS = 6;
 // How long logout waits for pending card saves before signing out anyway.
 const LOGOUT_SAVE_FLUSH_TIMEOUT_MS = 5_000;
+// How long a room state read or write may take. It holds the room's lock, so
+// one that never answers would block every later write to the room. Giving up on
+// a write doesn't cancel it on the server: it can still land after a newer one,
+// and the room then stays on the older value.
+const STATE_EVENT_TIMEOUT_MS = 10_000;
 
 // Whether Get started's steps are open, and if so minimized.
 type GetStartedSteps = Pick<
@@ -258,6 +265,7 @@ export default class MatrixService extends Service {
   @service declare private loaderService: LoaderService;
   @service declare private loggerService: LoggerService;
   @service declare private cardService: CardService;
+  @service declare private clientTelemetry: ClientTelemetryService;
   @service declare private toolService: ToolService;
   @service declare private realm: RealmService;
   @service declare private matrixSdkLoader: MatrixSDKLoader;
@@ -1145,11 +1153,11 @@ export default class MatrixService extends Service {
           // reported earlier would be lost. When the boot fails, telemetry
           // stays off and the report reaches only the browser console.
           await bootEnded.promise;
-          reportError(
-            new Error(
-              `Could not sign the previous account out of Matrix after an account switch: ${e}`,
-            ),
+          let error = new Error(
+            `Could not sign the previous account out of Matrix after an account switch: ${e}`,
           );
+          console.error(error);
+          this.clientTelemetry.reportCaughtError(error);
         },
       },
       ...(handoff.handoff?.keepWindows
@@ -2606,8 +2614,9 @@ export default class MatrixService extends Service {
         },
       };
     }
+    let response;
     try {
-      return await this.sendEvent(
+      response = await this.sendEvent(
         params.roomId,
         APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
         content,
@@ -2620,6 +2629,18 @@ export default class MatrixService extends Service {
         { cause: e },
       );
     }
+    // The result is in the room: a failure to record that must not read as a
+    // failed send, which would offer a Retry that sends a second result.
+    try {
+      this.clientTelemetry.toolCalls.answered(
+        params.roomId,
+        params.toolCallId,
+        params.status,
+      );
+    } catch {
+      // ignore: telemetry loss is acceptable.
+    }
+    return response;
   }
 
   async uploadFiles(files: FileDef[]) {
@@ -2785,6 +2806,39 @@ export default class MatrixService extends Service {
     attachedFiles: FileDef[] = [],
     clientGeneratedId = uuidv4(),
     context?: BoxelContext,
+  ): Promise<void> {
+    await this.trackMessageSend(roomId, () =>
+      this.uploadAndSendMessage(
+        roomId,
+        body,
+        attachedCards,
+        attachedFiles,
+        clientGeneratedId,
+        context,
+      ),
+    );
+  }
+
+  // Counts a message as in flight until the server has it. The Ask/Act toggle
+  // is locked meanwhile: a switch saved first would change the mode the message
+  // runs in.
+  async trackMessageSend<T>(roomId: string, send: () => Promise<T>) {
+    let roomData = this.ensureRoomData(roomId);
+    roomData.messageSendsInFlight++;
+    try {
+      return await send();
+    } finally {
+      roomData.messageSendsInFlight--;
+    }
+  }
+
+  private async uploadAndSendMessage(
+    roomId: string,
+    body: string | undefined,
+    attachedCards: CardDef[],
+    attachedFiles: FileDef[],
+    clientGeneratedId: string,
+    context: BoxelContext | undefined,
   ): Promise<void> {
     await this.updateSkillsAndToolsIfNeeded(roomId);
     let contentData = await this.withContextAndAttachments(
@@ -3235,7 +3289,11 @@ export default class MatrixService extends Service {
     stateKey: string = '',
   ) {
     try {
-      return await this.client.getStateEvent(roomId, eventType, stateKey);
+      return await withTimeout(
+        this.client.getStateEvent(roomId, eventType, stateKey),
+        STATE_EVENT_TIMEOUT_MS,
+        `Reading ${eventType}`,
+      );
     } catch (e: unknown) {
       if (e instanceof Error && 'errcode' in e && e.errcode === 'M_NOT_FOUND') {
         // this is fine, it just means the state event doesn't exist yet
@@ -3246,15 +3304,40 @@ export default class MatrixService extends Service {
     }
   }
 
+  // The caller holds the room's lock. `localTimeoutMs` aborts a request that
+  // has no headers yet; the SDK stops watching it once they arrive, so the
+  // outer limit covers a body that never does.
+  private async putStateEvent(
+    roomId: string,
+    eventType: string,
+    content: Record<string, any>,
+    stateKey: string,
+  ) {
+    return await withTimeout(
+      this.client.sendStateEvent(roomId, eventType, content, stateKey, {
+        localTimeoutMs: STATE_EVENT_TIMEOUT_MS,
+      }),
+      STATE_EVENT_TIMEOUT_MS,
+      `Saving ${eventType}`,
+    );
+  }
+
   async sendStateEvent(
     roomId: string,
     eventType: string,
     content: Record<string, any>,
     stateKey: string = '',
-  ) {
+  ): Promise<string> {
     let roomData = this.ensureRoomData(roomId);
-    await roomData.mutex.dispatch(async () => {
-      return this.client.sendStateEvent(roomId, eventType, content, stateKey);
+    return await roomData.mutex.dispatch(async () => {
+      let { event_id: eventId } = await this.putStateEvent(
+        roomId,
+        eventType,
+        content,
+        stateKey,
+      );
+      roomData.savedStateEventIds.push(eventId);
+      return eventId;
     });
   }
 
@@ -3283,12 +3366,7 @@ export default class MatrixService extends Service {
         return;
       }
 
-      return this.client.sendStateEvent(
-        roomId,
-        eventType,
-        newContent,
-        stateKey,
-      );
+      return this.putStateEvent(roomId, eventType, newContent, stateKey);
     });
   }
 
@@ -3516,12 +3594,12 @@ export default class MatrixService extends Service {
     // none active. Without `from`, the model's configuration comes from the
     // active card, once it has loaded.
     from?: { systemCard: SystemCard | undefined },
-  ) {
+  ): Promise<string> {
     let systemCard = from ? from.systemCard : await this.systemCardReady();
     let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides, {
       systemCard,
     });
-    await this.client.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
+    return await this.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
       model,
       toolsSupported: caps.toolsSupported,
       reasoningEffort: caps.reasoningEffort,
@@ -3529,8 +3607,8 @@ export default class MatrixService extends Service {
     });
   }
 
-  async sendLLMModeEvent(roomId: string, mode: LLMMode) {
-    await this.client.sendStateEvent(roomId, APP_BOXEL_LLM_MODE, { mode });
+  async sendLLMModeEvent(roomId: string, mode: LLMMode): Promise<string> {
+    return await this.sendStateEvent(roomId, APP_BOXEL_LLM_MODE, { mode });
   }
 
   private async addRoomEvent(event: TempEvent, oldEventId?: string) {

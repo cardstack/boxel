@@ -6,7 +6,7 @@
 // check is a single pass and posts none.
 import { parentPort } from 'node:worker_threads';
 
-import type { ImportedHelperNames } from '../definition-resolver/helper-names.ts';
+import type { ImportedTargets } from '../definition-resolver/imported-targets.ts';
 import type { LintCheck } from '../lint-headers.ts';
 
 import {
@@ -21,8 +21,9 @@ export interface LintThreadRequest {
   id: number;
   source: string;
   filename: string;
-  helperNames?: ImportedHelperNames;
+  importedTargets?: ImportedTargets;
   check?: LintCheck;
+  final?: boolean;
 }
 
 // A step of the thread's start: when it completed (epoch ms), and the CPU time
@@ -63,19 +64,27 @@ let enginesLoaded = loadEngines((stage) => {
 
 parentPort?.on(
   'message',
-  async ({ id, source, filename, helperNames, check }: LintThreadRequest) => {
+  async ({
+    id,
+    source,
+    filename,
+    importedTargets,
+    check,
+    final,
+  }: LintThreadRequest) => {
     let response: LintThreadResponse;
     try {
       await enginesLoaded;
       response = {
         id,
         result: check
-          ? await checkDefinitions(source, filename, helperNames)
+          ? await checkDefinitions(source, filename, importedTargets)
           : await lintOne(
               source,
               filename,
               (pass) => post({ id, pass }),
-              helperNames,
+              importedTargets,
+              final,
             ),
       };
     } catch (e) {

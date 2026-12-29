@@ -75,6 +75,10 @@ import { Responder } from './lib/responder.ts';
 import { MAX_SCRIPT_SYNTAX_RETRIES } from './lib/script-syntax-check.ts';
 import { collectUsedToolCallIds } from './lib/tool-call-ids.ts';
 import { buildChatCompletionRequest } from './lib/chat-completion-request.ts';
+import {
+  logPromptFingerprint,
+  tryFingerprintRequest,
+} from './lib/prompt-fingerprint.ts';
 import { shouldSetRoomTitle, setTitle, roomHasTitle } from './lib/set-title.ts';
 import type { MatrixEvent as DiscreteMatrixEvent } from '@cardstack/base/matrix-event';
 import * as Sentry from '@sentry/node';
@@ -158,14 +162,29 @@ class Assistant {
     );
   }
 
+  // The streamed reply to one turn's request. The request's fingerprint is
+  // logged once the provider reports its usage (see lib/prompt-fingerprint).
   getResponse(
     prompt: PromptParts,
+    origin: { roomId: string; eventId: string },
     senderMatrixUserId?: string,
     botTools: Tool[] = [],
   ) {
-    return this.openai.chat.completions.stream(
-      buildChatCompletionRequest(prompt, senderMatrixUserId, botTools),
+    let request = buildChatCompletionRequest(
+      prompt,
+      senderMatrixUserId,
+      botTools,
     );
+    let fingerprint = tryFingerprintRequest(request, origin.roomId);
+    return this.openai.chat.completions.stream(request).on('chunk', (chunk) => {
+      if (chunk.usage) {
+        logPromptFingerprint(
+          { ...origin, purpose: 'turn' },
+          fingerprint,
+          chunk,
+        );
+      }
+    });
   }
 
   async handleDebugCommands(
@@ -941,6 +960,7 @@ Common issues are:
               const runner = assistant
                 .getResponse(
                   promptParts,
+                  { roomId: room.roomId, eventId },
                   senderMatrixUserId,
                   botTools.map((tool) => tool.definition),
                 )

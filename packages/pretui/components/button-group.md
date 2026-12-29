@@ -4,6 +4,8 @@ A row or column of buttons treated as one object: shared edges, shared tone, sha
 
 It is not a **ToggleGroup** — nothing here has a pressed state. These are actions that happen to sit together.
 
+In a right-to-left layout a horizontal group mirrors: the outer corners stay rounded and the inner edges stay shared.
+
 ## The contract
 
 ```
@@ -11,7 +13,8 @@ It is not a **ToggleGroup** — nothing here has a pressed state. These are acti
 @orientation? — 'horizontal' | 'vertical'
 @tone?        — inherited by every child Button
 @appearance?  — recipe applied to every child Button
-@size?        — font-size scale applied to every child Button
+@size?        — font-size scale applied to every child Button; at 'xs' each
+                stays at least 24px tall, as a lone xs Button does
 
 <:default> — the buttons
 ```

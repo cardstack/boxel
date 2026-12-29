@@ -1,8 +1,4 @@
-import {
-  byteStreamToUint8Array,
-  extensionOfIdentifier,
-  nameWithoutExtension,
-} from '@cardstack/runtime-common';
+import { extractTsFileAttributes } from '@cardstack/runtime-common/file-extract/text';
 import { htmlSafe } from '@ember/template';
 import FileCodeIcon from '@cardstack/boxel-icons/file-code';
 import GlimmerComponent from '@glimmer/component';
@@ -14,25 +10,11 @@ import {
   contains,
   field,
 } from './card-api';
-import {
-  FileContentMismatchError,
-  FileDef,
-  type ByteStream,
-  type SerializedFile,
-} from './file-api';
+import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import type { FilePreviewSignature } from './file-formats/file-preview-stage';
 import { fencedCodeBlock } from './markdown-helpers';
 import { highlightTs } from './ts-highlight';
 export { highlightTs } from './ts-highlight';
-
-const EXCERPT_MAX_LENGTH = 500;
-
-function truncateExcerpt(text: string): string {
-  if (text.length <= EXCERPT_MAX_LENGTH) {
-    return text;
-  }
-  return `${text.slice(0, EXCERPT_MAX_LENGTH - 3).trimEnd()}...`;
-}
 
 // The family renderer the four shared shells mount into. Source code has no
 // prose structure to render, so every format shows the bytes in a syntax-
@@ -257,36 +239,12 @@ export class TsFileDef extends FileDef {
       lineCount: number;
     }>
   > {
-    let extension = extensionOfIdentifier(url);
-    if (!this.validExtensions.has(extension)) {
-      throw new FileContentMismatchError(
-        `Expected ${[...this.validExtensions].join(' or ')} file extension, got "${extension || 'none'}"`,
-      );
-    }
-
-    let bytesPromise: Promise<Uint8Array> | undefined;
-    let memoizedStream = async () => {
-      bytesPromise ??= byteStreamToUint8Array(await getStream());
-      return bytesPromise;
-    };
-
-    let base = await FileDef.extractAttributes(url, memoizedStream, options);
-    let bytes = await memoizedStream();
-    let source = new TextDecoder().decode(bytes);
-    let fallbackTitle = nameWithoutExtension(base.name ?? '');
-
-    return {
-      ...base,
-      title: fallbackTitle,
-      excerpt: truncateExcerpt(source.replace(/\s+/g, ' ').trim()),
-      content: source,
-      // Normalize CRLF/CR to LF first so the count is the same across newline
-      // styles (and matches the fitted projection); a trailing newline
-      // shouldn't inflate the count, and empty content is zero lines.
-      lineCount: source
-        ? source.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').length
-        : 0,
-    };
+    return extractTsFileAttributes(
+      url,
+      getStream,
+      options,
+      this.validExtensions,
+    );
   }
 }
 

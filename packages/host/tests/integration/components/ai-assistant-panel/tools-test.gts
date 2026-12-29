@@ -46,6 +46,7 @@ import OperatorMode from '@cardstack/host/components/operator-mode/container';
 import { Submodes } from '@cardstack/host/components/submode-switcher';
 import ENV from '@cardstack/host/config/environment';
 
+import type { ToolCallEvent } from '@cardstack/host/services/client-telemetry';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 
 import {
@@ -952,6 +953,74 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
     assert.dom('.result-list li:nth-child(1)').containsText('Jackie');
     assert.dom('.result-list li:nth-child(2)').containsText('Mango');
     assert.dom('[data-test-toggle-show-button]').doesNotExist();
+  });
+
+  test('records each step of a tool call, in the tab it was addressed to and in another', async function (assert) {
+    let telemetry = getService('client-telemetry');
+    let roomId = await renderAiAssistantPanel(`${testRealmURL}Pet/mango.json`);
+    await addSkillToAiAssistant(`${testRealmURL}Skill/boxel-environment`);
+    telemetry.enableForTest();
+    try {
+      telemetry.drainBufferForTest();
+      let search = (id: string, agentId: string) =>
+        simulateRemoteMessage(roomId, '@aibot:localhost', {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: 'Search for the following card',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+            {
+              id,
+              name: searchCardsToolName,
+              arguments: JSON.stringify({
+                description: 'Searching for a private pet',
+                attributes: {
+                  type: { module: `${testRealmURL}pet`, name: 'Pet' },
+                },
+              }),
+            },
+          ],
+          data: { context: { agentId } },
+        });
+      let ourAgentId = getService('matrix-service').agentId!;
+      search('steps-elsewhere', 'another-tab-agent');
+      search('steps-here', ourAgentId);
+      await waitForToolResult();
+
+      let events = telemetry
+        .drainBufferForTest()
+        .filter((e) => e.event_type === 'tool-call') as ToolCallEvent[];
+      // Waits depend on timing; the steps around them don't.
+      let stepsOf = (id: string) =>
+        events
+          .filter((e) => e.tool_call_id === id && !e.step.includes('waiting'))
+          .map((e) => [e.step, e.reason ?? e.status, e.call_agent_id]);
+      assert.deepEqual(stepsOf('steps-here'), [
+        ['received', null, null],
+        ['validating', null, ourAgentId],
+        ['started', null, ourAgentId],
+        ['answered', 'applied', ourAgentId],
+      ]);
+      assert.deepEqual(
+        stepsOf('steps-elsewhere'),
+        [
+          ['received', null, null],
+          ['skipped', 'another-tab', 'another-tab-agent'],
+        ],
+        'a call addressed to another tab records which tab it was for',
+      );
+      assert.true(
+        events.every(
+          (e) => e.room_id === roomId && e.tool_name === searchCardsToolName,
+        ),
+      );
+      assert.false(
+        JSON.stringify(events).includes('private pet'),
+        "a call's arguments are never recorded",
+      );
+    } finally {
+      telemetry.teardown();
+    }
   });
 
   test('it can search for card instances based upon title of card', async function (assert) {

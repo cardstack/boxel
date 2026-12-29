@@ -1,0 +1,18 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "cardIds": [
+        "@cardstack/base/Theme/boxel-brand-guide",
+        "@cardstack/base/Theme/cardstack-brand-guide"
+      ],
+      "cardDescription": "Brand guides in the base realm"
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "@cardstack/base/commands/search-card-result",
+        "name": "SearchCardsResult"
+      }
+    }
+  }
+}

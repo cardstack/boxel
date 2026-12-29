@@ -38,6 +38,27 @@ export function nextTick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+// The browser's family, from its user agent: 'edge', 'firefox', 'chrome',
+// 'safari' or 'other'. Order matters, since Edge's agent also names Chrome and
+// Safari, and Chrome's names Safari. iOS browsers other than Safari name
+// themselves with their own token (CriOS, FxiOS, EdgiOS) but run WebKit.
+export function browserFamily(): string {
+  let agent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  if (/\bEdg(e|A|iOS)?\//.test(agent)) {
+    return 'edge';
+  }
+  if (/\b(Firefox|FxiOS)\//.test(agent)) {
+    return 'firefox';
+  }
+  if (/\b(Chrome|Chromium|CriOS)\//.test(agent)) {
+    return 'chrome';
+  }
+  if (/\bSafari\//.test(agent)) {
+    return 'safari';
+  }
+  return 'other';
+}
+
 export function isRenderContext(): boolean {
   return Boolean(
     (globalThis as { __boxelRenderContext?: unknown }).__boxelRenderContext,

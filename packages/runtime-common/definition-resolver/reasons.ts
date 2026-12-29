@@ -1,5 +1,6 @@
 import type { CodeRef } from '../code-ref.ts';
 import type {
+  ClassIR,
   ModuleIR,
   Span,
   Unread,
@@ -17,11 +18,13 @@ import type { RejectReason } from './types.ts';
 
 // Base realm modules are platform code, which the supported syntax doesn't
 // govern (ADR 066 §1.1). These markers in one leave nothing out of a
-// definition: an option that isn't a literal is a description. Any other
+// definition: an option that isn't a literal is a description, and only file
+// types share their captures through a constant, which no card adopts. Any other
 // marker there hides part of the definition, so it rejects as it does anywhere
 // else.
 const HARMLESS_IN_BASE = new Set<UnreadReason>([
   'non-literal-option',
+  'non-literal-captures',
   'platform-name-not-static',
 ]);
 
@@ -113,15 +116,48 @@ function hidesMembers({ reason, span }: Unread, { classes }: ModuleIR) {
   );
 }
 
+// Whether a marker in the class `cls` is in a member that one of the classes
+// `nearer` to a definition declares again, which puts it out of the definition's
+// reach. A display name never is: `displayNames` holds every ancestor's own.
+export function isRedeclared(
+  marker: Unread,
+  cls: ClassIR,
+  nearer: ClassIR[],
+): boolean {
+  let field = cls.fields.find((f) => contains(f.span, marker.span));
+  if (field) {
+    return declaresField(nearer, field.name);
+  }
+  let operation = cls.operations.find((o) => contains(o.span, marker.span));
+  if (operation) {
+    return nearer.some((c) =>
+      c.operations.some((o) => o.name === operation.name),
+    );
+  }
+  // An `enumField` config that isn't literal holds one marker as both its
+  // `displayName` and its `icon`.
+  let held = (['displayName', 'icon', 'serializerName'] as const).filter(
+    (member) => isMarker(cls[member], marker),
+  );
+  return (
+    held.length > 0 &&
+    held.every(
+      (member) =>
+        member !== 'displayName' && nearer.some((c) => c[member] !== undefined),
+    )
+  );
+}
+
+export function declaresField(classes: ClassIR[], name: string): boolean {
+  return classes.some(({ fields }) => fields.some((f) => f.name === name));
+}
+
 // The markers in the classes of a definition's own lineage, and where that
-// lineage leaves the realm. A member a nearer class declares again is out of
-// the definition's reach, so its markers don't count. A display name is the
-// exception: `displayNames` holds every ancestor's own.
+// lineage leaves the realm. One in a member that is declared again doesn't
+// count.
 export function lineageReasons(
   lineage: Lineage,
   refs: CodeRef[],
-  // The place in the lineage of the class each field comes from.
-  ownerOf: (fieldName: string) => number | undefined,
   // The field that leads to this lineage, when it is a private field type's.
   through: string | undefined,
   reasons: ReasonList,
@@ -139,26 +175,8 @@ export function lineageReasons(
       ) {
         continue;
       }
-      let field = cls.fields.find((f) => contains(f.span, marker.span));
-      let operation = cls.operations.find((o) => contains(o.span, marker.span));
-      // An `enumField` config that isn't literal holds one marker as both its
-      // `displayName` and its `icon`.
-      let held = (['displayName', 'icon', 'serializerName'] as const).filter(
-        (member) => isMarker(cls[member], marker),
-      );
-      let redeclared = field
-        ? ownerOf(field.name) !== i
-        : operation
-          ? nearer.some((c) =>
-              c.operations.some((o) => o.name === operation.name),
-            )
-          : held.length > 0 &&
-            held.every(
-              (member) =>
-                member !== 'displayName' &&
-                nearer.some((c) => c[member] !== undefined),
-            );
-      if (!redeclared) {
+      if (!isRedeclared(marker, cls, nearer)) {
+        let field = cls.fields.find((f) => contains(f.span, marker.span));
         reasons.add(ir, {
           code: marker.reason,
           field: through ?? field?.name,

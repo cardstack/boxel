@@ -318,6 +318,9 @@ export interface TokenUsage {
   // (billed at a fraction of the fresh-input price). Absent when the
   // provider reports no cache detail.
   cachedTokens?: number;
+  // How many of promptTokens the provider wrote to its prompt cache (billed
+  // above the fresh-input price). Absent when the provider reports none.
+  cacheWriteTokens?: number;
   // What the provider charged for the whole request, in USD. Absent when
   // the provider reports no inline cost.
   costUsd?: number;

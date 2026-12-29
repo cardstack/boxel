@@ -12,6 +12,7 @@ import {
   TOOL_CALL_DESCRIPTION_SCHEMA,
   TOOL_CALL_REQUIRED_PROPERTIES,
 } from '@cardstack/runtime-common/helpers/ai';
+import { skillFrontmatterAttributes } from '@cardstack/runtime-common/file-extract/markdown';
 
 import * as CardAPI from './card-api';
 import {
@@ -69,19 +70,10 @@ export class SkillFrontmatterField extends FrontmatterField {
       frontmatter,
       context,
     );
-    let boxel =
-      frontmatter.boxel &&
-      typeof frontmatter.boxel === 'object' &&
-      !Array.isArray(frontmatter.boxel)
-        ? (frontmatter.boxel as Record<string, unknown>)
-        : undefined;
-    let authored = boxel?.tools ?? boxel?.commands;
-    let attributes = {
-      ...base,
-      name: frontmatter.name,
-      description: frontmatter.description,
-      tools: authored,
-    };
+    let { attributes, authoredTools: authored } = skillFrontmatterAttributes(
+      base,
+      frontmatter,
+    );
     if (
       !context?.toolContext ||
       !Array.isArray(authored) ||

@@ -32,7 +32,7 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
   'non-literal-extends':
     "This class extends a call or another expression. Extend a class by its name instead: write what the call adds as a class of its own, or put those fields in a FieldDef and contain it. An enumField's first argument follows the same rule.",
   'class-factory':
-    'This definition is built by a function or a class expression. Call enumField directly if that is what the function does. Otherwise declare the class: `export class Name extends FieldDef { … }`.',
+    "This definition, its parent or a field's type isn't declared as a card or field class: a function builds it, it is a class expression, or it extends no card or field class. Call enumField directly if that is what the function does. Otherwise declare the class: `export class Name extends FieldDef { … }`.",
   'field-initializer':
     'This field is set to something other than a field call. Write the call to contains, containsMany, linksTo or linksToMany here.',
   'non-reference-type':
@@ -55,6 +55,8 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
     'This displayName is computed. Write the whole name as one string literal. For an enumField, also write its second argument out as an object literal with no spread.',
   'non-literal-icon':
     "This icon is written in place, or is a call or a string. Assign the icon's template to a constant in this module, and set the icon to the constant's name.",
+  'non-literal-captures':
+    "This card's captures come from a variable, a call or a spread. Write them out here as an object literal, one named object for each capture, with `useAsThumbnail` as `true` or `false`. A capture's other settings can still be variables.",
   'serializer-override':
     "This class changes how its value is saved or searched with a function of its own. Name one of the platform's serializers with `[fieldSerializer]` instead. To search or sort by a changed value, add a computed field that holds it.",
   'non-literal-serializer':

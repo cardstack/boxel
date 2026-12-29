@@ -105,8 +105,9 @@ function withFields(example) {
   );
 }
 
-// An example as a whole module: fields shown without their class get one, and
-// each name the example uses but doesn't declare or import gets an import.
+// An example as a whole module: fields shown without their class get one, each
+// class is exported, since the rule checks only what a module's exports reach,
+// and each name the example uses but doesn't declare or import gets an import.
 function asModule(example) {
   example = withFields(example);
   if (parseModuleIRSync('example.gts', example).parseError) {
@@ -119,6 +120,7 @@ ${example.slice(start)}
       example = inClass;
     }
   }
+  example = example.replace(/^class /gm, 'export class ');
   let missing = new Set(
     lint(example, { 'no-undef': 'error' }).flatMap(
       (message) => message.match(/^'(\w+)' is not defined/)?.[1] ?? [],
