@@ -58,6 +58,7 @@ module('factory-realm-index', function (hooks) {
     assert.deepEqual(index, {
       data: {
         type: 'card',
+        attributes: { cardInfo: { name: 'proj' } },
         relationships: {
           cardsGrid: {
             links: {

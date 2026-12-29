@@ -14,6 +14,7 @@
 
 import type { BoxelCLIClient } from '@cardstack/boxel-cli/api';
 
+import { extractEndpointFromRealmUrl } from './factory-target-realm.ts';
 import { logger } from './logger.ts';
 import {
   inferIssueTrackerModuleUrl,
@@ -48,9 +49,10 @@ export function inferRealmDashboardModuleUrl(targetRealm: string): string {
  * instance (an empty grid), and
  * `index.json` adopting `RealmDashboard` with its `cardsGrid` link
  * pointing at that instance — so the dashboard's catalog tab shows the
- * realm's cards. The `board` link is left for the bootstrap agent to wire
- * once it creates the IssueTracker. The caller syncs the workspace to the
- * realm afterwards.
+ * realm's cards. The dashboard takes the name the factory gives the realm,
+ * so that search results tell one realm's dashboard from another's. The
+ * `board` link is left for the bootstrap agent to wire once it creates the
+ * IssueTracker. The caller syncs the workspace to the realm afterwards.
  */
 export async function writeRealmDashboardCard(
   workspaceDir: string,
@@ -74,6 +76,9 @@ export async function writeRealmDashboardCard(
   let indexDocument = {
     data: {
       type: 'card' as const,
+      attributes: {
+        cardInfo: { name: extractEndpointFromRealmUrl(targetRealm) },
+      },
       relationships: {
         cardsGrid: {
           links: {
