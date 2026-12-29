@@ -1,0 +1,89 @@
+---
+status: proposed
+date: 2026-12-29
+scope:
+  - packages/runtime-common/node-definitions/**
+  - packages/runtime-common/definition-resolver/types.ts
+  - packages/runtime-common/node-indexer/search-doc.ts
+  - packages/runtime-common/node-indexer/computed-fields.ts
+  - packages/runtime-common/node-indexer/base-computeds.ts
+---
+
+# 076. Route a definition to Node only when everything its cards reach is trusted
+
+A definition's route says whether Node or the browser indexes its cards. It is
+`node` when the definition is trusted (ADR 075) and so is every definition its
+cards reach: ancestors, field types, and the types of linked cards that a
+formula or a searchable route reads. It is worked out when an index pass asks
+for it, and is never stored.
+
+## 1. Decision
+
+### 1.1. One function decides
+
+Code that chooses an indexer for a definition's cards MUST ask
+`DefinitionRoutes` (`node-definitions/definition-route.ts`). A further
+condition on a single definition MUST be added there, so that every definition
+that reaches it is held back by it too.
+
+### 1.2. What counts as reached
+
+A route MUST count the definition's ancestors, the types of its fields and of
+their fields, the types its formulas make their values, and the type of each
+linked card that a formula or a searchable route reads, with what that read
+reaches in turn. It MUST NOT count a link that nothing reads, or a computed
+field the indexer doesn't run.
+
+### 1.3. Trust, not routes, is asked of what is reached
+
+A definition reached MUST be asked only whether it is trusted. Its own route
+MUST NOT be asked for.
+
+### 1.4. A route is computed, not stored
+
+A route MUST NOT be stored in a definition's `modules` entry or beside its
+verdict. An index pass SHOULD use one `DefinitionRoutes` for all its cards.
+
+### 1.5. A browser route names its cause
+
+A `browser` route MUST name the definition that holds it back, the path to it
+and the cause. When the sources of that definition changed while it was
+trusted, the route MUST say when they first did.
+
+### 1.6. The walk follows what the indexer reads
+
+A change to what the Node indexer reads of a card or of a linked card MUST
+make the same change to the walk. An implementation of a base realm computed
+field MUST list the paths it reads in `base-computeds.ts`.
+
+## 2. Rationale
+
+A row is right only if every definition used to compute it is. A formula that
+reads `customer.total` runs the customer's formula from Node's definition of
+`Customer`, so a wrong one there makes a wrong row here. A link that nothing
+reads puts only an id in the row, whatever its type.
+
+Cards that link to each other are common. Asking a reached definition for its
+route would ask back, and the answer would depend on where the walk began.
+Trust is a property of one definition, so a walk that visits each once settles
+any loop. It also keeps a definition on Node when a card it links to is indexed
+in the browser for a reason of its own, which changes nothing it reads.
+
+A verdict comes after the entry it is about, and one verdict can change the
+route of every definition that reaches it, across realms. A stored route would
+need all of those found and rewritten with each verdict.
+
+## 3. Considered options
+
+- **Trust of everything reached, worked out for each pass (chosen).** Always
+  agrees with the verdicts, and the work is shared by the pass's cards.
+- **Require every definition reached to route to Node.** Needs a rule for
+  loops, and sends cards to the browser over definitions they never use.
+- **Store the route with the definition.** Cheap to read, but stale with each
+  verdict on anything reached.
+- **Count every link.** Simpler, but most cards link to something, so one
+  rejected type would hold back most of a realm.
+
+## 4. Remediation
+
+Known gaps are listed in [remediation/076.md](remediation/076.md).

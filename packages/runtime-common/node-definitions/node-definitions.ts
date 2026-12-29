@@ -555,6 +555,27 @@ export class NodeDefinitions {
       : undefined;
   }
 
+  // Whether a realm on this server holds a module.
+  async isServed(moduleURL: string): Promise<boolean> {
+    return (await this.#modules.owningRealm(moduleURL)) !== undefined;
+  }
+
+  // The definition of a class its module doesn't export, read as the owner of
+  // the realm that holds the module its ref starts from. Undefined when it
+  // can't be built.
+  async unexportedDefinition(
+    codeRef: CodeRef,
+  ): Promise<ResolvedDefinition | undefined> {
+    let realm = await this.#modules.owningRealm(moduleFrom(codeRef));
+    if (!realm) {
+      return undefined;
+    }
+    let read = await this.#resolveUnexported(codeRef, (module) =>
+      this.#modules.read(module, realm.ownerUserId),
+    );
+    return 'definition' in read ? read.definition : undefined;
+  }
+
   // What an index visit reads definitions and modules through, as `userId`: a
   // module that user can't read answers as if it weren't there.
   definitionsFor(userId: string): VisitDefinitions {

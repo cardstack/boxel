@@ -50,8 +50,11 @@ export interface ResolvedDefinition extends Definition {
   // `static captures` of the class and of those it adopts from. Absent when
   // none does, and when more than one does, which the card API refuses.
   thumbnailCapture?: string;
-  // Which indexer handles the definition's cards. The resolver always says
-  // `browser`.
+  // Which indexer handles the definition's cards. It depends on verdicts that
+  // come after a definition is built, and on the verdicts of other definitions,
+  // so no `modules` entry holds it: the resolver always says `browser`, and
+  // `DefinitionRoutes` works it out when it is asked for and fills it in on the
+  // definition it answers.
   route: 'node' | 'browser';
   translation: Translation;
 }
@@ -81,6 +84,10 @@ export interface ComputedField {
   // Every field path the formula reads, dotted, through links and helper
   // parameters included. `''` is the card itself.
   reads: string[];
+  // The paths whose value the formula may read everything inside of, through
+  // the links in it too, as `tostring` or a comparison does. `''` is the card
+  // itself. A primitive's path isn't listed. Absent when there are none.
+  wholeReads?: string[];
   tainted?: Taint;
   // On a formula the translator gave, present when a `catch` in the
   // JavaScript returns something where the formula gives `null`.
