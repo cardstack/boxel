@@ -4,8 +4,10 @@ import { globSync, readFileSync } from 'fs';
 import { basename, join } from 'path';
 import {
   rri,
+  type BrokenLinkSummary,
   type LooseCardResource,
   type SingleCardDocument,
+  type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import {
   resolveDefinition,
@@ -17,8 +19,18 @@ import {
 } from '@cardstack/runtime-common/index-runner/compare-index-results';
 import {
   computeCardRow,
+  type CardRow,
   type CardRowInput,
 } from '@cardstack/runtime-common/node-indexer/card-row';
+import { ComputedFieldsPass } from '@cardstack/runtime-common/node-indexer/computed-fields';
+import {
+  computeCardDeps,
+  ModuleGraph,
+} from '@cardstack/runtime-common/node-indexer/index-deps';
+import {
+  withLinkedCardSnapshot,
+  type LinkedCardReader,
+} from '@cardstack/runtime-common/index-runner/linked-card-reader';
 import { baseComputed } from '@cardstack/runtime-common/node-indexer/base-computeds';
 import { internalKeyOf } from '@cardstack/runtime-common/internal-key';
 import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
@@ -464,6 +476,111 @@ export class Platform extends CardDef {
   @field dates = contains(DateRangeField);
 }
 `,
+  // Computed fields that read linked cards, one and two links away.
+  'links.gts': `
+import { CardDef, FieldDef, StringField, field, contains, containsMany, linksTo, linksToMany } from '@cardstack/base/card-api';
+import { bxl } from '@cardstack/bxl';
+import { Person } from './person';
+export class Team extends CardDef {
+  static displayName = 'Team';
+  @field name = contains(StringField);
+  @field lead = linksTo(() => Person);
+  @field leadNick = contains(StringField, { computeVia: bxl\`.lead.nick\` });
+}
+// It goes by the name it inherits, 'Team'.
+export class Squad extends Team {}
+class Role extends FieldDef {
+  @field label = contains(StringField);
+  @field holder = linksTo(() => Person);
+  @field holderNick = contains(StringField, { computeVia: bxl\`.holder.nick\` });
+}
+export class Project extends CardDef {
+  @field team = linksTo(() => Team);
+  @field members = linksToMany(() => Person);
+  @field roles = containsMany(Role);
+  @field teamName = contains(StringField, { computeVia: bxl\`.team.name\` });
+  @field teamTitle = contains(StringField, { computeVia: bxl\`.team.cardTitle\` });
+  @field memberNicks = containsMany(StringField, { computeVia: bxl\`[.members[].nick]\` });
+  @field leadNick = contains(StringField, { computeVia: bxl\`.team.lead.nick\` });
+  @field viaTeam = contains(StringField, { computeVia: bxl\`.team.leadNick\` });
+  @field leadTitle = contains(StringField, {
+    computeVia: function (this: Project) { return this.team?.lead?.cardTitle; },
+  });
+}
+`,
+  // Links that searchable routes lead through, and ones they don't.
+  'trips.gts': `
+import { CardDef, FieldDef, StringField, field, contains, containsMany, linksTo, linksToMany } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import { ImageDef } from '@cardstack/base/image-file-def';
+import { RouteJsonField } from '@cardstack/base/realm-config';
+import { bxl } from '@cardstack/bxl';
+import CodeRefField from '@cardstack/base/code-ref';
+import { Money } from './fields';
+import { Person } from './person';
+
+export class Leg extends FieldDef {
+  @field label = contains(StringField);
+  @field guide = linksTo(() => Person);
+  @field guideNick = contains(StringField, { computeVia: bxl\`.guide.nick\` });
+}
+export class Stop extends CardDef {
+  static displayName = 'Stop';
+  @field label = contains(StringField);
+  @field price = contains(Money);
+  @field nights = contains(NumberField);
+  @field ref = contains(CodeRefField);
+  @field next = linksTo(() => Stop);
+  // An annotation of its own, which only its own search doc follows.
+  @field host = linksTo(() => Person, { searchable: true });
+  @field leg = contains(Leg);
+  @field cost = contains(NumberField, {
+    computeVia: function (this: Stop) { return this.nights * this.price.amount; },
+  });
+  @field hostNick = contains(StringField, { computeVia: bxl\`.host.nick\` });
+  @field peers = linksToMany(() => Person, { query: { filter: { eq: { nick: 'Ann' } } } });
+  @field peerCount = contains(NumberField, { computeVia: bxl\`.peers | length\` });
+}
+// Its extra fields aren't those of the type a link to a stop declares, and its
+// version of one that is gives the value.
+export class Harbor extends Stop {
+  static displayName = 'Harbor';
+  @field depth = contains(NumberField);
+  @field pilot = linksTo(() => Person);
+  @field label = contains(StringField, { computeVia: bxl\`"Harbor of " + (.depth | tostring)\` });
+}
+export class Trip extends CardDef {
+  @field start = linksTo(() => Stop, { searchable: ['next.next', 'leg.guide'] });
+  @field end = linksTo(() => Stop);
+  @field stops = linksToMany(() => Stop, { searchable: true });
+  @field others = linksToMany(() => Stop);
+  @field legs = containsMany(Leg, { searchable: 'guide' });
+  @field photo = linksTo(() => ImageDef, { searchable: true });
+  @field map = linksTo(() => ImageDef);
+  @field match = contains(RouteJsonField);
+  @field borrowed = contains(Leg, { computeVia: bxl\`.start.leg\` });
+  @field last = linksTo(() => Stop, { computeVia: bxl\`.end\`, searchable: 'host' });
+}
+// Subtypes that compute a link the type they extend stores.
+export class LedLeg extends Leg {
+  @field deputy = linksTo(() => Person);
+  @field guide = linksTo(() => Person, { computeVia: bxl\`.deputy\` });
+}
+export class Tour extends CardDef {
+  @field owner = linksTo(() => Person);
+  @field crew = linksToMany(() => Person);
+}
+export class LedTour extends Tour {
+  @field deputy = linksTo(() => Person);
+  @field spare = linksTo(() => Person);
+  @field owner = linksTo(() => Person, { computeVia: bxl\`.deputy\` });
+  @field crew = linksToMany(() => Person, { computeVia: bxl\`[.deputy]\` });
+}
+export class Booking extends CardDef {
+  @field tour = linksTo(() => Tour, { searchable: ['owner', 'crew'] });
+  @field leg = contains(Leg, { searchable: 'guide' });
+}
+`,
   'unnamed.gts': `
 import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
 class Inner extends CardDef {
@@ -780,7 +897,315 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
   'reports/report.json': card('../report', 'Report'),
   'named/outer.json': card('../unnamed', 'Outer', { word: 'w' }),
   'named/default.json': card('../unnamed', 'default', { word: 'w' }),
+  'teams/core.json': card(
+    '../links',
+    'Team',
+    { name: 'Core', cardInfo: { name: 'Core team' } },
+    { lead: link('../people/ann') },
+  ),
+  // No name, and a lead with no file.
+  'teams/unnamed.json': card(
+    '../links',
+    'Squad',
+    {},
+    {
+      lead: link('../people/nobody'),
+    },
+  ),
+  'projects/one.json': card(
+    '../links',
+    'Project',
+    { roles: [{ label: 'qa' }, { label: 'none' }] },
+    {
+      team: link('../teams/core'),
+      'members.0': link('../people/ann'),
+      'members.1': link(`${REALM}people/bob`),
+      'roles.0.holder': link('../people/bob'),
+      'roles.1.holder': link(null),
+    },
+  ),
+  'projects/two.json': card(
+    '../links',
+    'Project',
+    {},
+    {
+      team: link('../teams/unnamed'),
+      'members.0': link('../people/nobody'),
+      'members.1': link('../people/ann'),
+    },
+  ),
+  'projects/none.json': card(
+    '../links',
+    'Project',
+    {},
+    {
+      team: link('../teams/none'),
+    },
+  ),
+  // Two stops that lead to each other, and one whose links are broken.
+  'stops/north.json': card(
+    '../trips',
+    'Stop',
+    {
+      label: 'North',
+      nights: 2,
+      price: { amount: 5, rate: 0.2 },
+      ref: { module: '../person', name: 'Person' },
+      leg: { label: 'by boat' },
+    },
+    {
+      next: link('./south'),
+      host: link('../people/ann'),
+      'leg.guide': link('../people/bob'),
+    },
+    { price: typed('TaxedMoney') },
+  ),
+  'stops/south.json': card(
+    '../trips',
+    'Harbor',
+    { depth: 7, price: { amount: 1 } },
+    { next: link('./north'), pilot: link('../people/ann') },
+  ),
+  'stops/alone.json': card(
+    '../trips',
+    'Stop',
+    { label: 'Alone' },
+    { next: link('./gone'), host: link('../people/gone') },
+  ),
+  'stops/self.json': card(
+    '../trips',
+    'Stop',
+    { label: 'Self' },
+    { next: link('./self') },
+  ),
+  'trips/loop.json': card(
+    '../trips',
+    'Trip',
+    {
+      legs: [{ label: 'one' }, { label: 'two' }, { label: 'three' }],
+      match: { slug: ':slug', nested: [1, null, { a: 'b' }] },
+    },
+    {
+      start: link('../stops/north'),
+      end: link(`${REALM}stops/south`),
+      'stops.0': link('../stops/south'),
+      'stops.1': link(null),
+      'stops.2': link('../stops/gone'),
+      'stops.3': link('../stops/alone'),
+      'others.0': link('../stops/north'),
+      'others.1': link('../stops/lost'),
+      'legs.0.guide': link('../people/ann'),
+      'legs.1.guide': link('../people/nobody'),
+      photo: link('../images/hero.svg'),
+      map: link('../images/lost.svg'),
+    },
+  ),
+  'trips/broken.json': card(
+    '../trips',
+    'Trip',
+    {},
+    {
+      start: link('../stops/alone'),
+      photo: link('../images/none.svg'),
+    },
+  ),
+  // Its start is in a directory its own references don't share.
+  'trips/long/borrower.json': card(
+    '../../trips',
+    'Trip',
+    {},
+    { start: link('../../stops/north') },
+  ),
+  'trips/empty.json': card('../trips', 'Trip'),
+  'tours/led.json': card(
+    '../trips',
+    'LedTour',
+    {},
+    { deputy: link('../people/bob'), spare: link('../people/gone') },
+  ),
+  'bookings/led.json': card(
+    '../trips',
+    'Booking',
+    { leg: { label: 'led' } },
+    {
+      tour: link('../tours/led'),
+      'leg.deputy': link('../people/bob'),
+    },
+    { leg: typed('LedLeg', '../trips') },
+  ),
+  // Links spelled another way than their targets spell their own ids.
+  'trips/spelled.json': card(
+    '../trips',
+    'Trip',
+    {},
+    {
+      start: link('../stops/north.json'),
+      end: link('../stops/south.json'),
+      'cardInfo.theme': link(
+        'https://cardstack.com/base/Theme/boxel-brand-guide',
+      ),
+    },
+  ),
+  // The base realm's cards whose computed fields read linked cards and files.
+  'skills/basics.json': card('@cardstack/base/skill', 'Skill', {
+    cardInfo: { name: 'Basics' },
+    instructions:
+      '# Start\n\nRead this first.\n\n## Setup\n\nInstall.\n<!--more-->\n## Advanced\n\nLater.',
+  }),
+  'skills/notes.json': card('@cardstack/base/skill', 'Skill', {
+    cardTitle: 'Notes',
+    instructions: '## Notes\n\nNo marker here.',
+  }),
+  'skills/set.json': card(
+    '@cardstack/base/skill-set',
+    'SkillSet',
+    {
+      cardInfo: { name: 'The set' },
+      frontMatter: '# Front\n\nWelcome.',
+      backMatter: '## Back\n\nBye.',
+      relatedSkills: [
+        { inclusionMode: 'full' },
+        { inclusionMode: 'essential', contentSummary: 'setup steps' },
+        { alternateTitle: 'Notes, briefly' },
+        { inclusionMode: 'full' },
+      ],
+    },
+    {
+      'relatedSkills.0.skill': link('../skills/basics'),
+      'relatedSkills.1.skill': link('../skills/basics'),
+      'relatedSkills.2.skill': link('../skills/notes'),
+      'relatedSkills.3.skill': link('../skills/missing'),
+    },
+  ),
+  'skills/empty-set.json': card('@cardstack/base/skill-set', 'SkillSet'),
+  'skills/from-markdown.json': card(
+    '@cardstack/base/skill-plus',
+    'SkillPlusMarkdown',
+    {},
+    { instructionsSource: link('../docs/guide.md') },
+  ),
+  'skills/named-markdown.json': card(
+    '@cardstack/base/skill-plus',
+    'SkillPlusMarkdown',
+    { cardInfo: { name: 'Named' } },
+    { instructionsSource: link('../docs/guide.md') },
+  ),
+  'skills/no-markdown.json': card(
+    '@cardstack/base/skill-plus',
+    'SkillPlusMarkdown',
+  ),
+  'brands/full.json': card(
+    '@cardstack/base/brand-guide',
+    'default',
+    {
+      functionalPalette: {
+        primary: '#ff0000',
+        accent: '#0000ff',
+        light: '#fafafa',
+        dark: '#111111',
+      },
+      brandColorPalette: [{ name: 'Sky', value: '#00aaff' }],
+      typography: { body: { fontFamily: 'Inter, sans-serif' } },
+      markUsage: {
+        primaryMark1: 'https://example.com/mark-light.svg',
+        primaryMark2: 'https://example.com/mark-dark.svg',
+        socialMediaProfileIcon: 'https://example.com/icon.png',
+      },
+      rootVariables: { primaryForeground: '#eeeeee' },
+      customCssVariables: [
+        { name: 'gap', value: ' 4px ', darkValue: '8px' },
+        { name: 'radius', value: '2px' },
+      ],
+      brandImageAttachments: [{ name: 'Hero' }, { name: 'Lost' }],
+    },
+    {
+      'cardInfo.cardThumbnail': link('../images/hero.svg'),
+      'brandImageAttachments.0.image': link('../images/hero.svg'),
+      'brandImageAttachments.1.image': link('../images/lost.svg'),
+    },
+  ),
+  'brands/icon.json': card('@cardstack/base/brand-guide', 'default', {
+    markUsage: { socialMediaProfileIcon: 'https://example.com/icon.png' },
+  }),
 };
+
+// The files the fixture realm's cards link to.
+const FILES: Record<string, string> = {
+  'docs/guide.md': '# The guide\n\nIt opens here.\n\n## Part one\n\nText.\n',
+  'images/hero.svg':
+    '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"></svg>',
+};
+
+// The cards whose formulas read linked cards, with every target they read.
+const LINKED_READS: Record<string, string[]> = {
+  'teams/core.json': ['people/ann'],
+  'teams/unnamed.json': ['people/nobody'],
+  'projects/one.json': ['teams/core', 'people/ann', 'people/bob'],
+  'projects/two.json': ['teams/unnamed', 'people/nobody', 'people/ann'],
+  'projects/none.json': ['teams/none'],
+  'skills/set.json': ['skills/basics', 'skills/notes', 'skills/missing'],
+  'skills/from-markdown.json': ['docs/guide.md'],
+  'skills/named-markdown.json': ['docs/guide.md'],
+  'brands/full.json': ['images/hero.svg', 'images/lost.svg'],
+};
+
+// Serves the fixture realm's cards as the snapshot does, by their files.
+function linksOf(
+  cards: Record<string, { data: LooseCardResource }> = CARDS,
+  status: Record<string, 'error' | 'superseded'> = {},
+): LinkedCardReader & { asked: string[]; checked: string[][] } {
+  let asked: string[] = [];
+  let checked: string[][] = [];
+  return {
+    asked,
+    checked,
+    offSnapshotReads: [],
+    crossRealmReads: [],
+    sameRealmReads: [],
+    async read(id) {
+      asked.push(id);
+      let path = id.replace(REALM, '').replace(/\.json$/, '');
+      let fileURL = `${REALM}${path}.json`;
+      switch (status[path]) {
+        case 'error':
+          return { status: 'error', reason: 'error-row' };
+        case 'superseded':
+          return {
+            status: 'superseded',
+            fileURL,
+            fileContentHash: 'new',
+            rowContentHash: 'old',
+          };
+      }
+      let file = cards[`${path}.json`];
+      return file
+        ? {
+            status: 'found',
+            fileURL,
+            content: JSON.stringify(file),
+            sourceContentHash: 'same',
+            types: null,
+            offSnapshot: false,
+          }
+        : { status: 'not-found' };
+    },
+    // Only the fixture realm serves its files' metadata.
+    async readFile() {
+      return { status: 'not-found' };
+    },
+    async linkStatuses(targets) {
+      checked.push(targets.map(({ id }) => id));
+      return targets.map(({ id, kind }) => {
+        let path = id.replace(REALM, '');
+        if (kind === 'card' && status[path] === 'error') {
+          return { status: 'error', reason: 'error-row' };
+        }
+        let exists = kind === 'file' ? path in FILES : `${path}.json` in cards;
+        return { status: exists ? 'found' : 'not-found' };
+      });
+    },
+  };
+}
 
 function inputFor(
   file: string,
@@ -810,6 +1235,37 @@ function inputFor(
   };
 }
 
+// An index pass over the fixture realm that reads its links from `links`.
+function passOf(
+  links: LinkedCardReader = linksOf(),
+  modules = MODULES,
+  unresolveURL?: (url: string) => string,
+) {
+  let { lookupDefinition, resolveURL } = inputFor(
+    'a.json',
+    card('./person', 'Person'),
+    modules,
+  );
+  return new ComputedFieldsPass({
+    lookupDefinition,
+    resolveURL,
+    links,
+    unresolveURL,
+  });
+}
+
+const linkedRowOf = async (
+  file: string,
+  pass = passOf(),
+  data = CARDS[file],
+  modules = MODULES,
+) => {
+  let row = await computeCardRow({ ...inputFor(file, data, modules), pass });
+  return { ...row, attributes: row.serialized.data.attributes! };
+};
+
+const ICONS_URL = process.env.ICONS_URL ?? 'http://localhost:4206';
+
 const cellsOf = async (file: string) => {
   let row = await computeCardRow(inputFor(file));
   return { ...row, attributes: row.serialized.data.attributes! };
@@ -823,6 +1279,9 @@ const UNDEFINED_READS: Record<string, string[]> = {
   'computeds/undefined.json': ['cardTitle', 'first.total', 'items[0].total'],
   'computeds/loops.json': ['sum'],
   'computeds/undated.json': ['year'],
+  'stops/south.json': ['cost'],
+  'stops/alone.json': ['cost'],
+  'stops/self.json': ['cost'],
   'computeds/named-readers.json': ['next', 'styleName', 'total'],
   'computeds/readers.json': [
     'cardTitle',
@@ -833,20 +1292,35 @@ const UNDEFINED_READS: Record<string, string[]> = {
   ],
 };
 
-// The base realm's computed fields that read linked cards.
-const READ_LINKED_CARDS = [
-  '@cardstack/base/brand-guide/default cardThumbnailURL',
-  '@cardstack/base/brand-guide/default cssVariables',
-  '@cardstack/base/skill-plus/SkillPlusMarkdown cardTitle',
-  '@cardstack/base/skill-plus/SkillPlusMarkdown instructions',
-  '@cardstack/base/skill-reference/SkillReference essentials',
-  '@cardstack/base/skill-reference/SkillReference topicName',
-  '@cardstack/base/skill-set/SkillSet backMatterToc',
-  '@cardstack/base/skill-set/SkillSet contentToc',
-  '@cardstack/base/skill-set/SkillSet frontMatterToc',
-  '@cardstack/base/skill-set/SkillSet instructions',
-  '@cardstack/base/skill-set/SkillSet tableOfContents',
-];
+// The same, by path in the search doc, for the computed fields of the linked
+// cards a search doc expands.
+const LINKED_UNDEFINED_READS: Record<string, string[]> = {
+  'trips/loop.json': [
+    'last.cost',
+    'start.next.cost',
+    'stops[0].cost',
+    'stops[2].cost',
+  ],
+  'trips/broken.json': ['start.cost'],
+  'trips/long/borrower.json': ['start.next.cost'],
+  'trips/spelled.json': ['last.cost', 'start.next.cost'],
+};
+
+// The other differences the comparison allows.
+const OTHER_DIFFERENCES: Record<string, string[]> = {
+  // Links the tab never tried.
+  'stops/alone.json': ['diagnostics.brokenLinks next extra-broken-links'],
+  'tours/led.json': ['diagnostics.brokenLinks spare extra-broken-links'],
+  'trips/loop.json': [
+    'diagnostics.brokenLinks map extra-broken-links',
+    'diagnostics.brokenLinks others extra-broken-links',
+  ],
+  'trips/spelled.json': [
+    'pristine_doc data.relationships.end.links.self loaded-link-spelling',
+    'pristine_doc data.relationships.start.links.self loaded-link-spelling',
+    'search_doc end.id loaded-link-spelling',
+  ],
+};
 
 function baseModulesWithComputeds(): string[] {
   let dir = REPO_REALMS['@cardstack/base/'];
@@ -1265,6 +1739,7 @@ export class Flags extends CardDef {
   test('reports the fields that read a translated one an undefined changed', async function (assert) {
     let { undefinedReads } = await cellsOf('computeds/readers.json');
     assert.deepEqual(undefinedReads, [
+      '_title',
       'cardTitle',
       'next',
       'styleName',
@@ -1276,6 +1751,7 @@ export class Flags extends CardDef {
   test('reports the translated fields whose value an undefined reached', async function (assert) {
     let { undefinedReads } = await cellsOf('computeds/undefined.json');
     assert.deepEqual(undefinedReads, [
+      '_title',
       'cardTitle',
       'discounted',
       'first.total',
@@ -1283,7 +1759,7 @@ export class Flags extends CardDef {
     ]);
   });
 
-  test('has every computed field of the base realm but those that read linked cards', async function (assert) {
+  test('has every computed field of the base realm', async function (assert) {
     let missing = new Set<string>();
     let context = contextFor(REALM, {});
     for (let file of baseModulesWithComputeds()) {
@@ -1309,11 +1785,641 @@ export class Flags extends CardDef {
         }
       }
     }
-    assert.deepEqual([...missing].sort(), READ_LINKED_CARDS);
+    assert.deepEqual([...missing], []);
+  });
+
+  test('reads computed fields one and two links away', async function (assert) {
+    let { attributes, nulledFields, failedFields } =
+      await linkedRowOf('projects/one.json');
+    assert.strictEqual(attributes.teamName, 'Core');
+    assert.strictEqual(
+      attributes.teamTitle,
+      'Core team',
+      "a linked card's base field",
+    );
+    assert.deepEqual(attributes.memberNicks, ['Ann', 'Bob']);
+    assert.strictEqual(attributes.leadNick, 'Ann', 'two links away');
+    assert.strictEqual(attributes.viaTeam, 'Ann', "through the target's own");
+    assert.strictEqual(
+      attributes.leadTitle,
+      'Untitled Person',
+      'a translation',
+    );
+    assert.deepEqual(
+      attributes.roles.map((role: any) => role.holderNick),
+      ['Bob', null],
+      'from a compound value',
+    );
+    assert.deepEqual([...nulledFields, ...failedFields], []);
+  });
+
+  test('reads a missing or broken target as null, and its own type name otherwise', async function (assert) {
+    let two = await linkedRowOf('projects/two.json');
+    assert.strictEqual(two.attributes.teamTitle, 'Untitled Team', 'inherited');
+    assert.strictEqual(two.attributes.teamName, null);
+    assert.strictEqual(two.attributes.leadNick, null, 'a lead with no file');
+    assert.strictEqual(two.attributes.viaTeam, null);
+    assert.deepEqual(two.attributes.memberNicks, [null, 'Ann']);
+
+    let broken = await linkedRowOf(
+      'projects/one.json',
+      passOf(linksOf(CARDS, { 'teams/core': 'error' })),
+    );
+    assert.strictEqual(broken.attributes.teamName, null);
+    assert.strictEqual(broken.attributes.teamTitle, null);
+    assert.strictEqual(broken.attributes.leadNick, null);
+    assert.deepEqual(broken.attributes.memberNicks, ['Ann', 'Bob']);
+    assert.deepEqual(broken.failedFields, [], 'a broken link is no failure');
+  });
+
+  test('every target a formula reads joins the index deps, found or not', async function (assert) {
+    let graph = new ModuleGraph({
+      ...contextFor(REALM, MODULES),
+      iconsURL: ICONS_URL,
+    });
+    let depsOf = async (file: string, pass = passOf()) => {
+      let row = await linkedRowOf(file, pass);
+      let { deps } = await computeCardDeps(
+        inputFor(file),
+        row.linkedReads,
+        graph,
+      );
+      return deps.filter((dep) => dep.endsWith('.json'));
+    };
+    assert.deepEqual(await depsOf('projects/two.json'), [
+      `${REALM}people/ann.json`,
+      `${REALM}people/nobody.json`,
+      `${REALM}teams/unnamed.json`,
+    ]);
+    assert.deepEqual(
+      await depsOf(
+        'teams/core.json',
+        passOf(linksOf(CARDS, { 'people/ann': 'error' })),
+      ),
+      [`${REALM}people/ann.json`],
+      'a broken target',
+    );
+    assert.deepEqual(await depsOf('projects/none.json'), [
+      `${REALM}teams/none.json`,
+    ]);
+    for (let file of Object.keys(LINKED_READS)) {
+      let { linkedReads } = await linkedRowOf(file);
+      assert.deepEqual(
+        linkedReads.map(({ id }) => id.replace(REALM, '')).sort(),
+        [...LINKED_READS[file]].sort(),
+        file,
+      );
+    }
+  });
+
+  test('reads each linked card once in a pass, and keeps its computed values for the next card', async function (assert) {
+    let links = linksOf();
+    let pass = passOf(links);
+    let first = await linkedRowOf('projects/one.json', pass);
+    let asked = [...links.asked];
+    let { memoHits } = pass.stats();
+    assert.deepEqual(
+      [...new Set(asked)].sort(),
+      [...asked].sort(),
+      'no target is read twice',
+    );
+
+    let again = await linkedRowOf(
+      'projects/again.json',
+      pass,
+      CARDS['projects/one.json'],
+    );
+    assert.deepEqual(links.asked, asked, 'nothing read again');
+    assert.true(pass.stats().memoHits > memoHits, 'memo hits');
+    assert.deepEqual(again.attributes, first.attributes);
+    assert.deepEqual(
+      again.linkedReads.map(({ id }) => id).sort(),
+      first.linkedReads.map(({ id }) => id).sort(),
+      'a memo hit still names what the value was read from',
+    );
+
+    // A card the pass read as a target, computed in turn.
+    let core = await linkedRowOf('teams/core.json', pass);
+    assert.strictEqual(core.attributes.leadNick, 'Ann');
+    assert.deepEqual(links.asked, asked);
+  });
+
+  test('nulls a computed field whose reads come back to it through links', async function (assert) {
+    let modules = {
+      'ring.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { bxl } from '@cardstack/bxl';
+export class Ring extends CardDef {
+  @field label = contains(StringField);
+  @field next = linksTo(() => Ring);
+  @field echo = contains(StringField, { computeVia: bxl\`.next.echo\` });
+  @field nextLabel = contains(StringField, { computeVia: bxl\`.next.label\` });
+}
+`,
+    };
+    let cards = {
+      'rings/a.json': card(
+        '../ring',
+        'Ring',
+        { label: 'A' },
+        {
+          next: link('./b'),
+        },
+      ),
+      'rings/b.json': card(
+        '../ring',
+        'Ring',
+        { label: 'B' },
+        {
+          next: link('./a'),
+        },
+      ),
+    };
+    let pass = passOf(linksOf(cards), modules);
+    let a = await linkedRowOf(
+      'rings/a.json',
+      pass,
+      cards['rings/a.json'],
+      modules,
+    );
+    assert.strictEqual(a.attributes.echo, null);
+    assert.deepEqual(a.nulledFields, [
+      { field: 'echo', reason: 'computed-cycle' },
+    ]);
+    assert.strictEqual(
+      a.attributes.nextLabel,
+      'B',
+      'a link cycle is no computed one',
+    );
+
+    let b = await linkedRowOf(
+      'rings/b.json',
+      pass,
+      cards['rings/b.json'],
+      modules,
+    );
+    assert.strictEqual(b.attributes.echo, null, 'from the memo');
+    assert.deepEqual(b.nulledFields, [
+      { field: 'echo', reason: 'computed-cycle' },
+    ]);
+  });
+
+  test('reads a target whose file changed since its row was built as broken, and names it', async function (assert) {
+    let { attributes, supersededReads } = await linkedRowOf(
+      'projects/one.json',
+      passOf(linksOf(CARDS, { 'teams/core': 'superseded' })),
+    );
+    assert.strictEqual(attributes.teamName, null);
+    assert.deepEqual(supersededReads, [`${REALM}teams/core`]);
+  });
+
+  test('a type whose build failed is built again for the next card in the pass, rather than handed out half built', async function (assert) {
+    let pass = passOf();
+    let input = inputFor('projects/none.json');
+    // The project holds no roles, so only its type's build looks up the type
+    // of a role, and that lookup fails once.
+    let failed = false;
+    await assert.rejects(
+      computeCardRow({
+        ...input,
+        pass,
+        lookupDefinition: async (codeRef) => {
+          if (!failed && /Role|roles/.test(JSON.stringify(codeRef))) {
+            failed = true;
+            throw new Error('no roles');
+          }
+          return await input.lookupDefinition(codeRef);
+        },
+      }),
+      /no roles/,
+    );
+    let { attributes } = await linkedRowOf('projects/two.json', pass);
+    let fresh = await linkedRowOf('projects/two.json');
+    assert.deepEqual(attributes, fresh.attributes);
+  });
+
+  test("computes a skill set's sections from the skills it links to", async function (assert) {
+    let { attributes, linkedReads } = await linkedRowOf('skills/set.json');
+    let instructions = attributes.instructions as string;
+    assert.ok(instructions.startsWith('# Front\n\nWelcome.\n\n'));
+    assert.ok(instructions.endsWith('## Back\n\nBye.'));
+    assert.ok(
+      instructions.includes(
+        `id="skill-divider-0" data-card-url="${REALM}skills/basics"`,
+      ),
+      'a divider links to its skill',
+    );
+    assert.ok(
+      instructions.includes('<div class="skill-divider" id="skill-divider-3">'),
+      'a missing skill has a divider without a link',
+    );
+    assert.ok(
+      instructions.includes('📖 Contains: setup steps'),
+      'a summary shows in its divider',
+    );
+    // The essential section stops at the marker, and every section's top
+    // heading is level two.
+    let essential = instructions.slice(
+      instructions.indexOf('id="skill-divider-1"'),
+      instructions.indexOf('id="skill-divider-2"'),
+    );
+    assert.ok(essential.includes('## Start\n\nRead this first.'));
+    assert.ok(essential.includes('### Setup\n\nInstall.'));
+    assert.false(essential.includes('Advanced'));
+    let toc = (items: unknown) =>
+      (items as { level: number; text: string; badge?: string | null }[]).map(
+        ({ level, text, badge }) => [level, text, badge ?? null],
+      );
+    assert.deepEqual(toc(attributes.contentToc), [
+      [2, 'Basics', '1'],
+      [3, 'Start', null],
+      [4, 'Setup', null],
+      [4, 'Advanced', null],
+      [2, 'Basics', '2'],
+      [3, 'Start', null],
+      [4, 'Setup', null],
+      [2, 'Notes, briefly', '3'],
+      [2, 'Untitled Skill', '4'],
+    ]);
+    // The toc takes only second- and third-level headings.
+    assert.deepEqual(toc(attributes.frontMatterToc), []);
+    assert.deepEqual(toc(attributes.backMatterToc), [[2, 'Back', null]]);
+    assert.ok(
+      (attributes.tableOfContents as string).includes('Notes, briefly'),
+      'the table of contents names each section',
+    );
+    assert.deepEqual(
+      linkedReads.map(({ id }) => id.replace(REALM, '')),
+      ['skills/basics', 'skills/notes', 'skills/missing'],
+    );
+  });
+
+  test("computes a linked card's base computed fields", async function (assert) {
+    let cards = {
+      'readers/one.json': card(
+        '../reader',
+        'Reader',
+        {},
+        {
+          set: link('../skills/set'),
+        },
+      ),
+    };
+    let modules = {
+      'reader.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { SkillSet } from '@cardstack/base/skill-set';
+import { bxl } from '@cardstack/bxl';
+export class Reader extends CardDef {
+  @field set = linksTo(() => SkillSet);
+  @field setTitle = contains(StringField, { computeVia: bxl\`.set.cardTitle\` });
+  @field firstTopic = contains(StringField, { computeVia: bxl\`.set.relatedSkills[0].topicName\` });
+}
+`,
+    };
+    let { attributes, failedFields } = await linkedRowOf(
+      'readers/one.json',
+      passOf(linksOf({ ...CARDS, ...cards }), modules),
+      cards['readers/one.json'],
+      modules,
+    );
+    assert.deepEqual(failedFields, []);
+    assert.strictEqual(attributes.setTitle, 'The set');
+    assert.strictEqual(attributes.firstTopic, 'Basics');
+  });
+
+  test('expands the links its searchable routes name, by the fields of the types they declare', async function (assert) {
+    let { searchDoc } = await linkedRowOf('trips/loop.json');
+    let north = searchDoc.start as Record<string, any>;
+    assert.strictEqual(north.id, `${REALM}stops/north`);
+    assert.strictEqual(north.label, 'North');
+    assert.strictEqual(north.cost, 10, "a target's computed field");
+    assert.strictEqual(north.ref, `${REALM}person/Person`);
+    assert.deepEqual(
+      north.price,
+      { amount: 5 },
+      "a compound value's subtype adds no fields",
+    );
+    assert.deepEqual(
+      north.host,
+      { id: `${REALM}people/ann` },
+      "a target's own annotation is not followed",
+    );
+    assert.strictEqual(north.leg.guide.nick, 'Bob', 'through a compound value');
+    assert.false('peers' in north, 'a query field');
+    assert.false('peerCount' in north, 'a field that reads one');
+
+    let south = north.next;
+    assert.strictEqual(south.id, `${REALM}stops/south`, 'two links away');
+    assert.false('depth' in south, "a subtype's own field");
+    assert.false('pilot' in south, "a subtype's own link");
+    assert.strictEqual(
+      south.label,
+      'Harbor of 7',
+      "a subtype's version of a field",
+    );
+    assert.deepEqual(
+      south.next,
+      { id: `${REALM}stops/north` },
+      'a card met again on the path',
+    );
+  });
+
+  test('writes the id of a link that no route names, or whose target is broken', async function (assert) {
+    let { searchDoc } = await linkedRowOf('trips/loop.json');
+    let stops = searchDoc.stops as Record<string, any>[];
+    assert.deepEqual(searchDoc.end, { id: `${REALM}stops/south` });
+    assert.deepEqual(searchDoc.others, [
+      { id: `${REALM}stops/north` },
+      { id: `${REALM}stops/lost` },
+    ]);
+    assert.strictEqual(stops.length, 3, 'an empty slot is left out');
+    assert.strictEqual(stops[0].label, 'Harbor of 7');
+    assert.deepEqual(stops[0].next, { id: `${REALM}stops/north` });
+    assert.deepEqual(stops[1], { id: `${REALM}stops/gone` });
+    assert.strictEqual(stops[2].label, 'Alone');
+    assert.deepEqual(
+      (searchDoc.legs as Record<string, any>[]).map(({ guide }) =>
+        guide && 'nick' in guide ? guide.nick : guide,
+      ),
+      ['Ann', { id: `${REALM}people/nobody` }, null],
+    );
+    assert.strictEqual((searchDoc.last as any).label, 'Harbor of 7');
+  });
+
+  test('writes null for a stored link that a subtype computes, without following it', async function (assert) {
+    let { searchDoc, linkedReads } = await linkedRowOf('bookings/led.json');
+    let tour = searchDoc.tour as Record<string, any>;
+    assert.strictEqual(tour.id, `${REALM}tours/led`);
+    assert.strictEqual(tour.owner, null);
+    assert.strictEqual(tour.crew, null);
+    assert.deepEqual(
+      searchDoc.leg,
+      { label: 'led', guide: null, guideNick: 'Bob' },
+      'in a compound value of the card itself',
+    );
+    assert.deepEqual(
+      linkedReads.map(({ id }) => id.replace(REALM, '')).sort(),
+      ['people/bob', 'tours/led'],
+    );
+  });
+
+  test('gives a card the same row whichever cards the pass computed before it', async function (assert) {
+    for (let status of [undefined, 'error', 'superseded'] as const) {
+      for (let [file, target] of [
+        ['trips/loop.json', 'stops/north'],
+        ['stops/north.json', 'people/ann'],
+        ['projects/one.json', 'teams/core'],
+        ['trips/loop.json', 'stops/lost'],
+      ]) {
+        let cards: typeof CARDS = {
+          ...CARDS,
+          'stops/lost.json': card('../trips', 'Stop', { label: 'Lost' }),
+        };
+        let pass = () => passOf(linksOf(cards, status && { [target]: status }));
+        let first = await linkedRowOf(file, pass());
+        let shared = pass();
+        await linkedRowOf(`${target}.json`, shared, cards[`${target}.json`]);
+        assert.deepEqual(
+          await linkedRowOf(file, shared),
+          first,
+          `${file} after ${target}, ${status ?? 'found'}`,
+        );
+      }
+    }
+    let { searchDoc, supersededReads } = await linkedRowOf(
+      'trips/loop.json',
+      passOf(linksOf(CARDS, { 'stops/north': 'superseded' })),
+    );
+    assert.deepEqual(searchDoc.start, { id: `${REALM}stops/north` });
+    assert.deepEqual(supersededReads, [`${REALM}stops/north`]);
+  });
+
+  test('a card whose own row is broken still reads itself through its links', async function (assert) {
+    let modules = {
+      'ring.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { bxl } from '@cardstack/bxl';
+export class Ring extends CardDef {
+  @field label = contains(StringField);
+  @field next = linksTo(() => Ring);
+  @field nextLabel = contains(StringField, { computeVia: bxl\`.next.label\` });
+  @field round = contains(StringField, { computeVia: bxl\`.next.nextLabel\` });
+}
+`,
+    };
+    let cards = {
+      'rings/a.json': card(
+        '../ring',
+        'Ring',
+        { label: 'A' },
+        { next: link('./b') },
+      ),
+      'rings/b.json': card(
+        '../ring',
+        'Ring',
+        { label: 'B' },
+        { next: link('./a') },
+      ),
+    };
+    for (let order of [
+      ['rings/a.json', 'rings/b.json'],
+      ['rings/b.json', 'rings/a.json'],
+    ] as (keyof typeof cards)[][]) {
+      let pass = passOf(linksOf(cards, { 'rings/a': 'error' }), modules);
+      let rows: Record<string, Awaited<ReturnType<typeof linkedRowOf>>> = {};
+      for (let file of order) {
+        rows[file] = await linkedRowOf(file, pass, cards[file], modules);
+      }
+      let a = rows['rings/a.json'];
+      assert.strictEqual(a.attributes.nextLabel, 'B');
+      assert.strictEqual(a.attributes.round, 'A', `${order[0]} first`);
+      assert.deepEqual(a.brokenLinks, []);
+      let b = rows['rings/b.json'];
+      assert.strictEqual(b.attributes.nextLabel, null);
+      assert.deepEqual(b.brokenLinks, [
+        { fieldName: 'next', reference: `${REALM}rings/a`, kind: 'error' },
+      ]);
+      assert.deepEqual(
+        b.errorRowReads,
+        [{ id: `${REALM}rings/a`, fields: ['nextLabel', 'round'] }],
+        'with the fields that read it',
+      );
+    }
+  });
+
+  test('writes null for an empty field and leaves out one with no value', async function (assert) {
+    let { searchDoc } = await linkedRowOf('trips/empty.json');
+    assert.strictEqual(searchDoc.start, null);
+    assert.strictEqual(searchDoc.stops, null);
+    assert.strictEqual(searchDoc.legs, null);
+    assert.false('match' in searchDoc);
+    assert.strictEqual(searchDoc._cardType, 'Trip');
+    assert.strictEqual(searchDoc._title, 'Untitled Card');
+    let nulls = await linkedRowOf('orders/null.json');
+    assert.strictEqual(nulls.searchDoc.title, null, 'a null in the file');
+    assert.false(
+      'title' in (await linkedRowOf('orders/absent.json')).searchDoc,
+    );
+    assert.false(
+      'cardDescription' in searchDoc,
+      'a computed field that is undefined in JavaScript',
+    );
+    assert.strictEqual(nulls.searchDoc.names, null);
+  });
+
+  test('keeps the whole JSON of a field whose serializer says so, and drops other JSON', async function (assert) {
+    let { searchDoc } = await linkedRowOf('trips/loop.json');
+    assert.deepEqual(searchDoc.match, {
+      slug: ':slug',
+      nested: [1, null, { a: 'b' }],
+    });
+    let order = await linkedRowOf('orders/full.json');
+    assert.strictEqual(order.searchDoc.json, null);
+  });
+
+  test("a link in a value taken from another card is relative to that card's file", async function (assert) {
+    let { searchDoc, serialized } = await linkedRowOf(
+      'trips/long/borrower.json',
+    );
+    let borrowed = searchDoc.borrowed as Record<string, any>;
+    assert.strictEqual(borrowed.guideNick, 'Bob');
+    assert.deepEqual(borrowed.guide, { id: `${REALM}people/bob` });
+    assert.deepEqual(
+      serialized.data.relationships?.['borrowed.guide'],
+      link('../../people/bob'),
+    );
+  });
+
+  test('every target a searchable route leads to joins the reads, and no other that is found does', async function (assert) {
+    let readsOf = async (file: string) => {
+      let { linkedReads, linkChecks } = await linkedRowOf(file);
+      let unread = linkChecks.map(({ id }) => id);
+      return linkedReads
+        .filter(({ id }) => !unread.includes(id))
+        .map(({ id }) => id.replace(REALM, ''))
+        .sort();
+    };
+    assert.deepEqual(await readsOf('trips/loop.json'), [
+      'images/hero.svg',
+      'people/ann',
+      'people/bob',
+      'people/gone',
+      'people/nobody',
+      'stops/alone',
+      'stops/gone',
+      'stops/north',
+      'stops/south',
+    ]);
+    assert.deepEqual(
+      await readsOf('trips/spelled.json'),
+      ['people/ann', 'people/bob', 'stops/north', 'stops/south'],
+      'by the id a target has for itself, however a link spells it',
+    );
+  });
+
+  test('lists every broken link in the card, and those its reads met in linked cards', async function (assert) {
+    let brokenOf = async (file: string, links = linksOf()) =>
+      (await linkedRowOf(file, passOf(links))).brokenLinks.map(
+        ({ fieldName, reference, kind }) => [
+          fieldName,
+          reference.replace(REALM, ''),
+          kind,
+        ],
+      );
+    assert.deepEqual(
+      await brokenOf('stops/alone.json'),
+      [
+        ['next', 'stops/gone', 'not-found'],
+        ['host', 'people/gone', 'not-found'],
+      ],
+      'one that nothing reads included',
+    );
+    assert.deepEqual(await brokenOf('trips/broken.json'), [
+      ['next', 'stops/gone', 'not-found'],
+      ['host', 'people/gone', 'not-found'],
+      ['photo', 'images/none.svg', 'not-found'],
+    ]);
+    assert.deepEqual(
+      await brokenOf('bookings/led.json'),
+      [],
+      "not a linked card's that nothing reads",
+    );
+  });
+
+  test('names the links the search doc does not expand', async function (assert) {
+    let { unexpandedLinks } = await linkedRowOf('trips/loop.json');
+    for (let path of ['end', 'others[1]', 'stops[1]', 'legs[1].guide']) {
+      assert.true(unexpandedLinks.includes(path), path);
+    }
+    assert.false(unexpandedLinks.includes('start'), 'an expanded one');
+    assert.false(unexpandedLinks.some((path) => path.startsWith('match')));
+  });
+
+  test('checks a link nothing reads without reading its target', async function (assert) {
+    let links = linksOf(CARDS, { 'stops/lost': 'error' });
+    let { brokenLinks, linkedReads, linkChecks, errorRowReads } =
+      await linkedRowOf('trips/loop.json', passOf(links));
+    assert.deepEqual(
+      brokenLinks.filter(({ fieldName }) => fieldName === 'others'),
+      [{ fieldName: 'others', reference: `${REALM}stops/lost`, kind: 'error' }],
+    );
+    assert.false(links.asked.includes(`${REALM}stops/lost`));
+    assert.strictEqual(links.checked.length, 1, 'all such links together');
+    assert.deepEqual(errorRowReads, []);
+    assert.deepEqual(
+      linkChecks.find(({ id }) => id === `${REALM}stops/lost`),
+      { id: `${REALM}stops/lost`, status: 'error', reason: 'error-row' },
+      'with the reason it is broken',
+    );
+    // The row lists each broken one, so mending it has to index the card again.
+    let broken = linkChecks.filter(({ status }) => status !== 'found');
+    for (let { id } of broken) {
+      let read = linkedReads.find((read) => read.id === id);
+      assert.ok(read, `${id} joins the deps`);
+      assert.false('resource' in read!, `${id} has nothing read from it`);
+    }
+    let found = await linkedRowOf('bookings/led.json');
+    for (let { id, status } of found.linkChecks) {
+      assert.strictEqual(
+        found.linkedReads.some((read) => read.id === id),
+        status !== 'found',
+        `${id} is ${status}`,
+      );
+    }
+  });
+
+  test('a failed evaluation leaves no read running', async function (assert) {
+    // Formulas read some of these, and only the search doc's walk the others.
+    let all = linksOf();
+    await linkedRowOf('trips/loop.json', passOf(all));
+    for (let failing of new Set(all.asked)) {
+      let links = linksOf();
+      let read = links.read.bind(links);
+      let running = 0;
+      links.read = async (id) => {
+        running++;
+        try {
+          if (id === failing) {
+            throw new Error('the read failed');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return await read(id);
+        } finally {
+          running--;
+        }
+      };
+      await assert.rejects(
+        linkedRowOf('trips/loop.json', passOf(links)),
+        /the read failed/,
+      );
+      assert.strictEqual(running, 0, failing);
+    }
   });
 
   module('parity with the row a tab builds', function (hooks) {
     let dbAdapter: PgAdapter;
+    let virtualNetwork: VirtualNetwork;
 
     setupPermissionedRealmCached(hooks, {
       realmURL: new URL(REALM),
@@ -1321,24 +2427,57 @@ export class Flags extends CardDef {
       fileSystem: {
         ...MODULES,
         ...(CARDS as Record<string, any>),
+        ...FILES,
       },
       onRealmSetup(args) {
         dbAdapter = args.dbAdapter;
+        virtualNetwork = args.virtualNetwork;
       },
     });
 
     test('every card in a fixture realm', async function (assert) {
       let rows = (await dbAdapter.execute(
-        `SELECT url, pristine_doc, types, display_names, error_doc
+        `SELECT url, pristine_doc, search_doc, types, display_names, deps, diagnostics, error_doc
          FROM boxel_index WHERE realm_url = $1 AND type = 'instance'`,
         { bind: [REALM] },
       )) as unknown as {
         url: string;
         pristine_doc: SingleCardDocument['data'];
+        search_doc: Record<string, unknown>;
         types: string[];
         display_names: string[];
+        deps: string[];
+        diagnostics: { brokenLinks?: BrokenLinkSummary[] } | null;
         error_doc: { message?: string } | null;
       }[];
+      // Every card is computed in one pass, which reads its links from the
+      // index's snapshot, as the shadow's pass does.
+      let nodeRows = await withLinkedCardSnapshot(
+        {
+          dbAdapter,
+          virtualNetwork,
+          realmURL: new URL(REALM),
+          realmUserId: '@node-row:localhost',
+          fetch: virtualNetwork.fetch,
+        },
+        async ({ links }) => {
+          let pass = passOf(links, MODULES, (url) =>
+            virtualNetwork.unresolveURL(url),
+          );
+          let computed = new Map<string, CardRow>();
+          for (let file of Object.keys(CARDS)) {
+            computed.set(
+              file,
+              await computeCardRow({ ...inputFor(file), pass }),
+            );
+          }
+          return computed;
+        },
+      );
+      let graph = new ModuleGraph({
+        ...contextFor(REALM, MODULES),
+        iconsURL: ICONS_URL,
+      });
       for (let file of Object.keys(CARDS)) {
         let row = rows.find(({ url }) => url === REALM + file);
         if (!row || row.error_doc) {
@@ -1353,21 +2492,32 @@ export class Flags extends CardDef {
           ...producedMeta
         } = meta as unknown as Record<string, unknown>;
         // Only what this row holds is compared.
+        let isTarget = (dep: string) => /\.(json|svg|md)$/.test(dep);
         let result = (
           serialized: unknown,
-          types: string[],
-          displayNames: string[],
+          {
+            searchDoc,
+            types,
+            displayNames,
+            brokenLinks,
+          }: Pick<
+            ComparedCardResult,
+            'searchDoc' | 'types' | 'displayNames' | 'brokenLinks'
+          >,
         ): ComparedCardResult => ({
           kind: 'card',
           sourceContentHash: 'same',
           serialized,
           types,
           displayNames,
-          searchDoc: {},
-          deps: [],
-          brokenLinks: [],
+          searchDoc,
+          // The targets the browser loaded, which say whether it could have
+          // found a link broken. The dependencies are compared below.
+          deps: row.deps.filter(isTarget),
+          brokenLinks,
         });
-        let node = await computeCardRow(inputFor(file));
+        let node = nodeRows.get(file)!;
+        let brokenLinks = row.diagnostics?.brokenLinks ?? [];
         let browser = {
           data: {
             ...rest,
@@ -1377,31 +2527,95 @@ export class Flags extends CardDef {
           },
         };
         let comparison = compareIndexResults(
-          result(browser, row.types, row.display_names),
+          result(browser, {
+            searchDoc: row.search_doc,
+            types: row.types,
+            displayNames: row.display_names,
+            brokenLinks,
+          }),
           {
-            ...result(node.serialized, node.types, node.displayNames),
+            ...result(node.serialized, node),
             undefinedReads: node.undefinedReads,
+            unexpandedLinks: node.unexpandedLinks,
           },
           {
             staticImportGraph: new Set(),
             isSchemaModule: () => false,
             isModule: () => false,
+            unresolveURL: (url) => virtualNetwork.unresolveURL(url),
           },
         );
         assert.strictEqual(comparison.verdict, 'match', file);
         assert.deepEqual(
-          comparison.differences.map(({ path, code }) => [path, code]).sort(),
-          (UNDEFINED_READS[file] ?? []).map((path) => [
-            `data.attributes.${path}`,
-            'undefined-read',
-          ]),
+          comparison.differences
+            .map(({ column, path, code }) => `${column} ${path} ${code}`)
+            .sort(),
+          [
+            ...(UNDEFINED_READS[file] ?? []).flatMap((path) => [
+              `pristine_doc data.attributes.${path} undefined-read`,
+              `search_doc ${path} undefined-read`,
+              ...(path === 'cardTitle'
+                ? ['search_doc _title undefined-read']
+                : []),
+            ]),
+            ...(LINKED_UNDEFINED_READS[file] ?? []).map(
+              (path) => `search_doc ${path} undefined-read`,
+            ),
+            ...(OTHER_DIFFERENCES[file] ?? []),
+          ].sort(),
           file,
         );
         if (comparison.verdict !== 'match') {
           assert.deepEqual(node.serialized as unknown, browser, file);
+          assert.deepEqual(node.searchDoc, row.search_doc, file);
+          assert.deepEqual(node.brokenLinks, brokenLinks, file);
           assert.deepEqual(node.types, row.types, file);
           assert.deepEqual(node.displayNames, row.display_names, file);
         }
+        assert.deepEqual(node.supersededReads, [], file);
+        assert.deepEqual(node.unreadableUnderPolicyReads, [], file);
+        assert.deepEqual(node.errorRowReads, [], file);
+        // A linked file that has no row is a broken link, so its type's module
+        // doesn't join the render edge.
+        if (file === 'brands/full.json') {
+          assert.deepEqual(
+            node.linkedReads.map((read) => [
+              read.id.replace(REALM, ''),
+              read.kind === 'file' && read.broken === true,
+            ]),
+            [
+              ['images/hero.svg', false],
+              ['images/lost.svg', true],
+            ],
+            `${file} file reads`,
+          );
+        }
+        // The cards and files the browser's row depends on, which its formulas
+        // and searchable routes read.
+        // A visit doesn't record a missing target that an earlier visit in
+        // the same pass already failed to load, though the visit's own broken
+        // links name it, so the Node row may have more of those.
+        let { deps } = await computeCardDeps(
+          inputFor(file),
+          node.linkedReads,
+          graph,
+        );
+        // The Node row has those of the broken links no tab tried, too.
+        let broken = [...brokenLinks, ...node.brokenLinks].flatMap(
+          ({ reference }) => [reference, `${reference}.json`],
+        );
+        let nodeTargets = deps.filter(isTarget).sort();
+        let browserTargets = row.deps.filter(isTarget).sort();
+        assert.deepEqual(
+          nodeTargets.filter((dep) => !broken.includes(dep)),
+          browserTargets.filter((dep) => !broken.includes(dep)),
+          `${file} deps`,
+        );
+        assert.deepEqual(
+          browserTargets.filter((dep) => !nodeTargets.includes(dep)),
+          [],
+          `${file} deps the Node row leaves out`,
+        );
       }
     });
   });

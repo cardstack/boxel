@@ -4,12 +4,13 @@ import { computeContentHash } from '../content-hash.ts';
 import {
   definitionMarkers,
   definitionProblems,
+  type FormulaProblem,
 } from '../definition-resolver/definition-markers.ts';
 import { realmModule } from '../definition-resolver/class-graph.ts';
 import {
-  importedHelperNames,
-  type ImportedHelperNames,
-} from '../definition-resolver/helper-names.ts';
+  importedTargets,
+  type ImportedTargets,
+} from '../definition-resolver/imported-targets.ts';
 import { contains } from '../definition-resolver/reasons.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ModuleIR, Span } from '../module-ir/types.ts';
@@ -50,11 +51,12 @@ export interface RealmToConvert {
   modules: string[];
   // The module an absolute identifier names, in this realm or another. The
   // identifier may lack its extension. `missing` is for one its realm doesn't
-  // have, or that this reader can't get, and `non-realm` for a URL no realm
+  // have, or that this reader can't get, `unmapped` for one whose realm this
+  // reader wasn't told where to find, and `non-realm` for a URL no realm
   // serves. It is asked for many modules at once.
   lookupModule(
     identifier: string,
-  ): Promise<RealmModule | 'missing' | 'non-realm'>;
+  ): Promise<RealmModule | 'missing' | 'unmapped' | 'non-realm'>;
   // Whether helpers may be added to another realm's modules. By default they
   // may not, and a field that needs one is left.
   canWriteRealm?: (realm: string) => boolean;
@@ -101,7 +103,7 @@ export async function convertRealm({
         await module.rewrite(await commentModule(module.current, []));
       }
     } else {
-      let unread = module === 'non-realm' ? MISSING : module;
+      let unread: Unread = module === 'non-realm' ? { why: 'missing' } : module;
       skipped.push({ module: sorted[i], ...unread });
     }
   }
@@ -142,10 +144,11 @@ export async function convertRealm({
           new Set([...(needs.get(moduleURL) ?? []), ...added, ...earlier]),
         );
       }
-      for (let { definition, field, constants } of converted) {
+      for (let { definition, field, constants, differences } of converted) {
         let report = definitions.field(moduleURL, definition, field);
         report.outcome = 'converted';
         report.inlined = sortBy(constants, ['module', 'name']);
+        report.differsWhenEmpty = differences;
       }
     }
   } while (conversions.some(({ converted }) => converted.length > 0));
@@ -200,11 +203,15 @@ export async function convertRealm({
   }
   let outsideDefinitions: RealmReport['outsideDefinitions'] = [];
   for (let [url, { current }] of own) {
-    let helperNames = await importedHelperNames(current, (identifier) =>
+    let targets = await importedTargets(current, (identifier) =>
       modules.source(identifier),
     );
-    for (let { code, span } of syntaxReasons(current.ir, helperNames)) {
-      comment(url, code, span);
+    for (let { code, span, from } of syntaxReasons(current.ir, targets)) {
+      // A fault inside a helper is fixed where the helper is.
+      let cause = from ?? { module: url, span };
+      if (own.has(cause.module)) {
+        comment(cause.module, code, cause.span);
+      }
       let place = placeOf(current.ir, span);
       if (!place) {
         if (
@@ -219,7 +226,7 @@ export async function convertRealm({
         field === undefined
           ? definitions.at(url, definition)
           : definitions.field(url, definition, field);
-      addReason(reasons, code, url, url);
+      addReason(reasons, code, cause.module, url);
     }
   }
   // A module with no reasons has no comments either: an earlier run's went when
@@ -274,20 +281,23 @@ export async function convertRealm({
 }
 
 // The module's markers and rejected names, but for the JavaScript bodies,
-// which have the translator's reasons.
+// which have the translator's reasons. `from` is where the fault is when it is
+// in another module's helper.
 function syntaxReasons(
   ir: ModuleIR,
-  helperNames: ImportedHelperNames,
-): ModuleReason[] {
+  targets: ImportedTargets,
+): (ModuleReason & Pick<FormulaProblem, 'from'>)[] {
   return [
-    ...definitionMarkers(ir).map(({ reason, span }) => ({
+    ...definitionMarkers(ir, targets).map(({ reason, span }) => ({
       code: reason,
       span,
     })),
-    ...definitionProblems(ir, helperNames),
-  ]
-    .filter(({ code }) => code !== 'js-compute')
-    .map(({ code, span }) => ({ code, span }));
+    ...definitionProblems(ir, targets).map((problem) => ({
+      code: problem.code,
+      span: problem.span,
+      ...('from' in problem ? { from: problem.from } : {}),
+    })),
+  ].filter(({ code }) => code !== 'js-compute');
 }
 
 function addReason(
@@ -347,6 +357,7 @@ class DefinitionReports {
       outcome: 'left',
       reasons: [],
       inlined: [],
+      differsWhenEmpty: [],
     };
     fields.set(field, found);
     return found;
@@ -446,8 +457,6 @@ class ReadModule {
   }
 }
 
-const MISSING: Unread = { why: 'missing' };
-
 // A file as it was read. It has no `module` when it couldn't be parsed.
 interface ReadFile {
   url: string;
@@ -482,8 +491,8 @@ class ModuleReader {
 
   async #lookup(identifier: string): Promise<Lookup> {
     let found = await this.#lookupModule(identifier);
-    if (found === 'missing') {
-      return MISSING;
+    if (found === 'missing' || found === 'unmapped') {
+      return { why: found };
     }
     if (found === 'non-realm') {
       return found;

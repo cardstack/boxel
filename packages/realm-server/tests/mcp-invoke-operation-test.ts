@@ -20,10 +20,11 @@ import { boxelApiToken } from './helpers/workspace-list.ts';
 
 // ============================================================================
 // `boxel_invoke_operation` through `/mcp`, with tokens the provider holds: a
-// declared operation runs and saves, an unknown name is answered with the
-// names the caller may run, an operation that sends a request outside the
-// realm is refused, a user the realm's policy grants an operation without
-// `read` runs it, and a `boxel:read` token may not call the tool at all.
+// declared operation runs and saves, and runs again when retried, an
+// unknown name is answered with the names the caller may run, an operation
+// that sends a request outside the realm is refused, a user the realm's
+// policy grants an operation without `read` runs it, and a `boxel:read`
+// token may not call the tool at all.
 // ============================================================================
 
 const SERVER = 'http://127.0.0.1:4444/';
@@ -368,6 +369,36 @@ module(basename(import.meta.filename), function (hooks) {
       (await realm.operationCore.readFileAsText('Pet/basil.json')) ?? '{}',
     );
     assert.strictEqual(stored.data.attributes.nickname, 'Tagged', 'it landed');
+  });
+
+  // Not safe to retry, as its annotation says: nothing refuses an
+  // operation's repeat, so a retry of one that creates a card creates
+  // another.
+  test('a retry of an operation that landed runs it again', async function (assert) {
+    let call = {
+      card: `${REALM}Pet/mango`,
+      name: 'addSibling',
+      payload: { nickname: 'Twin' },
+    };
+    let paths: string[] = [];
+    for (let attempt of ['first', 'retry']) {
+      let answer = await invoke(assert, call);
+      assert.notOk(answer.isError, JSON.stringify(answer.structuredContent));
+      let saved = answer.structuredContent!.saved as { path: string }[];
+      assert.strictEqual(
+        saved.length,
+        1,
+        `${attempt}: ${JSON.stringify(saved)}`,
+      );
+      paths.push(saved[0].path);
+    }
+    assert.notStrictEqual(paths[0], paths[1], 'each attempt saved a card');
+    for (let path of paths) {
+      let stored = JSON.parse(
+        (await realm.operationCore.readFileAsText(path)) ?? '{}',
+      );
+      assert.strictEqual(stored.data?.attributes.nickname, 'Twin', path);
+    }
   });
 
   test('an operation that sends a request outside the realm is refused', async function (assert) {

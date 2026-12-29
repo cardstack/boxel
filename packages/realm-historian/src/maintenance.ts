@@ -436,7 +436,7 @@ export async function maintainRepo(
   )
     .toString()
     .split('\n')
-    .filter((line) => /^[0-9a-f]{40} /.test(line)).length;
+    .filter((line) => /^[0-9a-f]{64} /.test(line)).length;
   let prune = performance.now() - step;
 
   // Loose objects left after the prune are captures younger than the

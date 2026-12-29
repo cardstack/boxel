@@ -49,7 +49,7 @@ const cardsGridIndex = {
 async function openDuplicateModal() {
   await waitFor(`[data-test-workspace-menu-trigger="${skillsRealmURL}"]`);
   await click(`[data-test-workspace-menu-trigger="${skillsRealmURL}"]`);
-  await click('[data-test-boxel-menu-item-text="Duplicate Workspace"]');
+  await click('[data-test-pretui-menu-item="Duplicate Workspace"]');
 }
 
 module('Acceptance | dashboard duplicate', function (hooks) {
@@ -110,10 +110,10 @@ module('Acceptance | dashboard duplicate', function (hooks) {
     await waitFor(`[data-test-workspace-menu-trigger="${skillsRealmURL}"]`);
     await click(`[data-test-workspace-menu-trigger="${skillsRealmURL}"]`);
     assert
-      .dom('[data-test-boxel-menu-item-text="Duplicate Workspace"]')
+      .dom('[data-test-pretui-menu-item="Duplicate Workspace"]')
       .exists("the skills realm's menu has Duplicate Workspace");
 
-    await click('[data-test-boxel-menu-item-text="Duplicate Workspace"]');
+    await click('[data-test-pretui-menu-item="Duplicate Workspace"]');
     assert
       .dom(`[data-test-duplicate-modal="${skillsRealmURL}"]`)
       .exists('choosing Duplicate Workspace opens the confirmation');
@@ -130,10 +130,10 @@ module('Acceptance | dashboard duplicate', function (hooks) {
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
 
     assert
-      .dom('[data-test-boxel-menu-item-text="Duplicate Workspace"]')
+      .dom('[data-test-pretui-menu-item="Duplicate Workspace"]')
       .doesNotExist('a workspace that is not the skills realm has none');
     assert
-      .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
+      .dom('[data-test-pretui-menu-item="Realm Settings"]')
       .exists('the rest of the menu still renders');
   });
 

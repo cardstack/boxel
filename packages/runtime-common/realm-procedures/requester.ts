@@ -268,8 +268,9 @@ type VerifiedTimes = { iat: number; exp: number };
 // family of operator endpoints, the monitor with the monitoring token, the
 // deploy with the realm server's secret seed, Stripe with a webhook
 // delivery's signature,
-// ai-bot with its delegation signature, or the homeserver's modules with the
-// Matrix module secret.
+// ai-bot with its delegation signature, the homeserver's modules with the
+// Matrix module secret, or the sender of a delivery to an incoming webhook
+// with the webhook's signature.
 // No user stands behind it, so it reaches no realm: the realm server's Clear
 // clears it only for a call about the server itself, and a realm never
 // admits one.
@@ -285,6 +286,15 @@ export type ServiceRequester =
   | {
       kind: 'service';
       service: 'monitoring' | 'deploy' | 'stripe' | 'ai-bot' | 'homeserver';
+    }
+  | {
+      kind: 'service';
+      service: 'webhook';
+      // The incoming webhook whose signing secret signed the delivery, and
+      // the user who owns it, whom the delivery's commands and automation
+      // runs act as. The owner is what the work runs for, not who is
+      // calling: the caller is the webhook's sender.
+      webhook: { id: string; path: string; owner: string };
     };
 
 export type ServiceName = ServiceRequester['service'];

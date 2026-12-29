@@ -500,19 +500,27 @@ again.
 
 ## Where a translation can still differ
 
-These come from BXL's data model, and row parity will show them if they
-matter:
+These come from BXL's data model. Row parity shows one only when an indexed card
+has the value that causes it:
 
 - **`undefined` reads as `null`.** A field the card's JSON omits is
   `undefined` to the JavaScript and `null` to BXL, so `price + tax` with `tax`
   omitted gives `price` where JavaScript gives `NaN`, and `String(x)` gives
   `"null"` where it gave `"undefined"`.
+  The codemod's report lists the converted fields where that changes a date, a
+  number, a comparison, a sort or text and no guard prevents it, as
+  `differsWhenEmpty`.
 - **So does an `undefined` an inline callback gives by returning nothing** on
   some path, as in `list.map((x) => { if (x.ok) return x.n; })`: adding to one
   of those items gives `NaN` in JavaScript and a number in BXL. Any other
   `undefined` the code makes is rejected where it could tell `undefined` from
   `null`, as `unassigned-variable`, `missing-argument` or `missing-return` (ADR
   069 §1.2).
+- **An empty search argument looks for "null", not "undefined".** With `term`
+  omitted, `this.title.includes(this.term)` on "null and void" is `false` in
+  JavaScript and `true` in BXL. `startsWith`, `endsWith`, `indexOf` and the text
+  `replace` looks for do the same. They differ only when the text holds one of
+  those words, or part of one, so `differsWhenEmpty` leaves them out.
 - **A property of `null` reads as `null`.** Where `this.customer.name`
   throws in JavaScript because `customer` is empty, the translation reads
   `null` and goes on, since a formula can't raise an error.

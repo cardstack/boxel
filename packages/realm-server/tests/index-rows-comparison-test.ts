@@ -411,13 +411,16 @@ module(basename(import.meta.filename), function (hooks) {
     // The browser spells a link by its target's id when the tab had loaded the
     // target, and as the card's file has it otherwise.
     let read = `${realm}Person/9.json`;
+    let { searchDoc } = person();
     let asStored = person({
       friend: './9.json',
+      searchDoc: { ...searchDoc, friend: { id: read } },
       deps: [`${realm}person`, read],
       links: [read],
     });
     let asLoaded = person({
       friend: './9',
+      searchDoc: { ...searchDoc, friend: { id: `${realm}Person/9` } },
       deps: [`${realm}person`, read],
       links: [read],
     });

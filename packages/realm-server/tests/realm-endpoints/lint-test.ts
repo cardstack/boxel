@@ -588,7 +588,7 @@ export class MyCard extends CardDef {
         .set('Accept', 'application/json')
         .set('X-Filename', 'unused-imports.gts')
         .send(`import { CardDef, FieldDef, linksToMany } from '@cardstack/base/card-api';
-import type { Foo } from 'somewhere';
+import type { fn } from '@ember/helper';
 import StringField from '@cardstack/base/string';
 
 export class MyCard extends CardDef {}
@@ -612,11 +612,9 @@ export class MyCard extends CardDef {}
       assert.true(responseJson.passed, 'lint passes after the autofix');
     });
 
-    test('a fully-unused import of an unknown module keeps its module evaluation', async function (assert) {
-      // './register' may rely on being evaluated for its top-level side
-      // effects, so the fix drops the binding but keeps a bare import.
-      // Whole-declaration deletion is reserved for platform modules that
-      // are known side-effect-free (see the safelist in the lint task).
+    test('a fully-unused import of a module not known to be side-effect-free keeps its module evaluation', async function (assert) {
+      // '@ember/helper' is not on the side-effect-free safelist in the lint
+      // task, so the fix drops the binding but keeps a bare import.
       let response = await request
         .post('/_lint')
         .set(
@@ -627,7 +625,7 @@ export class MyCard extends CardDef {}
         .set('Accept', 'application/json')
         .set('X-Filename', 'side-effect-import.gts')
         .send(`import { CardDef } from '@cardstack/base/card-api';
-import registration from './register';
+import { fn } from '@ember/helper';
 
 export class MyCard extends CardDef {}
 `);
@@ -637,7 +635,7 @@ export class MyCard extends CardDef {}
       assert.strictEqual(
         responseJson.output,
         `import { CardDef } from '@cardstack/base/card-api';
-import './register';
+import '@ember/helper';
 
 export class MyCard extends CardDef {}
 `,
@@ -648,6 +646,108 @@ export class MyCard extends CardDef {}
         [],
         'the rewritten side-effect import reports nothing',
       );
+    });
+
+    test('an import one save adds survives until the next save uses it', async function (assert) {
+      // An assistant edits a module with one replace per change, and each
+      // save is linted on its own. Nothing would inject these imports
+      // again, so removing one before the edit that uses it lands leaves
+      // that usage undefined.
+      let source = `import { CardDef, Component } from '@cardstack/base/card-api';
+
+export class Tracker extends CardDef {
+  static isolated = class Isolated extends Component<typeof this> {
+    <template>
+      <p>Tracker</p>
+    </template>
+  };
+}
+`;
+      let lint = async (content: string) => {
+        let response = await request
+          .post('/_lint')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+          )
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Accept', 'application/json')
+          .set('X-Filename', 'tracker.gts')
+          .send(content);
+        assert.strictEqual(response.status, 200, 'HTTP 200 status');
+        return JSON.parse(response.text);
+      };
+      for (let [kind, importLine, usage] of [
+        ['a sibling module', `import { Chart } from './chart';`, '<Chart />'],
+        [
+          'a Pret UI component',
+          `import { Button } from '@cardstack/pretui/components/button';`,
+          '<Button>Go</Button>',
+        ],
+      ]) {
+        let first = await lint(
+          source.replace(
+            `from '@cardstack/base/card-api';\n`,
+            `from '@cardstack/base/card-api';\n${importLine}\n`,
+          ),
+        );
+        assert.ok(
+          first.output.includes(importLine),
+          `the save that adds the import of ${kind} keeps it: ${first.output}`,
+        );
+        assert.deepEqual(
+          first.messages,
+          [],
+          `the import of ${kind} not used yet is not reported`,
+        );
+        let second = await lint(first.output.replace('<p>Tracker</p>', usage));
+        assert.ok(
+          second.output.includes(importLine),
+          `the save that uses ${kind} finds its import: ${second.output}`,
+        );
+        assert.ok(
+          second.output.includes(usage),
+          `the usage of ${kind} is saved: ${second.output}`,
+        );
+        assert.deepEqual(
+          second.messages,
+          [],
+          `nothing is reported for ${kind}`,
+        );
+      }
+    });
+
+    test('a final source, such as a submission, loses an unused import lint would otherwise keep', async function (assert) {
+      let source = `import { CardDef } from '@cardstack/base/card-api';
+import { Chart } from './chart';
+
+export class Tracker extends CardDef {}
+`;
+      let thread = new LintThread();
+      try {
+        let kept = await lintArgs({ source, filename: 'tracker.gts' }, thread);
+        assert.strictEqual(
+          kept.output,
+          source,
+          'an edit keeps the import for a later edit to use',
+        );
+        let final = await lintArgs(
+          { source, filename: 'tracker.gts', final: true },
+          thread,
+        );
+        assert.strictEqual(
+          final.output,
+          `import { CardDef } from '@cardstack/base/card-api';
+import './chart';
+
+export class Tracker extends CardDef {}
+`,
+          'a final source drops the binding nothing uses',
+        );
+        assert.deepEqual(final.messages, [], 'nothing is reported');
+      } finally {
+        await thread.terminate();
+      }
     });
 
     test('unused local variables are still reported, not auto-removed', async function (assert) {
@@ -1107,6 +1207,97 @@ export class Person extends CardDef { static displayName='Person';
               name,
             );
           }
+        } finally {
+          await thread.terminate();
+        }
+      });
+
+      test('a check of a source that does not import a platform name it uses says so, and nothing else', async function (assert) {
+        process.env.INDEXING_STAGE = 'node-only';
+        let thread = new LintThread();
+        try {
+          for (let [imported, names, line, column] of [
+            // Without `field` no definition is recognized, and without
+            // `contains` every field looks like it has the wrong value.
+            ['CardDef, contains', ['field'], 5, 8],
+            ['CardDef, field', ['contains'], 5, 21],
+            ['CardDef', ['field', 'contains'], 5, 8],
+          ] as const) {
+            let source = UNFORMATTED.replace(
+              'CardDef, contains, field',
+              imported,
+            );
+            let { messages, ...result } = await lintArgs(
+              { source, filename: 'person.gts', check: 'definitions' },
+              thread,
+            );
+            assert.deepEqual(
+              result,
+              {
+                passed: false,
+                output: source,
+                fixed: false,
+                stage: 'node-only',
+              },
+              imported,
+            );
+            assert.deepEqual(
+              messages.map(({ ruleId, severity, line, column, code }) => ({
+                ruleId,
+                severity,
+                line,
+                column,
+                code,
+              })),
+              [
+                {
+                  ruleId: '@cardstack/boxel/missing-card-api-import',
+                  severity: 2,
+                  line,
+                  column,
+                  code: undefined,
+                },
+              ],
+              imported,
+            );
+            assert.true(
+              messages[0].message.endsWith(
+                `Not imported: ${names.map((name) => `\`${name}\``).join(', ')}.`,
+              ),
+              messages[0].message,
+            );
+          }
+
+          // No definition is read from the class a template extends.
+          let source = UNFORMATTED.replace(
+            'static embedded = ',
+            'static embedded = class extends Component<typeof Person> {}; static atom = ',
+          );
+          let { messages } = await lintArgs(
+            { source, filename: 'person.gts', check: 'definitions' },
+            thread,
+          );
+          assert.deepEqual(
+            messages.map(({ code }) => code),
+            ['js-compute', 'bxl-string-form'],
+          );
+
+          // An import can't be added to a namespace import.
+          let namespace = `import * as api from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+export class Person extends api.CardDef {
+  @api.field greeting = api.contains(StringField, { computeVia: () => 'x' });
+  static embedded = class extends Component<typeof Person> {};
+}
+`;
+          let checked = await lintArgs(
+            { source: namespace, filename: 'person.gts', check: 'definitions' },
+            thread,
+          );
+          assert.deepEqual(
+            checked.messages.map(({ code, line }) => ({ code, line })),
+            [{ code: 'js-compute', line: 4 }],
+          );
         } finally {
           await thread.terminate();
         }
@@ -2353,6 +2544,38 @@ export function answer() {
         'one error, tagged so a caller can tell it from one in the source',
       );
     });
+
+    // ESLint and ember-template-lint each parse with their own content-tag, and
+    // ember-template-lint's overflows at a depth ESLint's still reads.
+    for (let [engine, depth] of [
+      ['eslint', 1000],
+      ['template-lint', 600],
+    ] as const) {
+      test(`a source nested too deeply for ${engine} to parse fails only its own lint`, async function (assert) {
+        let thread = new LintThread();
+        let hello = `export const Hello = <template>hello</template>;\n`;
+        try {
+          let nested = await thread.lint(
+            `export const nested = ${'['.repeat(depth)}${']'.repeat(depth)};\n${hello}`,
+            'nested.gts',
+          );
+          assert.true(
+            nested.messages.some(
+              (m) =>
+                m.source === engine &&
+                m.message.includes('memory access out of bounds'),
+            ),
+            `the nested source crashes the parser ${engine} uses`,
+          );
+
+          let next = await thread.lint(hello, 'hello.gts');
+          assert.true(next.passed, 'the next source on the thread passes');
+          assert.deepEqual(next.messages, [], 'with nothing to report');
+        } finally {
+          await thread.terminate();
+        }
+      });
+    }
 
     test('a lint that runs out of the thread heap limit fails only itself, with a warning', async function (assert) {
       // The loaded engines alone need far more than 64 MB, so this thread

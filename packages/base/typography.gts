@@ -3,7 +3,7 @@ import {
   sanitizeHtmlSafe,
   type CssVariableEntry,
 } from '@cardstack/boxel-ui/helpers';
-import { FieldContainer } from '@cardstack/boxel-ui/components';
+import { Field } from '@cardstack/pretui/components/field';
 
 import {
   field,
@@ -144,29 +144,45 @@ export default class TypographyField extends FieldDef {
           {{/if}}
         </div>
         <div class='typography-edit-row typography-edit-row--2col'>
-          <FieldContainer @label='Font Family' @vertical={{true}}>
-            <@fields.fontFamily />
-          </FieldContainer>
-          <FieldContainer @label='Font Size' @vertical={{true}}>
-            <@fields.fontSize />
-          </FieldContainer>
+          <Field
+            @label='Font Family'
+            @labelTag='span'
+            @reserveMessage={{false}}
+          >
+            <div class='part'><@fields.fontFamily /></div>
+          </Field>
+          <Field @label='Font Size' @labelTag='span' @reserveMessage={{false}}>
+            <div class='part'><@fields.fontSize /></div>
+          </Field>
         </div>
         <div class='typography-edit-row typography-edit-row--2col'>
-          <FieldContainer @label='Font Weight' @vertical={{true}}>
-            <@fields.fontWeight />
-          </FieldContainer>
-          <FieldContainer @label='Line Height' @vertical={{true}}>
-            <@fields.lineHeight />
-          </FieldContainer>
+          <Field
+            @label='Font Weight'
+            @labelTag='span'
+            @reserveMessage={{false}}
+          >
+            <div class='part'><@fields.fontWeight /></div>
+          </Field>
+          <Field
+            @label='Line Height'
+            @labelTag='span'
+            @reserveMessage={{false}}
+          >
+            <div class='part'><@fields.lineHeight /></div>
+          </Field>
         </div>
         <div class='typography-edit-row typography-edit-row--2col'>
-          <FieldContainer @label='Letter Spacing' @vertical={{true}}>
-            <@fields.letterSpacing />
-          </FieldContainer>
+          <Field
+            @label='Letter Spacing'
+            @labelTag='span'
+            @reserveMessage={{false}}
+          >
+            <div class='part'><@fields.letterSpacing /></div>
+          </Field>
         </div>
-        <FieldContainer @label='Sample Text' @vertical={{true}}>
-          <@fields.sampleText />
-        </FieldContainer>
+        <Field @label='Sample Text' @labelTag='span' @reserveMessage={{false}}>
+          <div class='part'><@fields.sampleText /></div>
+        </Field>
       </div>
       <style scoped>
         .typography-edit {
@@ -193,6 +209,9 @@ export default class TypographyField extends FieldDef {
           display: grid;
           grid-template-columns: 1fr 1fr;
           gap: var(--boxel-sp-sm);
+        }
+        .part {
+          justify-self: stretch;
         }
       </style>
     </template>

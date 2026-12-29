@@ -260,8 +260,8 @@ function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
   });
 
   // Lint reports the parser's codes, the BXL analysis's, and those of the
-  // resolver's that come from names a module declares. An entry for any other
-  // code belongs to a code only the resolver gives.
+  // resolver's that come from the names a module declares and imports. An entry
+  // for any other code belongs to a code only the resolver gives.
   test('lint has a message for each code it reports, which links to its entry', function (assert) {
     let { rules } = createRequire(import.meta.url)(
       '@cardstack/eslint-plugin-boxel',
@@ -271,6 +271,7 @@ function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
     let linted: string[] = [
       ...unreadReasons,
       'helper-name-mismatch',
+      'non-realm-definition',
       'unknown-serializer',
       ...BXL_FORMULA_VIOLATION_CODES,
     ];

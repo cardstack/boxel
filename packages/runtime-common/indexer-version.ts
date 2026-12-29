@@ -116,6 +116,7 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/internal-key.ts',
   'packages/runtime-common/paths.ts',
   'packages/runtime-common/relationship-utils.ts',
+  'packages/runtime-common/searchable-routes.ts',
   'packages/runtime-common/url.ts',
   // What its implementations of the base realm's computed fields run.
   'packages/runtime-common/bfm-card-references.ts',
@@ -125,6 +126,8 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/metadata-vocabularies.ts',
   'packages/runtime-common/tool-function-name.ts',
   'packages/runtime-common/utils.ts',
+  'packages/boxel-ui/src/helpers/color-tools.ts',
+  'packages/boxel-ui/src/helpers/contrast-color.ts',
   'packages/boxel-ui/src/helpers/generate-css-variables.ts',
   'packages/boxel-ui/src/helpers/string.ts',
   'packages/boxel-ui/src/helpers/theme-css.ts',
@@ -158,7 +161,15 @@ export const INDEXER_VERSION_PACKAGES: readonly {
   },
 ];
 
+// The BXL codemod's own code. Everything else it runs is under
+// `INDEXER_VERSION_INPUTS`. It is left out of those because no definition or
+// row the Node indexer writes depends on it.
+export const CODEMOD_VERSION_INPUTS: readonly string[] = [
+  'packages/runtime-common/codemod',
+];
+
 let current: string | undefined;
+let currentCodemod: string | undefined;
 
 export function setIndexerVersion(version: string): void {
   current = version;
@@ -173,4 +184,19 @@ export function indexerVersion(): string {
     );
   }
   return current;
+}
+
+export function setCodemodVersion(version: string): void {
+  currentCodemod = version;
+}
+
+// The version of the BXL codemod in the running build, the translator it runs
+// included: reports with the same one came from the same code.
+export function codemodVersion(): string {
+  if (currentCodemod === undefined) {
+    throw new Error(
+      'the codemod version was not set: the process must call setCodemodVersion() at startup',
+    );
+  }
+  return currentCodemod;
 }

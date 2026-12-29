@@ -8,12 +8,7 @@ import {
   resolveRRIReference,
   rri,
 } from '../realm-identifiers.ts';
-import type {
-  CardFields,
-  LooseCardResource,
-  Meta,
-  Relationship,
-} from '../resource-types.ts';
+import type { CardFields, Meta, Relationship } from '../resource-types.ts';
 import { getSerializer, type SerializerName } from '../serializers/index.ts';
 import { maybeRelativeReference } from '../url.ts';
 import {
@@ -30,8 +25,6 @@ import {
 
 export interface CardRowInput extends ComputedFieldsInput {
   realmURL: URL;
-  // The card's own resource, as its file holds it.
-  resource: LooseCardResource;
 }
 
 // The part of a card's index row that comes from its file and its types alone.
@@ -49,14 +42,18 @@ const baseDefKey = '@cardstack/base/card-api/BaseDef';
 // Computes a card's row without loading its code. It writes the document the
 // browser's index visit does (`packages/host/app/routes/render/meta.ts`,
 // through `serializeCard` in `packages/base/card-serialization.ts`), but for
-// the links whose targets the browser loaded (see `relativeTo`).
+// the links whose targets the browser loaded (see `relativeTo`), and the search
+// doc, which spells the links it doesn't expand the same way, made absolute.
 //
 // Throws when the file holds a value its field can't, as hydrating the card
-// does; when the card has a computed field the Node indexer can't compute; and
-// when a formula runs out of time, which says nothing about its value.
+// does; when the card, or a linked card its formulas read, has a computed field
+// the Node indexer can't compute; when a linked card indexed without error has
+// a file the Node indexer can't read; and when a formula runs out of time,
+// which says nothing about its value.
 export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
   let stored = await readStoredFields(input.resource, input);
-  let facts = await evaluateComputedFields(stored, input);
+  let { searchDoc, undefinedReads, errorRowReads, ...facts } =
+    await evaluateComputedFields(stored, input);
   let { codeRef, extends: ancestors, displayNames } = stored.definition;
   let types = [codeRef, ...ancestors].map((ref) => internalKeyOf(ref));
   if (types[types.length - 1] !== baseDefKey) {
@@ -79,7 +76,36 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
     types,
     displayNames,
     ...facts,
+    // What the browser's index visit adds to every card's search doc, so that
+    // one search can match the types and titles of cards and files alike.
+    searchDoc: {
+      ...searchDoc,
+      _cardType: cardTypeName(stored.definition),
+      ...('cardTitle' in searchDoc ? { _title: searchDoc.cardTitle } : {}),
+    },
+    undefinedReads: withTitle(undefinedReads),
+    errorRowReads: errorRowReads.map(({ id, fields }) => ({
+      id,
+      fields: withTitle(fields),
+    })),
   };
+}
+
+// Field paths, with that of the search doc's `_title` when the title it copies is
+// one of them.
+function withTitle(paths: readonly string[]): string[] {
+  return paths.includes('cardTitle') ? ['_title', ...paths] : [...paths];
+}
+
+// The type's display name, or its class name when that is `Card`, as
+// `friendlyCardType` in `packages/runtime-common/helpers/card-type-display-name.ts`
+// gives it.
+function cardTypeName({ typeName, displayNames }: ResolvedDefinition): string {
+  if (typeName !== null && typeName !== 'Card') {
+    return typeName;
+  }
+  // Only `CardDef` goes by `Card` in `displayNames`.
+  return displayNames[0] === 'Card' ? 'CardDef' : displayNames[0];
 }
 
 // How the document spells a reference: a prefix-form one as it is, and any
@@ -198,14 +224,14 @@ function serializeFields(
         break;
       }
       case 'link':
-        relationships[name] = linkTo(value.reference, context);
+        relationships[name] = linkTo(value.reference, stored, context);
         break;
       case 'links':
         if (value.references.length === 0) {
-          relationships[name] = linkTo(null, context);
+          relationships[name] = linkTo(null, stored, context);
         }
         for (let [i, reference] of value.references.entries()) {
-          relationships[`${name}.${i}`] = linkTo(reference, context);
+          relationships[`${name}.${i}`] = linkTo(reference, stored, context);
         }
         break;
     }
@@ -238,10 +264,15 @@ function serialize(
     : value;
 }
 
+// `owner` is the value whose link it is.
 function linkTo(
   reference: string | null,
-  { relativize }: SerializeContext,
+  { base }: StoredFields,
+  { id, relativize }: SerializeContext,
 ): Relationship {
+  if (reference !== null && base !== id) {
+    reference = resolveRRIReference(reference, base);
+  }
   return { links: { self: reference === null ? null : relativize(reference) } };
 }
 

@@ -141,13 +141,13 @@ module('deletion', (hooks) => {
     await initRepo(repoPath(historyRoot, target.id));
     await database.db.execute(
       `UPDATE realm_history_state SET head = $2 WHERE realm_id = $1`,
-      { bind: [target.id, 'a'.repeat(40)] },
+      { bind: [target.id, 'a'.repeat(64)] },
     );
     await database.db.execute(
       `INSERT INTO realm_history_path_state
          (realm_id, path, content_hash, size, object_id)
        VALUES ($1, 'card.json', 'hash', 1, $2)`,
-      { bind: [target.id, 'b'.repeat(40)] },
+      { bind: [target.id, 'b'.repeat(64)] },
     );
   }
 

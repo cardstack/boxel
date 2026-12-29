@@ -37,6 +37,9 @@
 // them. Their report
 // keeps only the findings, and the indexed URLs, on paths their policy lets
 // them read; it counts the findings it leaves out (`WriteReport.withheld`).
+// A finding it keeps leaves out what its error says of other paths: the errors
+// of what the card's links reach, counted as `withheldErrors`, and the
+// dependencies they may not read.
 //
 // The stored error documents keep their stacks here. Whether a caller is shown
 // them is the HTTP adapter's disclosure rule (`Disclosure.withholdStacks`).
@@ -382,7 +385,12 @@ async function writeReports(
   let data = await findings(host, indexedURLs);
   let readable = declined
     ? await readablePaths(
-        [...indexedURLs, ...data.map(findingURL)],
+        [
+          ...indexedURLs,
+          ...data.map(findingURL),
+          ...data.flatMap(depsOf),
+          ...data.flatMap(errorIdOf),
+        ],
         clearance,
         declined,
         host,
@@ -421,7 +429,9 @@ async function writeReports(
   });
   return {
     data: readable
-      ? data.filter((finding) => readable.has(findingURL(finding)))
+      ? data
+          .filter((finding) => readable.has(findingURL(finding)))
+          .map((finding) => withReadableErrors(finding, readable))
       : data,
     writes,
   };
@@ -499,9 +509,85 @@ function findingURL(finding: IndexingFinding): string {
   return finding.attributes.url as string;
 }
 
+function errorDocOf(finding: IndexingFinding): SerializedError | undefined {
+  return (finding.attributes.errorDoc as SerializedError | null) ?? undefined;
+}
+
+function depsOf(finding: IndexingFinding): string[] {
+  return errorDocOf(finding)?.deps ?? [];
+}
+
+function errorIdOf(finding: IndexingFinding): string[] {
+  let id = errorDocOf(finding)?.id;
+  return id ? [id] : [];
+}
+
+// Whether an error is about another path than the finding's own, as when a
+// card takes over the error of a linked card or file that is in error.
+function isAboutAnotherPath(finding: IndexingFinding, id: string): boolean {
+  let url = findingURL(finding);
+  return id !== url && `${id}.json` !== url;
+}
+
+// A finding on a path the caller may read, for a caller the realm ACL refused,
+// keeping only what its error says about paths they may read. The card's own
+// path being readable says nothing of the modules and cards its links reach:
+// their stored errors ride along as `additionalErrors`, and their paths among
+// the `deps`. An error carries no path to check it by (the one a module throws
+// has no id), so every additional error is left out, `withheldErrors` counting
+// them, and so is every dep they may not read. A module dep is named without
+// its extension, so it names no stored file to check, and is left out too.
+// A card whose link is in error takes that error over as its own, naming the
+// linked path as its `id`; where they may not read that path, the error says
+// only that a dependency is in error, and counts among `withheldErrors`.
+function withReadableErrors(
+  finding: IndexingFinding,
+  readable: Set<string>,
+): IndexingFinding {
+  let errorDoc = errorDocOf(finding);
+  if (!errorDoc) {
+    return finding;
+  }
+  let withheldErrors = errorDoc.additionalErrors?.length ?? 0;
+  let deps = errorDoc.deps
+    ? { deps: errorDoc.deps.filter((dep) => readable.has(dep)) }
+    : {};
+  let kept: SerializedError;
+  if (
+    errorDoc.id &&
+    isAboutAnotherPath(finding, errorDoc.id) &&
+    !readable.has(errorDoc.id)
+  ) {
+    withheldErrors++;
+    kept = {
+      message: `Indexing failed because a dependency of ${findingURL(finding)} is in error state`,
+      status: errorDoc.status,
+      id: null,
+      additionalErrors: null,
+      ...deps,
+    };
+  } else {
+    kept = { ...errorDoc, additionalErrors: null, ...deps };
+  }
+  return {
+    ...finding,
+    attributes: {
+      ...finding.attributes,
+      errorDoc: kept,
+      ...(withheldErrors > 0 ? { withheldErrors } : {}),
+    },
+  };
+}
+
 // The URLs, of those given, whose path the caller's policy lets them read, as
 // the gate would decide it: a file's stored bytes through its `readSource`,
 // and for a card's document, the card through its `read` as well.
+//
+// A card that failed to index is what the report is most often about, and its
+// error row matches no grant, so its `read` is judged by the type its stored
+// document names, where that type still resolves (`erroredCardsByStoredType`).
+// A card whose type no longer resolves, such as one whose class the write
+// removed, stays withheld.
 async function readablePaths(
   urls: string[],
   clearance: Clearance,
@@ -529,6 +615,7 @@ async function readablePaths(
       clearance.realmAuthority,
     ),
     coarseDeclined: declined.declined,
+    erroredCardsByStoredType: true,
   };
   let { admitted } = await checkCapabilities(
     host.capabilityCore(clearance.run),

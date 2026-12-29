@@ -11,6 +11,7 @@ import type {
   ConstantRead,
   TranslatedHelper,
   TranslatorReason,
+  ValueDifference,
 } from '../translator/translate.ts';
 
 export interface ComputedFieldAt {
@@ -30,6 +31,8 @@ export interface ConvertedField extends ComputedFieldAt {
   helpers: string[];
   // The constants the formula and those helpers hold values of.
   constants: ConstantRead[];
+  // How its value can differ from the JavaScript's when an input is empty.
+  differences: ValueDifference[];
 }
 
 export type LeftField = ComputedFieldAt &
@@ -148,6 +151,7 @@ export async function convertModules(
         formula,
         helpers,
         constants,
+        differences: result.differences,
       };
       if (as) {
         let { program } = await parseProgram(source);
@@ -242,13 +246,16 @@ export async function convertModules(
         moduleURL: url,
         realm: realmOf(url),
         source: rewritten.get(url)?.source ?? source,
-        converted: own.map(({ at, formula, as, helpers, constants }) => ({
-          ...at,
-          formula,
-          ...(as ? { as: as.ref } : {}),
-          helpers: helpers.map(({ defined }) => defined.name),
-          constants,
-        })),
+        converted: own.map(
+          ({ at, formula, as, helpers, constants, differences }) => ({
+            ...at,
+            formula,
+            ...(as ? { as: as.ref } : {}),
+            helpers: helpers.map(({ defined }) => defined.name),
+            constants,
+            differences,
+          }),
+        ),
         left: (left.get(url) ?? []).sort((a, b) => a.span.start - b.span.start),
         helpers: rewritten.has(url)
           ? missingHelpers(ir, written).map(({ defined }) => defined.name)
@@ -270,6 +277,7 @@ interface TranslatedField {
   // Every helper it reaches.
   helpers: TranslatedHelper[];
   constants: ConstantRead[];
+  differences: ValueDifference[];
 }
 
 interface Rewritten {

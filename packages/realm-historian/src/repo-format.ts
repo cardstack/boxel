@@ -6,16 +6,30 @@
 // not kept.
 
 import { execFile, spawn } from 'node:child_process';
-import { link, mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { SYSTEM_AUTHOR, TRAILERS } from '@cardstack/runtime-common';
+import { logger, SYSTEM_AUTHOR, TRAILERS } from '@cardstack/runtime-common';
 import {
   BLOB_MODE,
   isDotGitName,
   type Identity,
+  NULL_OBJECT_ID,
   type ObjectStore,
 } from './git-objects.ts';
+
+const log = logger('realm-historian:repo-format');
 
 const execFileAsync = promisify(execFile);
 
@@ -138,20 +152,83 @@ export async function runGit(
   });
 }
 
-// Creates an empty bare repo at `gitDir`, or leaves an existing one alone.
-// `config` is written last, once `HEAD` and the directories git needs are in
-// place, so a repo with `config` is one git can read (`isMaintained`, the
-// reader).
+// A repo that isn't in the SHA-256 object format, such as one recorded
+// before realm-historian wrote SHA-256 repos. Nothing is written into it:
+// its objects and the ones realm-historian writes can't share a repo.
+export class ObjectFormatError extends Error {
+  constructor(gitDir: string) {
+    super(`${gitDir} is not a SHA-256 repo, so it isn't written to`);
+    this.name = 'ObjectFormatError';
+  }
+}
+
+const REPO_CONFIG =
+  '[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n';
+const SHA256_FORMAT_LINE = /^\s*objectformat\s*=\s*sha256\s*$/im;
+
+// Creates an empty bare SHA-256 repo at `gitDir`, or leaves an existing one
+// alone, and throws `ObjectFormatError` when the existing one is in another
+// object format. `config` is written last, once `HEAD` and the directories
+// git needs are in place, so a repo with `config` is one git can read
+// (`isMaintained`, the reader).
 export async function initRepo(gitDir: string): Promise<void> {
   await mkdir(join(gitDir, 'objects', 'info'), { recursive: true });
   await mkdir(join(gitDir, 'objects', 'pack'), { recursive: true });
   await mkdir(join(gitDir, 'refs', 'heads'), { recursive: true });
   await mkdir(join(gitDir, 'refs', 'tags'), { recursive: true });
   await createWhole(join(gitDir, 'HEAD'), `ref: ${MAIN_REF}\n`);
-  await createWhole(
-    join(gitDir, 'config'),
-    '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n',
-  );
+  await createWhole(join(gitDir, 'config'), REPO_CONFIG);
+  if (await isInOtherObjectFormat(gitDir)) {
+    throw new ObjectFormatError(gitDir);
+  }
+}
+
+// Whether `gitDir` holds a repo in an object format other than SHA-256, such
+// as one recorded before realm-historian wrote SHA-256 repos. False when
+// there is no repo yet.
+export async function isInOtherObjectFormat(gitDir: string): Promise<boolean> {
+  let config: string;
+  try {
+    config = await readFile(join(gitDir, 'config'), 'utf8');
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+  return !SHA256_FORMAT_LINE.test(config);
+}
+
+// Whether the git on PATH reads and writes SHA-256 repos, found by making
+// one in a temporary directory. A process that runs git on history repos
+// checks this when it starts, and reads and writes no history without it
+// (ADR 034 §1.7).
+export async function gitSupportsSha256(): Promise<boolean> {
+  let directory: string | undefined;
+  try {
+    directory = await mkdtemp(join(tmpdir(), 'realm-history-sha256-'));
+    let gitDir = join(directory, 'probe.git');
+    await execFileAsync('git', [
+      'init',
+      '--quiet',
+      '--bare',
+      '--object-format=sha256',
+      gitDir,
+    ]);
+    let { stdout } = await execFileAsync('git', [
+      `--git-dir=${gitDir}`,
+      'rev-parse',
+      '--show-object-format',
+    ]);
+    return stdout.trim() === 'sha256';
+  } catch (error) {
+    log.error('could not make a SHA-256 repo to probe git with', error);
+    return false;
+  } finally {
+    if (directory) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
 }
 
 // Creates `path` with `content` unless it exists, so that it appears whole or
@@ -213,7 +290,7 @@ export async function updateMain(
     'update-ref',
     MAIN_REF,
     newId,
-    oldId ?? '0'.repeat(40),
+    oldId ?? NULL_OBJECT_ID,
   ]);
 }
 
@@ -469,7 +546,7 @@ export function formatIncludesSuperseded({
 export function parseIncludesSuperseded(
   value: string,
 ): IncludedSuperseded | undefined {
-  let match = /^([0-9a-f]{40}) (.+)$/.exec(value);
+  let match = /^([0-9a-f]{64}) (.+)$/.exec(value);
   return match ? { revision: match[1], path: match[2] } : undefined;
 }
 

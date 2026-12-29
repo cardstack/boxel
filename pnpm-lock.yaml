@@ -731,6 +731,8 @@ overrides:
 pnpmfileChecksum: sha256-4aYtIGLH5VZ7602JwdeiRO9eMz2VW/CY+BbwLNpu1Bw=
 
 patchedDependencies:
+  content-tag@^3.0.0: 2c33cca956ea32540b673cfea69b1055685ab265dd56e42938a5414da0cd871f
+  content-tag@^4.0.0: e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4
   ember-basic-dropdown@8.0.4: 19b0fc5d4bd8b9aa296c4065fa5e33bdbb965db0b277810b596eacd0b9e2f428
   ember-css-url@1.0.0: 0e5253a008cc7bf02424d786e7a8fb2397bc48962f3cd1443f2c0fdd8200c96d
   ember-eslint-parser: 364c7e71472801c87618bf2b2cdabd256358166bbe107f29d321ab35d0a53425
@@ -1254,7 +1256,7 @@ importers:
         version: 13.1.0
       content-tag:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       date-fns:
         specifier: 'catalog:'
         version: 2.30.0
@@ -2141,7 +2143,7 @@ importers:
         version: 8.2.2
       content-tag:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       ember-concurrency:
         specifier: 'catalog:'
         version: 5.2.0(@babel/core@7.29.7(supports-color@8.1.1))(@glint/template@1.7.7)(supports-color@8.1.1)
@@ -3181,7 +3183,7 @@ importers:
         version: 8.2.2
       content-tag:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       date-fns:
         specifier: 'catalog:'
         version: 2.30.0
@@ -3481,7 +3483,7 @@ importers:
         version: 1.7.7
       content-tag:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       ember-provide-consume-context:
         specifier: 'catalog:'
         version: 0.8.0(@ember/test-helpers@5.4.3(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@glimmer/component@2.1.1(supports-color@8.1.1))(ember-source@6.10.1(patch_hash=ea945024993105fb6cc4ae5cb5e9ea8e0eff6cd5fe0b0033c43dd0cf9453eb0d)(@glimmer/component@2.1.1(supports-color@8.1.1))(rsvp@4.8.5)(supports-color@8.1.1))(supports-color@8.1.1)
@@ -3980,7 +3982,7 @@ importers:
         version: 8.2.2
       content-tag:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       cron:
         specifier: 'catalog:'
         version: 3.5.0
@@ -4268,7 +4270,7 @@ importers:
         version: 6.3.0
       content-tag:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       date-fns:
         specifier: 'catalog:'
         version: 2.30.0
@@ -4689,7 +4691,7 @@ importers:
         version: 8.2.2
       content-tag:
         specifier: 'catalog:'
-        version: 4.2.0
+        version: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       decorator-transforms:
         specifier: 'catalog:'
         version: 2.4.0(@babel/core@7.29.7(supports-color@8.1.1))
@@ -18747,7 +18749,7 @@ snapshots:
     dependencies:
       '@embroider/core': 4.6.7(@glint/template@1.7.7)(supports-color@8.1.1)
       '@rollup/pluginutils': 5.4.0(rollup@4.62.0)
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       execa: 5.1.1
       fs-extra: 10.1.0
       minimatch: 3.1.5
@@ -19033,7 +19035,7 @@ snapshots:
       browserslist: 4.28.7
       browserslist-to-esbuild: 2.1.1(browserslist@4.28.7)
       chalk: 5.6.2
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       debug: 4.4.3(supports-color@8.1.1)
       fast-glob: 3.3.3
       fs-extra: 10.1.0
@@ -19059,7 +19061,7 @@ snapshots:
       browserslist: 4.28.7
       browserslist-to-esbuild: 2.1.1(browserslist@4.28.7)
       chalk: 5.6.2
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       debug: 4.4.3(supports-color@8.1.1)
       fast-glob: 3.3.3
       fs-extra: 10.1.0
@@ -19085,7 +19087,7 @@ snapshots:
       browserslist: 4.28.7
       browserslist-to-esbuild: 2.1.1(browserslist@4.28.7)
       chalk: 5.6.2
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       debug: 4.4.3(supports-color@8.1.1)
       fast-glob: 3.3.3
       fs-extra: 10.1.0
@@ -19563,7 +19565,7 @@ snapshots:
       '@volar/source-map': 2.4.28
       '@volar/test-utils': 2.4.28(typescript@5.9.3)
       '@volar/typescript': 2.4.28(typescript@5.9.3)
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       silent-error: 1.1.1(supports-color@8.1.1)
       typescript: 5.9.3
       volar-service-html: 0.0.71(@volar/language-service@2.4.28(typescript@5.9.3))
@@ -23891,9 +23893,9 @@ snapshots:
 
   content-tag@2.0.3: {}
 
-  content-tag@3.1.3: {}
+  content-tag@3.1.3(patch_hash=2c33cca956ea32540b673cfea69b1055685ab265dd56e42938a5414da0cd871f): {}
 
-  content-tag@4.2.0: {}
+  content-tag@4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4): {}
 
   content-type@1.0.5: {}
 
@@ -25266,7 +25268,7 @@ snapshots:
       compression: 1.8.1(supports-color@8.1.1)
       configstore: 7.1.0
       console-ui: 3.1.2
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       core-object: 3.1.5
       dag-map: 2.0.2
       diff: 8.0.4
@@ -25406,7 +25408,7 @@ snapshots:
       compression: 1.8.1(supports-color@8.1.1)
       configstore: 7.1.0
       console-ui: 3.1.2
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       core-object: 3.1.5
       dag-map: 2.0.2
       diff: 8.0.4
@@ -25545,7 +25547,7 @@ snapshots:
       compression: 1.8.1(supports-color@8.1.1)
       configstore: 7.1.0
       console-ui: 3.1.2
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       core-object: 3.1.5
       dag-map: 2.0.2
       diff: 8.0.4
@@ -25723,7 +25725,7 @@ snapshots:
     dependencies:
       '@glimmer/syntax': 0.95.0
       '@typescript-eslint/tsconfig-utils': 8.67.0(typescript@5.9.3)
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       ember-estree: 0.9.0
       eslint-scope: 9.1.2
       html-tags: 5.1.0
@@ -25739,7 +25741,7 @@ snapshots:
     dependencies:
       '@glimmer/env': 0.1.7
       '@glimmer/syntax': 0.95.0
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       oxc-parser: 0.130.0
 
   ember-exam@10.1.0(@glint/template@1.7.7)(ember-qunit@9.1.0(@ember/test-helpers@5.4.3(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(qunit@2.26.0)(supports-color@8.1.1))(ember-source@6.10.1(patch_hash=ea945024993105fb6cc4ae5cb5e9ea8e0eff6cd5fe0b0033c43dd0cf9453eb0d)(@glimmer/component@2.1.1(supports-color@8.1.1))(rsvp@4.8.5)(supports-color@8.1.1))(qunit@2.26.0)(supports-color@8.1.1)(webpack@5.107.2(csso@5.0.5)(lightningcss@1.32.0)(uglify-js@3.19.3)):
@@ -26072,7 +26074,7 @@ snapshots:
   ember-template-imports@4.4.0(supports-color@8.1.1):
     dependencies:
       broccoli-stew: 3.0.0(supports-color@8.1.1)
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       ember-cli-version-checker: 5.1.2(supports-color@8.1.1)
     transitivePeerDependencies:
       - supports-color
@@ -26087,7 +26089,7 @@ snapshots:
   ember-template-lint@7.9.3:
     dependencies:
       '@lint-todo/utils': 13.1.1
-      content-tag: 3.1.3
+      content-tag: 3.1.3(patch_hash=2c33cca956ea32540b673cfea69b1055685ab265dd56e42938a5414da0cd871f)
 
   ember-template-recast@6.1.5(supports-color@8.1.1):
     dependencies:
@@ -30181,7 +30183,7 @@ snapshots:
   prettier-plugin-ember-template-tag@2.1.6(prettier@3.8.4)(supports-color@8.1.1):
     dependencies:
       '@babel/traverse': 7.29.7(supports-color@8.1.1)
-      content-tag: 4.2.0
+      content-tag: 4.2.0(patch_hash=e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4)
       prettier: 3.8.4
     transitivePeerDependencies:
       - supports-color
