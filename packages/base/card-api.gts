@@ -412,8 +412,8 @@ export interface CardContext<T extends CardDef = CardDef> {
   getCardCollection: getCardCollection;
   // May this session invoke `operation` on `target`? A target is a saved card
   // or its URL, or a card class to ask whether a card of that type may be
-  // created (in `opts.realm`, or where a create names no realm, the realm it
-  // lands in). Answers synchronously from what the session already knows, and
+  // created in `opts.realm`; a class with no `opts.realm` answers `undefined`,
+  // as its create would be refused. Answers synchronously from what the session already knows, and
   // `undefined` while the realm is being asked — so a template reads it like
   // any other value and re-renders when the answer lands. The calls one render
   // pass makes are coalesced into one request per realm.
