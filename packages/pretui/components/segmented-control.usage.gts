@@ -5,8 +5,15 @@ import { FreestyleUsage } from './freestyle-usage';
 import LayoutGrid from '@cardstack/boxel-icons/layout-grid';
 import List from '@cardstack/boxel-icons/list';
 import Kanban from '@cardstack/boxel-icons/kanban';
-import { SEGMENTED_DISPLAYS, SegmentedControl } from './segmented-control';
-import type { SegmentedDisplay } from './segmented-control';
+import {
+  SEGMENTED_APPEARANCES,
+  SEGMENTED_DISPLAYS,
+  SegmentedControl,
+} from './segmented-control';
+import type {
+  SegmentedAppearance,
+  SegmentedDisplay,
+} from './segmented-control';
 
 const VIEW_OPTIONS = [
   { value: 'card', label: 'Card', icon: Kanban },
@@ -15,6 +22,7 @@ const VIEW_OPTIONS = [
 ];
 const VIEW_VALUES = VIEW_OPTIONS.map((o) => o.value);
 const DISPLAYS = [...SEGMENTED_DISPLAYS];
+const APPEARANCES = [...SEGMENTED_APPEARANCES];
 // ── SegmentedControl ← view-selector/usage.gts ───────────────────────────
 export class SegmentedControlUsage extends Component {
   viewOptions = VIEW_OPTIONS;
@@ -26,9 +34,15 @@ export class SegmentedControlUsage extends Component {
   get displayVal() {
     return this.display as SegmentedDisplay;
   }
+  @tracked appearance = 'filled';
+  appearances = APPEARANCES;
+  setAppearance = (v: string) => (this.appearance = v);
+  get appearanceVal() {
+    return this.appearance as SegmentedAppearance;
+  }
   setValue = (v: string) => (this.value = v);
   get usage() {
-    return `<SegmentedControl @options={{this.views}} @value='${this.value}' @onValueChange={{this.setValue}}${this.display === 'text' ? '' : ` @display='${this.display}'`} />`;
+    return `<SegmentedControl @options={{this.views}} @value='${this.value}' @onValueChange={{this.setValue}}${this.display === 'text' ? '' : ` @display='${this.display}'`}${this.appearance === 'filled' ? '' : ` @appearance='${this.appearance}'`} />`;
   }
   <template>
     <FreestyleUsage
@@ -42,6 +56,7 @@ export class SegmentedControlUsage extends Component {
           @value={{this.value}}
           @onValueChange={{this.setValue}}
           @display={{this.displayVal}}
+          @appearance={{this.appearanceVal}}
           @label='View'
         />
       </:example>
@@ -68,6 +83,14 @@ export class SegmentedControlUsage extends Component {
           @defaultValue='text'
           @description="How much each segment shows: text (every label, after its icon), selected-text (the label on the selected segment only) or icon (icons only). A hidden label still names its radio and is its title; an option without an icon always shows its label. --pretui-seg-h sets the control's height."
           @onInput={{this.setDisplay}}
+        />
+        <Args.String
+          @name='appearance'
+          @value={{this.appearance}}
+          @options={{this.appearances}}
+          @defaultValue='filled'
+          @description='filled draws the rail and the sliding pill; plain draws neither, shows the selection by ink, plus the bold weight on a visible label, and enlarges the icons.'
+          @onInput={{this.setAppearance}}
         />
         <Args.Action
           @name='onValueChange'
