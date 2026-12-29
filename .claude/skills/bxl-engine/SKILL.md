@@ -1169,8 +1169,9 @@ of one realm. It takes the realm's URL, the URLs of its modules and
 serves it. It returns the `files` that change and a `report`. It reads nothing
 but through `lookupModule` and writes nothing, so a command line, a dry run and
 a platform job can all call it. The command line is `mise run codemod:bxl`, in
-`realm-server/lib/codemod-directory.ts`, for a realm's files on this machine;
-the `bxl-codemod` skill says how to use it.
+`realm-server/lib/codemod-directory.ts` for a realm's files on this machine and
+`codemod-served-realm.ts` for a realm a local realm server serves; the
+`bxl-codemod` skill says how to use it.
 
 - **It converts, then comments.** It removes the comments of an earlier run,
   converts until a round converts nothing more (one round can remove the import

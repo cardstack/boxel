@@ -438,11 +438,12 @@ module(basename(import.meta.filename), function (hooks) {
       'app/card.gts': card('Card'),
     });
     for (let [args, message] of [
-      [[], 'Give one directory.'],
-      [['garden', 'shed'], 'Give one directory.'],
+      [[], 'Give one directory or realm URL.'],
+      [['garden', 'shed'], 'Give one directory or realm URL.'],
       [['shed'], 'shed is not a directory.'],
       [['garden'], 'has no modules to convert.'],
       [['app', '--write'], 'app is not in a realm'],
+      [['app', '--profile', 'me'], '--profile is for a realm URL'],
       [['garden', '--map', 'shop'], '--map takes <realm>=<directory>'],
       [['garden', '--map', 'shop=garden'], "shop is not a realm's URL"],
     ] as [string[], string][]) {
