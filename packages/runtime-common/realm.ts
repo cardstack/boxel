@@ -11079,9 +11079,10 @@ export class Realm {
       // `QUERY` is the read-only spelling, cleared at read — so a write
       // reaching here arrived on a call that was only authorized to read.
       // Refused before anything is staged rather than let through to a
-      // permission check that already passed for the wrong question. The gate
-      // evaluated no grant for it, and refused it already for a caller the
-      // realm ACL declined outright (see `GatedResolveOptions.readOnly`).
+      // permission check that already passed for the wrong question. Only a
+      // caller the realm ACL admits reaches here with one: the gate refused
+      // it for any other caller before evaluating a grant for it (see
+      // `GatedResolveOptions.readOnly`).
       if (clearance.level === 'read') {
         let write = resolved.find(({ definition }) => isWrite(definition.base));
         if (write) {

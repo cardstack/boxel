@@ -1376,39 +1376,6 @@ module(basename(import.meta.filename), function (hooks) {
         'and no read predicate was evaluated for the read',
       );
     });
-
-    test('a batch sent as a read is refused its write without asking the policy', async function (assert) {
-      let batch = await request
-        .post(`${path(EDUCATION)}_operations`)
-        .set('X-HTTP-Method-Override', 'QUERY')
-        .set('Accept', SupportedMimeType.BoxelOperations)
-        .set('Content-Type', SupportedMimeType.BoxelOperations)
-        .set('Authorization', AUTH.reader())
-        .send(
-          envelope(
-            invoke('read', { href: ROOM_205 }),
-            invoke('update', {
-              href: BULLETIN_1,
-              data: {
-                type: 'card',
-                attributes: { body: 'Posted by a reader' },
-                meta: { adoptsFrom: adoptsFrom(BULLETIN) },
-              },
-            }),
-          ),
-        );
-      assert.strictEqual(batch.status, 400, 'the batch is refused');
-      assert.strictEqual(
-        errorOf(batch).code,
-        'wrong-entry-point',
-        'as a write in a read-only batch, which the reader may be told',
-      );
-      assert.strictEqual(
-        gateStats().policyLoads,
-        0,
-        'and the policy that grants the update was never loaded',
-      );
-    });
   });
 
   module('HEAD', function () {

@@ -1159,14 +1159,12 @@ export interface GatedOperation {
 //
 // `readOnly` says the call was cleared at read, as a batch sent as a `QUERY`
 // is, so it can't carry out an operation that needs the realm's write
-// permission whatever a grant says. So the gate evaluates no grant for such
-// an operation once its definition resolves. For a caller the realm ACL
-// declined outright, it is refused there with the gate's own refusal, so a
-// write the policy grants, one it doesn't and one on a card that doesn't
-// exist are all answered alike. A caller the ACL lets read the realm may know
-// what it holds, so their write is left unjudged, as the ACL leaves the
-// writes of a caller it admits, and the batch refuses it as a write in a
-// read-only batch.
+// permission whatever a grant says. For a caller the realm ACL declined
+// outright, such an operation is refused with the gate's own refusal as soon
+// as its definition resolves, before any grant is evaluated for it. So a write
+// the policy grants, one it doesn't and one on a card that doesn't exist are
+// all answered alike. A call cleared at read whose caller the ACL admits
+// reaches no policy, and the batch refuses their write itself.
 export interface GatedResolveOptions {
   asFile?: true;
   cardRoute?: true;
@@ -1295,13 +1293,10 @@ async function resolveAndGate(
   let { definition, typeDefinition, typeChain } = resolved;
   if (
     opts.readOnly &&
-    scope.coarseDeclined !== 'none' &&
+    scope.coarseDeclined === 'all' &&
     travelsAsWrite(definition.base)
   ) {
-    if (scope.coarseDeclined === 'all') {
-      throw notPermitted(target, name);
-    }
-    return { definition, decision: { kind: 'coarse' } };
+    throw notPermitted(target, name);
   }
   // A refusal the gate's own reads raise is told as resolution's are: a
   // definition that is not ready names the type a stored document adopts,
