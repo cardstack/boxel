@@ -178,6 +178,11 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     this.#lookups.clear();
     this.#used.clear();
     this.#linkLoads = 0;
+    // The browser's store keeps no load that failed, so the next card there
+    // tries it again. Whether this one's reader does is for the reader to say.
+    if (this.#pass?.computed.hasFailedReads) {
+      this.#pass.computed = this.#computedFieldsFrom(this.#pass.links);
+    }
     let statsBefore = this.#pass?.computed.stats();
 
     let resource = fileRead.parsedCardResource;
@@ -462,18 +467,19 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       );
     }
     if (!this.#pass) {
-      this.#pass = {
-        links,
-        computed: new ComputedFieldsPass({
-          ...this.#options,
-          lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
-          kindOf: (codeRef) => this.#kindOf(codeRef),
-          links: this.#measured(links),
-          clock: this.#clock,
-        }),
-      };
+      this.#pass = { links, computed: this.#computedFieldsFrom(links) };
     }
     return this.#pass.computed;
+  }
+
+  #computedFieldsFrom(links: LinkedCardReader): ComputedFieldsPass {
+    return new ComputedFieldsPass({
+      ...this.#options,
+      lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
+      kindOf: (codeRef) => this.#kindOf(codeRef),
+      links: this.#measured(links),
+      clock: this.#clock,
+    });
   }
 
   #measured(links: LinkedCardReader): LinkedCardReader {

@@ -267,6 +267,11 @@ const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 // How many files the reader fetches from other servers at once.
 const OFF_SERVER_FETCHES = 10;
 
+// How long a live pass's reader leaves alone a server that gave no answer, in
+// fetch timeouts. At two, a server that stays down takes at most a third of the
+// time.
+const SILENT_ORIGIN_TIMEOUTS = 2;
+
 // How many links' rows one query looks for. A card's URL is bound twice, and
 // SQLite takes about 1000 parameters.
 const LINKS_PER_QUERY = 400;
@@ -343,14 +348,33 @@ type FetchedSource =
   | { status: 'read-failed'; answered: boolean };
 
 // Keeps an answer under `key` unless its read throws, as a dropped connection
-// makes it, so that the next one tries again.
+// makes it, or gives one that doesn't `stand`, so that the next one tries again.
 function keepAnswer<T>(
   answers: Map<string, Promise<T>>,
   key: string,
   answer: Promise<T>,
+  stands: (answer: T) => boolean = () => true,
 ) {
+  let drop = () => {
+    if (answers.get(key) === answer) {
+      answers.delete(key);
+    }
+  };
   answers.set(key, answer);
-  answer.catch(() => answers.delete(key));
+  answer.then((value) => {
+    if (!stands(value)) {
+      drop();
+    }
+  }, drop);
+}
+
+// Whether an answer says that a file couldn't be fetched, which can be
+// different the next time, rather than anything about the target.
+function isFetchFailure(
+  answer: FetchedSource | LinkedCardSnapshotRead | LinkCheck,
+): boolean {
+  let failure = 'reason' in answer ? answer.reason : answer.status;
+  return failure === 'read-failed' || failure === 'unreadable';
 }
 
 // Why a link to a target in a realm that won't serve it is broken.
@@ -415,17 +439,23 @@ class IndexLinkedCardReader implements LinkedCardReader {
   // One answer per target for the life of the reader, so a target read
   // twice reads as the same bytes both times. An answer a file gave for a
   // target the pass has yet to visit isn't kept, since the visit can find the
-  // target broken, but its file is (`#realmFiles`).
+  // target broken, but its file is (`#realmFiles`). Nor does a live pass's
+  // reader keep a failed fetch, which would break every later link to the target
+  // for as long as the pass runs. A snapshot's reader does, so that all it says
+  // of a target agrees.
   #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
   #fileReads = new Map<string, Promise<LinkedFileRead>>();
   // By kind and URL.
   #statuses = new Map<string, LinkCheck>();
   // What the files of a live pass's own realm answered, by request.
   #realmFiles = new Map<string, Promise<FetchedSource>>();
-  // The other servers that gave a fetch no answer. Later fetches there fail
-  // without being tried, so that a card with many links to a server that is
-  // down holds the snapshot's connection for about one timeout.
-  #silentOrigins = new Set<string>();
+  // The end of the last of the re-reads under way, which take turns.
+  #rereading: Promise<void> | undefined;
+  // The other servers that gave a fetch no answer, and until when, in epoch
+  // milliseconds. Fetches there fail without being tried until then, so that a
+  // card with many links to a server that is down waits for about one timeout.
+  // A snapshot, which holds a connection meanwhile, never tries one again.
+  #silentOrigins = new Map<string, number>();
   #realms = new Map<string, Promise<TargetRealm>>();
   #offServerFetches = 0;
   // The fetches from other servers that wait for one of those to end.
@@ -452,6 +482,11 @@ class IndexLinkedCardReader implements LinkedCardReader {
     this.#pass = pass;
   }
 
+  // Whether the reader keeps an answer.
+  #stands = (
+    answer: FetchedSource | LinkedCardSnapshotRead | LinkCheck,
+  ): boolean => !this.#pass || !isFetchFailure(answer);
+
   get offSnapshotReads(): readonly string[] {
     return [...this.#offSnapshotReads];
   }
@@ -475,7 +510,7 @@ class IndexLinkedCardReader implements LinkedCardReader {
     let read = this.#reads.get(cardURL);
     if (!read) {
       read = this.#read(cardURL);
-      keepAnswer(this.#reads, cardURL, read);
+      keepAnswer(this.#reads, cardURL, read, this.#stands);
     }
     return read;
   }
@@ -488,7 +523,7 @@ class IndexLinkedCardReader implements LinkedCardReader {
     let read = this.#fileReads.get(fileURL);
     if (!read) {
       read = this.#readFile(fileURL);
-      keepAnswer(this.#fileReads, fileURL, read);
+      keepAnswer(this.#fileReads, fileURL, read, this.#stands);
     }
     return read;
   }
@@ -512,7 +547,9 @@ class IndexLinkedCardReader implements LinkedCardReader {
     }
     let answer = (key: string, check: LinkCheck) => {
       answers.set(key, check);
-      this.#statuses.set(key, check);
+      if (this.#stands(check)) {
+        this.#statuses.set(key, check);
+      }
     };
     // By realm and kind.
     let rows = new Map<string, { realmURL: string; urls: string[] }>();
@@ -688,9 +725,12 @@ class IndexLinkedCardReader implements LinkedCardReader {
           : [
               "AND i.type = 'instance' AND (i.url IN (",
               ...list(some.map((url) => `${url}.json`)),
-              ') OR i.file_alias IN (',
-              ...list(some),
-              '))',
+              ')',
+              // A staged row's alias always comes from its URL, and the
+              // staging table has no index on it, so matching on it would scan
+              // every row the pass has staged.
+              ...(pass ? [] : ['OR i.file_alias IN (', ...list(some), ')']),
+              ')',
             ]),
       ] as Expression)) as unknown as (CommittedRow & {
         file_alias: string | null;
@@ -1002,7 +1042,7 @@ class IndexLinkedCardReader implements LinkedCardReader {
     let file = this.#realmFiles.get(key);
     if (!file) {
       file = this.#fetchWritten(this.#pass, fileURL, request);
-      keepAnswer(this.#realmFiles, key, file);
+      keepAnswer(this.#realmFiles, key, file, this.#stands);
     }
     return file;
   }
@@ -1016,18 +1056,42 @@ class IndexLinkedCardReader implements LinkedCardReader {
     if (first.status !== 'not-found' || !rereads) {
       return first;
     }
-    let { value } = await rereads.budget.reread<FetchedSource>(
-      async () => {
-        let file = await this.#fetchSource(fileURL, request);
-        return file.status === 'not-found' ? { missingStatus: 404 } : { file };
-      },
-      () => rereads.recordedCreatedAt(fileURL),
-    );
-    return value ?? first;
+    // The budget is a stretch of time for the realm's view to catch up, and
+    // misses that waited side by side would spend it in a fraction of that. So
+    // they take turns, and each reads its file again once its turn comes, since
+    // the view may have caught up while the one before it waited.
+    let before = this.#rereading;
+    let turn = (async () => {
+      if (before) {
+        await before;
+        let again = await this.#fetchSource(fileURL, request);
+        if (again.status !== 'not-found') {
+          return again;
+        }
+      }
+      let { value } = await rereads.budget.reread<FetchedSource>(
+        async () => {
+          let file = await this.#fetchSource(fileURL, request);
+          return file.status === 'not-found'
+            ? { missingStatus: 404 }
+            : { file };
+        },
+        () => rereads.recordedCreatedAt(fileURL),
+      );
+      return value ?? first;
+    })();
+    let end = () => {
+      if (this.#rereading === ended) {
+        this.#rereading = undefined;
+      }
+    };
+    let ended: Promise<void> = turn.then(end, end);
+    this.#rereading = ended;
+    return await turn;
   }
 
   // Fetches a file from another server once fewer than `OFF_SERVER_FETCHES`
-  // such fetches are running, unless its server gave an earlier one no answer.
+  // such fetches are running, unless its server is in `#silentOrigins`.
   // Its deadline starts when the fetch does.
   async #fetchElsewhere(
     fileURL: string,
@@ -1041,12 +1105,17 @@ class IndexLinkedCardReader implements LinkedCardReader {
     }
     try {
       let { origin } = new URL(fileURL);
-      if (this.#silentOrigins.has(origin)) {
+      if (Date.now() < (this.#silentOrigins.get(origin) ?? 0)) {
         return { status: 'read-failed', answered: false };
       }
       let file = await this.#fetchSource(fileURL, { accept });
       if (file.status === 'read-failed' && !file.answered) {
-        this.#silentOrigins.add(origin);
+        this.#silentOrigins.set(
+          origin,
+          this.#pass
+            ? Date.now() + SILENT_ORIGIN_TIMEOUTS * this.#fetchTimeoutMs
+            : Infinity,
+        );
       }
       return file;
     } finally {
@@ -1078,6 +1147,13 @@ class IndexLinkedCardReader implements LinkedCardReader {
       });
     } catch {
       return { status: 'read-failed', answered: false };
+    }
+    // A realm answers a `HEAD` from a caller it won't let read, one whose session
+    // has expired included, with a 200 for any path, and leaves out the `etag`
+    // it gives for a file. A `GET` gets the realm's real answer, or the 401 that
+    // makes `fetch` sign in again.
+    if (method === 'HEAD' && response.ok && !response.headers.has('etag')) {
+      return await this.#fetchSource(fileURL, { accept });
     }
     if (response.ok) {
       let bytes: Uint8Array;

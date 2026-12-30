@@ -386,7 +386,9 @@ They share the rules about who may read what. Both read as the indexing realm's 
 
 The shadow holds one transaction open for a batch of URLs. A live pass can run for minutes, so its reader takes a connection only while a query runs, and a peer can commit between two of its reads. When the pass commits, it finds the rows a peer's commit left stale and visits them again. Each such round needs a new reader, because a reader keeps the answers it gave.
 
-When a card's row says a link is broken and the target looks fine, find what the pass had for the target. `diagnostics.writeSeq` gives the order the pass wrote its rows in (`indexing-diagnostics`): a target with a lower `writeSeq` and the same `invalidationId` was read from its staged row, and one with a higher `writeSeq` from its file.
+When a card's row says a link is broken and the target looks fine, find what the pass had for the target. `diagnostics.writeSeq` gives the order the pass wrote its rows in (`indexing-diagnostics`). A target with a higher `writeSeq` and the same `invalidationId` was read from its file. One with a lower `writeSeq` was read from its staged row, with one exception: a card that takes a value from the target uses what the producer already holds. If an earlier card read the target before its visit, that is the target's file, even when the visit then failed. A card that only checks its link to the target gets the staged row either way.
+
+A file that couldn't be fetched (a timeout, a 5xx, a refused session) also reads as a broken link. A live pass's reader doesn't keep that answer, so a later card can have the same link intact. A server that gave no answer at all is left alone for two fetch timeouts, and links to it are broken until then. The shadow's reader keeps both for its whole snapshot.
 
 ## Where a slow Node row spent its time
 

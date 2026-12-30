@@ -71,7 +71,10 @@ module(basename(import.meta.filename), function (hooks) {
         );
       });
     }
-    return new Response(file.body ?? null, { status: file.status });
+    return new Response(file.body ?? null, {
+      status: file.status,
+      headers: { etag: '"1"' },
+    });
   }) as typeof globalThis.fetch;
 
   async function grant(realmURL: string, username: string, read: boolean) {
@@ -1316,6 +1319,94 @@ module(basename(import.meta.filename), function (hooks) {
         'a file the realm has no record of is missing at once',
       );
       assert.strictEqual((await links.read(MANGO)).status, 'found');
+    });
+
+    test('tries a file again after a fetch of it failed', async function (assert) {
+      let far = `${OTHER_SERVER}Person/1`;
+      let batch = await startPass();
+      await indexCard(PUBLIC_REALM, `${PUBLIC_REALM}Person/1`, cardFile('P'));
+      for (let id of [MANGO, `${PUBLIC_REALM}Person/1`, far]) {
+        for (let status of [503, 401]) {
+          let links = linksOf(batch, [MANGO]);
+          files.set(`${id}.json`, { status });
+          assert.strictEqual((await links.read(id)).status, 'error', id);
+          await links.linkStatuses([{ id, kind: 'card' }]);
+          files.set(`${id}.json`, { status: 200, body: cardFile('Back') });
+          assert.strictEqual(
+            await statusOf(assert, links, id),
+            'found',
+            `${id} after a ${status}`,
+          );
+        }
+      }
+    });
+
+    test('leaves a server that gave no answer alone for a while, not for the whole pass', async function (assert) {
+      let ids = [1, 2].map((n) => `${OTHER_SERVER}Person/${n}`);
+      files.set(`${ids[0]}.json`, { status: 200, hang: true });
+      files.set(`${ids[1]}.json`, { status: 200, body: cardFile('Far') });
+      let links = linkedCardsForPass({
+        ...readerOptions(),
+        fetchTimeoutMs: 200,
+        pass: {
+          stagingId: (await startPass()).stagingId,
+          visits: new Set(),
+          whenStaged: async () => {},
+        },
+      });
+      assert.strictEqual((await links.read(ids[0])).status, 'error');
+      assert.strictEqual((await links.read(ids[1])).status, 'error');
+      assert.deepEqual(fetched, [`${ids[0]}.json`], 'the second is not tried');
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      assert.strictEqual(await statusOf(assert, links, ids[1]), 'found');
+    });
+
+    test('files that read as missing together wait out one window between them', async function (assert) {
+      let ids = Array.from({ length: 5 }, (_, n) => `${REALM}Person/new-${n}`);
+      let links = linksOf(await startPass(), ids, {
+        rereads: {
+          // Side by side, five misses would spend these 140ms in 60.
+          budget: new WrittenFileRereads({
+            delaysMs: [20, 40, 80],
+            now: () => 1_000_000,
+          }),
+          recordedCreatedAt: async () => 1_000,
+        },
+      });
+      setTimeout(() => {
+        for (let id of ids) {
+          files.set(`${id}.json`, { status: 200, body: cardFile('New') });
+        }
+      }, 100);
+      let checks = await links.linkStatuses(
+        ids.map((id) => ({ id, kind: 'card' })),
+      );
+      assert.deepEqual(
+        checks.map(({ status }) => status),
+        ids.map(() => 'found'),
+      );
+    });
+
+    test("doesn't take a realm's answer to a caller it refuses as a file", async function (assert) {
+      let id = `${REALM}images/gone.svg`;
+      let methods: string[] = [];
+      let answer = fetch;
+      // The realm answers a `HEAD` the same whether or not the file exists.
+      fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        methods.push(init?.method ?? 'GET');
+        return init?.method === 'HEAD'
+          ? new Response(null, { status: 200 })
+          : await answer(input, init);
+      }) as typeof globalThis.fetch;
+      try {
+        let links = linksOf(await startPass(), [], { visits: new Set([id]) });
+        assert.deepEqual(await links.linkStatuses([{ id, kind: 'file' }]), [
+          { status: 'not-found' },
+        ]);
+      } finally {
+        fetch = answer;
+      }
+      assert.deepEqual(methods, ['HEAD', 'GET']);
     });
 
     test('a row buffered while a read lands the rows before it is kept', async function (assert) {
