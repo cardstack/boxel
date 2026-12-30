@@ -147,7 +147,7 @@ module('Acceptance | dashboard | legacy published workspace', function (hooks) {
     assert
       .dom(NOTICE)
       .containsText('edits here are public as soon as they’re saved')
-      .containsText('publishing the original again replaces them');
+      .containsText('publishing the original again can replace them');
     assert.true(getService('realm').canWrite(copyURL), 'it can be edited');
     assert.strictEqual(
       operatorModeState().getWritableRealmURL()?.href,

@@ -1373,7 +1373,8 @@ module('Acceptance | host submode', function (hooks) {
         await waitFor('[data-test-edited-sites]');
         assert
           .dom('[data-test-edited-sites]')
-          .containsText('someone edited the published copy');
+          .containsText('someone edited the published copy')
+          .isFocused('the question scrolls into view');
         assert.dom('[data-test-domain-publish-error]').doesNotExist();
         assert.deepEqual(overwrites, [false]);
 

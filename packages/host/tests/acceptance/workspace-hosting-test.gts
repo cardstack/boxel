@@ -204,6 +204,12 @@ module('Acceptance | workspace hosting', function (hooks) {
       return publishRealm(source, published);
     };
     await visitWorkspaceSettings();
+    // The realm service read the realm's info while the realm was set up,
+    // before it had a published site. A refused publish adds none to it, so the
+    // list read again afterwards would be empty.
+    getService('realm').info(testRealmURL).lastPublishedAt = {
+      [publishedRealmURL]: String(TEST_CLOCK_INSTANT),
+    };
 
     await click('[data-test-republish]');
     await waitFor('[data-test-edited-sites]');

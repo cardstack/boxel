@@ -12,7 +12,7 @@ const LegacyWorkspaceNotice: TemplateOnlyComponent = <template>
   >
     Legacy published workspace: edits here are public as soon as they’re saved.
     They don’t reach the original workspace, and publishing the original again
-    replaces them.
+    can replace them.
   </Alert>
 
   <style scoped>

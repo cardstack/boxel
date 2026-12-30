@@ -391,33 +391,33 @@ export default class HostURLWizard extends Component<Signature> {
                       {{/if}}
                     {{/if}}
                   </p>
-                  {{#unless this.isHomePageViewable}}
-                    {{#if this.isSaved}}
+                  {{#if this.isHomePageViewable}}
+                    {{#if this.canHide}}
                       <Button
                         @appearance='outlined'
-                        @busy={{this.recheckTask.isRunning}}
-                        {{on 'click' (perform this.recheckTask)}}
-                        data-test-visitor-access-recheck
-                      >Check again</Button>
-                    {{else if this.canSave}}
-                      <Button
-                        @tone='primary'
-                        @appearance='accent'
-                        @busy={{this.isSaving}}
-                        @busyLabel='Saving'
-                        @disabled={{not this.report}}
-                        {{on 'click' (perform this.saveTask)}}
-                        data-test-visitor-access-save
-                      >Make home page public</Button>
+                        data-hide-cards
+                        {{on 'click' this.askToHide}}
+                        data-test-visitor-access-hide
+                      >Make only the home page public</Button>
                     {{/if}}
-                  {{else if this.canHide}}
+                  {{else if this.isSaved}}
                     <Button
                       @appearance='outlined'
-                      data-hide-cards
-                      {{on 'click' this.askToHide}}
-                      data-test-visitor-access-hide
-                    >Make only the home page public</Button>
-                  {{/unless}}
+                      @busy={{this.recheckTask.isRunning}}
+                      {{on 'click' (perform this.recheckTask)}}
+                      data-test-visitor-access-recheck
+                    >Check again</Button>
+                  {{else if this.canSave}}
+                    <Button
+                      @tone='primary'
+                      @appearance='accent'
+                      @busy={{this.isSaving}}
+                      @busyLabel='Saving'
+                      @disabled={{not this.report}}
+                      {{on 'click' (perform this.saveTask)}}
+                      data-test-visitor-access-save
+                    >Make home page public</Button>
+                  {{/if}}
                 </div>
                 {{#if this.isConfirmingHide}}
                   <Alert

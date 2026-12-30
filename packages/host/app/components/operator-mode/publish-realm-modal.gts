@@ -45,6 +45,8 @@ import WithLoadedRealm from '@cardstack/host/components/with-loaded-realm';
 
 import config from '@cardstack/host/config/environment';
 
+import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
+
 import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -1010,7 +1012,8 @@ export default class PublishRealmModal extends Component<Signature> {
   // the dialog.
   private replaceEdits = (event: Event) => {
     (event.currentTarget as HTMLElement)
-      .closest<HTMLElement>('[tabindex="-1"]')
+      .closest('[data-edited-sites]')
+      ?.parentElement?.closest<HTMLElement>('[tabindex="-1"]')
       ?.focus();
     this.args.replaceEdits();
   };
@@ -1126,6 +1129,44 @@ export default class PublishRealmModal extends Component<Signature> {
         </div>
       </:header>
       <:content>
+        {{#if @editedSiteURLs.length}}
+          <div
+            class='publish-warning warning'
+            role='group'
+            aria-label='Replace edits?'
+            tabindex='-1'
+            {{focusOnInsert}}
+            data-edited-sites
+            data-test-edited-sites
+          >
+            <WarningIcon
+              class='publish-warning-icon'
+              width='20'
+              height='20'
+              role='presentation'
+            />
+            <div class='publish-warning-body'>
+              <div>
+                Not published, because someone edited the published copy. If you
+                publish anyway, those edits are lost.
+              </div>
+              <ul class='violation-list'>
+                {{#each @editedSiteURLs as |url|}}
+                  <li>{{url}}</li>
+                {{/each}}
+              </ul>
+              <BoxelButton
+                @kind='secondary-light'
+                @size='extra-small'
+                class='index-pending-recheck'
+                {{on 'click' this.replaceEdits}}
+                data-test-replace-edits
+              >
+                Replace edits and publish
+              </BoxelButton>
+            </div>
+          </div>
+        {{/if}}
         {{#if this.isRealmFlaggedUnpublishable}}
           <div
             class='publish-warning warning'
@@ -1852,40 +1893,6 @@ export default class PublishRealmModal extends Component<Signature> {
               {{/each}}
             </div>
           {{/if}}
-          {{#if @editedSiteURLs.length}}
-            <div
-              class='publish-warning warning edited-sites'
-              role='alert'
-              data-test-edited-sites
-            >
-              <WarningIcon
-                class='publish-warning-icon'
-                width='20'
-                height='20'
-                role='presentation'
-              />
-              <div class='publish-warning-body'>
-                <div>
-                  Not published, because someone edited the published copy. If
-                  you publish anyway, those edits are lost.
-                </div>
-                <ul class='violation-list'>
-                  {{#each @editedSiteURLs as |url|}}
-                    <li>{{url}}</li>
-                  {{/each}}
-                </ul>
-                <BoxelButton
-                  @kind='secondary-light'
-                  @size='extra-small'
-                  class='index-pending-recheck'
-                  {{on 'click' this.replaceEdits}}
-                  data-test-replace-edits
-                >
-                  Replace edits and publish
-                </BoxelButton>
-              </div>
-            </div>
-          {{/if}}
           <div class='footer-buttons'>
             <BoxelButton
               @kind='primary'
@@ -1969,12 +1976,6 @@ export default class PublishRealmModal extends Component<Signature> {
 
       .index-pending-recheck {
         align-self: flex-start;
-      }
-
-      .edited-sites {
-        flex: 1;
-        margin-bottom: 0;
-        margin-inline-end: var(--horizontal-gap);
       }
 
       .publish-warning.error {
