@@ -186,7 +186,8 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
       }
       .pretui-optioncard-mark {
         position: absolute;
-        inset-block-start: var(--oc-pad);
+        /* centered on the title's first line */
+        inset-block-start: calc(var(--oc-pad) + (1lh - var(--oc-mark)) / 2);
         inset-inline-end: var(--oc-pad);
         inline-size: var(--oc-mark);
         block-size: var(--oc-mark);
@@ -236,18 +237,18 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
           0 0 0 1px var(--oc-tone),
           var(--oc-highlight);
       }
-      .pretui-optioncard[data-selected='true'] .pretui-optioncard-mark::before {
-        content: '';
-        display: block;
-      }
-      .pretui-optioncard[data-kind='radio'][data-selected='true'] .pretui-optioncard-mark::before {
-        inline-size: 0.375rem;
-        block-size: 0.375rem;
-        border-radius: 50%;
-        background-color: var(--card);
-        box-shadow: 0 0 0 1px rgb(0 0 0 / 0.12);
+      /* the same dot RadioGroup paints */
+      .pretui-optioncard[data-kind='radio'][data-selected='true'] .pretui-optioncard-mark {
+        background-image: radial-gradient(
+          circle,
+          var(--card) 0.1875rem,
+          rgb(0 0 0 / 0.12) calc(0.1875rem + 0.5px) calc(0.1875rem + 1px),
+          transparent calc(0.1875rem + 1.5px)
+        );
       }
       .pretui-optioncard[data-kind='checkbox'][data-selected='true'] .pretui-optioncard-mark::before {
+        content: '';
+        display: block;
         inline-size: 0.5625rem;
         block-size: 0.5625rem;
         background-color: var(--primary-foreground);

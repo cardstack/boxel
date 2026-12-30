@@ -204,6 +204,44 @@ module('Pretui | components/radio-group', function (hooks) {
     assert.dom('[data-test-pretui-radio-group]').hasAttribute('aria-label', 'Tea');
   });
 
+  test('is vertical and plain unless told otherwise', async function (assert) {
+    await render(<template><RadioGroup @options={{OPTIONS}} /></template>);
+    assert
+      .dom('[data-test-pretui-radio-group]')
+      .hasAttribute('aria-orientation', 'vertical')
+      .hasAttribute('data-variant', 'plain');
+
+    await render(
+      <template><RadioGroup @options={{OPTIONS}} @orientation='horizontal' @variant='outlined' /></template>,
+    );
+    assert
+      .dom('[data-test-pretui-radio-group]')
+      .hasAttribute('aria-orientation', 'horizontal')
+      .hasAttribute('data-variant', 'outlined');
+  });
+
+  test('@required blocks the form until an option is chosen, and @invalid marks the group', async function (assert) {
+    await render(
+      <template>
+        <form><RadioGroup @options={{OPTIONS}} @required={{true}} @invalid={{true}} /></form>
+      </template>,
+    );
+    let formElement = radios()[0]!.form!;
+    assert
+      .dom('[data-test-pretui-radio-group]')
+      .hasAttribute('aria-required', 'true')
+      .hasAttribute('aria-invalid', 'true');
+    assert.false(formElement.checkValidity(), 'nothing chosen yet');
+    await click(radios()[1]!);
+    assert.true(formElement.checkValidity());
+
+    await render(<template><RadioGroup @options={{OPTIONS}} /></template>);
+    assert
+      .dom('[data-test-pretui-radio-group]')
+      .doesNotHaveAttribute('aria-required')
+      .doesNotHaveAttribute('aria-invalid');
+  });
+
   test('focus stays on its option when @options is replaced', async function (assert) {
     class State {
       @tracked options = OPTIONS;
