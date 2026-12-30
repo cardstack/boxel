@@ -8899,6 +8899,17 @@
       ],
       "telemetry": []
     },
+    "49558923ca": {
+      "status": 404,
+      "headers": "d5bc2e017d",
+      "body": "Not Found",
+      "logs": [
+        "info realm:requests: <-- GET image/png <realm>/_capture/person-1",
+        "warn realm: auth failed for GET <realm>/_capture/person-1 (accept: image/png) missing auth header",
+        "info realm:requests: --> GET image/png <realm>/_capture/person-1: 404 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "49949bffab": {
       "status": 401,
       "headers": "891dcf7373",
@@ -13921,6 +13932,17 @@
         "info realm: OAuth token refused for POST <realm>/_run-log, client boxel-cli: route not mapped",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/_run-log\",\"message\":\"token refused: route not mapped, Boxel API realm route, POST <realm>/_run-log, client boxel-cli\"}",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_run-log: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "742dfbcec5": {
+      "status": 404,
+      "headers": "d5bc2e017d",
+      "body": "Not Found",
+      "logs": [
+        "info realm:requests: <-- GET image/png <realm>/_capture/person-1",
+        "warn realm: auth failed for GET <realm>/_capture/person-1 (accept: image/png), for user @matrix-stranger:localhost permissions insufficient. requires read, but user permissions: []",
+        "info realm:requests: --> GET image/png <realm>/_capture/person-1: 404 dur=<n>"
       ],
       "telemetry": []
     },
@@ -34738,13 +34760,13 @@
         "capture-URL token: reader": "89433b9a0f",
         "delegated session: reader, another realm": "ff774a693d",
         "delegated session: reader, this realm": "2b99d575c4",
-        "delegation signature": "c3166922b1",
+        "delegation signature": "49558923ca",
         "diagnostic session: reader": "e8337c0f2d",
         "failed token: JWT-shaped": "8337a6775d",
         "failed token: not a JWT": "812ca3a8ab",
         "Grafana secret": "32e3013fdc",
         "monitoring token": "812ca3a8ab",
-        "none": "c3166922b1",
+        "none": "49558923ca",
         "OAuth tab token: capture": "335e9d19cf",
         "OAuth tab token: run-command": "9b856c2552",
         "OAuth tab token: run-command, boxel:spend-credit": "9b856c2552",
@@ -34759,7 +34781,7 @@
         "realm session: reader": "2b99d575c4",
         "realm session: revoked": "40a5ffc5ee",
         "realm session: stale permissions": "1b9f2081ea",
-        "realm session: stranger": "01a9825392",
+        "realm session: stranger": "742dfbcec5",
         "realm session: writer": "2b99d575c4",
         "realm-internal": "9fac84534d",
         "realm-server session: expired": "722efac001",
@@ -34768,7 +34790,7 @@
         "realm-server session: revoked": "40a5ffc5ee",
         "realm's own Matrix user": "2b99d575c4",
         "render session: owner": "2b99d575c4",
-        "webhook signature": "c3166922b1"
+        "webhook signature": "49558923ca"
       },
       "GET /_card-dependencies": {
         "assume-user: realm's own user as reader": "d84312d787",
