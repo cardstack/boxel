@@ -597,7 +597,9 @@ function againstDefinitions(
 // Records each check in `shadow_index`, and what it adds to its definition's
 // history (`row-history.ts`), in one statement, so that neither is without the
 // other. Jobs of other realms can be writing the same definitions, and each
-// takes them in order, so that none waits on another in a circle.
+// takes them in order, so that none waits on another in a circle. A job that
+// waited can record its checks after newer ones, so a history keeps the newest
+// by time.
 async function recordChecks({
   dbAdapter,
   realmURL,
@@ -666,11 +668,17 @@ async function recordChecks({
        FROM checked WHERE counts AND definition IS NOT NULL
       GROUP BY definition ORDER BY definition
      ON CONFLICT (definition) DO UPDATE SET
-       last_matched_at = coalesce(excluded.last_matched_at, h.last_matched_at),
-       last_failed_at = coalesce(excluded.last_failed_at, h.last_failed_at),
-       last_failed_url = coalesce(excluded.last_failed_url, h.last_failed_url),
+       first_checked_at = least(excluded.first_checked_at, h.first_checked_at),
+       last_matched_at = greatest(excluded.last_matched_at, h.last_matched_at),
+       last_failed_at = greatest(excluded.last_failed_at, h.last_failed_at),
+       last_failed_url =
+         CASE WHEN h.last_failed_at IS NULL
+                OR excluded.last_failed_at >= h.last_failed_at
+              THEN excluded.last_failed_url ELSE h.last_failed_url END,
        last_failed_version =
-         coalesce(excluded.last_failed_version, h.last_failed_version)
+         CASE WHEN h.last_failed_at IS NULL
+                OR excluded.last_failed_at >= h.last_failed_at
+              THEN excluded.last_failed_version ELSE h.last_failed_version END
      ), mended AS (
      DELETE FROM shadow_failing_cards f USING checked c
       WHERE c.matched AND f.realm_url = c.realm_url AND f.url = c.url

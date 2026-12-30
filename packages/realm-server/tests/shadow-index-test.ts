@@ -903,6 +903,34 @@ module(basename(import.meta.filename), function (hooks) {
       });
     });
 
+    test('a check recorded after a newer one of another realm leaves the newer one in the history', async function (assert) {
+      let newer = Date.now() + 60_000;
+      let theirs = 'http://127.0.0.1:4445/other/mango.json';
+      await dbAdapter.execute(
+        `insert into shadow_row_history
+           (definition, first_checked_at, last_matched_at, last_failed_at,
+            last_failed_url, last_failed_version)
+         values ($1, $2, $2, $2, $3, 'new-version')`,
+        { bind: [Person, newer, theirs] },
+      );
+      await setInSearchDoc(vangogh, 'instance', 'firstName', 'Someone');
+      let [{ checked_at }] = await checkRowsOf(mango, vangogh);
+      let { firstCheckedAt, lastMatchedAt, lastFailure } =
+        await historyOf(Person);
+      assert.deepEqual(
+        { firstCheckedAt, lastMatchedAt, lastFailure },
+        {
+          firstCheckedAt: Number(checked_at),
+          lastMatchedAt: newer,
+          lastFailure: {
+            url: theirs,
+            at: newer,
+            indexerVersion: 'new-version',
+          },
+        },
+      );
+    });
+
     test('a failing card that is deleted, or given another type, no longer counts against the definition', async function (assert) {
       await setInSearchDoc(mango, 'instance', 'firstName', 'Someone');
       await setInSearchDoc(vangogh, 'instance', 'firstName', 'Someone');
