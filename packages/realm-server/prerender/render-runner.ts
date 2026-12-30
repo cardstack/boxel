@@ -2589,7 +2589,13 @@ export class RenderRunner {
             recordStepMs: (ms) => recordFormatMs('card', 'captures', ms),
           });
           cardCaptures = result;
-          if (escalation) {
+          // A render as a visitor who isn't signed in holds no session, so a
+          // capture refused a read has lost nothing the render needs: it fails
+          // the captures, recorded in `result`, and never the card's markup.
+          if (
+            escalation &&
+            (escalation.evicted || !baseOptions.asAnonymousVisitor)
+          ) {
             applyStepError(escalation.error, escalation.evicted);
           }
         }

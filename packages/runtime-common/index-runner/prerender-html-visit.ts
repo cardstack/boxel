@@ -1409,24 +1409,10 @@ async function visitForPrerenderedHtml({
               log,
             })
           : undefined;
-      let captureTimingsMs = declaredCaptureTimingsMs(card.captures);
-      let instanceDiagnostics: Diagnostics | undefined =
-        (captureOutcome && captureOutcome.errors.length > 0) ||
-        captureTimingsMs ||
-        linkDiagnostics
-          ? {
-              ...(diagnostics ?? {}),
-              ...linkDiagnostics,
-              ...(captureOutcome && captureOutcome.errors.length > 0
-                ? {
-                    captureErrors: captureOutcome.errors,
-                    captureFailureRenders: captureOutcome.captureFailureRenders,
-                  }
-                : {}),
-              ...(captureTimingsMs ? { captureTimingsMs } : {}),
-            }
-          : diagnostics;
       let publiclyReadablePrerender: PubliclyReadablePrerender | undefined;
+      let visitorCaptureOutcome:
+        | Awaited<ReturnType<typeof persistDeclaredCaptures>>
+        | undefined;
       if (
         batch.rendersPubliclyReadablePrerender &&
         publiclyReadablePrerenderEpoch !== undefined
@@ -1444,10 +1430,15 @@ async function visitForPrerenderedHtml({
           reader,
           persistCaptures:
             runCaptures && dbAdapter && mediaCacheAdapter
-              ? (result) =>
-                  persistDeclaredCaptures({
+              ? async (result) =>
+                  (visitorCaptureOutcome = await persistDeclaredCaptures({
                     result,
                     priorManifest: null,
+                    priorCaptureErrors: visitorCaptureErrors(
+                      priorStates?.instance?.captureErrors,
+                    ),
+                    priorCaptureFailureRenders:
+                      priorStates?.instance?.captureFailureRenders,
                     dbAdapter,
                     mediaCacheAdapter,
                     realmURL,
@@ -1460,7 +1451,7 @@ async function visitForPrerenderedHtml({
                     contentHash: undefined,
                     jobInfo,
                     log,
-                  })
+                  }))
               : undefined,
           renderOptions: {
             cardRender: true,
@@ -1486,6 +1477,32 @@ async function visitForPrerenderedHtml({
           onBecameUnreadableToAnonymous,
         });
       }
+      // The visitor's failed captures are recorded beside the realm's own, by
+      // the name they fail under prefixed, so the reconcile sweep's capture
+      // retry lane renders the card again for either, under one row counter.
+      let captureErrors = [
+        ...(captureOutcome?.errors ?? []),
+        ...(visitorCaptureOutcome?.errors ?? []).map((error) => ({
+          ...error,
+          name: `${VISITOR_CAPTURE_ERROR_PREFIX}${error.name}`,
+        })),
+      ];
+      let captureFailureRenders = Math.max(
+        captureOutcome?.captureFailureRenders ?? 0,
+        visitorCaptureOutcome?.captureFailureRenders ?? 0,
+      );
+      let captureTimingsMs = declaredCaptureTimingsMs(card.captures);
+      let instanceDiagnostics: Diagnostics | undefined =
+        captureErrors.length > 0 || captureTimingsMs || linkDiagnostics
+          ? {
+              ...(diagnostics ?? {}),
+              ...linkDiagnostics,
+              ...(captureErrors.length > 0
+                ? { captureErrors, captureFailureRenders }
+                : {}),
+              ...(captureTimingsMs ? { captureTimingsMs } : {}),
+            }
+          : diagnostics;
       await batch.updatePrerenderedHtmlEntry(url, {
         type: 'instance',
         ...(publiclyReadablePrerender ? { publiclyReadablePrerender } : {}),
@@ -1969,10 +1986,24 @@ async function renderPubliclyReadablePrerender({
     fittedHtml: card.fittedHTML,
     deps: card.deps ?? [],
     captures: captures?.manifest ?? null,
-    ...(captures && captures.errors.length > 0
-      ? { diagnostics: { captureErrors: captures.errors } }
-      : {}),
   };
+}
+
+// The prefix a failed capture of the publicly readable prerender is recorded
+// under in the row's `diagnostics.captureErrors`, beside the realm's own.
+const VISITOR_CAPTURE_ERROR_PREFIX = 'publicly-readable:';
+
+// The visitor's failed captures among a row's recorded ones, by the names
+// they failed under, which seed the next visitor render's bookkeeping.
+function visitorCaptureErrors(
+  errors: DeclaredCaptureError[] | null | undefined,
+): DeclaredCaptureError[] {
+  return (errors ?? [])
+    .filter((error) => error.name.startsWith(VISITOR_CAPTURE_ERROR_PREFIX))
+    .map((error) => ({
+      ...error,
+      name: error.name.slice(VISITOR_CAPTURE_ERROR_PREFIX.length),
+    }));
 }
 
 // The stored source of each card in this realm the visitor's card+json read

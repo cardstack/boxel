@@ -1442,10 +1442,23 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a visitor is served no capture of a card once the realm's epoch moves, and the realm's own once it has no host URL", async function (assert) {
+  test("a visitor is served no capture of a card whose render as a visitor made no copy or once the realm's epoch moves, and the realm's own once it has no host URL", async function (assert) {
     let visitor = await captureOnceServed(POSTER_CAPTURE);
     assert.strictEqual(visitor.status, 200, 'a visitor is served a capture');
     assert.strictEqual(magentaCoverage(visitor.headers.etag), 0);
+
+    // A render as a visitor that made no copy, under the current epoch.
+    await query(db, [
+      `UPDATE prerendered_html SET publicly_readable_prerender_status = 'error' WHERE url =`,
+      param(`${OPEN}poster.json`),
+      `AND type = 'instance'`,
+    ]);
+    let failed = await request.get(POSTER_CAPTURE);
+    assert.strictEqual(
+      failed.status,
+      404,
+      'a picture whose render made no copy is not served',
+    );
 
     await bumpPubliclyReadablePrerenderEpoch(db, OPEN);
     let after = await request.get(POSTER_CAPTURE);
