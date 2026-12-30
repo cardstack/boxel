@@ -182,6 +182,7 @@ export async function removeRealmDatabaseArtifacts(args: {
     ]);
   }
   await q([`DELETE FROM modules WHERE resolved_realm_url =`, param(realmURL)]);
+  await q([`DELETE FROM definition_icons WHERE realm_url =`, param(realmURL)]);
   // A full reindex keeps these rows (see
   // `Realm#dropAllTranspiledModuleCacheEntries`), so without this a deleted
   // realm's compiled code would stay in the table.

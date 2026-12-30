@@ -11,10 +11,12 @@ import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import {
+  buildIconResource,
   clearInjectedScopedCSS,
   htmlResourceId,
   CssResourceType,
   HtmlResourceType,
+  IconResourceType,
   EntryResourceType,
   resetSearchBoundsForTests,
   setSearchBoundsForTests,
@@ -159,6 +161,8 @@ module('Integration | search-entries resource', function (hooks) {
     htmlGen?: number;
     html?: string;
     cssHref?: string;
+    // The version of the icon stored for the book's type.
+    iconVersion?: string;
   }
 
   function fittedHtmlId(id: string) {
@@ -178,6 +182,9 @@ module('Integration | search-entries resource', function (hooks) {
               ? [{ type: HtmlResourceType, id: fittedHtmlId(spec.id) }]
               : [],
         },
+        ...(spec.iconVersion !== undefined
+          ? { icon: { data: { type: IconResourceType, id: 'book-type' } } }
+          : {}),
       },
       meta: { generation: spec.indexGen },
     };
@@ -218,15 +225,35 @@ module('Integration | search-entries resource', function (hooks) {
       }));
   }
 
+  function iconResourcesFor(
+    specs: BookEntrySpec[],
+  ): NonNullable<SearchEntryResults['included']> {
+    return specs
+      .filter((spec) => spec.iconVersion !== undefined)
+      .slice(0, 1)
+      .map((spec) =>
+        buildIconResource({
+          internalKey: 'book-type',
+          iconHtml: `<svg data-icon="${spec.iconVersion}"></svg>`,
+          displayName: 'Book',
+          codeRef: bookRef,
+          version: spec.iconVersion,
+        }),
+      );
+  }
+
   // A `_federated-search` collection document echoing the default htmlQuery
   // (`{ eq: { format: 'fitted' } }` — no renderType), as the server returns
   // for `{ 'item.on': Book }` with no htmlQuery bound.
   function entryCollectionDoc(specs: BookEntrySpec[]): SearchEntryResults {
     return {
       data: specs.map(entryResourceFor),
-      included: specs
-        .filter((spec) => spec.htmlGen !== undefined)
-        .map(htmlResourceFor),
+      included: [
+        ...specs
+          .filter((spec) => spec.htmlGen !== undefined)
+          .map(htmlResourceFor),
+        ...iconResourcesFor(specs),
+      ],
       meta: {
         page: { total: specs.length },
         htmlQuery: { eq: { format: 'fitted' } },
@@ -240,7 +267,11 @@ module('Integration | search-entries resource', function (hooks) {
       data: entryResourceFor(spec),
       included:
         spec.htmlGen !== undefined
-          ? [htmlResourceFor(spec), ...cssResourcesFor([spec])]
+          ? [
+              htmlResourceFor(spec),
+              ...cssResourcesFor([spec]),
+              ...iconResourcesFor([spec]),
+            ]
           : [],
     };
   }
@@ -1195,6 +1226,49 @@ module('Integration | search-entries resource', function (hooks) {
 
         assert.strictEqual(getCount, 0, 'no GET for an unrelated invalidation');
         assert.strictEqual(search.entries[0], before);
+      } finally {
+        storeService.searchEntries = originalSearchEntries;
+        storeService.fetchCardEntry = originalFetchCardEntry;
+      }
+    });
+
+    test("a member shown with its type's stored icon names the icon in its validator", async function (assert) {
+      let member = { id: `${testRealmURL}books/1`, indexGen: 1, htmlGen: 1 };
+      let originalSearchEntries = storeService.searchEntries.bind(storeService);
+      storeService.searchEntries = async () =>
+        entryCollectionDoc([{ ...member, iconVersion: 'v1' }]);
+
+      let originalFetchCardEntry =
+        storeService.fetchCardEntry.bind(storeService);
+      let validators: (string | undefined)[] = [];
+      storeService.fetchCardEntry = (async (_url: string, opts: any) => {
+        validators.push(opts.ifNoneMatch);
+        return {
+          notModified: false,
+          doc: entrySingleDoc({ ...member, htmlGen: 2, iconVersion: 'v2' }),
+        };
+      }) as typeof storeService.fetchCardEntry;
+
+      try {
+        let search = getResourceForTest(storeService, () => ({
+          named: {
+            query: { filter: { 'item.on': bookRef }, realms: [testRealmURL] },
+          },
+        }));
+        await search.loaded;
+        assert.strictEqual(
+          search.entries[0].iconHtml,
+          '<svg data-icon="v1"></svg>',
+        );
+
+        relayPrerenderHtml([`${testRealmURL}books/1.json`], 2);
+        await waitUntil(
+          () => search.entries[0].iconHtml === '<svg data-icon="v2"></svg>',
+          { timeout: 10_000 },
+        );
+        relayPrerenderHtml([`${testRealmURL}books/1.json`], 3);
+        await waitUntil(() => validators.length === 2, { timeout: 10_000 });
+        assert.deepEqual(validators, ['"1:1:icon-v1"', '"1:2:icon-v2"']);
       } finally {
         storeService.searchEntries = originalSearchEntries;
         storeService.fetchCardEntry = originalFetchCardEntry;

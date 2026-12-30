@@ -255,6 +255,25 @@ export interface RealmTypeGenerationsTable {
   html_generation: number;
 }
 
+// Each type's rendered icon, stored once for its definition (ADR 079). A
+// reader shows it ahead of the `icon_html` of the type's rows, and reads it
+// through `definition-icons.ts`, which leaves out the icons a reader may not
+// be able to read.
+export interface DefinitionIconsTable {
+  // The `internalKeyFor` spelling `boxel_index.types` stores.
+  type_key: string;
+  // The realm that holds the definition's module.
+  realm_url: string;
+  // The module's file URL, extension included, as `boxel_index.url` has it.
+  module_url: string;
+  icon_html: string;
+  // The hash of the module source the icon was rendered from.
+  source_hash: string;
+  // Epoch milliseconds. Every write sets it to the current time: the
+  // fingerprint in the search caches' keys is made from it.
+  rendered_at: number;
+}
+
 export interface CardTypeSummary {
   code_ref: string;
   display_name: string;

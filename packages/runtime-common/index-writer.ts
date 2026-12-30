@@ -3124,6 +3124,7 @@ export class Batch {
         await this.recordPeerCommittedTypes();
       }
       await this.applyBatchUpdates(columns);
+      await this.deleteIconsOfDeletedModules();
       // After the swap, so the summary is computed from the rows this commit
       // published and the realm's other committed rows — never from another
       // pass's rows still staged in the pending table.
@@ -4978,6 +4979,32 @@ export class Batch {
         ['t.url = p.url'],
         ['t.type = p.type'],
         ...(args.monotonicGuard ? [['t.generation <= p.generation']] : []),
+      ] as Expression[]),
+    ] as Expression);
+  }
+
+  // A module this pass deleted takes the icons stored for its definitions with
+  // it. After the swap, so a module is deleted when no live file row is left
+  // for it, whether the pass staged a tombstone or the index never held a row.
+  // A module whose visit failed still has its row, and keeps its icons.
+  private async deleteIconsOfDeletedModules(): Promise<void> {
+    if (this.#invalidations.size === 0) {
+      return;
+    }
+    await this.#query([
+      'DELETE FROM definition_icons WHERE',
+      ...every([
+        ['realm_url =', param(this.realmURL.href)],
+        this.#urlIn('module_url', [...this.#invalidations]),
+        [
+          `NOT EXISTS (
+             SELECT 1 FROM boxel_index i
+             WHERE i.url = definition_icons.module_url
+               AND i.realm_url = definition_icons.realm_url
+               AND i.type = 'file'
+               AND (i.is_deleted = FALSE OR i.is_deleted IS NULL)
+           )`,
+        ],
       ] as Expression[]),
     ] as Expression);
   }

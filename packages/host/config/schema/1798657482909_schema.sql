@@ -85,6 +85,16 @@
    PRIMARY KEY ( realm_url, staging_id, url, type ) 
 );
 
+ CREATE TABLE IF NOT EXISTS definition_icons (
+   type_key TEXT NOT NULL,
+   realm_url TEXT NOT NULL,
+   module_url TEXT NOT NULL,
+   icon_html TEXT NOT NULL,
+   source_hash TEXT NOT NULL,
+   rendered_at NOT NULL,
+   PRIMARY KEY ( type_key ) 
+);
+
  CREATE TABLE IF NOT EXISTS incoming_webhooks (
    id NOT NULL,
    username TEXT NOT NULL,
