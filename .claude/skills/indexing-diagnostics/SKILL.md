@@ -2261,7 +2261,7 @@ Telemetry here carries URLs, type keys, counts and timings, never field values.
 
 ### The "Indexing speedup" dashboard
 
-The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) charts these numbers for the time range, limited by its Realm picker. Its first rows compare the shadow Node indexer (`node-index-diagnosis`); the rows below come after them, with the per-card cost last. The panels for these rows run the queries in the steps below, so start there for a trend or a ranking, and come back to SQL to filter further or to drill into one job. Each panel answers one question:
+The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) charts these numbers for the time range, limited by its Realm picker. Its first rows compare the shadow Node indexer (`node-index-diagnosis`); the rows in this table come after them, with the per-card cost last. The panels in the table run the queries in the steps below, so start there for a trend or a ranking, and come back to SQL to filter further or to drill into one job. Each panel answers one question:
 
 | Row                      | Panel                                                | What it answers                                                                                                                        |
 | ------------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
