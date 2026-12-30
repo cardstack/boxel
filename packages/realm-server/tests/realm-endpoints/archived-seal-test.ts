@@ -32,7 +32,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       fixture: 'blank',
       permissions: {
         '@owner:localhost': ['read', 'write', 'realm-owner'],
-        member: ['read'],
+        '@member:localhost': ['read'],
         '*': ['read'],
       },
       onRealmSetup(args: {
@@ -57,7 +57,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     }
 
     function memberJWT() {
-      return `Bearer ${createJWT(testRealm, 'member', ['read'])}`;
+      return `Bearer ${createJWT(testRealm, '@member:localhost', ['read'])}`;
     }
 
     function assertArchived403(
@@ -487,7 +487,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       test('a HEAD from a caller who may not read the realm gets the answer it gets while the realm is active', async function (assert) {
         let callers: [string, string | undefined][] = [
           ['anonymous', undefined],
-          ['unpermitted', `Bearer ${createJWT(testRealm, 'stranger', [])}`],
+          [
+            'unpermitted',
+            `Bearer ${createJWT(testRealm, '@stranger:localhost', [])}`,
+          ],
         ];
         let heads = [...contentHeads, ...missingTwins, ...otherHeads];
         // Where each caller's answer to `heads[index]` sits in a result.
@@ -607,7 +610,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'stranger', [])}`,
+            `Bearer ${createJWT(testRealm, '@stranger:localhost', [])}`,
           );
         assert.strictEqual(
           stranger.status,

@@ -13,10 +13,7 @@ import {
 } from '../expression.ts';
 import { aiBotUsername, submissionBotUsername } from '../constants.ts';
 import { getMatrixUsername } from '../matrix-client.ts';
-import {
-  isUserOfMatrixServer,
-  matrixServerNameOf,
-} from '../matrix-server-name.ts';
+import { isMatrixUserId, isUserOfMatrixServer } from '../matrix-server-name.ts';
 import {
   accountCheck,
   effectiveRealmPermissions,
@@ -251,7 +248,7 @@ function isDirectWriterRow(
 ): boolean {
   return (
     write &&
-    matrixServerNameOf(username) !== undefined &&
+    isMatrixUserId(username) &&
     !isBotAccount(username, matrixServerName)
   );
 }

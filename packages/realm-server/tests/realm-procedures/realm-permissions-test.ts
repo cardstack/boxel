@@ -241,12 +241,20 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           "The request body does not specify realm permissions correctly: 'assume-user' is not a valid permission",
         ],
         // A row names a user by their full Matrix id, or is `*` or `users`.
-        ...['0', 'mary', '@mary', 'mary:example.test', '@mary:', 'Users'].map(
-          (name): [string, string] => [
-            body({ [name]: ['read', 'write'] }),
-            `The request body does not specify realm permissions correctly: ${JSON.stringify(name)} is not a user: name a user by their full Matrix id, such as @someone:example.com, or use * or users`,
-          ],
-        ),
+        ...[
+          '0',
+          'mary',
+          '@mary',
+          'mary:example.test',
+          '@mary:',
+          'Users',
+          '@mary:example.test ',
+          '@ma ry:example.test',
+          '@mary:/example.test',
+        ].map((name): [string, string] => [
+          body({ [name]: ['read', 'write'] }),
+          `The request body does not specify realm permissions correctly: ${JSON.stringify(name)} is not a user: name a user by their full Matrix id, such as @someone:example.com, or use * or users`,
+        ]),
       ];
       for (let [requestBody, message] of cases) {
         let refusal = await refusedFor(requestBody);

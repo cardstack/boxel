@@ -127,9 +127,10 @@ module(basename(import.meta.filename), function () {
         mary: ['read', 'write'],
         '0': ['read', 'write'],
         '@mango': ['read', 'write'],
+        '@padded:localhost ': ['read', 'write'],
       });
 
-      for (let name of ['mary', '0', '@mango']) {
+      for (let name of ['mary', '0', '@mango', '@padded:localhost ']) {
         assert.false(
           await isDirectWriter(dbAdapter, realmURL, name, 'localhost'),
           name,
