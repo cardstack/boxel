@@ -107,18 +107,6 @@ class FieldErrorUsage extends Component {
           @description='The FormIssue: { targetPath, severity, message, ruleId? }.'
         />
       </:api>
-      <:cssVars as |Css|>
-        <Css.Basic
-          @name='--pretui-issue-warning'
-          @value='var(--warning)'
-          @description='Fill of the warning triangle.'
-        />
-        <Css.Basic
-          @name='--pretui-issue-info'
-          @value='var(--pretui-info)'
-          @description='Fill of the info glyph.'
-        />
-      </:cssVars>
     </FreestyleUsage>
     <style scoped>
       .demo-forms-errorstage {

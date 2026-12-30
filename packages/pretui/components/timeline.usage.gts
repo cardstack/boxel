@@ -63,7 +63,7 @@ const SHIPMENT: TimelineEvent[] = [
     at: '2026-06-11T11:30:00Z',
     status: 'blocked',
     person: 'Yusuf Demirci',
-    icon: 'triangle-alert',
+    icon: 'file-text',
     body: 'Phytosanitary certificate named the cultivar but not the estate. Re-issued and cleared in nine days.',
   },
   {

@@ -49,8 +49,7 @@ export async function revertHistoryOperation(
   decision: GateDecision | undefined,
   writeContext: WriteContext | undefined,
   // The caller's policy audit, so a revert that would bring back another
-  // version of a realm's policy is judged as an `update` of it is: refused
-  // for an app connected with OAuth (ADR 021 §1.6).
+  // version of a realm's policy is audited as an `update` of it is.
   policyAudit: PolicyAuditOptions | undefined,
 ): Promise<OperationHistoryResult> {
   let history = core.history;

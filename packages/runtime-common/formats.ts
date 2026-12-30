@@ -175,4 +175,7 @@ export const FITTED_FORMATS = [
       },
     ],
   },
-];
+] as const;
+
+export type FittedFormatId =
+  (typeof FITTED_FORMATS)[number]['specs'][number]['id'];
