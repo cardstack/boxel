@@ -78,8 +78,8 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup :deep(.pretui-btn) {
           position: relative;
         }
-        /* the hovered / focused button draws on top of the shared edge */
-        .pretui-btngroup :deep(.pretui-btn:hover) {
+        /* the hovered / open / focused button draws on top of the shared edge */
+        .pretui-btngroup :deep(.pretui-btn:where(:hover, [aria-expanded='true']:is([aria-haspopup], [data-ebd-id]))) {
           z-index: 1;
         }
         .pretui-btngroup :deep(.pretui-btn:focus-visible) {
@@ -170,6 +170,7 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup[data-appearance] :deep(.pretui-btn[data-appearance]) {
           --pretui-btn-surface: initial;
           --pretui-btn-surface-hover: initial;
+          --pretui-btn-surface-open: initial;
           --pretui-btn-text-hover: initial;
           --pretui-btn-edge: initial;
           --pretui-btn-elevation: initial;
@@ -189,6 +190,7 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup[data-appearance='outlined'] :deep(.pretui-btn[data-appearance]) {
           --pretui-btn-surface: var(--pretui-button-secondary-bg, transparent);
           --pretui-btn-surface-hover: color-mix(in oklch, var(--pretui-btn-tint) 18%, var(--pretui-button-secondary-bg, transparent));
+          --pretui-btn-surface-open: color-mix(in oklch, var(--pretui-btn-tint) 10%, var(--pretui-button-secondary-bg, transparent));
           --pretui-btn-edge: var(--pretui-button-edge, var(--pretui-btn-hairline, color-mix(in oklch, var(--pretui-tone) 45%, var(--border))));
           --pretui-btn-text: var(--pretui-button-fg, var(--pretui-btn-ink, color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))));
           --pretui-btn-text-hover: var(--pretui-button-fg, var(--pretui-btn-ink, color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))));
@@ -203,6 +205,7 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup[data-appearance='plain'] :deep(.pretui-btn[data-appearance]) {
           --pretui-btn-text: var(--pretui-button-fg, var(--pretui-btn-ink-quiet, color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))));
           --pretui-btn-surface-hover: color-mix(in oklch, var(--pretui-btn-tint) 18%, transparent);
+          --pretui-btn-surface-open: color-mix(in oklch, var(--pretui-btn-tint) 10%, transparent);
           --pretui-btn-text-hover: var(--pretui-button-fg, var(--pretui-btn-ink, color-mix(in oklch, var(--pretui-tone) 30%, var(--foreground))));
         }
         .pretui-btngroup[data-appearance='link'] :deep(.pretui-btn[data-appearance]) {

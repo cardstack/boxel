@@ -302,8 +302,9 @@ export class Button extends Component<ButtonSignature> {
       /* layered, so a caller's plain CSS wins without fighting specificity */
       @layer PretComponent {
         /* Each appearance only sets --pretui-btn-surface/-text/-edge (plus
-           their -hover twins); the rules below are the only ones that paint.
-           One border carries the edge, so fill and edge change together. */
+           their -hover twins and --pretui-btn-surface-open); the rules below
+           are the only ones that paint. One border carries the edge, so fill
+           and edge change together. */
         .pretui-btn {
           /* hover tints: the tone's lightness pulled toward --foreground, so a
              light tone (warning, a mint primary) still reads on a light card
@@ -316,6 +317,7 @@ export class Button extends Component<ButtonSignature> {
 
           --pretui-btn-surface: initial;
           --pretui-btn-surface-hover: initial;
+          --pretui-btn-surface-open: initial;
           --pretui-btn-text: initial;
           --pretui-btn-text-hover: initial;
           --pretui-btn-edge: initial;
@@ -369,6 +371,30 @@ export class Button extends Component<ButtonSignature> {
               var(--pretui-btn-text-hover, var(--pretui-btn-text, inherit))
             );
           }
+        }
+        /* A trigger keeps a fill while its popup is open, hovered or not.
+           aria-expanded alone would also match disclosure buttons, whose
+           content can stay open for good. BoxelDropdown's triggers have no
+           aria-haspopup, so data-ebd-id identifies those. */
+        .pretui-btn[aria-expanded='true']:is(
+            [aria-haspopup],
+            [data-ebd-id]
+          ):not(:disabled, [aria-disabled='true']) {
+          background: var(
+            --pretui-button-bg-hover,
+            var(
+              --pretui-btn-surface-open,
+              var(--pretui-btn-surface-hover, transparent)
+            )
+          );
+          border-color: var(
+            --pretui-button-edge-hover,
+            var(--pretui-btn-edge-hover, var(--pretui-btn-edge, transparent))
+          );
+          color: var(
+            --pretui-button-fg-hover,
+            var(--pretui-btn-text-hover, var(--pretui-btn-text, inherit))
+          );
         }
         .pretui-btn:active:not(:disabled, [aria-disabled='true']) {
           transform: translateY(0.5px);
@@ -503,6 +529,11 @@ export class Button extends Component<ButtonSignature> {
         }
         .pretui-btn[data-appearance='outlined'] {
           --pretui-btn-surface: var(--pretui-button-secondary-bg, transparent);
+          --pretui-btn-surface-open: color-mix(
+            in oklch,
+            var(--pretui-btn-tint) 10%,
+            var(--pretui-button-secondary-bg, transparent)
+          );
           --pretui-btn-edge: var(
             --pretui-button-edge,
             var(
@@ -569,6 +600,11 @@ export class Button extends Component<ButtonSignature> {
           --pretui-btn-surface-hover: color-mix(
             in oklch,
             var(--pretui-btn-tint) 18%,
+            transparent
+          );
+          --pretui-btn-surface-open: color-mix(
+            in oklch,
+            var(--pretui-btn-tint) 10%,
             transparent
           );
           --pretui-btn-text: var(
