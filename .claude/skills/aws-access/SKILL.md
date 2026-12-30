@@ -414,21 +414,24 @@ The realm-server's persistent storage lives on EFS, mounted into the realm-serve
 2. The fs-explorer task's IAM role has `elasticfilesystem:ClientMount` and `ClientRootAccess`, which reading as root needs, but **not** `ClientWrite`. The file system's own policy (`aws_efs_file_system_policy.storage` in infra's `boxel-realm-server` config) grants the realm server alone, so EFS holds every other client to its role.
 3. Caddy `file-server` has no write endpoints.
 
-To see what EFS lets each client do, read the permissions it recorded for each connection. `NewClientConnection` is a client connecting, and `UpdateClientConnection` is a connected client whose permissions changed. Only `boxel-realm-server` and `boxel-realm-historian` should have `ClientWrite`. A client that connects without a role shows as `ANONYMOUS_PRINCIPAL`, and should have `AccessDenied`.
+To see what EFS lets each client do, read the permissions it recorded for each connection. `NewClientConnection` is a client connecting, and `UpdateClientConnection` is a connected client whose permissions changed. Only `boxel-realm-server` and `boxel-realm-historian` should have `ClientWrite`. Start at or after the time the file system's policy was applied: a connection made before it keeps a record that shows `ClientWrite`, even once EFS has taken write away. A client that connects without a role may not be recorded, so finding none doesn't show that none tried.
 
 ```sh
+PROFILE=claude-staging                         # or claude-prod
+SINCE=2027-01-05T15:00:00Z                     # no earlier than the policy; CloudTrail keeps 90 days
 for EVENT in NewClientConnection UpdateClientConnection; do
-  aws --profile $PROFILE cloudtrail lookup-events --max-items 200 \
+  aws --profile $PROFILE cloudtrail lookup-events --start-time "$SINCE" \
     --lookup-attributes AttributeKey=EventName,AttributeValue=$EVENT \
     --query 'Events[].CloudTrailEvent' --output json \
     | jq -r '.[] | fromjson | [.eventTime, .eventName,
         (.userIdentity.sessionContext.sessionIssuer.userName // .userIdentity.accountId),
+        (.serviceEventDetails.sourceIpAddress // ""),
         ([.resources[]?.ARN | select(contains(":file-system/")) | split("/")[1]] | join(",")),
         (.serviceEventDetails.permissions | tojson), (.errorCode // "")] | @tsv'
 done
 ```
 
-Loki's and Synapse's file systems show up too, under the `loki-` and `matrix-` roles.
+The address tells apart tasks that share a role. Loki's and Synapse's file systems show up too, under the `loki-` and `matrix-` roles.
 
 ### Filesystem layout
 
