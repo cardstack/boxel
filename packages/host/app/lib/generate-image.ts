@@ -2,6 +2,9 @@ import { uint8ArrayToBase64 } from '@cardstack/runtime-common';
 import { DEFAULT_IMAGE_GENERATION_LLM } from '@cardstack/runtime-common/matrix-constants';
 
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
+// Models that only make images, such as GPT Image, answer here and refuse the
+// chat endpoint.
+const OPENROUTER_IMAGES_URL = 'https://openrouter.ai/api/v1/images';
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
   'image/png': 'png',
@@ -31,38 +34,75 @@ export interface GeneratedImage {
   base64: string;
 }
 
+type Send = (request: {
+  url: string;
+  requestBody: string;
+}) => Promise<Response>;
+
+interface ImageRequest {
+  prompt: string;
+  sourceImageDataUrl?: string;
+  model?: string;
+  // Such as `4:3`. Unset, the model chooses.
+  aspectRatio?: string;
+}
+
 // Sends one image request to the model through the realm server's proxy, as
 // `send` does it, and returns the first image in the answer. The request
 // spends the user's credit whether or not an image comes back.
 export async function generateImage(
-  {
-    prompt,
-    sourceImageDataUrl,
-    model,
-  }: { prompt: string; sourceImageDataUrl?: string; model?: string },
-  send: (request: { url: string; requestBody: string }) => Promise<Response>,
+  request: ImageRequest,
+  send: Send,
 ): Promise<GeneratedImage> {
-  let response = await send({
-    url: OPENROUTER_CHAT_URL,
-    requestBody: JSON.stringify({
-      model: model?.trim() || DEFAULT_IMAGE_GENERATION_LLM,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            ...(sourceImageDataUrl
-              ? [{ type: 'image_url', image_url: { url: sourceImageDataUrl } }]
-              : []),
-          ],
-        },
-      ],
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(`Failed to generate an image: ${response.statusText}`);
+  try {
+    return await generateThroughChat(request, send);
+  } catch (error) {
+    // The chat endpoint refuses an image-only model, at no cost, with a
+    // message that names the endpoint to use instead. Following it keeps a
+    // list of such models out of this code. It does upload the source image
+    // twice for one.
+    if (!(error as Error)?.message?.includes('/api/v1/images endpoint')) {
+      throw error;
+    }
   }
-  let responseData = await response.json();
+  return await generateThroughImages(request, send);
+}
+
+function imageReference(url: string) {
+  return { type: 'image_url', image_url: { url } };
+}
+
+// A refusal reaches here in one of two ways: `send` throws it, or it returns
+// a response that isn't ok, with the reason in its body. Both leave as an
+// error that carries the reason.
+async function postJSON(send: Send, url: string, body: object): Promise<any> {
+  let response = await send({ url, requestBody: JSON.stringify(body) });
+  if (!response.ok) {
+    let reason = await response.text().catch(() => '');
+    throw new Error(
+      `Failed to generate an image: ${reason || response.statusText}`,
+    );
+  }
+  return await response.json();
+}
+
+async function generateThroughChat(
+  { prompt, sourceImageDataUrl, model, aspectRatio }: ImageRequest,
+  send: Send,
+): Promise<GeneratedImage> {
+  let responseData = await postJSON(send, OPENROUTER_CHAT_URL, {
+    model: model?.trim() || DEFAULT_IMAGE_GENERATION_LLM,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          ...(sourceImageDataUrl ? [imageReference(sourceImageDataUrl)] : []),
+        ],
+      },
+    ],
+    ...(aspectRatio ? { image_config: { aspect_ratio: aspectRatio } } : {}),
+  });
   let message = responseData.choices?.[0]?.message;
   let dataUrl: string | undefined = Array.isArray(message?.images)
     ? message.images
@@ -92,6 +132,30 @@ export async function generateImage(
     );
   }
   return { mimeType: mimeMatch[1], base64: dataUrl.slice(commaIndex + 1) };
+}
+
+async function generateThroughImages(
+  { prompt, sourceImageDataUrl, model, aspectRatio }: ImageRequest,
+  send: Send,
+): Promise<GeneratedImage> {
+  let responseData = await postJSON(send, OPENROUTER_IMAGES_URL, {
+    model: model?.trim() || DEFAULT_IMAGE_GENERATION_LLM,
+    prompt,
+    ...(sourceImageDataUrl
+      ? { input_references: [imageReference(sourceImageDataUrl)] }
+      : {}),
+    ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+  });
+  let image = responseData.data?.[0];
+  if (!image?.b64_json) {
+    throw new Error(
+      'Image generation failed: No image was generated in the response.',
+    );
+  }
+  return {
+    mimeType: image.media_type ?? 'image/png',
+    base64: image.b64_json,
+  };
 }
 
 // A source image as the data URL the model takes. A data URL is used as it

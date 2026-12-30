@@ -514,6 +514,7 @@ export class GenerateThumbnailInput extends CardDef {
   @field targetCardId = contains(StringField);
   @field cardName = contains(StringField); // card name for filename generation
   @field llmModel = contains(StringField);
+  @field aspectRatio = contains(StringField); // optional: such as "4:3"; unset, the model chooses
 }
 
 export class GenerateThumbnailOutput extends CardDef {

@@ -78,6 +78,7 @@ export default class GenerateThumbnailTool extends HostBaseTool<
           ? await sourceImageDataUrl(sourceUrlTrimmed, (url) => fetch(url))
           : undefined,
         model: input.llmModel,
+        aspectRatio: input.aspectRatio?.trim() || undefined,
       },
       async ({ url, requestBody }) =>
         (
