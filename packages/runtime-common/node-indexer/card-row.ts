@@ -143,12 +143,19 @@ function withTitle(paths: readonly string[]): string[] {
 // The type's display name, or its class name when that is `Card`, as
 // `friendlyCardType` in `packages/runtime-common/helpers/card-type-display-name.ts`
 // gives it.
-function cardTypeName({ typeName, displayNames }: ResolvedDefinition): string {
+function cardTypeName({
+  codeRef,
+  typeName,
+  displayNames,
+}: ResolvedDefinition): string {
   if (typeName !== null && typeName !== 'Card') {
     return typeName;
   }
-  // Only `CardDef` goes by `Card` in `displayNames`.
-  return displayNames[0] === 'Card' ? 'CardDef' : displayNames[0];
+  // `displayNames` has the class name of every class that goes by `Card` but
+  // `CardDef`, whose own name is `Card` there. A class can be named `Card` too.
+  return 'name' in codeRef && codeRef.name === 'CardDef'
+    ? 'CardDef'
+    : displayNames[0];
 }
 
 // How the document spells a reference: a prefix-form one as it is, and any

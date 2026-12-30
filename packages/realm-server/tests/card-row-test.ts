@@ -1422,6 +1422,30 @@ export class Report extends Paper {
     assert.deepEqual(displayNames, ['Quarterly Report', 'Paper', 'Card']);
   });
 
+  test("gives a type that goes by CardDef's name its class name as the card type", async function (assert) {
+    let modules = {
+      'types.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+export class Card extends CardDef {
+  static displayName = 'Card';
+}
+export class Ticket extends CardDef {}
+`,
+    };
+    let cardType = async (type: string) =>
+      (
+        await computeCardRow(
+          inputFor('a.json', card('./types', type, {}), modules),
+        )
+      ).searchDoc._cardType;
+    assert.strictEqual(await cardType('Card'), 'Card');
+    assert.strictEqual(await cardType('Ticket'), 'Ticket');
+    let { searchDoc } = await computeCardRow(
+      inputFor('a.json', card('@cardstack/base/card-api', 'CardDef', {}), {}),
+    );
+    assert.strictEqual(searchDoc._cardType, 'CardDef');
+  });
+
   test('names a type by its own module, however the file reaches it', async function (assert) {
     let { serialized, types } = await computeCardRow(
       inputFor(
@@ -1451,6 +1475,22 @@ export class Report extends Paper {}
     assert.deepEqual(serialized.data.meta.adoptsFrom, {
       type: 'ancestorOf',
       card: { module: rri('./report'), name: 'Report' },
+    });
+  });
+
+  test('finds the module of a card whose folder has the name of the module', async function (assert) {
+    let { serialized, types } = await computeCardRow(
+      inputFor('report/Report/a.json', card('..', 'Report'), {
+        'report.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+export class Report extends CardDef {}
+`,
+      }),
+    );
+    assert.strictEqual(types[0], `${REALM}report/Report`);
+    assert.deepEqual(serialized.data.meta.adoptsFrom, {
+      module: rri('..'),
+      name: 'Report',
     });
   });
 
