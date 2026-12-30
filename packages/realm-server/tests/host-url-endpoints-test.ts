@@ -32,6 +32,7 @@ const {
   ensureDirSync,
   pathExistsSync,
   readdirSync,
+  readFileSync,
   readJSONSync,
   removeSync,
   writeFileSync,
@@ -846,7 +847,8 @@ module(basename(import.meta.filename), function () {
       writeFileSync(join(copyDir, 'edited.txt'), 'edited in the copy alone');
       assert.strictEqual((await takeOver(SPACE_URL, WRITER)).status, 201);
 
-      let path = '/kiwi/test-legacy-published-site/';
+      let endpoint = `test-legacy-published-site-${basename(copyDir)}`;
+      let path = `/kiwi/${endpoint}/`;
       assert.deepEqual(await keptWorkspaces(), [path]);
       let url = new URL(path, testRealmURL);
       assert.deepEqual(
@@ -855,7 +857,7 @@ module(basename(import.meta.filename), function () {
         'nobody else has a permission in it',
       );
       let config = readJSONSync(
-        join(realmsRootPath, 'kiwi', 'test-legacy-published-site/realm.json'),
+        join(realmsRootPath, 'kiwi', endpoint, 'realm.json'),
       );
       assert.strictEqual(
         config.data.attributes.cardInfo.name,
@@ -978,7 +980,7 @@ module(basename(import.meta.filename), function () {
 
     test('taking over a legacy address at an unclaimed site name claims the name for the caller', async function (assert) {
       let siteURL = 'http://oldshop.localhost/';
-      await publishLegacyCopy(siteURL);
+      let siteCopy = await publishLegacyCopy(siteURL);
 
       let response = await takeOver(siteURL);
       assert.strictEqual(response.status, 201, 'HTTP 201 status');
@@ -988,15 +990,48 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(claim?.removed_at, null);
       assert.false(await isPublished(siteURL));
 
-      await publishLegacyCopy(SPACE_URL);
+      let spaceCopy = await publishLegacyCopy(SPACE_URL);
       assert.strictEqual((await takeOver(SPACE_URL)).status, 201);
       assert.deepEqual(
-        await keptWorkspaces(),
-        [
-          '/mango/test-legacy-published-site-2/',
-          '/mango/test-legacy-published-site/',
-        ].sort(),
+        (await keptWorkspaces()).sort(),
+        [siteCopy, spaceCopy]
+          .map(
+            (copyDir) =>
+              `/mango/test-legacy-published-site-${basename(copyDir)}/`,
+          )
+          .sort(),
         'a second copy gets a workspace of its own',
+      );
+    });
+
+    test('a takeover run again keeps the copy’s files when another copy was taken over in between', async function (assert) {
+      let siteURL = 'http://oldshop.localhost/';
+      let copyDir = await publishLegacyCopy(siteURL);
+      writeFileSync(join(copyDir, 'edited.txt'), 'edited in the copy alone');
+      // A `realm.json` that can't be read as a file fails the takeover before
+      // the workspace is made.
+      let config = join(copyDir, 'realm.json');
+      let contents = readFileSync(config, 'utf8');
+      removeSync(config);
+      ensureDirSync(config);
+      assert.strictEqual((await takeOver(siteURL)).status, 500);
+      assert.deepEqual(await keptWorkspaces(), [], 'no workspace is made');
+
+      await publishLegacyCopy(SPACE_URL);
+      assert.strictEqual((await takeOver(SPACE_URL)).status, 201);
+
+      removeSync(config);
+      writeFileSync(config, contents);
+      assert.strictEqual((await takeOver(siteURL)).status, 201);
+      assert.false(await isPublished(siteURL), 'the copy is unpublished');
+      let kept = await keptWorkspaces();
+      assert.strictEqual(kept.length, 2, 'each copy has its own workspace');
+      assert.strictEqual(
+        kept.filter((path) =>
+          pathExistsSync(join(realmsRootPath, path, 'edited.txt')),
+        ).length,
+        1,
+        'the edited file is kept',
       );
     });
 

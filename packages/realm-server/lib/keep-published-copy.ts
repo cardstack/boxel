@@ -49,7 +49,10 @@ export type KeepPublishedCopyDeps = Pick<
 // Removing the copy can fail partway, with some of its files gone already, and
 // the takeover is then run again. The workspace made the first time holds
 // every file, so its URL is noted beside the copy's files and no second one is
-// made while it exists. `forgetKeptCopy` deletes the note.
+// made while it exists. `forgetKeptCopy` deletes the note. The URL holds the
+// copy's own id: a note can name a workspace that was never made, and if
+// another copy's workspace could take that URL, the next run would take that
+// workspace for this copy's and the copy's files would be deleted unkept.
 //
 // Answers the user the workspace belongs to. That is `owner`, or whoever ran
 // the takeover the first time. Undefined when there were no files to keep.
@@ -81,7 +84,7 @@ export async function keepPublishedCopy(
       await copyDirectory(copyPath, stagedPath);
     });
     let endpoint = await freeEndpoint(
-      `${deriveRealmName(copy.source_url)}-legacy-published-site`,
+      `${deriveRealmName(copy.source_url)}-legacy-published-site-${copy.disk_id}`,
       owner,
       deps,
     );
