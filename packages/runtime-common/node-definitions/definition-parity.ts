@@ -1,5 +1,8 @@
 import type { DBAdapter } from '../db.ts';
-import type { DefinitionLookup } from '../definition-lookup.ts';
+import {
+  notifyDefinitionTrustChanged,
+  type DefinitionLookup,
+} from '../definition-lookup.ts';
 import { param, query } from '../expression.ts';
 import { logger } from '../log.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
@@ -129,6 +132,11 @@ export async function checkDefinitionParity(
       }
       let identity = identityOf(node, indexerVersion);
       await recordVerdicts(dbAdapter, identity, checks, hashesOf(node), jobId);
+      await notifyDefinitionTrustChanged(
+        dbAdapter,
+        identity.realmURL,
+        identity.moduleURL,
+      );
       for (let check of checks) {
         checked.verdicts[check.verdict]++;
         emitVerdict(identity, check, jobId);

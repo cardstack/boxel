@@ -12,6 +12,7 @@ import {
   type LinkedFieldDefinition,
   type LinkedFields,
   type LinkedFormula,
+  type LinkedRealmRead,
   type LinkedStoredFields,
 } from '@cardstack/bxl';
 import { RuntimeLimitError } from '@cardstack/bxl/jqtools/evaluate/runtimeState';
@@ -38,6 +39,7 @@ import { internalKeyOf } from '../internal-key.ts';
 import { isPlainObject } from '../is-plain-object.ts';
 import type { BrokenLinkSummary } from '../index.ts';
 import { resolveRRIReference, rri } from '../realm-identifiers.ts';
+import { realmNameIn, UNNAMED_REALM } from '../realm-name.ts';
 import type { LooseCardResource } from '../resource-types.ts';
 import { baseComputed, type ComputedFieldContext } from './base-computeds.ts';
 import { DefinitionUnsupportedError } from './definition-errors.ts';
@@ -63,8 +65,8 @@ export interface ComputedFieldsInput
   // The card's own resource, as its file holds it.
   resource: LooseCardResource;
   // What the realm keeps beside the card's fields, as the browser's index
-  // visit gives it to the card: `lastModified` in epoch seconds, `realmInfo`,
-  // and the `captures` the card has.
+  // visit gives it to the card: `lastModified` in epoch seconds and the
+  // `captures` the card has.
   meta?: LinkedCardMeta;
   // The index pass the card is computed in. Without one, the card gets a pass
   // of its own in which every link reads as one that couldn't be loaded.
@@ -118,7 +120,8 @@ export interface ComputedFieldFacts {
   // Every link target the card's computed fields and searchable routes read,
   // found, missing or broken, in the order first read, then the target of each
   // broken link that nothing read, as `computeCardDeps` takes them. Each joins
-  // the row's index deps.
+  // the row's index deps. The `realm.json` of each realm whose name a field
+  // read is one, without a resource: the row takes nothing from its type.
   linkedReads: LinkedRead[];
   // The targets whose files no longer hold the bytes their committed rows were
   // built from. They read as broken, so a comparison with the browser's row
@@ -145,6 +148,9 @@ export interface ComputedFieldsPassOptions
   // Where the pass reads linked cards. Without one, every link reads as one
   // that couldn't be loaded.
   links?: SnapshotLinkedCardReader;
+  // What the indexed realm says of itself. Its `name` is what a card there
+  // reads when `links` can't read the realm's `realm.json`.
+  realmInfo?: Record<string, unknown>;
   // A URL in the prefix form of the realm it is in, when that realm has one,
   // which is how a card there spells its own id. Defaults to the URL as it is.
   unresolveURL?(url: string): string;
@@ -160,8 +166,9 @@ export interface ComputedFieldsPassOptions
 // Evaluates the computed fields of a card, and of every compound value in it,
 // adds their values to the stored ones, and builds the card's search doc from
 // both. A field whose value depends on a query's results has none, as the
-// browser's row leaves it out: one the definition marks `tainted` isn't run,
-// and any other shows it when it runs. Nor has a computed link that links to
+// browser's row leaves it out, which shows when it runs: a formula can name a
+// query's field and return before it reads it. Nor has one that reads a path
+// nothing is known about, which isn't run, or a computed link that links to
 // nothing. A field whose evaluation fails is `null`.
 //
 // Throws for a computed field of the base realm's that has no implementation
@@ -257,7 +264,15 @@ export class ComputedFieldsPass {
     this.#options = options;
     this.#pass = createLinkedEvaluationPass({
       read: (id) => this.#load(id),
+      readRealm: (cardId) => this.#readRealm(cardId),
     });
+  }
+
+  // Whether a target's read failed for a reason that says nothing about it. The
+  // pass keeps the link broken, so a card computed after such a read needs a new
+  // pass to have it tried again.
+  get hasFailedReads(): boolean {
+    return this.#failed.size > 0;
   }
 
   // How much work the pass has done and saved, for every card computed
@@ -618,6 +633,37 @@ export class ComputedFieldsPass {
     return load;
   }
 
+  // The name of the realm a card is in, from that realm's `realm.json`. It is
+  // read through the same view as linked cards are, so that a name newer than
+  // the row being compared shows as a superseded read.
+  async #readRealm(cardId: string): Promise<LinkedRealmRead> {
+    let { links, realmInfo, unresolveURL } = this.#options;
+    let realm = await links?.realmOf(cardId);
+    if (!links || !realm) {
+      return { name: null };
+    }
+    let url = `${realm.url}realm`;
+    let source = unresolveURL?.(url) ?? url;
+    let read = await links.read(source);
+    if (read.status === 'superseded') {
+      this.#superseded.add(source);
+    } else if (read.status === 'error') {
+      this.#noteError(source, read);
+    }
+    if (read.status === 'not-found' || read.status === 'error') {
+      this.#broken.set(source, read.status);
+    }
+    let name: unknown;
+    if (read.status === 'found') {
+      name = realmNameIn(JSON.parse(read.content));
+    } else if (read.status === 'not-found') {
+      name = UNNAMED_REALM;
+    } else if (realm.isIndexingRealm) {
+      name = realmInfo?.name;
+    }
+    return { name: typeof name === 'string' ? name : null, source };
+  }
+
   // The id a link's target has for itself, which the link may spell another
   // way: with `.json`, or by the URL of a realm that has a prefix. A file keeps
   // its extension.
@@ -791,7 +837,7 @@ export class ComputedFieldsPass {
     compound: LinkedCompound | undefined,
     path: string,
   ): Promise<StoredValue | 'omitted' | undefined> {
-    if (field.computed?.tainted) {
+    if (field.computed?.tainted?.reason === 'unresolved-read') {
       return 'omitted';
     }
     let {
@@ -952,7 +998,9 @@ export class ComputedFieldsPass {
         ? await this.#typeNamed(field.fieldOrCard, context, true)
         : {}),
       ...(empty?.kind === 'primitive' ? { emptyValue: empty.value } : {}),
-      ...(field.query || field.computed?.tainted ? { tainted: true } : {}),
+      ...(field.query || field.computed?.tainted?.reason === 'unresolved-read'
+        ? { tainted: true }
+        : {}),
       ...(field.isComputed
         ? { computed: await this.#computedOf(name, field, definition, context) }
         : {}),

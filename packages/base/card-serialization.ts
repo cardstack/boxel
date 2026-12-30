@@ -135,7 +135,7 @@ export function unidentifiedDefinitionError(
   return new Error(
     `${context}: ${definition.name || 'an anonymous class'} has no identity. ` +
       `A card or field definition gets its identity from the module that exports it. ` +
-      `A module that exports one made by a call, such as enumField(...), must wrap the call in ` +
+      `A module that exports one made by a call, other than a direct enumField(...), must wrap the call in ` +
       `markDefinition from '@cardstack/base/mark-definition'. ` +
       `A definition declared inside a test gets one from shimTestModule or tagTestModuleExports ` +
       `(host tests/helpers/identity-tags.ts).`,

@@ -21,6 +21,7 @@ import { eq, gt } from '@cardstack/boxel-ui/helpers';
 import ClipboardCheck from '@cardstack/boxel-icons/clipboard-check';
 import ChartBar from '@cardstack/boxel-icons/chart-bar';
 import FlaskConical from '@cardstack/boxel-icons/flask-conical';
+import { bxl, jq } from '@cardstack/bxl';
 
 // Three cards that hold an AI assistant evaluation end to end.
 //
@@ -33,22 +34,9 @@ import FlaskConical from '@cardstack/boxel-icons/flask-conical';
 
 // Turns a number into a 0..100 score: full marks at or under `best`, none at
 // or over `worst`, linear in between.
-function ramp(value: number | undefined | null, best: number, worst: number) {
-  if (value == null || Number.isNaN(value)) {
-    return 0;
-  }
-  if (value <= best) {
-    return 100;
-  }
-  if (value >= worst) {
-    return 0;
-  }
-  return Math.round((100 * (worst - value)) / (worst - best));
-}
+export const helper_ramp = jq`def helper_ramp($value; $best; $worst): if (($value == null) or (js_number_is_finite($value) | not)) then 0 else if js_le($value; $best) then 100 else if js_le($worst; $value) then 0 else js_round(js_div(js_mul(100; js_sub($worst; $value)); js_sub($worst; $best))) end end end;`;
 
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value));
-}
+export const helper_clamp = jq`def helper_clamp($value; $min; $max): js_min($max; js_max($min; $value));`;
 
 function money(value: number | undefined | null) {
   return value == null ? '–' : `$${value.toFixed(3)}`;
@@ -72,15 +60,10 @@ const TIERS = [
 ] as const;
 export type EffectivenessTier = (typeof TIERS)[number];
 
-// Verdicts where the host, ai-bot or runner broke first: the run says nothing
-// about the model. Such a result is left unscored rather than counted as a
-// zero, and the report's mean leaves it out.
-const UNSCORED_VERDICTS = ['host-failure', 'bot-failure', 'runner-failure'];
-
 // The one place the score-to-tier thresholds live: the result card computes
 // its own tier with it, and the report tints its headline number with it.
 function tierForScore(score: number | undefined | null): EffectivenessTier {
-  if (score == null || Number.isNaN(score)) {
+  if (score == null || !Number.isFinite(score)) {
     return 'pending';
   }
   if (score < 40) {
@@ -94,6 +77,14 @@ function tierForScore(score: number | undefined | null): EffectivenessTier {
   }
   return 'great';
 }
+
+// Verdicts where the host, ai-bot or runner broke first: the run says nothing
+// about the model. Such a result is left unscored rather than counted as a
+// zero, and the report's mean leaves it out.
+export const helper_isUnscored = jq`def helper_isUnscored($verdict): ["host-failure", "bot-failure", "runner-failure"] as $unscored | js_truthy($verdict) and js_includes($unscored; $verdict);`;
+
+// The BXL form of tierForScore, for computed fields. Change both together.
+export const helper_tierForScore = jq`def helper_tierForScore($score): if (($score == null) or (js_number_is_finite($score) | not)) then "pending" else if js_lt($score; 40) then "failed" else if js_lt($score; 70) then "rough" else if js_lt($score; 85) then "good" else "great" end end end end;`;
 
 // Whose key fills an approved slot: the eval user's own key (`{{userKey}}`),
 // or a key another user shares into the test workspace (`{{apiKey}}`).
@@ -517,14 +508,9 @@ export class EvaluationResultCard extends CardDef {
   @field analysis = contains(MarkdownField);
 
   @field durationSeconds = contains(NumberField, {
-    computeVia: function (this: EvaluationResultCard) {
-      if (!this.startedAt || !this.endedAt) {
-        return undefined;
-      }
-      return Math.round(
-        (this.endedAt.getTime() - this.startedAt.getTime()) / 1000,
-      );
-    },
+    computeVia: bxl(
+      jq`if ((js_truthy(.startedAt) | not) or (js_truthy(.endedAt) | not)) then null else js_round(js_div(js_sub(js_get_time(.endedAt); js_get_time(.startedAt)); 1000)) end`,
+    ),
   });
 
   // One number, 0 to 100. Half of it is the judged quality; the rest rewards
@@ -533,48 +519,24 @@ export class EvaluationResultCard extends CardDef {
   // run with an unscored verdict has no score. Otherwise empty until the
   // quality score is in.
   @field effectivenessScore = contains(NumberField, {
-    computeVia: function (this: EvaluationResultCard) {
-      if (this.verdict && UNSCORED_VERDICTS.includes(this.verdict)) {
-        return undefined;
-      }
-      if (this.verdict && this.verdict !== 'pass') {
-        return 0;
-      }
-      if (this.qualityScore == null) {
-        return undefined;
-      }
-      if (this.qualityScore <= 0) {
-        return 0;
-      }
-      let quality = clamp(this.qualityScore, 0, 10) * 10;
-      let turns = ramp(this.turnsCount, 5, 15);
-      let cost = ramp(this.cost, 0.1, 1);
-      let cache = clamp(this.cachingRate ?? 0, 0, 100);
-      let time = ramp(this.durationSeconds, 120, 600);
-      return Math.round(
-        0.5 * quality + 0.2 * turns + 0.1 * cost + 0.1 * cache + 0.1 * time,
-      );
-    },
+    computeVia: bxl.with({ helper_clamp, helper_isUnscored, helper_ramp })(
+      jq`if helper_isUnscored(.verdict) then null else if js_truthy(if js_truthy(.verdict) then (.verdict != "pass") else .verdict end) then 0 else if (.qualityScore == null) then null else if js_le(.qualityScore; 0) then 0 else (js_mul(helper_clamp(.qualityScore; 0; 10); 10)) as $quality | (helper_ramp(.turnsCount; 5; 15)) as $turns | (helper_ramp(.cost; 0.1; 1)) as $cost | (helper_clamp(if .cachingRate == null then 0 else .cachingRate end; 0; 100)) as $cache | (helper_ramp(.durationSeconds; 120; 600)) as $time | js_round(js_add(js_add(js_add(js_add(js_mul(0.5; $quality); js_mul(0.2; $turns)); js_mul(0.1; $cost)); js_mul(0.1; $cache)); js_mul(0.1; $time))) end end end end`,
+    ),
   });
 
   @field effectivenessTier = contains(
     enumField(StringField, { options: [...TIERS] }),
     {
-      computeVia: function (this: EvaluationResultCard): EffectivenessTier {
-        if (this.verdict && UNSCORED_VERDICTS.includes(this.verdict)) {
-          return 'unscored';
-        }
-        return tierForScore(this.effectivenessScore);
-      },
+      computeVia: bxl.with({ helper_isUnscored, helper_tierForScore })(
+        jq`if helper_isUnscored(.verdict) then "unscored" else helper_tierForScore(.effectivenessScore) end`,
+      ),
     },
   );
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: EvaluationResultCard) {
-      let model = this.modelName ?? this.model ?? 'unknown model';
-      let evalName = this.evalCard?.cardTitle;
-      return evalName ? `${model} · ${evalName}` : model;
-    },
+    computeVia: bxl(
+      jq`(((if .modelName == null then .model else .modelName end) as $value | if $value == null then "unknown model" else $value end)) as $model | .evalCard.cardTitle as $evalName | if js_truthy($evalName) then "\(js_string($model)) · \(js_string($evalName))" else $model end`,
+    ),
   });
 
   static isolated = class Isolated extends Component<typeof this> {
@@ -1049,19 +1011,15 @@ export class EvaluationReportCard extends CardDef {
   });
 
   @field totalCost = contains(NumberField, {
-    computeVia: function (this: EvaluationReportCard) {
-      return (this.results ?? []).reduce(
-        (sum, result) => sum + (result.cost ?? 0),
-        0,
-      );
-    },
+    computeVia: bxl(
+      jq`reduce (if .results == null then [] else .results end)[] as $result (0; . as $sum | js_add($sum; if $result.cost == null then 0 else $result.cost end))`,
+    ),
   });
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: EvaluationReportCard) {
-      let evalName = this.evalCard?.cardTitle ?? 'Evaluation';
-      return `${evalName} · ${this.sessionId ?? 'session'}`;
-    },
+    computeVia: bxl(
+      jq`(if .evalCard.cardTitle == null then "Evaluation" else .evalCard.cardTitle end) as $evalName | "\(js_string($evalName)) · \(js_string(if .sessionId == null then "session" else .sessionId end))"`,
+    ),
   });
 
   static isolated = class Isolated extends Component<typeof this> {

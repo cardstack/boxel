@@ -43,16 +43,6 @@ export interface KnownGap {
   differences: string[];
 }
 
-// For a card whose file has the name of its type's module, such as
-// `home.json` beside `home.gts`. `module` is the module's URL without its
-// extension.
-export function sharesNameWithModule(module: string): KnownGap {
-  return {
-    why: 'the browser takes the module for the card itself and leaves it out of the deps, by which an edit to a module finds the cards to index again; Node has the dep',
-    differences: [`deps (whole column) ${module}, only in Node`],
-  };
-}
-
 export interface RealmRowParityOptions {
   // The files to compare, by path in the realm. Defaults to every file the
   // realm's index has a live row for.
@@ -138,9 +128,6 @@ export async function assertRealmRowParity(
     reads.set(file, await visits.read(file));
   }
   let browser = await visits.browserProducer();
-  // The first visit in a tab records the platform modules that load for it, and
-  // the next ones don't.
-  await visits.visit(browser, files[0], { fileRead: reads.get(files[0])! });
   let browserVisits = new Map<string, IndexVisitRenderResult>();
   for (let file of files) {
     browserVisits.set(

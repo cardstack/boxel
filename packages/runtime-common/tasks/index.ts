@@ -12,7 +12,11 @@ import type {
   RealmRewriteOptions,
 } from '../index.ts';
 import type { RewriteRealmFilesAnswer } from '../worker-request.ts';
-import type { JobInfo, IndexingProgressEvent } from '../worker.ts';
+import type {
+  JobInfo,
+  IndexingProgressEvent,
+  ReadFromDisk,
+} from '../worker.ts';
 import type { MediaCacheAdapter } from '../media-cache.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
@@ -92,6 +96,9 @@ export interface TaskArgs {
   // How the Node indexer visits files. Optional: without it, or without
   // `nodeDefinitions`, a `shadow_index` job compares no rows.
   nodeVisitSettings?: NodeVisitSettings;
+  // Reads the files the Node indexer visits from the volume they sit on.
+  // Optional: without it a `shadow_index` job reads them over HTTP.
+  readFromDisk?: ReadFromDisk;
   virtualNetwork: VirtualNetwork;
   log: LoggerInstance;
   matrixURL: string;

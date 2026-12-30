@@ -451,7 +451,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a definition holds its icon, and one the platform does not have is an error', async function (assert) {
+  test('a definition holds its icon, and one the platform does not have is the 404 icon, as it is in a tab', async function (assert) {
     let source = (icon: string) => `
       import { CardDef } from "@cardstack/base/card-api";
       import Icon from "@cardstack/boxel-icons/${icon}";
@@ -470,7 +470,7 @@ module(basename(import.meta.filename), function (hooks) {
           })
         : undefined;
     let built = await nodeDefinitions.build(Object.keys(sources));
-    assert.strictEqual(built.errors, 1, 'one error');
+    assert.strictEqual(built.errors, 0, 'no errors');
     assert.strictEqual(built.failed, 0, 'no failures');
 
     let iconic = await nodeRow(`${clinic}iconic.gts`);
@@ -486,16 +486,12 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     let iconless = await nodeRow(`${clinic}iconless.gts`);
-    assert.strictEqual(
-      iconless?.error_doc?.error.status,
-      500,
-      'it does not read as the module itself being missing',
-    );
+    let missing = definitionIn(iconless, 'Iconic')!
+      .definition as ResolvedDefinition;
+    let missingSvg = missing.icon?.kind === 'literal' ? missing.icon.svg : '';
     assert.true(
-      iconless?.error_doc?.error.message.includes(
-        '@cardstack/boxel-icons/no-such-icon',
-      ),
-      'the error names the icon',
+      missingSvg.includes('icon-tabler-error-404'),
+      'the 404 icon’s markup',
     );
   });
 
@@ -1836,6 +1832,173 @@ module(basename(import.meta.filename), function (hooks) {
         clock.translation?.reasons?.map(({ code }) => code),
         ['reads-clock'],
       );
+    });
+
+    test('a field declared with a `field` a realm module re-exports rejects its definition, rather than going missing', async function (assert) {
+      await edit(
+        'card-api-helpers.gts',
+        `export { field, contains } from "@cardstack/base/card-api";`,
+      );
+      await edit(
+        'badge.gts',
+        `
+          import { CardDef } from "@cardstack/base/card-api";
+          import { field, contains } from "./card-api-helpers";
+          import StringField from "@cardstack/base/string";
+          export class Badge extends CardDef {
+            static displayName = "Badge";
+            @field label = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}badge.gts`);
+
+      let badge = (await verdicts(clinic)).find((v) => v.name === 'Badge');
+      assert.strictEqual(badge?.verdict, 'rejected');
+      assert.deepEqual(badge?.reasons, ['platform-name-not-imported']);
+      assert.deepEqual(
+        badge?.differences,
+        [{ path: 'fields.label', code: 'missing-field' }],
+        'the tab has the field, which the Node builder could not read',
+      );
+    });
+
+    test('a module stored as compiled output rejects its definition, rather than losing its fields', async function (assert) {
+      await edit(
+        'compiled.gts',
+        `
+          import { CardDef, field, contains } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          export class Compiled extends CardDef {
+            static displayName = "Compiled";
+            static {
+              dt7948.g(this.prototype, "label", [field], function () {
+                return contains(StringField);
+              });
+            }
+            #label = (dt7948.i(this, "label"), void 0);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}compiled.gts`);
+
+      let compiled = (await verdicts(clinic)).find(
+        (v) => v.name === 'Compiled',
+      );
+      assert.strictEqual(compiled?.verdict, 'rejected');
+      assert.deepEqual(compiled?.reasons, ['compiled-decorator']);
+      assert.deepEqual(
+        compiled?.differences,
+        [{ path: 'fields.label', code: 'missing-field' }],
+        'the tab has the field, which the Node builder could not read',
+      );
+    });
+
+    test('an exported enumField without markDefinition, and a card that uses it, match', async function (assert) {
+      await edit(
+        'ticket.gts',
+        `
+          import { CardDef, field, contains } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import enumField from "@cardstack/base/enum";
+          export const Priority = enumField(StringField, {
+            displayName: "Priority",
+            options: ["low", "high"],
+          });
+          export class Ticket extends CardDef {
+            static displayName = "Ticket";
+            @field priority = contains(Priority);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}ticket.gts`);
+
+      let found = await verdicts(clinic);
+      for (let name of ['Priority', 'Ticket']) {
+        let verdict = found.find((v) => v.name === name);
+        assert.strictEqual(verdict?.verdict, 'match', `${name} matches`);
+        assert.deepEqual(
+          verdict?.differences,
+          [],
+          `${name} has no differences`,
+        );
+      }
+    });
+
+    test('an export a factory builds rejects its definition, rather than going missing', async function (assert) {
+      await edit(
+        'status-field.gts',
+        `
+          import { FieldDef } from "@cardstack/base/card-api";
+          export function statusField(options: string[]) {
+            return class Status extends FieldDef {
+              static displayName = "Status";
+              static options = options;
+            };
+          }
+        `,
+      );
+      await edit(
+        'job.gts',
+        `
+          import { statusField } from "./status-field";
+          export const JobStatus = statusField(["open", "done"]);
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}job.gts`);
+
+      let job = (await verdicts(clinic)).find((v) => v.name === 'JobStatus');
+      assert.strictEqual(job?.verdict, 'rejected');
+      assert.deepEqual(job?.reasons, ['class-factory']);
+      assert.deepEqual(
+        job?.differences,
+        [{ code: 'code-ref', path: 'codeRef' }],
+        'the tab builds it too, but has no export name for it without markDefinition',
+      );
+    });
+
+    test('an icon its module does not export is no icon, as it is in a tab, and the definition matches', async function (assert) {
+      await edit(
+        'caption.gts',
+        `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import { CaptionsIcon } from "@cardstack/boxel-icons/captions";
+          export class Caption extends CardDef {
+            static displayName = "Caption";
+            static icon = CaptionsIcon;
+            @field text = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}caption.gts`);
+
+      let caption = (await verdicts(clinic)).find((v) => v.name === 'Caption');
+      assert.strictEqual(caption?.verdict, 'match');
+      assert.deepEqual(caption?.differences, []);
+    });
+
+    test('an icon module that does not exist is the 404 icon, as it is in a tab, and the definition matches', async function (assert) {
+      await edit(
+        'lost-icon.gts',
+        `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import LostIcon from "@cardstack/boxel-icons/no-such-icon";
+          export class LostIconCard extends CardDef {
+            static displayName = "Lost Icon";
+            static icon = LostIcon;
+            @field text = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}lost-icon.gts`);
+
+      let lost = (await verdicts(clinic)).find(
+        (v) => v.name === 'LostIconCard',
+      );
+      assert.strictEqual(lost?.verdict, 'match');
+      assert.deepEqual(lost?.differences, []);
     });
 
     test('a tab entry that is missing is built at the shadow’s priority', async function (assert) {

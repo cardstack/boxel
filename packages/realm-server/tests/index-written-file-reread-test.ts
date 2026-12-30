@@ -66,9 +66,6 @@ module(basename(import.meta.filename), function () {
             path: name,
           };
         },
-        async readStream() {
-          return undefined;
-        },
         async mtimes() {
           return {};
         },

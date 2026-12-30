@@ -16,6 +16,7 @@ import type {
   JsonLike,
   OperationIR,
   Ref,
+  Span,
   Unread,
 } from './types.ts';
 
@@ -25,6 +26,7 @@ type Members = Pick<
   | 'captures'
   | 'fields'
   | 'operations'
+  | 'unreadMembers'
   | 'primitive'
   | 'serializerName'
   | 'overrides'
@@ -59,6 +61,7 @@ export function readClassMembers(
 ): Members {
   let fields: FieldIR[] = [];
   let operations: OperationIR[] = [];
+  let unreadMembers: { name: string; span: Span }[] = [];
   let overrides: Override[] = [];
   let icon: ClassIR['icon'];
   let captures: ClassIR['captures'];
@@ -66,6 +69,13 @@ export function readClassMembers(
   let serializerName: string | Unread | undefined;
 
   for (let member of body.body) {
+    if (member.type === 'StaticBlock') {
+      for (let applied of compiledDecorators(member, ctx)) {
+        ctx.marker('compiled-decorator', applied.call);
+        unreadMembers.push({ name: applied.name, span: spanOf(member) });
+      }
+      continue;
+    }
     if (
       member.type !== 'ClassProperty' &&
       member.type !== 'ClassMethod' &&
@@ -94,6 +104,15 @@ export function readClassMembers(
       let operation = readOperation(member, ctx);
       if (operation) {
         putLast(operations, operation);
+      }
+      continue;
+    }
+    let lookalike = platformLookalike(decorators, ctx);
+    if (lookalike) {
+      ctx.marker('platform-name-not-imported', lookalike);
+      let name = memberName(member);
+      if (name !== undefined) {
+        unreadMembers.push({ name, span: spanOf(member) });
       }
       continue;
     }
@@ -146,10 +165,70 @@ export function readClassMembers(
     ...(captures ? { captures } : {}),
     fields,
     operations,
+    ...(unreadMembers.length > 0 ? { unreadMembers } : {}),
     ...(primitive ? { primitive: true as const } : {}),
     ...(serializerName !== undefined ? { serializerName } : {}),
     overrides,
   };
+}
+
+// A decorator spelled `field` or `operation` that isn't the platform's. The
+// browser runs such a member as a field or an operation when the name reaches
+// the card API some way the parser doesn't follow, such as a realm module that
+// re-exports it, so leaving it out would lose it without saying so. Only the
+// decorator decides: `@tracked has = contains(…)` is never a field.
+function platformLookalike(
+  decorators: t.Decorator[],
+  ctx: ReaderContext,
+): t.Decorator | undefined {
+  return decorators.find((d) => {
+    let name = ctx.platform.spelledName(d.expression);
+    return name === 'field' || name === 'operation';
+  });
+}
+
+// The members a static block decorates with `field` or `operation` the way
+// compiled output does: `static { dt7948.g(this.prototype, "name", [field],
+// function () { return contains(StringField); }); }`. Source a realm stores
+// already compiled runs in the browser with the fields, so each is reported
+// rather than skipped.
+function compiledDecorators(
+  block: t.StaticBlock,
+  ctx: ReaderContext,
+): { name: string; call: t.CallExpression }[] {
+  let found: { name: string; call: t.CallExpression }[] = [];
+  for (let statement of block.body) {
+    let call =
+      statement.type === 'ExpressionStatement'
+        ? unwrap(statement.expression)
+        : undefined;
+    if (
+      call?.type !== 'CallExpression' ||
+      call.callee.type !== 'MemberExpression' ||
+      call.callee.computed ||
+      call.callee.property.type !== 'Identifier' ||
+      call.callee.property.name !== 'g'
+    ) {
+      continue;
+    }
+    let [, nameArg, decoratorsArg] = call.arguments;
+    let name = nameArg ? stringValue(nameArg) : undefined;
+    let decorators =
+      decoratorsArg && unwrap(decoratorsArg).type === 'ArrayExpression'
+        ? (unwrap(decoratorsArg) as t.ArrayExpression).elements
+        : [];
+    let decorates = decorators.some((d) => {
+      if (!d || d.type === 'SpreadElement') {
+        return false;
+      }
+      let spelled = ctx.platform.of(d)?.name ?? ctx.platform.spelledName(d);
+      return spelled === 'field' || spelled === 'operation';
+    });
+    if (name !== undefined && decorates) {
+      found.push({ name, call });
+    }
+  }
+  return found;
 }
 
 // The names in a `static captures`, and which of them feeds the thumbnail. The
@@ -240,7 +319,17 @@ function readField(
     }
   }
   if (name === undefined || !call || value?.type !== 'CallExpression') {
-    ctx.marker('field-initializer', value ?? member);
+    // A field call that a realm module re-exports, say, is spelled as one.
+    let spelled =
+      value?.type === 'CallExpression'
+        ? ctx.platform.spelledName(value.callee)
+        : undefined;
+    ctx.marker(
+      (FIELD_CALLS as readonly (string | undefined)[]).includes(spelled)
+        ? 'platform-name-not-imported'
+        : 'field-initializer',
+      value ?? member,
+    );
     return undefined;
   }
 

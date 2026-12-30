@@ -5,6 +5,7 @@ import { basename, join } from 'path';
 
 import {
   baseRealm,
+  DiskTimeoutError,
   IndexWriter,
   insertPermissions,
   logger,
@@ -25,6 +26,7 @@ import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
 import sinon from 'sinon';
+import { readFromDisk } from '../lib/disk-reader.ts';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import {
   realmSecretSeed,
@@ -101,7 +103,9 @@ interface ShadowIndexRow {
 interface RowCheckRow extends ShadowIndexRow {
   indexer_version: string | null;
   definition: string | null;
-  differences: { column: string; path: string; code?: string }[] | null;
+  differences:
+    | { column: string; path: string; url?: string; code?: string }[]
+    | null;
   node_cost_ms: number | null;
   node_visit: NodeIndexVisitTimings | null;
   failed_fields: { field: string; limit?: string }[] | null;
@@ -135,6 +139,7 @@ module(basename(import.meta.filename), function (hooks) {
         import StringField from "@cardstack/base/string";
         import { bxl, jq } from "@cardstack/bxl";
         import { Person } from "./person";
+        export const loadThree = () => import("https://packages.example/three@0.160.0");
         export class Pair extends CardDef {
           @field friend = linksTo(() => Person);
           @field friendName = contains(StringField, { computeVia: bxl(jq\`.friend.firstName\`) });
@@ -156,6 +161,8 @@ module(basename(import.meta.filename), function (hooks) {
       'pair.json': cardOf('Pair', {}, { friend: './frida.json' }),
       'slow.json': cardOf('Slow'),
       'oversized.json': cardOf('Oversized'),
+      // Its module has no such export.
+      'gone.json': cardOf('Gone', {}, { friend: './frida.json' }),
     },
     onRealmSetup(args) {
       realm = args.testRealm;
@@ -486,6 +493,9 @@ module(basename(import.meta.filename), function (hooks) {
     hooks.beforeEach(async function () {
       onFetch = undefined;
       displayNameInTab = undefined;
+      realmsRootPath = undefined;
+      onDiskReader = undefined;
+      onDiskRead = undefined;
       // A deployed realm server's database lists the base realm. The test
       // stack's base realm is in another database.
       await insertPermissions(dbAdapter, new URL(baseRealm.url), {
@@ -553,6 +563,13 @@ module(basename(import.meta.filename), function (hooks) {
       } as Partial<Prerenderer> as Prerenderer;
     }
 
+    // Set for a worker that has the volume the realms' files sit on.
+    let realmsRootPath: string | undefined;
+    // Called each time a job has made a reader of that volume.
+    let onDiskReader: (() => Promise<void>) | undefined;
+    // Called before each read such a reader makes.
+    let onDiskRead: (() => Promise<void>) | undefined;
+
     async function checkRowsOf(...urls: string[]): Promise<RowCheckRow[]> {
       await publisher.publish<unknown>({
         jobType: 'shadow_index',
@@ -572,6 +589,22 @@ module(basename(import.meta.filename), function (hooks) {
         nodeVisitSettings: {
           iconsURL: process.env.ICONS_URL ?? 'http://localhost:4206',
         },
+        readFromDisk: realmsRootPath
+          ? async (realmURL, overHTTP) => {
+              let reader = await readFromDisk({
+                dbAdapter,
+                realmsRootPath: realmsRootPath!,
+              })(realmURL, overHTTP);
+              await onDiskReader?.();
+              return {
+                ...reader,
+                readFile: async (url, opts) => {
+                  await onDiskRead?.();
+                  return await reader.readFile(url, opts);
+                },
+              };
+            }
+          : undefined,
         createNodeDefinitions: ({ getAuthedFetch }) =>
           makeNodeDefinitions(async (args) => {
             let authedFetch = await getAuthedFetch(args);
@@ -595,6 +628,15 @@ module(basename(import.meta.filename), function (hooks) {
       return (await dbAdapter.execute(
         `select * from shadow_index order by url`,
       )) as unknown as RowCheckRow[];
+    }
+
+    // Adds to the `deps` the browser gave a card's row.
+    async function addDeps(card: string, ...deps: string[]) {
+      await dbAdapter.execute(
+        `update boxel_index set deps = deps || $2::jsonb
+          where url = $1 and type = 'instance'`,
+        { bind: [card, JSON.stringify(deps)] },
+      );
     }
 
     // The events a job emits on the Node indexer's channel.
@@ -675,6 +717,131 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(event.differences, ['search_doc firstName']);
       assert.notOk(/Secret|Van Gogh/.test(JSON.stringify(events())));
       assert.strictEqual(await boxelIndexFingerprint(), before);
+    });
+
+    // The requests for a file made while `run` runs.
+    async function requestsFor(
+      url: string,
+      run: () => Promise<void>,
+    ): Promise<number> {
+      let requests = 0;
+      let count = async (request: Request) => {
+        if (request.url === url) {
+          requests++;
+        }
+        return null;
+      };
+      virtualNetwork.mount(count, { prepend: true });
+      try {
+        await run();
+      } finally {
+        virtualNetwork.unmount(count);
+      }
+      return requests;
+    }
+
+    test('a visit reads its file once, whether or not the realm recorded a hash of it', async function (assert) {
+      for (let recorded of [true, false]) {
+        if (!recorded) {
+          await dbAdapter.execute(
+            `update realm_file_meta set content_hash = null, content_size = null
+              where realm_url = $1`,
+            { bind: [realm.url] },
+          );
+        }
+        let requests = await requestsFor(mango, async () => {
+          let [row] = await checkRowsOf(mango);
+          assert.strictEqual(row.verdict, 'match');
+          assert.strictEqual(row.node_visit!.diskReadMs, undefined);
+        });
+        assert.strictEqual(requests, 1, `with a recorded hash: ${recorded}`);
+      }
+    });
+
+    async function giveWorkerTheVolume() {
+      await dbAdapter.execute(
+        `insert into realm_registry (url, kind, disk_id, owner_username)
+         values ($1, 'bootstrap', $2, 'node-test_realm')
+         on conflict (url) do update set kind = 'bootstrap', disk_id = $2`,
+        { bind: [realm.url, realmPath] },
+      );
+      realmsRootPath = realmPath;
+    }
+
+    test('a realm archived while a job runs stops being read from disk', async function (assert) {
+      await giveWorkerTheVolume();
+      onDiskReader = async () => {
+        await dbAdapter.execute(
+          `insert into realm_metadata (url, archived_at) values ($1, now())
+           on conflict (url) do update set archived_at = now()`,
+          { bind: [realm.url] },
+        );
+      };
+      // Enough files without a row to put the card in the job's second chunk.
+      let missing = Array.from(
+        { length: 50 },
+        (_, i) => `${testRealm}missing-${i}.json`,
+      );
+      let requests = await requestsFor(mango, async () => {
+        await checkRowsOf(...missing, mango);
+      });
+      assert.true(requests > 0, 'the realm server is asked for the card');
+    });
+
+    test('a job fails when the realms’ volume doesn’t answer', async function (assert) {
+      await giveWorkerTheVolume();
+      let reads = 0;
+      onDiskRead = async () => {
+        reads++;
+        throw new DiskTimeoutError('the disk did not answer');
+      };
+      let requests = await requestsFor(mango, async () => {
+        assert.deepEqual(await checkRowsOf(mango, pair), []);
+      });
+      let [{ status }] = await shadowJobs();
+      assert.strictEqual(status, 'rejected');
+      assert.strictEqual(reads, 1, 'no other file waits for the volume');
+      assert.strictEqual(requests, 0, 'the realm server isn’t asked');
+    });
+
+    test('a worker with the realms’ volume reads the files it visits there', async function (assert) {
+      await giveWorkerTheVolume();
+      let requests = await requestsFor(mango, async () => {
+        let [row] = await checkRowsOf(mango);
+        assert.strictEqual(row.verdict, 'match');
+        assert.true(row.node_visit!.diskReadMs! >= 0);
+      });
+      assert.strictEqual(requests, 0);
+    });
+
+    test('a card both indexers fail on is a match, whatever the cards it links to are made of', async function (assert) {
+      let [row] = await checkRowsOf(`${testRealm}gone.json`);
+      assert.strictEqual(row.verdict, 'match', JSON.stringify(row.differences));
+    });
+
+    test('a module of a package on another server is a dep the Node indexer may leave out', async function (assert) {
+      let imported = 'https://packages.example/three@0.160.0/core';
+      await addDeps(pair, imported);
+      // Not a module of this card's own, but one the tab had loaded.
+      await addDeps(mango, `${testRealm}formulas`, imported);
+      for (let row of await checkRowsOf(mango, pair)) {
+        assert.strictEqual(
+          row.verdict,
+          'match',
+          `${row.url}: ${JSON.stringify(row.differences)}`,
+        );
+      }
+    });
+
+    test('a file on a server that no module comes from is a dep the Node indexer must have', async function (assert) {
+      let photo = 'https://files.example/photo.png';
+      await addDeps(pair, photo);
+      let [row] = await checkRowsOf(pair);
+      assert.deepEqual([row.verdict, row.reason], ['mismatch', 'deps']);
+      assert.deepEqual(
+        row.differences!.filter(({ code }) => !code),
+        [{ column: 'deps', path: '', url: photo }],
+      );
     });
 
     test('a job whose files all have no row completes', async function (assert) {
