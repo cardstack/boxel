@@ -565,6 +565,7 @@ A field takes these options and no others:
 | `query`         | An object literal of plain values, whose strings may hold `$this.<path>` |
 | `description`   | A string literal                                                         |
 | `eager`         | `true` or `false`                                                        |
+| `ownRealm`      | `true`, on a `linksTo` with no `computeVia` or `query`                   |
 | `configuration` | Any JavaScript                                                           |
 
 **Allowed**
@@ -588,9 +589,28 @@ export class Product extends CardDef {
 
 **Fix:** remove the option, which has no effect. Settings for how a field is edited or shown go in `configuration`.
 
+#### Own-realm links
+
+`ownRealm: true` links a card to the `realm.json` of the realm it is in, so that a formula can read the realm's settings:
+
+```ts
+import { RealmConfig } from '@cardstack/base/realm-config';
+
+export class Office extends CardDef {
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+  @field sign = contains(StringField, {
+    computeVia: bxl(
+      jq`"Welcome to " + (.realmConfig.cardInfo.name // "Unnamed Workspace")`,
+    ),
+  });
+}
+```
+
+The realm decides the target, so the link is a computed one: nobody sets it, and the card's file doesn't hold it. The card depends on `realm.json`, so a change to any setting there indexes the card again. A realm with no `realm.json`, or whose config gives no name, reads as `null`, and the formula says what to show then. Through a link to a card in another realm, `.customer.realmConfig` is that realm's config, and a change to it doesn't index this card again, as no change in another realm does.
+
 ### `non-literal-option`
 
-The values of `searchable`, `query`, `description` and `eager` are written out as literals. A constant, a call or a `${…}` is rejected. In a `query`, a string such as `'$this.city'` reads the card's own field. `searchable` says which linked cards are searched along with this one. To leave one out, leave the option out: `false` is rejected.
+The values of `searchable`, `query`, `description`, `eager` and `ownRealm` are written out as literals. A constant, a call or a `${…}` is rejected. In a `query`, a string such as `'$this.city'` reads the card's own field. `searchable` says which linked cards are searched along with this one. To leave one out, leave the option out: `false` is rejected.
 
 **Allowed**
 

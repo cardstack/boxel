@@ -394,6 +394,7 @@ function readOptions(
   }
   let read: Partial<Record<keyof Options, Options[keyof Options] | null>> = {};
   let unknownOptions: Unread[] = [];
+  let ownRealmProperty: t.Node | undefined;
   for (let property of object.properties) {
     if (property.type === 'SpreadElement') {
       continue;
@@ -431,9 +432,30 @@ function readOptions(
         );
         break;
       }
+      case 'ownRealm': {
+        let ownRealm = unwrap(value);
+        ownRealmProperty = property;
+        read.ownRealm = literalOption(
+          ownRealm.type === 'BooleanLiteral' && ownRealm.value
+            ? true
+            : undefined,
+          property,
+          ctx,
+        );
+        break;
+      }
       default:
         unknownOptions.push(ctx.marker('unknown-option', property));
     }
+  }
+  // card-api throws on these together, since each decides what the field links
+  // to.
+  if (
+    ownRealmProperty &&
+    (read.computeVia !== undefined || read.query !== undefined)
+  ) {
+    unknownOptions.push(ctx.marker('unknown-option', ownRealmProperty));
+    read.ownRealm = null;
   }
   // A fixed key order, whatever the source's, so the IR is byte for byte.
   let options: Options = {};
@@ -443,6 +465,7 @@ function readOptions(
     'query',
     'description',
     'eager',
+    'ownRealm',
   ] as const) {
     if (read[key] !== undefined && read[key] !== null) {
       (options as Record<string, unknown>)[key] = read[key];

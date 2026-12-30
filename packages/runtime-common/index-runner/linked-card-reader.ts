@@ -119,7 +119,7 @@ export interface LinkedCardReader {
   // The realm that holds a card the reader has read, or the indexed card
   // itself. Undefined when that can't be told: for a card on another server
   // whose answer didn't say.
-  realmOf(id: string): Promise<CardRealm | undefined>;
+  realmOf(id: string): Promise<string | undefined>;
   // Whether links to cards and files are broken, in the order given, for links
   // whose targets the row takes no value from. It reads the targets' committed
   // rows, those of one realm together, and not their files, except for a target
@@ -167,12 +167,6 @@ export type LinkedFileRead =
   | { status: 'found'; fileURL: string; content: string }
   | { status: 'not-found' }
   | Extract<LinkedCardSnapshotRead, { status: 'error' }>;
-
-export interface CardRealm {
-  // As the realm is registered, with its trailing slash.
-  url: string;
-  isIndexingRealm: boolean;
-}
 
 export interface LinkTarget {
   // The target's URL or prefix-form identifier.
@@ -533,21 +527,17 @@ class IndexLinkedCardReader implements LinkedCardReader {
     return read;
   }
 
-  async realmOf(id: string): Promise<CardRealm | undefined> {
+  async realmOf(id: string): Promise<string | undefined> {
     let cardURL = this.#registeredURL(id)?.replace(/\.json$/, '');
     if (cardURL === undefined) {
       return undefined;
     }
     let realm = await this.#targetRealm(cardURL);
-    let url =
-      realm.kind === 'same-server'
-        ? realm.url
-        : realm.kind === 'other-server'
-          ? this.#realmsElsewhere.get(cardURL)
-          : undefined;
-    return url === undefined
-      ? undefined
-      : { url, isIndexingRealm: url === this.#realmURL.href };
+    return realm.kind === 'same-server'
+      ? realm.url
+      : realm.kind === 'other-server'
+        ? this.#realmsElsewhere.get(cardURL)
+        : undefined;
   }
 
   readFile(id: string): Promise<LinkedFileRead> {

@@ -97,7 +97,7 @@ import {
   type SearchEntryFieldset,
   type SearchEntryQuery,
 } from './search-entry.ts';
-import type { FieldDefinition } from './definitions.ts';
+import { getFieldDef, type FieldDefinition } from './definitions.ts';
 import { urlNamesFile } from './file-def-code-ref.ts';
 import {
   normalizeQueryDefinition,
@@ -144,6 +144,9 @@ interface QueryFieldPlanEntry {
 // concurrent roots of one pass share one walk instead of each starting their
 // own before the first has settled.
 type QueryFieldPlanCache = Map<string, Promise<QueryFieldPlanEntry[]>>;
+
+// Whether a type's field is an `ownRealm` link, by type and field path.
+type OwnRealmFieldCache = Map<string, boolean>;
 
 // A single assembly pass's memo of `queryTargetsFileMeta` answers, keyed by
 // the type refs a query field's filter names. Whether the realm holds file
@@ -1372,6 +1375,52 @@ export class RealmIndexQueryEngine {
     }
   }
 
+  // Whether a resource's relationship is an `ownRealm` link, which its type's
+  // definition says. A field inside a list has the item's position in its path.
+  private async isOwnRealmField(
+    resource: LooseCardResource | FileMetaResource,
+    fieldName: string,
+    realmURL: URL,
+    opts: Options | undefined,
+    cache: OwnRealmFieldCache,
+  ): Promise<boolean> {
+    if (!resource.meta?.adoptsFrom) {
+      return false;
+    }
+    let codeRef = codeRefWithAbsoluteIdentifier(
+      resource.meta.adoptsFrom,
+      resource.id ? rri(resource.id) : realmURL,
+      undefined,
+      this.#realm.virtualNetwork,
+    );
+    if (!isResolvedCodeRef(codeRef)) {
+      return false;
+    }
+    let path = fieldName
+      .split('.')
+      .filter((segment) => !/^\d+$/.test(segment))
+      .join('.');
+    let key = `${internalKeyFor(codeRef, undefined, this.#realm.virtualNetwork)}#${path}`;
+    let isOwnRealm = cache.get(key);
+    if (isOwnRealm === undefined) {
+      let lookup = async (ref: CodeRef) =>
+        isResolvedCodeRef(ref)
+          ? await this.lookupDefinitionForOpts(ref, opts)
+          : undefined;
+      try {
+        let definition = await lookup(codeRef);
+        let field = definition && (await getFieldDef(definition, path, lookup));
+        isOwnRealm = field?.ownRealm === true;
+      } catch {
+        // A linked card whose type can't be read is still part of the
+        // response, and its links are followed like any other's.
+        isOwnRealm = false;
+      }
+      cache.set(key, isOwnRealm);
+    }
+    return isOwnRealm;
+  }
+
   private async lookupDefinitionForOpts(
     codeRef: import('./code-ref.ts').ResolvedCodeRef,
     opts: Options | undefined,
@@ -2177,8 +2226,19 @@ export class RealmIndexQueryEngine {
       // recursive caller cloned a resource only after the recursive call
       // had already mutated its relationship.data fields).
       isRoot: boolean;
+      // False for a RealmConfig only `ownRealm` links have reached. The card
+      // reads the realm's settings through such a link, and following the
+      // config's own links would add the realm's home page, theme and policy
+      // to the response of every card that has one.
+      followLinks: boolean;
+      // Whether the resource is in `included` already, without its links.
+      replacesIncluded?: boolean;
     };
     let layer: LayerItem[] = [];
+    // The items whose links aren't followed, by resource id. An ordinary link
+    // to one of them has its links followed after all.
+    let unfollowed = new Map<string, LayerItem>();
+    let ownRealmFields: OwnRealmFieldCache = new Map();
     for (let resource of rootResources) {
       if (resource.id != null) {
         if (visited.has(resource.id)) {
@@ -2192,6 +2252,7 @@ export class RealmIndexQueryEngine {
         resource,
         applyLinkFields: !!opts?.linkFields,
         isRoot: true,
+        followLinks: true,
       });
     }
 
@@ -2364,6 +2425,7 @@ export class RealmIndexQueryEngine {
         expectsCard: boolean;
         expectsFileMeta: boolean;
         inRealm: boolean;
+        isOwnRealmLink: boolean;
       };
       let entries: Entry[] = [];
       let inRealmCardURLs = new Set<string>();
@@ -2374,7 +2436,10 @@ export class RealmIndexQueryEngine {
       let crossRealmFieldNames = new Map<string, { fieldName: string }>();
 
       for (let item of layer) {
-        let { resource, applyLinkFields } = item;
+        let { resource, applyLinkFields, followLinks } = item;
+        if (!followLinks) {
+          continue;
+        }
         let activeOpts = applyLinkFields
           ? opts
           : opts?.linkFields
@@ -2513,6 +2578,15 @@ export class RealmIndexQueryEngine {
             expectsCard,
             expectsFileMeta,
             inRealm,
+            isOwnRealmLink:
+              linkURL.pathname.endsWith('/realm') &&
+              (await this.isOwnRealmField(
+                resource,
+                fieldName,
+                realmURL,
+                opts,
+                ownRealmFields,
+              )),
           });
         }
       }
@@ -2662,13 +2736,31 @@ export class RealmIndexQueryEngine {
             // resource's relationships have been rewritten — so the
             // clone captures the mutations rather than the pre-rewrite
             // state from pristine_doc.
-            nextLayer.push({
+            let next: LayerItem = {
               resource: linkResource,
               applyLinkFields: false,
               isRoot: false,
-            });
+              followLinks: !entry.isOwnRealmLink,
+            };
+            nextLayer.push(next);
+            if (!next.followLinks && linkResource.id != null) {
+              unfollowed.set(linkResource.id, next);
+            }
             foundLinks = true;
           } else if (linkResource.id != null) {
+            let reached = unfollowed.get(linkResource.id);
+            if (reached && !entry.isOwnRealmLink) {
+              unfollowed.delete(linkResource.id);
+              if (nextLayer.includes(reached)) {
+                reached.followLinks = true;
+              } else {
+                nextLayer.push({
+                  ...reached,
+                  followLinks: true,
+                  replacesIncluded: true,
+                });
+              }
+            }
             // Already visited — either a root (in omit) or scheduled for
             // inclusion at the end of its own processing layer. Either way
             // it's part of our doc, so relationship.data still gets
@@ -2728,7 +2820,12 @@ export class RealmIndexQueryEngine {
         if (omitSet.has(resource.id)) {
           continue;
         }
-        if (includedIds.has(resource.id)) {
+        if (item.replacesIncluded) {
+          let at = included.findIndex(({ id }) => id === resource.id);
+          if (at !== -1) {
+            included.splice(at, 1);
+          }
+        } else if (includedIds.has(resource.id)) {
           continue;
         }
         let rewritten = cloneDeep({

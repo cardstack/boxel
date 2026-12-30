@@ -336,7 +336,7 @@ strictEqual(
 );
 strictEqual(
   parseBxlAst(
-    '[cardDisplayName(), cardMeta("lastModified"), realmName(), resolveURL("a.png"), ' +
+    '[cardDisplayName(), cardMeta("lastModified"), resolveURL("a.png"), ' +
       'formatNumber(Amount, 2), words(markdownText("x"))]',
     { schema, profile: 'derive' },
   ).profileIssues.length,

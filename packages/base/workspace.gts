@@ -126,6 +126,7 @@ import { MarkdownDef } from './markdown-file-def'; // realm README
 // this card's graph for nothing.
 import { MarkdownPreview } from './file-formats/markdown-preview';
 import type { RealmEventContent } from './matrix-event';
+import { RealmConfig } from './realm-config';
 import type { Spec } from './spec';
 import { now as clockNow } from './helpers/clock';
 import { dayLabelFor, toMs } from './helpers/date-labels';
@@ -4945,8 +4946,9 @@ export class Workspace extends CardDef {
   @field moduleOrder = contains(StringField); // csv of pinned,about,browse
   @field pinnedSize = contains(StringField); // 'regular' | 'compact'
 
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
   @field realmName = contains(StringField, {
-    computeVia: bxl(jq`realmName`),
+    computeVia: bxl(jq`.realmConfig.cardInfo.name // "Unnamed Workspace"`),
   });
   @field cardTitle = contains(StringField, {
     computeVia: bxl(jq`.realmName`),

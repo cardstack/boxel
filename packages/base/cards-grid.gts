@@ -40,6 +40,7 @@ import CardsGridLayout, {
 import {
   contains,
   field,
+  linksTo,
   Component,
   CardDef,
   realmInfo,
@@ -48,6 +49,7 @@ import {
   type BoxComponent,
 } from './card-api';
 import type { RealmEventContent } from './matrix-event';
+import { RealmConfig } from './realm-config';
 import type { Spec } from './spec';
 import StringField from './string';
 
@@ -543,8 +545,9 @@ export class CardsGrid extends CardDef {
   static prefersWideFormat = true;
   // How many cards one page of the grid shows.
   static gridPageSize = GRID_PAGE_SIZE;
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
   @field realmName = contains(StringField, {
-    computeVia: bxl(jq`realmName`),
+    computeVia: bxl(jq`.realmConfig.cardInfo.name // "Unnamed Workspace"`),
   });
   @field cardTitle = contains(StringField, {
     computeVia: bxl(jq`.realmName`),

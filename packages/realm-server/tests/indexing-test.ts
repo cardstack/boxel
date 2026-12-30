@@ -3085,7 +3085,7 @@ module(basename(import.meta.filename), function () {
         );
       });
 
-      test('renaming the realm, or deleting its config, indexes the cards that read its name, with the new one', async function (assert) {
+      test('changing the realm’s config, or deleting it, indexes the cards that link to it, with the new settings', async function (assert) {
         let instance = (
           name: string,
           relationships: Record<string, { links: { self: string } }> = {},
@@ -3098,11 +3098,11 @@ module(basename(import.meta.filename), function () {
               meta: { adoptsFrom: { module: './branch', name } },
             },
           });
-        let config = (name: string) =>
+        let config = (name: string, iconURL: string) =>
           JSON.stringify({
             data: {
               type: 'card',
-              attributes: { cardInfo: { name } },
+              attributes: { cardInfo: { name }, iconURL },
               meta: {
                 adoptsFrom: {
                   module: '@cardstack/base/realm-config',
@@ -3113,19 +3113,22 @@ module(basename(import.meta.filename), function () {
           });
         await realm.writeMany(
           new Map([
-            ['realm.json', config('Harbor')],
+            ['realm.json', config('Harbor', 'https://i.test/a.png')],
             [
               'branch.gts',
               `
               import { contains, field, linksTo, realmInfo, CardDef, Component, StringField } from "@cardstack/base/card-api";
-              import { bxl } from "@cardstack/bxl";
+              import { RealmConfig } from "@cardstack/base/realm-config";
+              import { bxl, jq } from "@cardstack/bxl";
               export class Branch extends CardDef {
-                @field office = contains(StringField, { computeVia: bxl\`realmName() & " office"\` });
+                @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+                @field office = contains(StringField, { computeVia: bxl(jq\`(.realmConfig.cardInfo.name // "Unnamed") + " office"\`) });
+                @field icon = contains(StringField, { computeVia: bxl(jq\`.realmConfig.iconURL\`) });
               }
               export class Tour extends CardDef {
                 @field stop = linksTo(() => Branch);
                 @field stopName = contains(StringField, { computeVia: bxl\`Stop.Office\` });
-                @field stopRealm = contains(StringField, { computeVia: bxl\`Stop | realmName()\` });
+                @field stopRealm = contains(StringField, { computeVia: bxl(jq\`.stop.realmConfig.cardInfo.name\`) });
               }
               export class Sign extends CardDef {
                 static isolated = class Isolated extends Component<typeof this> {
@@ -3158,9 +3161,10 @@ module(basename(import.meta.filename), function () {
             generation: Number(row.generation),
           };
         };
-        assert.strictEqual(
-          (await rowOf('east.json')).attributes.office,
-          'Harbor office',
+        let east = (await rowOf('east.json')).attributes;
+        assert.deepEqual(
+          { office: east.office, icon: east.icon },
+          { office: 'Harbor office', icon: 'https://i.test/a.png' },
         );
         let sign = await rowOf('sign.json');
         await settlePrerenderHtmlJobs(testDbAdapter, testRealm);
@@ -3177,7 +3181,10 @@ module(basename(import.meta.filename), function () {
           'a template’s read of the name is not a dependency',
         );
 
-        await realm.write('realm.json', config('Airport'));
+        await realm.write(
+          'realm.json',
+          config('Airport', 'https://i.test/a.png'),
+        );
 
         assert.strictEqual(
           (await rowOf('east.json')).attributes.office,
@@ -3191,18 +3198,35 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(
           (await rowOf('sign.json')).generation,
           sign.generation,
-          'a card whose computed fields don’t read the name isn’t indexed again',
+          'a card that doesn’t link to the config isn’t indexed again',
+        );
+
+        await realm.write(
+          'realm.json',
+          config('Airport', 'https://i.test/b.png'),
+        );
+
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.icon,
+          'https://i.test/b.png',
+          'a setting other than the name is current too',
+        );
+        assert.false(
+          (await realm.operationCore.readFileAsText('east.json'))!.includes(
+            'realmConfig',
+          ),
+          'the card’s file doesn’t hold the link',
         );
 
         await realm.delete('realm.json');
 
         assert.strictEqual(
           (await rowOf('east.json')).attributes.office,
-          'Unnamed Workspace office',
+          'Unnamed office',
         );
         assert.strictEqual(
           (await rowOf('tour.json')).attributes.stopRealm,
-          'Unnamed Workspace',
+          null,
         );
       });
 

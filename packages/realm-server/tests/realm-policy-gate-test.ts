@@ -1090,6 +1090,59 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a predicate reads the realm’s settings for a card whose realmConfig field links to its realm’s config', async function (assert) {
+      const DESK = `${EDUCATION}desks/one`;
+      await education.write(
+        'desk.gts',
+        `
+        import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        import { RealmConfig } from "@cardstack/base/realm-config";
+        export class Desk extends CardDef {
+          @field label = contains(StringField);
+          @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+        }
+      `,
+      );
+      await education.write(
+        'desks/one.json',
+        card({ module: '../desk', name: 'Desk' }, { label: 'Front desk' }),
+      );
+      await org.write(
+        'policies/desks.json',
+        policyCard([
+          ...RULES,
+          {
+            targetType: { module: `${EDUCATION}desk`, name: 'Desk' },
+            grants: [
+              {
+                operation: 'read',
+                where: 'realmConfig("approver") == actor()',
+              },
+            ],
+          },
+        ]),
+      );
+      await org.indexing();
+      await education.write(
+        'realm.json',
+        realmConfigCardJSON({
+          name: 'Education',
+          policy: `${ORG}policies/desks`,
+          config: { approver: TEACHER },
+        }),
+      );
+      await education.indexing();
+
+      let granted = await getCard(DESK, AUTH.teacher());
+      assert.strictEqual(granted.status, 200, 'the approver is let in');
+      assertNotThere(
+        assert,
+        await getCard(DESK, bearer(COLLEAGUE)),
+        'and nobody else is',
+      );
+    });
+
     test('a realm whose settings cannot be read fails the gate, and no predicate is blamed for it', async function (assert) {
       const ADA = `${EDUCATION}students/ada`;
       const BEN = `${EDUCATION}students/ben`;

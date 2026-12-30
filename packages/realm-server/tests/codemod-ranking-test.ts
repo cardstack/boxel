@@ -143,7 +143,7 @@ async function isRejectedInNode(
       return { status: 'not-found' };
     },
     async realmOf() {
-      return { url: GARDEN, isIndexingRealm: true };
+      return GARDEN;
     },
     async linkStatuses(targets) {
       return targets.map(() => ({ status: 'ok' })) as any;
@@ -166,7 +166,6 @@ async function isRejectedInNode(
         return { ...resolved, built: true };
       },
     },
-    realmInfo: {},
     unresolveURL: (url) => url,
     resolveURL: (reference: string, relativeTo?: any) =>
       new URL(reference, relativeTo),
