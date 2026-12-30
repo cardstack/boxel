@@ -94,6 +94,7 @@ export class StatusIcon extends Component<StatusIconSignature> {
       @layer PretComponent {
         .pretui-statusicon {
           display: inline-grid;
+          flex: none;
           place-items: center;
           inline-size: var(--pretui-status-icon-size, 1rem);
           block-size: var(--pretui-status-icon-size, 1rem);

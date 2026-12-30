@@ -216,7 +216,12 @@ export class TextControl extends Component<TextControlSignature> {
           padding-inline-end: 1.875rem;
         }
         /* the button's inset grows with the field's height, so the icon beside
-           it and the room for both do too */
+           it and the room for them do too */
+        .pretui-textcontrol[data-has-end='button'] {
+          padding-inline-end: calc(
+            (var(--_pretui-field-h) - 1.25rem) / 2 + 1.625rem
+          );
+        }
         .pretui-textcontrol[data-has-end='button-and-icon'] {
           padding-inline-end: calc((var(--_pretui-field-h) - 1.25rem) / 2 + 3rem);
         }
