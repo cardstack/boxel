@@ -1,12 +1,13 @@
 ## What it is
 
-**Resizable** is **SplitPanes** under the shadcn name (shadcn `Resizable` is built on `react-resizable-panels`). The export is the same component. Import it when a port already says Resizable; the **SplitPanes** writeup carries the depth. It lays out two or more panes with draggable handles between them, on boxel-ui's ResizablePanelGroup engine.
+**Resizable** is **SplitPanes** under the shadcn name (shadcn `Resizable` is built on `react-resizable-panels`). The export is the same component. Import it when a port already says Resizable; the **SplitPanes** writeup carries the depth. It lays out two or more panes with a handle between each pair that resizes them.
 
 ## The contract
 
 ```
 @orientation? ('horizontal' | 'vertical'; default 'horizontal')
-@reverseCollapse?   — double-click collapse folds the last pane instead of the first
+@reverseCollapse?   — with two panes, a double-click or Enter on the handle closes the last one instead of the first
+@bordered?          — default true; false leaves out the line, and between open panes shows the grip only on hover, focus or drag
 @onLayoutChange?    — called with the pane sizes, as percentages
 <:default as |Panel Handle|>
 Element: HTMLDivElement
@@ -20,11 +21,11 @@ Identical to SplitPanes. The block yields the Panel and Handle components. A Pan
 
 ## Accessibility
 
-Identical to SplitPanes. A handle is an interactive `separator` with `aria-valuenow` for its position. All of that belongs to boxel-ui's engine rather than this wrapper, so check that each handle is keyboard reachable and operable in your boxel-ui version. A drag-only divider fails WCAG 2.1.1.
+Identical to SplitPanes. Each handle is a focusable `separator` that reports its position in `aria-valuenow` and moves with the arrow keys, Home and End. Name each one with `aria-label`.
 
 ## Theming
 
-Identical to SplitPanes: `--foreground`, `--muted-foreground`, `--primary` (the active handle), `--text-ui-md` and `--track-ui`, plus boxel-ui's `--boxel-panel-resize-handle-*` properties on the handle.
+Identical to SplitPanes: `--pretui-split-panes-handle-size`, `--pretui-split-panes-line-color`, `--pretui-split-panes-handle-color` and `--pretui-split-panes-handle-active-color`.
 
 ## React ecosystem
 

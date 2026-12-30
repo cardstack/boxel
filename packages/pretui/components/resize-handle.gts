@@ -10,12 +10,11 @@ import { modifier } from 'ember-modifier';
 
 // ── ResizeHandle ─────────────────────────────────────────────────────────
 //
-// SplitPanes already resizes, but it shares out a whole group in percent
-// through boxel-ui's engine, so it can't size one pane in absolute units
-// beside content that keeps its own layout (a rail beside a grid, an
-// inspector beside a canvas). This is that piece on its own: the caller owns
-// the pane and its size, and the handle turns a drag or a key press into
-// the next size.
+// SplitPanes already resizes, but it shares out a whole group in percent,
+// so it can't size one pane in absolute units beside content that keeps its
+// own layout (a rail beside a grid, an inspector beside a canvas). This is
+// that piece on its own: the caller owns the pane and its size, and the
+// handle turns a drag or a key press into the next size.
 //
 // The handle is controlled. `@size` is the pane's size in px and
 // `@onSizeChange` reports the next one; nothing moves until the caller
