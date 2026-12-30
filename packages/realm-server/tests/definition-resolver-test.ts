@@ -1385,6 +1385,8 @@ export class Card extends CardDef {
   @field byRejectedJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsClock\`) });
   @field unknown = contains(StringField, { computeVia: bxl(jq\`.owner.nickname.first\`) });
   @field missing = contains(StringField, { computeVia: bxl(jq\`.broken.gone.name\`) });
+  @field both = contains(StringField, { computeVia: bxl(jq\`(.people | length), .unknownLast\`) });
+  @field bothInside = contains(StringField, { computeVia: bxl(jq\`.owner.petCount, .owner.unknownLast\`) });
 
   @field inside = contains(StringField, { computeVia: bxl(jq\`.policy.label\`) });
   @field policyCopy = contains(Policy, { computeVia: bxl(jq\`.policy\`) });
@@ -1420,6 +1422,8 @@ export class Card extends CardDef {
         ['byRejectedJavaScript', 'unresolved-read', 'owner.jsClock'],
         ['unknown', 'unresolved-read', 'owner.nickname'],
         ['missing', 'unresolved-read', 'broken.gone'],
+        ['both', 'unresolved-read', 'unknownLast'],
+        ['bothInside', 'unresolved-read', 'owner.unknownLast'],
       ]) {
         assert.deepEqual(
           computedOf(card, name)!.tainted as any,

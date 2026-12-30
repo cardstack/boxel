@@ -388,8 +388,8 @@ function nextSteps(step: Step, { fields, fieldDefs }: ResolvedDefinition) {
     let { type, isPrimitive, fieldOrCard, query, computed } = fieldDefs[id];
     let isContained = type === 'contains' || type === 'containsMany';
     let isRead = 'routes' in step || name === head;
-    // The indexer doesn't run a tainted field.
-    if (computed && !computed.tainted) {
+    // The indexer doesn't run a field that reads a path nothing is known about.
+    if (computed && computed.tainted?.reason !== 'unresolved-read') {
       if (computed.as) {
         steps.push({ ref: computed.as, path: '' });
       }

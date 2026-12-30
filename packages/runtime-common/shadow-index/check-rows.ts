@@ -20,6 +20,8 @@ import {
   compareIndexResults,
   supersedingCodes,
   type CompareIndexResultsOptions,
+  type ComparedCardError,
+  type ComparedCardResult,
   type IndexResultDifference,
   type IndexResultVerdict,
 } from '../index-runner/compare-index-results.ts';
@@ -503,7 +505,7 @@ class RowComparer {
       ({ verdict, differences } = compareIndexResults(
         browser,
         { ...factsOf(result), ...node },
-        await this.#optionsFor(browser.deps, node.deps, result),
+        await this.#optionsFor(browser.deps, node, result),
       ));
     } else if (committed.instance || nodeRows.instance) {
       verdict = 'mismatch';
@@ -547,10 +549,10 @@ class RowComparer {
 
   async #optionsFor(
     browserDeps: readonly string[],
-    nodeDeps: readonly string[],
+    { deps: nodeDeps, kind }: ComparedCardResult | ComparedCardError,
     result: IndexVisitRenderResult & NodeIndexVisitOutput,
   ): Promise<CompareIndexResultsOptions> {
-    let { virtualNetwork, settings } = this.#context;
+    let { virtualNetwork } = this.#context;
     let { sources, linked, files } = await this.#cardsReachedBy(
       result,
       nodeDeps,
@@ -561,18 +563,31 @@ class RowComparer {
       // file has changed since the visit read it.
       ...(result.renderEdgeModules ?? []),
     ]);
-    let schema = await schemaModulesOf(sources, this.#graph);
+    // An error row has no values, so nothing in it comes from a linked card.
+    let schema = await schemaModulesOf(
+      kind === 'error' ? sources.slice(0, 1) : sources,
+      this.#graph,
+    );
     let modules = new Set([...staticGraph, ...schema]);
+    let elsewhere: string[] = [];
     for (let dep of browserDeps) {
-      if (!modules.has(dep) && !dep.endsWith('.json')) {
-        let isPackage = [PACKAGES_FAKE_ORIGIN, `${settings.iconsURL}/`].some(
-          (prefix) => dep.startsWith(prefix),
-        );
-        // A card in another realm is spelled as a module is.
-        if (
-          isPackage ||
-          typeof (await this.#definitions.lookupModule(rri(dep))) !== 'string'
-        ) {
+      if (modules.has(dep) || dep.endsWith('.json') || files.includes(dep)) {
+        continue;
+      }
+      // A card in another realm is spelled as a module is.
+      let found = await this.#definitions.lookupModule(rri(dep));
+      if (found === 'non-realm') {
+        elsewhere.push(dep);
+      } else if (found !== 'missing') {
+        modules.add(dep);
+      }
+    }
+    // What no realm here serves can be a package's module, or a file that a
+    // linked card links to.
+    if (elsewhere.length > 0) {
+      let imported = await this.#graph.importedModules(modules);
+      for (let dep of elsewhere) {
+        if (await this.#isPackageModule(dep, imported)) {
           modules.add(dep);
         }
       }
@@ -587,6 +602,36 @@ class RowComparer {
         return [target, `${target}.json`];
       },
     };
+  }
+
+  // Whether a dep that no realm here serves is a module of a package. The Node
+  // indexer doesn't read packages, so it knows one by its server: the host's, or
+  // one that a module among the `imported` comes from.
+  async #isPackageModule(
+    dep: string,
+    imported: ReadonlySet<string>,
+  ): Promise<boolean> {
+    // The host provides a package named without a URL.
+    if (!URL.canParse(dep)) {
+      return true;
+    }
+    let { origin } = new URL(dep);
+    let isFromOrigin = (url: string) =>
+      URL.canParse(url) && new URL(url).origin === origin;
+    if (
+      [PACKAGES_FAKE_ORIGIN, this.#context.settings.iconsURL].some(isFromOrigin)
+    ) {
+      return true;
+    }
+    for (let module of imported) {
+      if (
+        isFromOrigin(module) &&
+        (await this.#definitions.lookupModule(rri(module))) === 'non-realm'
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // The card with those whose stored fields its row was read from, the others

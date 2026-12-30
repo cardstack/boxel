@@ -101,7 +101,9 @@ interface ShadowIndexRow {
 interface RowCheckRow extends ShadowIndexRow {
   indexer_version: string | null;
   definition: string | null;
-  differences: { column: string; path: string; code?: string }[] | null;
+  differences:
+    | { column: string; path: string; url?: string; code?: string }[]
+    | null;
   node_cost_ms: number | null;
   node_visit: NodeIndexVisitTimings | null;
   failed_fields: { field: string; limit?: string }[] | null;
@@ -135,6 +137,7 @@ module(basename(import.meta.filename), function (hooks) {
         import StringField from "@cardstack/base/string";
         import { bxl, jq } from "@cardstack/bxl";
         import { Person } from "./person";
+        export const loadThree = () => import("https://packages.example/three@0.160.0");
         export class Pair extends CardDef {
           @field friend = linksTo(() => Person);
           @field friendName = contains(StringField, { computeVia: bxl(jq\`.friend.firstName\`) });
@@ -156,6 +159,8 @@ module(basename(import.meta.filename), function (hooks) {
       'pair.json': cardOf('Pair', {}, { friend: './frida.json' }),
       'slow.json': cardOf('Slow'),
       'oversized.json': cardOf('Oversized'),
+      // Its module has no such export.
+      'gone.json': cardOf('Gone', {}, { friend: './frida.json' }),
     },
     onRealmSetup(args) {
       realm = args.testRealm;
@@ -597,6 +602,15 @@ module(basename(import.meta.filename), function (hooks) {
       )) as unknown as RowCheckRow[];
     }
 
+    // Adds to the `deps` the browser gave a card's row.
+    async function addDeps(card: string, ...deps: string[]) {
+      await dbAdapter.execute(
+        `update boxel_index set deps = deps || $2::jsonb
+          where url = $1 and type = 'instance'`,
+        { bind: [card, JSON.stringify(deps)] },
+      );
+    }
+
     // The events a job emits on the Node indexer's channel.
     function listen(): () => Record<string, unknown>[] {
       let info = sinon.stub(logger(NODE_INDEX_CHANNEL), 'info');
@@ -675,6 +689,36 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(event.differences, ['search_doc firstName']);
       assert.notOk(/Secret|Van Gogh/.test(JSON.stringify(events())));
       assert.strictEqual(await boxelIndexFingerprint(), before);
+    });
+
+    test('a card both indexers fail on is a match, whatever the cards it links to are made of', async function (assert) {
+      let [row] = await checkRowsOf(`${testRealm}gone.json`);
+      assert.strictEqual(row.verdict, 'match', JSON.stringify(row.differences));
+    });
+
+    test('a module of a package on another server is a dep the Node indexer may leave out', async function (assert) {
+      let imported = 'https://packages.example/three@0.160.0/core';
+      await addDeps(pair, imported);
+      // Not a module of this card's own, but one the tab had loaded.
+      await addDeps(mango, `${testRealm}formulas`, imported);
+      for (let row of await checkRowsOf(mango, pair)) {
+        assert.strictEqual(
+          row.verdict,
+          'match',
+          `${row.url}: ${JSON.stringify(row.differences)}`,
+        );
+      }
+    });
+
+    test('a file on a server that no module comes from is a dep the Node indexer must have', async function (assert) {
+      let photo = 'https://files.example/photo.png';
+      await addDeps(pair, photo);
+      let [row] = await checkRowsOf(pair);
+      assert.deepEqual([row.verdict, row.reason], ['mismatch', 'deps']);
+      assert.deepEqual(
+        row.differences!.filter(({ code }) => !code),
+        [{ column: 'deps', path: '', url: photo }],
+      );
     });
 
     test('a job whose files all have no row completes', async function (assert) {

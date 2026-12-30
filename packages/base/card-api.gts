@@ -51,6 +51,7 @@ import {
   loadCardDocument,
   localId,
   meta,
+  moduleFrom,
   primitive,
   realmURL,
   relativeTo,
@@ -5301,10 +5302,38 @@ function trackRuntimeRelationshipModuleDependencies(
   }
 
   let identity = identify(ctor);
-  if (!identity) {
-    return;
+  if (identity) {
+    trackRuntimeModuleGraph(identity.module, dependencyTrackingContext);
   }
 
+  // The card's file can name its type, or that of a value in it, by a module
+  // that only re-exports the class, which the class's identity doesn't show.
+  // Loading the card records that module, but a card the store already holds
+  // isn't loaded again for the next one that links to it.
+  if (isCardInstance(value) && value.id) {
+    for (let module of modulesNamedIn(value[meta])) {
+      trackRuntimeModuleGraph(
+        resolveRRIReference(module, rri(value.id)),
+        dependencyTrackingContext,
+      );
+    }
+  }
+}
+
+function modulesNamedIn(resourceMeta: Partial<Meta> | undefined): string[] {
+  let { adoptsFrom, fields } = resourceMeta ?? {};
+  return [
+    ...(adoptsFrom ? [moduleFrom(adoptsFrom)] : []),
+    ...Object.values(fields ?? {})
+      .flat()
+      .flatMap((fieldMeta) => modulesNamedIn(fieldMeta)),
+  ];
+}
+
+function trackRuntimeModuleGraph(
+  module: string,
+  dependencyTrackingContext?: RuntimeDependencyTrackingContext,
+): void {
   // This walk repeats once per element of a linksToMany (and again on every
   // getter re-read), but records the identical node set every time, so it only
   // needs to run once per (context, type module) per tracking session. The
@@ -5315,7 +5344,7 @@ function trackRuntimeRelationshipModuleDependencies(
   if (
     !shouldTrackRuntimeModuleGraph(
       'relationship',
-      identity.module,
+      module,
       dependencyTrackingContext,
     )
   ) {
@@ -5324,7 +5353,7 @@ function trackRuntimeRelationshipModuleDependencies(
 
   // Loader identities and dependency lists are already in canonical RRI form,
   // which is what the tracker records — so they are passed through as they are.
-  trackRuntimeModuleDependency(identity.module, dependencyTrackingContext);
+  trackRuntimeModuleDependency(module, dependencyTrackingContext);
 
   // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
   let loader = import.meta.loader;
@@ -5332,7 +5361,7 @@ function trackRuntimeRelationshipModuleDependencies(
     return;
   }
 
-  for (let dep of loader.getKnownConsumedModules(identity.module)) {
+  for (let dep of loader.getKnownConsumedModules(module)) {
     trackRuntimeModuleDependency(dep, dependencyTrackingContext);
   }
 }

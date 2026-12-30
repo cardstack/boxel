@@ -499,12 +499,12 @@ export default class RenderRoute extends Route<Model> {
     };
     beginRuntimeDependencyTrackingSession({
       sessionKey: key,
-      // Canonicalized to the same form the tracked consumers carry. The route's
-      // `id` arrives URL-shaped, while the instance ids card-api records as
-      // consumers are canonical — and root exclusion is a string comparison, so
-      // a root in the other spelling fails to exclude itself and the rendered
-      // row is emitted as its own dependency.
-      rootURL: this.network.virtualNetwork.unresolveURL(id),
+      // Both spellings, since root exclusion is a string comparison. The
+      // instance ids card-api records as consumers are canonical, while a load
+      // is recorded by the URL it was asked for, as a file extract's consumer
+      // is. In a realm with a prefix the two differ, and one left out makes the
+      // rendered row its own dependency.
+      rootURL: [id, this.network.virtualNetwork.unresolveURL(id)],
       // A fused index render (cardRender + fileExtract in one pass) hydrates
       // the card, so its session root is the instance; the file extract it
       // performs runs in its own session (see the render.meta route).
@@ -2437,27 +2437,15 @@ export default class RenderRoute extends Route<Model> {
     return undefined;
   }
 
+  // The files of the cards with the given ids. The id alone would name the
+  // module of the same name, as `boom` does when `boom.gts` is beside
+  // `boom.json`.
   #fallbackDepsFromIds(ids: (string | undefined)[]): string[] {
-    // Seed dependency ids in every shape we might see in index/module rows:
-    // original id, normalized card id, and `.json` variants. This keeps error
-    // propagation resilient when callers provide extensionless ids while index
-    // entries are stored with concrete instance urls.
-    let deps = new Set<string>();
-    for (let id of ids) {
-      if (!id) {
-        continue;
-      }
-      deps.add(id);
-      let normalized = this.#normalizeCardId(id);
-      deps.add(normalized);
-      if (!id.endsWith('.json')) {
-        deps.add(`${id}.json`);
-      }
-      if (!normalized.endsWith('.json')) {
-        deps.add(`${normalized}.json`);
-      }
-    }
-    return [...deps];
+    return [
+      ...new Set(
+        ids.flatMap((id) => (id ? [`${this.#normalizeCardId(id)}.json`] : [])),
+      ),
+    ];
   }
 }
 

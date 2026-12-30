@@ -35,9 +35,14 @@ import {
 import {
   baseComputed,
   baseComputedReads,
+  brandFunctionalPaletteFields,
+  brandLogoFields,
+  themeTypographyFields,
+  typographyFields,
 } from '@cardstack/runtime-common/node-indexer/base-computeds';
 import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
 import { internalKeyOf } from '@cardstack/runtime-common/internal-key';
+import { isPlainObject } from '@cardstack/runtime-common/is-plain-object';
 import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { readStoredFields } from '@cardstack/runtime-common/node-indexer/stored-fields';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -1127,7 +1132,10 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
         dark: '#111111',
       },
       brandColorPalette: [{ name: 'Sky', value: '#00aaff' }],
-      typography: { body: { fontFamily: 'Inter, sans-serif' } },
+      typography: {
+        heading: { fontFamily: 'Lora, serif', fontSize: '2rem' },
+        body: { fontFamily: 'Inter, sans-serif' },
+      },
       markUsage: {
         primaryMark1: 'https://example.com/mark-light.svg',
         primaryMark2: 'https://example.com/mark-dark.svg',
@@ -1146,6 +1154,13 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
       'brandImageAttachments.1.image': link('../images/lost.svg'),
     },
   ),
+  'brands/ordered.json': card('@cardstack/base/brand-guide', 'default', {
+    functionalPalette: { dark: '#111111', primary: '#ff0000' },
+    typography: {
+      body: { fontFamily: 'Inter, sans-serif' },
+      heading: { fontSize: '2rem', fontFamily: 'Lora, serif' },
+    },
+  }),
   'brands/icon.json': card('@cardstack/base/brand-guide', 'default', {
     markUsage: { socialMediaProfileIcon: 'https://example.com/icon.png' },
   }),
@@ -1232,6 +1247,20 @@ function linksOf(
   };
 }
 
+// A value as it is read back from a `jsonb` column, which orders the keys of an
+// object by length and then by their bytes.
+function asStored<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value), (_key, read) =>
+    isPlainObject(read)
+      ? Object.fromEntries(
+          Object.entries(read).sort(
+            ([a], [b]) => a.length - b.length || (a < b ? -1 : 1),
+          ),
+        )
+      : read,
+  );
+}
+
 function inputFor(
   file: string,
   { data } = CARDS[file],
@@ -1252,7 +1281,7 @@ function inputFor(
       if (entry.definition.translation.status === 'rejected') {
         throw new Error(`rejected: ${JSON.stringify(entry.definition)}`);
       }
-      return entry.definition;
+      return asStored(entry.definition);
     },
     resolveURL: (reference, base) =>
       base === undefined ? undefined : new URL(reference, base),
@@ -1401,6 +1430,39 @@ export class Report extends Paper {
     assert.deepEqual(displayNames, ['Quarterly Report', 'Paper', 'Card']);
   });
 
+  test("gives a type that goes by CardDef's name its class name as the card type", async function (assert) {
+    let modules = {
+      'types.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+export class Card extends CardDef {
+  static displayName = 'Card';
+}
+export class Ticket extends CardDef {}
+class Invoice extends CardDef {}
+export { Invoice as CardDef };
+`,
+      'own-card-def.gts': `
+import { CardDef as Base } from '@cardstack/base/card-api';
+class CardDef extends Base {}
+export { CardDef as Renamed };
+`,
+    };
+    let cardType = async (type: string, module = './types') =>
+      (
+        await computeCardRow(
+          inputFor('a.json', card(module, type, {}), modules),
+        )
+      ).searchDoc._cardType;
+    assert.strictEqual(await cardType('Card'), 'Card');
+    assert.strictEqual(await cardType('Ticket'), 'Ticket');
+    assert.strictEqual(await cardType('CardDef'), 'Invoice');
+    assert.strictEqual(await cardType('Renamed', './own-card-def'), 'CardDef');
+    let { searchDoc } = await computeCardRow(
+      inputFor('a.json', card('@cardstack/base/card-api', 'CardDef', {}), {}),
+    );
+    assert.strictEqual(searchDoc._cardType, 'CardDef');
+  });
+
   test('names a type by its own module, however the file reaches it', async function (assert) {
     let { serialized, types } = await computeCardRow(
       inputFor(
@@ -1431,6 +1493,66 @@ export class Report extends Paper {}
       type: 'ancestorOf',
       card: { module: rri('./report'), name: 'Report' },
     });
+  });
+
+  test('finds the module of a card whose folder has the name of the module', async function (assert) {
+    let { serialized, types } = await computeCardRow(
+      inputFor('report/Report/a.json', card('..', 'Report'), {
+        'report.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+export class Report extends CardDef {}
+`,
+      }),
+    );
+    assert.strictEqual(types[0], `${REALM}report/Report`);
+    assert.deepEqual(serialized.data.meta.adoptsFrom, {
+      module: rri('..'),
+      name: 'Report',
+    });
+  });
+
+  test('finds a module that another imports as its own folder', async function (assert) {
+    let { types } = await computeCardRow(
+      inputFor('a.json', card('./report/Report/annual', 'Annual'), {
+        'report.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+export class Report extends CardDef {}
+`,
+        'report/Report/annual.gts': `
+import { Report } from '..';
+export class Annual extends Report {}
+`,
+      }),
+    );
+    assert.deepEqual(types.slice(0, 2), [
+      `${REALM}report/Report/annual/Annual`,
+      `${REALM}report/Report`,
+    ]);
+  });
+
+  test("writes a date into text as JavaScript does, in the process's time zone", async function (assert) {
+    let { serialized, searchDoc, failedFields } = await computeCardRow(
+      inputFor('a.json', card('./task', 'Task', { due: '2026-12-30' }), {
+        'task.gts': `
+import { CardDef, contains, field } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import DateField from '@cardstack/base/date';
+export class Task extends CardDef {
+  @field due = contains(DateField);
+  @field summary = contains(StringField, {
+    computeVia: function (this: Task) {
+      return \`Due \${this.due}\`;
+    },
+  });
+}
+`,
+      }),
+    );
+    // Midnight in the process's zone, as the browser reads a stored date.
+    let summary = `Due ${new Date(2026, 11, 30)}`;
+    assert.deepEqual(failedFields, []);
+    assert.strictEqual(serialized.data.attributes?.summary, summary);
+    assert.strictEqual(searchDoc.summary, summary);
   });
 
   // The file's spelling, which is what the browser stores for a link it didn't
@@ -1622,10 +1744,67 @@ export class Contact extends CardDef {
     assert.strictEqual(listed.searchDoc.first, 'Oslo');
   });
 
-  test('leaves out a computed field that depends on a query, without running it', async function (assert) {
+  test('leaves out a computed field that depends on a query', async function (assert) {
     let { attributes } = await cellsOf('computeds/full.json');
     assert.false('similarCount' in attributes);
     assert.false('similarNext' in attributes, 'through another field');
+  });
+
+  test('keeps a computed field that names a query but returns before reading it', async function (assert) {
+    let modules = {
+      'game.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+export class Game extends CardDef {
+  @field nick = contains(StringField);
+  @field home = linksTo(() => Game, { query: { filter: { eq: { nick: 'Home' } } } });
+  @field label = contains(StringField, {
+    computeVia: function (this: Game) { return this.nick ?? this.home?.nick ?? null; },
+  });
+  @field labelAgain = contains(StringField, {
+    computeVia: function (this: Game) { return this.label; },
+  });
+}
+`,
+    };
+    let rowOf = (attributes: Record<string, unknown>) =>
+      computeCardRow(
+        inputFor('a.json', card('./game', 'Game', attributes), modules),
+      );
+    let named = await rowOf({ nick: 'Away' });
+    let unnamed = await rowOf({});
+    for (let name of ['label', 'labelAgain']) {
+      assert.strictEqual(named.serialized.data.attributes![name], 'Away', name);
+      assert.strictEqual(named.searchDoc[name], 'Away', name);
+      assert.false(name in unnamed.serialized.data.attributes!, name);
+      assert.false(name in unnamed.searchDoc, name);
+    }
+  });
+
+  test('leaves out a computed field that names a query and reads a path nothing is known about', async function (assert) {
+    let modules = {
+      'game.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+export class Game extends CardDef {
+  @field nick = contains(StringField);
+  @field home = linksTo(() => Game, { query: { filter: { eq: { nick: 'Home' } } } });
+  get area() { return 'North'; }
+  get zone() { return 'North'; }
+  @field byArea = contains(StringField, {
+    computeVia: function (this: Game) { return this.nick ? this.area : this.home?.nick; },
+  });
+  @field byZone = contains(StringField, {
+    computeVia: function (this: Game) { return this.nick ? this.zone : this.home?.nick; },
+  });
+}
+`,
+    };
+    let { serialized, searchDoc } = await computeCardRow(
+      inputFor('a.json', card('./game', 'Game', { nick: 'Away' }), modules),
+    );
+    for (let name of ['byArea', 'byZone']) {
+      assert.false(name in serialized.data.attributes!, name);
+      assert.false(name in searchDoc, name);
+    }
   });
 
   test("leaves out the base realm's computed fields that read one that depends on a query", async function (assert) {
@@ -1797,6 +1976,63 @@ export class Flags extends CardDef {
     assert.false(/brand|note/.test(attributes.cssVariables));
   });
 
+  test('writes CSS variables in the order their fields are declared', async function (assert) {
+    let { attributes } = await cellsOf('brands/ordered.json');
+    let names = [
+      ...attributes.cssVariables
+        .split('.dark')[0]
+        .matchAll(/^\s*(--[\w-]+):/gm),
+    ].map(([, name]) => name);
+    let expected = [
+      '--brand-primary',
+      '--brand-dark',
+      '--theme-heading-font-family',
+      '--theme-heading-font-size',
+      '--theme-body-font-family',
+    ];
+    assert.deepEqual(
+      names.filter((name) => expected.includes(name)),
+      expected,
+    );
+  });
+
+  test('writes the CSS variables of the fields a subclass adds first', async function (assert) {
+    let modules = {
+      'quoting.gts': `
+import { field, contains } from '@cardstack/base/card-api';
+import StructuredTheme from '@cardstack/base/structured-theme';
+import { ThemeTypographyField } from '@cardstack/base/structured-theme-variables';
+import TypographyField from '@cardstack/base/typography';
+class Type extends ThemeTypographyField {
+  @field quote = contains(TypographyField);
+}
+export class Quoting extends StructuredTheme {
+  @field typography = contains(Type);
+}
+`,
+    };
+    let style = { fontFamily: 'Inter' };
+    let { serialized } = await computeCardRow(
+      inputFor(
+        'a.json',
+        card('./quoting', 'Quoting', {
+          typography: { body: style, heading: style, quote: style },
+        }),
+        modules,
+      ),
+    );
+    assert.deepEqual(
+      String(serialized.data.attributes!.cssVariables)
+        .split('.dark')[0]
+        .match(/--theme-\w+-font-family/g),
+      [
+        '--theme-quote-font-family',
+        '--theme-heading-font-family',
+        '--theme-body-font-family',
+      ],
+    );
+  });
+
   test("titles a card by its name, or by its type's", async function (assert) {
     let title = async (file: string) =>
       (await cellsOf(file)).attributes.cardTitle;
@@ -1827,6 +2063,36 @@ export class Flags extends CardDef {
       'first.total',
       'items.total',
     ]);
+  });
+
+  test('lists the fields CSS variables come from in the order the base realm declares them', async function (assert) {
+    let context = contextFor(REALM, {});
+    for (let [module, name, listed] of [
+      [
+        'structured-theme-variables',
+        'ThemeTypographyField',
+        themeTypographyFields,
+      ],
+      ['typography', 'TypographyField', typographyFields],
+      [
+        'brand-functional-palette',
+        'BrandFunctionalPalette',
+        brandFunctionalPaletteFields,
+      ],
+      ['brand-logo', 'BrandLogo', brandLogoFields],
+    ] as const) {
+      let { ir } = (await context.lookupModule(
+        rri(`@cardstack/base/${module}`),
+      )) as ModuleSource;
+      let declared = ir.classes.find(({ exportedAs, local }) =>
+        [exportedAs, local].includes(name),
+      )!;
+      assert.deepEqual(
+        declared.fields.map((field) => field.name),
+        listed,
+        name,
+      );
+    }
   });
 
   test('has every computed field of the base realm', async function (assert) {
@@ -2549,24 +2815,24 @@ export class Ring extends CardDef {
 
   test('lists every broken link in the card, and those its reads met in linked cards', async function (assert) {
     let brokenOf = async (file: string, links = linksOf()) =>
-      (await linkedRowOf(file, passOf(links))).brokenLinks.map(
-        ({ fieldName, reference, kind }) => [
+      (await linkedRowOf(file, passOf(links))).brokenLinks
+        .map(({ fieldName, reference, kind }) => [
           fieldName,
           reference.replace(REALM, ''),
           kind,
-        ],
-      );
+        ])
+        .sort();
     assert.deepEqual(
       await brokenOf('stops/alone.json'),
       [
-        ['next', 'stops/gone', 'not-found'],
         ['host', 'people/gone', 'not-found'],
+        ['next', 'stops/gone', 'not-found'],
       ],
       'one that nothing reads included',
     );
     assert.deepEqual(await brokenOf('trips/broken.json'), [
-      ['next', 'stops/gone', 'not-found'],
       ['host', 'people/gone', 'not-found'],
+      ['next', 'stops/gone', 'not-found'],
       ['photo', 'images/none.svg', 'not-found'],
     ]);
     assert.deepEqual(

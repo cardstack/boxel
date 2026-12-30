@@ -323,10 +323,6 @@ const EXPECTED_CODES: Record<string, AllowedDifferenceCode[]> = {
 };
 
 const KNOWN_GAPS: Record<string, KnownGap> = {
-  'broken/reaches.json': {
-    why: 'the tab stops at the module that does not parse, before it records what the others import; the Node dep only re-indexes the card more often',
-    differences: ['deps (whole column) @cardstack/base/card-api, only in Node'],
-  },
   'faulty/failing.json': {
     why: 'a formula that fails is `null` in Node, which names the field in `failedFields`, and fails the whole card in the browser',
     differences: [

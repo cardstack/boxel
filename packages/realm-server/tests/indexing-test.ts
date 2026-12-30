@@ -54,7 +54,7 @@ import {
   settlePrerenderHtmlJobs,
   typeForIndexEntry,
 } from './helpers/indexing.ts';
-import { sharesNameWithModule, testRowParity } from './helpers/row-parity.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import stripScopedCSSAttributes from '@cardstack/runtime-common/helpers/strip-scoped-css-attributes';
 import { basename, join } from 'path';
 import { utimesSync } from 'fs';
@@ -1964,12 +1964,6 @@ module(basename(import.meta.filename), function () {
     // Last of the tests on this realm: it writes to the realm's permissions.
     testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
       knownGaps: {
-        ...Object.fromEntries(
-          ['atom-boom', 'boom', 'embedded-boom', 'fitted-boom'].map((name) => [
-            `${name}.json`,
-            sharesNameWithModule(`${testRealm}${name}`),
-          ]),
-        ),
         'boom2.json': {
           why: 'a template that does not compile fails the whole module in the browser, and Node compiles none',
           differences: [
@@ -2132,8 +2126,6 @@ module(basename(import.meta.filename), function () {
                 why: 'a module its realm may not read is missing (404) to Node and unauthorized (401) to the browser, which stops there, and fails the file’s extract too',
                 differences: [
                   'error_doc (whole column), browser: instance-error 401, Node: instance-error 404',
-                  'deps (whole column) @cardstack/base/card-api, only in Node',
-                  `deps (whole column) ${testRealm1URL}article, only in Node`,
                   'file row error_doc (whole column), browser: instance-error 401, Node: none',
                 ],
               },
