@@ -729,15 +729,17 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a linked card whose realm doesn’t answer is a broken link that the result names', async function (assert) {
+  test('a linked card whose realm doesn’t answer is a broken link that the result names, and the next visit tries again', async function (assert) {
     await visits.withLinks(async (links) => {
+      let producer = visits.nodeProducer();
+      let failing = answeringOnce(links, `${REALM}people/bob`, async () => ({
+        status: 'error',
+        reason: 'read-failed',
+      }));
       let { card, diagnostics, failedReads } = await visits.visitInNode(
-        visits.nodeProducer(),
+        producer,
         'orders/linked.json',
-        answeringOnce(links, `${REALM}people/bob`, async () => ({
-          status: 'error',
-          reason: 'read-failed',
-        })),
+        failing,
       );
       assert.deepEqual(failedReads, [`${REALM}people/bob`]);
       assert.strictEqual(card?.serialized?.data.attributes?.sellerNick, null);
@@ -750,6 +752,17 @@ module(basename(import.meta.filename), function (hooks) {
           ['watchers', 'error'],
           ['seller', 'error'],
         ],
+      );
+
+      let next = await visits.visitInNode(
+        producer,
+        'orders/linked.json',
+        failing,
+      );
+      assert.deepEqual(next.failedReads, []);
+      assert.strictEqual(
+        next.card?.serialized?.data.attributes?.sellerNick,
+        'Bob',
       );
     });
   });

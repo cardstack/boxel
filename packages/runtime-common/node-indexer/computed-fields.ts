@@ -268,6 +268,13 @@ export class ComputedFieldsPass {
     });
   }
 
+  // Whether a target's read failed for a reason that says nothing about it. The
+  // pass keeps the link broken, so a card computed after such a read needs a new
+  // pass to have it tried again.
+  get hasFailedReads(): boolean {
+    return this.#failed.size > 0;
+  }
+
   // How much work the pass has done and saved, for every card computed
   // through it so far.
   stats(): LinkedEvaluationStats {
