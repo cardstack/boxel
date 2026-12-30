@@ -208,11 +208,7 @@ export class FormFooter extends Component<FormFooterSignature> {
           color: var(--muted-foreground);
         }
         .pretui-formfooter[data-state='dirty'] .pretui-formfooter-status {
-          color: color-mix(
-            in oklch,
-            var(--foreground) 30%,
-            var(--warning, var(--boxel-warning))
-          );
+          color: var(--warning-ink);
           font-weight: 500;
         }
         .pretui-formfooter[data-state='error'] .pretui-formfooter-status {

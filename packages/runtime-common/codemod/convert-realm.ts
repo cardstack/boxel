@@ -117,7 +117,7 @@ export async function convertRealm({
       if (module.current.source.includes(CODEMOD_MARKER)) {
         // What an earlier run said has no part in this one. A comment on a
         // function would keep the function from being replaced.
-        await module.rewrite(await commentModule(module.current, []));
+        await module.rewrite((await commentModule(module.current, [])).source);
       }
     } else {
       let unread: Unread = module === 'non-realm' ? { why: 'missing' } : module;
@@ -278,9 +278,12 @@ export async function convertRealm({
   }
   // A module with no reasons has no comments either: an earlier run's went when
   // it was read.
+  let commentCount = 0;
   for (let [url, reasons] of comments) {
     let module = modules.at(url);
-    await module.rewrite(await commentModule(module.current, reasons));
+    let commented = await commentModule(module.current, reasons);
+    commentCount += commented.comments;
+    await module.rewrite(commented.source);
   }
 
   let files = modules.files();
@@ -334,7 +337,7 @@ export async function convertRealm({
     ),
     report: {
       realm,
-      summary: summaryOf(reports),
+      summary: { ...summaryOf(reports), comments: commentCount },
       definitions: reports,
       ...(stopsWorking ? { stopsWorking } : {}),
       outsideDefinitions,

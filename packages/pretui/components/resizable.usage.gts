@@ -12,7 +12,7 @@ const SOURCE = `<Resizable as |Panel Handle|>
 const ResizableUsage: TemplateOnlyComponent = <template>
   <FreestyleUsage
     @name='Resizable'
-    @description='SplitPanes under the shadcn name: panes with draggable handles between them, on the boxel-ui ResizablePanelGroup engine. Import it when a port already says Resizable; the component and its writeup are SplitPanes.'
+    @description='SplitPanes under the shadcn name: panes with a handle between each pair that resizes them. Import it when a port already says Resizable; the component and its writeup are SplitPanes.'
     @source={{SOURCE}}
   >
     <:example>
@@ -26,7 +26,8 @@ const ResizableUsage: TemplateOnlyComponent = <template>
     </:example>
     <:api as |Args|>
       <Args.String @name='orientation' @defaultValue='horizontal' @description='horizontal lays panes left to right.' />
-      <Args.Bool @name='reverseCollapse' @defaultValue={{false}} @description='Double-click collapse folds the last pane instead of the first.' />
+      <Args.Bool @name='reverseCollapse' @defaultValue={{false}} @description='With two panes, a double-click or Enter on the handle closes the last one instead of the first.' />
+      <Args.Bool @name='bordered' @defaultValue={{true}} @description='Off leaves out the line, and between open panes shows the grip only on hover, keyboard focus or drag.' />
       <Args.Action @name='onLayoutChange' @description='Called with the pane sizes as percentages.' />
       <Args.Yield @name='default' @description='Yields the Panel and Handle components.' />
     </:api>

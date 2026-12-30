@@ -39,13 +39,14 @@ const LINE_WIDTH = 80;
 //
 // `reasons` are all the reasons in this module's own source, as it is now.
 // One that sits in another module belongs in that module's comments. When
-// there are none, the module is left with no codemod comments.
+// there are none, the module is left with no codemod comments. `comments` in
+// the answer is how many it wrote.
 export async function commentModule(
   { ir, source }: ModuleSource,
   reasons: ModuleReason[],
-): Promise<string> {
+): Promise<{ source: string; comments: number }> {
   if (ir.parseError) {
-    return source;
+    return { source, comments: 0 };
   }
   let old = (await commentsAndProgram(source)).comments
     .filter(isCodemodComment)
@@ -84,7 +85,7 @@ export async function commentModule(
       text: text + (indent === undefined ? ' ' : newline + indent),
     });
   }
-  return applyEdits(output, edits);
+  return { source: applyEdits(output, edits), comments: edits.length };
 }
 
 // A template's own comments aren't among these.

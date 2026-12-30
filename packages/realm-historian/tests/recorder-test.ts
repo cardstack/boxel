@@ -7,6 +7,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -27,6 +28,7 @@ import {
   type RecorderStep,
 } from '../src/recorder.ts';
 import { Semaphore } from '../src/semaphore.ts';
+import { STALE_READ_ATTEMPTS } from '../src/sweeper.ts';
 import { needsBackfill } from '../src/backfill.ts';
 import { LeaseLostError } from '../src/lease.ts';
 import { expireJournal } from '../src/journal-retention.ts';
@@ -49,10 +51,12 @@ import {
 import {
   appendEvent,
   appendEventOn,
+  cachedAsMissing,
   insertRealm,
   setCursor,
   setupTestDatabase,
   sleep,
+  staleReadsAt,
   waitUntil,
   type EventFields,
   type TestRealm,
@@ -539,6 +543,181 @@ module('recorder', (hooks) => {
       cursorSeq: patch.seq,
       head: aiRevision.id,
     });
+  });
+
+  for (let staleReads of [1, STALE_READ_ATTEMPTS]) {
+    test(`an edit replaced by another client while it is read is recorded as superseded, after ${staleReads} stale read(s), and recording goes on`, async (assert) => {
+      let target = recorder();
+      await recordInitial(target);
+      let edit = await event({
+        author: ALICE,
+        channel: 'host',
+        changes: [await put(PATH, '{"v":"alice"}')],
+        occurredAt: at(0),
+      });
+      let aiBytes = Buffer.from('{"v":"ai"}');
+      let patch = await event({
+        author: ALICE,
+        channel: 'ai-assistant',
+        agent: AGENT,
+        room: ROOM,
+        correlationId: 'tool-call-1',
+        changes: [
+          {
+            path: PATH,
+            status: 'M',
+            contentHash: computeContentHash(aiBytes),
+            size: aiBytes.byteLength,
+          },
+        ],
+        occurredAt: at(300),
+      });
+      // Another realm-server task renames the AI's write over the file
+      // capture has open, so reading the user's edit fails with ESTALE.
+      let full = join(realmDir, PATH);
+      let restore = staleReadsAt(full, staleReads, async () => {
+        await writeFile(`${full}.renamed`, aiBytes);
+        await rename(`${full}.renamed`, full);
+      });
+      try {
+        await feed(target, [edit, patch], T0 + 300 + quietPeriodMs);
+      } finally {
+        restore();
+      }
+
+      assert.deepEqual(fatals, [], 'the realm does not stall');
+      let revisions = await history();
+      assert.strictEqual(revisions.length, 3);
+      let [, userRevision, aiRevision] = revisions;
+      assert.strictEqual(
+        subjectOf(userRevision),
+        'Update Author/jane.json (content not kept)',
+      );
+      assert.strictEqual((await authorOf(userRevision.id)).name, ALICE);
+      assert.deepEqual(userRevision.trailers.superseded, [PATH]);
+      assert.strictEqual(await show(aiRevision.id, PATH), '{"v":"ai"}');
+      assert.deepEqual(aiRevision.trailers.journalSeq, [`${patch.seq}`]);
+      assert.deepEqual(await state(), {
+        cursorSeq: patch.seq,
+        head: aiRevision.id,
+      });
+    });
+  }
+
+  for (let staleParentOpens of [0, 1]) {
+    test(`a recreated path the file system has cached as missing is recorded with its content, under its author, after ${staleParentOpens} stale open(s) of its directory`, async (assert) => {
+      let target = recorder();
+      await recordInitial(target);
+      await rm(join(realmDir, PATH));
+      let deletion = await event({
+        author: BOB,
+        changes: [{ path: PATH, status: 'D' }],
+        occurredAt: at(0),
+      });
+      let recreation = await event({
+        author: ALICE,
+        channel: 'host',
+        changes: [await put(PATH, '{"v":"restored"}', 'A')],
+        occurredAt: at(300),
+      });
+      // The client still trusts the "no such file" it cached when the
+      // deletion was captured.
+      let restore = cachedAsMissing(join(realmDir, PATH), { staleParentOpens });
+      try {
+        await feed(target, [deletion, recreation], T0 + 300 + quietPeriodMs);
+      } finally {
+        restore();
+      }
+
+      let revisions = await history();
+      assert.strictEqual(revisions.length, 3);
+      let [, deletionRevision, recreationRevision] = revisions;
+      assert.strictEqual(
+        subjectOf(deletionRevision),
+        'Delete Author/jane.json',
+      );
+      assert.strictEqual(subjectOf(recreationRevision), 'Add Author/jane.json');
+      assert.strictEqual((await authorOf(recreationRevision.id)).name, ALICE);
+      assert.strictEqual(recreationRevision.trailers.superseded, undefined);
+      assert.strictEqual(
+        await show(recreationRevision.id, PATH),
+        '{"v":"restored"}',
+      );
+    });
+  }
+
+  test('an edit replaced during every read with no newer event records the bytes on disk as unattributed once the maximum age passes, even when the path is then cached as missing', async (assert) => {
+    let target = recorder();
+    await recordInitial(target);
+    let edit = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"alice"}')],
+      occurredAt: at(0),
+    });
+    let restore = staleReadsAt(join(realmDir, PATH), STALE_READ_ATTEMPTS);
+    try {
+      await feed(target, [edit], T0 + quietPeriodMs);
+    } finally {
+      restore();
+    }
+    // By the time the group settles, the client has cached the path as
+    // missing.
+    restore = cachedAsMissing(join(realmDir, PATH));
+    try {
+      await feed(target, [], T0 + maxAgeMs);
+    } finally {
+      restore();
+    }
+
+    assert.deepEqual(fatals, [], 'the realm does not stall');
+    let revisions = await history();
+    assert.strictEqual(revisions.length, 3);
+    let [, userRevision, unattributed] = revisions;
+    assert.strictEqual(
+      subjectOf(userRevision),
+      'Update Author/jane.json (content not kept)',
+    );
+    assert.strictEqual(subjectOf(unattributed), 'Unattributed changes');
+    assert.strictEqual(
+      await show(unattributed.id, PATH),
+      '{"v":"alice"}',
+      'the file on disk is recorded, not deleted',
+    );
+  });
+
+  test('an edit replaced during every read, and again when its group settles, is left as recorded rather than deleted', async (assert) => {
+    let target = recorder();
+    let initial = await recordInitial(target);
+    let edit = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"alice"}')],
+      occurredAt: at(0),
+    });
+    let restore = staleReadsAt(join(realmDir, PATH), 2 * STALE_READ_ATTEMPTS);
+    try {
+      await feed(target, [edit], T0 + quietPeriodMs);
+      await feed(target, [], T0 + maxAgeMs);
+    } finally {
+      restore();
+    }
+
+    assert.deepEqual(fatals, [], 'the realm does not stall');
+    let revisions = await history();
+    assert.strictEqual(revisions.length, 2, 'no unattributed revision');
+    let [initialRevision, userRevision] = revisions;
+    assert.strictEqual(
+      subjectOf(userRevision),
+      'Update Author/jane.json (content not kept)',
+    );
+    assert.strictEqual(
+      await treeOf(userRevision.id),
+      await treeOf(initialRevision.id),
+      'the path keeps what was recorded',
+    );
+    assert.strictEqual(
+      (await pathState())[PATH].hash,
+      initial.changes[0].contentHash,
+    );
   });
 
   test('an append above the size threshold is a size-only entry no later append supersedes', async (assert) => {

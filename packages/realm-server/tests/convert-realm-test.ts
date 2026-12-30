@@ -174,6 +174,7 @@ module(basename(import.meta.filename), function () {
           'non-literal-display-name': 1,
           'reads-clock': 2,
         },
+        comments: 6,
       },
       definitions: [
         {
@@ -1062,6 +1063,28 @@ export class BigKit extends Kit {
     let kit = files.find(({ moduleURL }) => moduleURL === `${REALM}kit.gts`)!;
     assert.strictEqual(kit.source.split('reads-getter: ').length - 1, 9);
     assert.true(realmReportMarkdown(report).includes('### reads-getter\n'));
+  });
+
+  test('counts the comments it leaves, not the fields or the reasons', async function (assert) {
+    let { files, report } = await convert({
+      [`${REALM}rates.gts`]: `${IMPORTS}
+const now = () => Date.now();
+
+export class Rate extends CardDef {
+  @field a = contains(StringField, { computeVia() { return now(); } });
+  @field b = contains(StringField, { computeVia() { return now(); } });
+  @field c = contains(StringField, { computeVia() { return now(); } });
+  @field d = contains(StringField, { computeVia() { return Date.now() + Math.random(); } });
+}
+`,
+    });
+
+    assert.strictEqual(report.summary.comments, 2);
+    assert.strictEqual(
+      files[0].source.match(/@boxel-codemod/g)!.length,
+      2,
+      'one on the function, and one on the field with two reasons',
+    );
   });
 
   test('replaces the comments of an earlier run', async function (assert) {

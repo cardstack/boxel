@@ -89,6 +89,10 @@ export interface RealmReport {
     fields: Record<FieldReport['outcome'], number>;
     // How many definitions have each reason.
     reasons: Partial<Record<ReportedCode, number>>;
+    // How many comments the codemod leaves on what a person has to change, one
+    // above each class member, class or other top-level statement with a reason.
+    // Absent in a report stored before reports counted them.
+    comments?: number;
   };
   // The definitions with something to convert or change. One that is in the
   // supported syntax already isn't here.
