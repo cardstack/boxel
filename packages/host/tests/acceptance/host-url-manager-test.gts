@@ -551,7 +551,19 @@ module('Acceptance | host URL manager', function (hooks) {
     await click('[data-test-confirm-take-over-button]');
     await waitFor('[data-test-mount-error="boxel-space"]');
     assert.dom('[data-test-mount-error="boxel-space"]').hasText(fake.refusal);
-    assert.dom('[data-test-take-over]').isNotDisabled();
+    assert.dom('[data-test-take-over]').isNotDisabled().isFocused();
+  });
+
+  test('names the administrator whose workspace keeps the files, when they started the takeover', async function (assert) {
+    fake.legacySites = [{ url: SPACE_URL, canTakeOver: true }];
+    fake.keptBy = '@kiwi:localhost';
+    await openManager();
+    await click('[data-test-take-over]');
+    await click('[data-test-confirm-take-over-button]');
+    await waitFor('[data-test-host-url-notice]');
+    assert
+      .dom('[data-test-host-url-notice]')
+      .containsText('a private workspace only kiwi can open');
   });
 
   test('lists the sites published with v1, each with Remove only', async function (assert) {
@@ -618,6 +630,9 @@ module('Acceptance | host URL manager', function (hooks) {
         .dom(`[data-test-v1-site-error="${v1URL}"]`)
         .containsText('could not remove the site');
       assert.dom(`[data-test-v1-site="${v1URL}"]`).exists();
+      assert
+        .dom(`[data-test-remove-v1-site="${v1URL}"]`)
+        .isFocused('focus is on the button that tries again');
     } finally {
       realmServer.unpublishRealm = originalUnpublish;
       resource.info = previousInfo;

@@ -133,10 +133,18 @@ export default class HostURLService extends Service {
   // Serves the realm at the address of a site it published with v1, and
   // unpublishes that copy, whose files the server keeps as a private workspace.
   // Reads the list again also after a refusal: a takeover that stopped partway
-  // keeps the host URL it stored.
-  async takeOverLegacyAddress(realmURL: string, publishedRealmURL: string) {
+  // keeps the host URL it stored. Answers the user whose workspace holds the
+  // files, when this takeover kept them.
+  async takeOverLegacyAddress(
+    realmURL: string,
+    publishedRealmURL: string,
+  ): Promise<string | undefined> {
+    let keptBy: string | undefined;
     try {
-      await this.realmServer.takeOverLegacyAddress(realmURL, publishedRealmURL);
+      ({ keptBy } = await this.realmServer.takeOverLegacyAddress(
+        realmURL,
+        publishedRealmURL,
+      ));
     } catch (error) {
       await this.refresh(realmURL).catch(() => {
         // The refusal is what the caller needs to show.
@@ -145,6 +153,7 @@ export default class HostURLService extends Service {
     }
     this.realm.forgetPublishedRealm(realmURL, publishedRealmURL);
     await this.refresh(realmURL);
+    return keptBy;
   }
 
   // A change reads the list again, unless `refresh` is false. A caller that

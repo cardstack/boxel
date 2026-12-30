@@ -45,6 +45,7 @@ import {
   type HostURLList,
   type MountHostURLInput,
   type TakeOverLegacyAddressInput,
+  type TakeOverLegacyAddressOutcome,
   type MountHostURLOutcome,
   type UnmountHostURLInput,
   type UpdateHostURLInput,
@@ -221,11 +222,12 @@ export function handleMountHostURL(server: RealmServerDeps): Handler {
 // at the address of the site it names, which that realm published with v1,
 // and unpublish the site, keeping its files as a workspace of the caller's. The
 // body is a `legacy-address-takeover` resource with the attributes `realmURL`
-// and `publishedRealmURL`; the answer is the host URL, as a mount's is.
+// and `publishedRealmURL`; the answer is the host URL, as a mount's is, with the
+// user whose workspace keeps the files as `meta.keptBy`.
 export function handleTakeOverLegacyAddress(server: RealmServerDeps): Handler {
   let codec: ServeCodec<
     TakeOverLegacyAddressInput,
-    MountHostURLOutcome,
+    TakeOverLegacyAddressOutcome,
     UserRequester
   > = {
     async target(ctxt, deps) {
@@ -246,7 +248,10 @@ export function handleTakeOverLegacyAddress(server: RealmServerDeps): Handler {
         await sendCheckUnavailable(ctxt, outcome);
         return;
       }
-      await sendDocument(ctxt, 201, { data: resource(outcome.mounted) });
+      await sendDocument(ctxt, 201, {
+        data: resource(outcome.mounted),
+        ...(outcome.keptBy ? { meta: { keptBy: outcome.keptBy } } : {}),
+      });
     },
   };
   return answeringFailures(

@@ -21,6 +21,7 @@ import {
   legacyWorkspaceName,
 } from '@cardstack/runtime-common';
 import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/constants';
+import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
 import type {
   HostURL,
   HostURLHomePage,
@@ -40,6 +41,7 @@ import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
 
 import type HostURLService from '@cardstack/host/services/host-url-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
+import type MatrixService from '@cardstack/host/services/matrix-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import type { ClaimedDomain } from '@cardstack/host/services/realm-server';
@@ -103,6 +105,7 @@ const MAKE_CANONICAL_EXPLANATION =
 class HostURLs extends Component<{ Args: ContentArgs }> {
   @service declare private hostUrlService: HostURLService;
   @service declare private loaderService: LoaderService;
+  @service declare private matrixService: MatrixService;
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
   @service declare private store: StoreService;
@@ -226,11 +229,14 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   private removeV1Site = async (url: string) => {
     this.notice = undefined;
     if (this.isReplaced(url)) {
-      await this.hostUrlService.takeOverLegacyAddress(this.args.realmURL, url);
+      let keptBy = await this.hostUrlService.takeOverLegacyAddress(
+        this.args.realmURL,
+        url,
+      );
       this.notice = {
         tone: 'success',
         title: `The legacy workspace at ${displayURL(url)} was unpublished`,
-        message: this.keptCopyMessage,
+        message: this.keptCopyMessage(keptBy),
       };
     } else {
       await this.args.removeV1Site(url);
@@ -242,8 +248,16 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     }
   };
 
-  private get keptCopyMessage() {
-    return `Your old published site was kept as a private workspace, “${legacyWorkspaceName(this.args.realmName)}”.`;
+  // The files go to whoever started the takeover, who can be another
+  // administrator when one that failed is finished here.
+  private keptCopyMessage(keptBy: string | undefined) {
+    let name = legacyWorkspaceName(this.args.realmName);
+    if (!keptBy) {
+      return 'The old published site no longer uses this address.';
+    }
+    return keptBy === this.matrixService.userId
+      ? `Your old published site was kept as a private workspace, “${name}”.`
+      : `The old published site was kept as “${name}”, a private workspace only ${getMatrixUsername(keptBy)} can open.`;
   }
 
   // The addresses the realm can be mounted at, and isn't yet.
@@ -352,14 +366,14 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     this.setError(url, undefined);
     await this.changing(url, async () => {
       try {
-        await this.hostUrlService.takeOverLegacyAddress(
+        let keptBy = await this.hostUrlService.takeOverLegacyAddress(
           this.args.realmURL,
           legacySite.url,
         );
         this.notice = {
           tone: 'success',
           title: `${this.args.realmName} is live`,
-          message: `Visitors can open it at ${displayURL(url)}. ${this.keptCopyMessage}`,
+          message: `Visitors can open it at ${displayURL(url)}. ${this.keptCopyMessage(keptBy)}`,
         };
       } catch (error) {
         this.setError(url, error);
@@ -607,8 +621,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   }
 
   @action
-  private takeOver(target: MountTarget) {
-    this.takeOverTask.perform(target);
+  private async takeOver(target: MountTarget) {
+    await this.takeOverTask.perform(target);
   }
 
   // The workspace's main address, or one it can have.

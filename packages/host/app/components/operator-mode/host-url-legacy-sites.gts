@@ -1,5 +1,6 @@
 import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
+import { renderSettled } from '@ember/renderer';
 import { schedule } from '@ember/runloop';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -52,8 +53,15 @@ export default class HostURLLegacySites extends Component<Signature> {
     });
   };
 
-  private confirm = (url: string) => {
-    this.removeTask.perform(url);
+  // After a failed removal, focus goes to the button that tries again.
+  private confirm = async (url: string, event: Event) => {
+    let row = (event.currentTarget as HTMLElement).closest('li');
+    await this.removeTask.perform(url);
+    if (this.errorFor(url)) {
+      // The button is disabled until the failure has rendered.
+      await renderSettled();
+      row?.querySelector<HTMLElement>('[data-remove]')?.focus();
+    }
   };
 
   private removeTask = task(async (url: string) => {

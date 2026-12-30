@@ -82,6 +82,8 @@ export class FakeHostURLs {
   // A policy card to report in place of the one realm.json names, for a
   // pointer to another realm.
   policyCardOverride: string | undefined;
+  // Whose workspace a takeover keeps the copy's files in.
+  keptBy = '@testuser:localhost';
   homePageChecks = 0;
   #nextId = 1;
   #restore: (() => void)[] = [];
@@ -147,7 +149,7 @@ export class FakeHostURLs {
         this.hostURLs.push(hostURL);
       }
       this.legacySites = this.legacySites.filter((site) => site.url !== url);
-      return { realmURL, ...hostURL };
+      return { hostURL: { realmURL, ...hostURL }, keptBy: this.keptBy };
     });
     stub('fetchBoxelClaimedDomain', async () => this.claimedDomain);
     stub('mountHostURL', async (realmURL: string, url: string) => {

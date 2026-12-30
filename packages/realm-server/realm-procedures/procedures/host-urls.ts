@@ -118,6 +118,13 @@ export type MountHostURLOutcome =
   | { mounted: HostURL }
   | HomePageCheckUnavailable;
 
+// `keptBy` is the user whose workspace holds the copy's files: the caller, or
+// another administrator who started the takeover before. It is absent when this
+// call kept nothing, as when another takeover finished meanwhile.
+export type TakeOverLegacyAddressOutcome =
+  | { mounted: HostURL; keptBy?: string }
+  | HomePageCheckUnavailable;
+
 export interface MountHostURLInput {
   url: URL;
 }
@@ -247,7 +254,7 @@ export const unmountHostURL: ServerProcedure<
 
 export const takeOverLegacyAddress: ServerProcedure<
   TakeOverLegacyAddressInput,
-  MountHostURLOutcome,
+  TakeOverLegacyAddressOutcome,
   'user',
   TakeOverReads
 > = defineProcedure(takeOverLegacyAddressDescriptor, takeOverLegacyAddressRun);
@@ -475,7 +482,7 @@ async function takeOverLegacyAddressRun(
   { publishedRealmURL }: TakeOverLegacyAddressInput,
   clearance: Cleared,
   deps: TakeOverReads,
-): Promise<MountHostURLOutcome | Refusal> {
+): Promise<TakeOverLegacyAddressOutcome | Refusal> {
   let { dbAdapter, hostURLResolver, reconciler } = deps;
   let realm = administeredRealm(clearance);
   let { requester } = realm;
@@ -591,6 +598,7 @@ async function takeOverLegacyAddressRun(
       `${published.url} does not resolve to ${realm.url} after its host URL was stored, so its published copy is kept`,
     );
   }
+  let keptBy: string | undefined;
   // One takeover at a time, so that two calls don't keep the copy twice.
   await dbAdapter.withWriteLock(`takeover:${published.url}`, async () => {
     // Read again: a takeover or an unpublish that ran meanwhile may have
@@ -600,7 +608,7 @@ async function takeOverLegacyAddressRun(
       return;
     }
     let { name } = await mounted.getRealmInfo();
-    await keepPublishedCopy(
+    keptBy = await keepPublishedCopy(
       copy,
       { owner: realm.administrator, sourceName: name },
       deps,
@@ -610,7 +618,7 @@ async function takeOverLegacyAddressRun(
     // The realm's info lists its published copies, so the apps read it again.
     await tellAppsHostURLsChanged(realm.url, reconciler);
   });
-  return { mounted: hostURLOf(row, realm.url, deps.serverURL) };
+  return { mounted: hostURLOf(row, realm.url, deps.serverURL), keptBy };
 }
 
 // Waits until every process has dropped any lookup of a host it cached

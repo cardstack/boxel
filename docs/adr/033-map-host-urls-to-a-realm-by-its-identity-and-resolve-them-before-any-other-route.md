@@ -198,8 +198,9 @@ copy's files, with every edit made while the copy still answered there, as a
 workspace that only the administrator who asked can open. The workspace MUST
 NOT take the copy's policy. The copy MUST NOT be removed before that workspace
 exists, and the address MUST answer throughout. A takeover run again after it
-failed MUST keep one workspace. A session issued for the copy MUST NOT write
-to the source, which now answers at the copy's address.
+failed MUST keep one workspace, and MUST tell its caller whose it is. A session
+issued for the copy MUST NOT write to the source, which now answers at the
+copy's address.
 
 A copy's editors are its first publisher and every administrator of its source
 realm (ADR 024 §1.3). They MUST be able to write the copy, through a
@@ -212,19 +213,20 @@ The app MUST list a copy to its editors alone, among the workspaces on the web
 and marked as a legacy published workspace. It MUST NOT offer a copy in a
 search, a chooser or a default for new cards unless the user is working in
 that copy. Publishing the source again replaces what was edited in the copy,
-so a client that publishes on a user's behalf SHOULD ask the realm server to
+so a client that publishes on a user's behalf MUST ask the realm server to
 refuse that until the user agrees to it.
 
 ### 1.11. Going on the web makes the home page public, and nothing it links to
 
 When the app helps an administrator put a realm on the web, it MUST make public
-only the home card, the realm's code that card loads, and the images it links to
-itself. It MUST leave an image that a policy rule it didn't write names to that
-rule. The app MUST tell the administrator when the home card links to cards,
-or finds them with a query field, that visitors can't see and no policy rule
-names. The default home page lists every card in the realm, so there the app
-MUST count them all. It MUST NOT make those cards
-public itself, and SHOULD NOT stop the administrator from going on.
+only the home card, the realm's code that card loads, and the images it links
+to itself. It MUST leave an image that a policy rule it didn't write names to
+that rule. The app MUST tell the administrator when the home card links to
+cards, or finds them with a query field, that visitors can't see and no policy
+rule names, and MUST NOT call those cards private: a signed-in user may be able
+to read a card the home card links to. The default home page lists every card
+in the realm, so there the app MUST count them all. It MUST NOT make those
+cards public itself, and SHOULD NOT stop the administrator from going on.
 
 The policy rules the app writes MUST name each file by its own path. The app
 MUST NOT change or remove a rule it didn't write.

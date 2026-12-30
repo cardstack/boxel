@@ -1,5 +1,6 @@
 import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
+import { renderSettled } from '@ember/renderer';
 import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
@@ -55,7 +56,7 @@ interface Signature {
     onClaim: (url: string) => void;
     // Unpublishes the target's v1 site and serves the workspace at its
     // address.
-    onTakeOver: (target: MountTarget) => void;
+    onTakeOver: (target: MountTarget) => Promise<void>;
   };
 }
 
@@ -118,9 +119,17 @@ export default class HostURLMountTargets extends Component<Signature> {
     });
   };
 
-  private takeOver = (target: MountTarget) => {
+  // The message that holds focus while the address moves goes away with the
+  // takeover. After a failed one, focus goes to the button that tries again.
+  private takeOver = async (target: MountTarget, event: Event) => {
+    let row = (event.currentTarget as HTMLElement).closest('li');
     this.confirming = undefined;
-    this.args.onTakeOver(target);
+    await this.args.onTakeOver(target);
+    if (this.args.errorFor(target.url)) {
+      // The button comes back once the failure has rendered.
+      await renderSettled();
+      row?.querySelector<HTMLElement>('[data-take-over]')?.focus();
+    }
   };
 
   <template>

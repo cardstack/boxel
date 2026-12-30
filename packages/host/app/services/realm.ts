@@ -677,6 +677,37 @@ class RealmResource {
     return this.realmPermissions;
   });
 
+  // Removes the permission that lets everyone, signed in or not, read the
+  // realm. Only a direct writer of the realm may change its permissions.
+  async revokePublicRead(): Promise<void> {
+    await this.loginTask.perform();
+    let response = await this.network.authedFetch(
+      `${this.realmURL}_permissions`,
+      {
+        method: 'PATCH',
+        headers: {
+          Accept: SupportedMimeType.Permissions,
+          'Content-Type': SupportedMimeType.Permissions,
+          Authorization: `Bearer ${this.token}`,
+        },
+        body: JSON.stringify({
+          data: {
+            id: this.realmURL,
+            type: 'permissions',
+            attributes: { permissions: { '*': [] } },
+          },
+        }),
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to stop every visitor reading ${this.realmURL}: ${response.status}`,
+      );
+    }
+    this.realmPermissions = undefined;
+    await this.fetchInfo();
+  }
+
   async fetchPrivateDependencyReport(opts?: {
     settleTimeoutMs?: number;
   }): Promise<RealmPrivateDependencyReport> {
@@ -1432,6 +1463,12 @@ export default class RealmService extends Service {
       await this.identifyRealm.perform(url);
     }
     return await resource?.fetchRealmPermissions();
+  }
+
+  async revokePublicRead(url: string): Promise<void> {
+    await this.getOrCreateRealmResource(
+      ensureTrailingSlash(url),
+    ).revokePublicRead();
   }
 
   removeRealm(url: string) {

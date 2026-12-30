@@ -1,5 +1,6 @@
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
+import { renderSettled } from '@ember/renderer';
 import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
@@ -20,6 +21,7 @@ import type {
 } from '@cardstack/runtime-common/realm-operations';
 
 import HostURLHomePageProblem from '@cardstack/host/components/operator-mode/host-url-home-page-problem';
+import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
 import type CardService from '@cardstack/host/services/card-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
@@ -37,7 +39,8 @@ import HowItWorks from './host-url-wizard/how-it-works';
 // button writes the policy rules that let them, which the realm server works
 // out (`lib/visitor-access.ts` there). The rules open the home page alone. The
 // step also warns of the cards the page shows that no policy rule names,
-// and leaves them to the owner.
+// and leaves them to the owner. When everyone can read the whole workspace, it
+// offers to stop that and keep only the home page public.
 //
 // The wizard opens at the first step that has something for the owner to do.
 
@@ -82,6 +85,8 @@ export default class HostURLWizard extends Component<Signature> {
   // Why the home page couldn't be checked again after a save.
   @tracked private recheckError: string | undefined;
   @tracked private areRulesWritten = false;
+  // Hiding every card but the home page waits for the user to confirm it.
+  @tracked private isConfirmingHide = false;
 
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);
@@ -137,10 +142,24 @@ export default class HostURLWizard extends Component<Signature> {
     return this.canWrite && !this.foreignPolicyCard;
   }
 
+  // Whether to offer to stop everyone reading the whole workspace.
+  private get canHide() {
+    return (
+      this.everyoneCanRead &&
+      this.canSave &&
+      Boolean(this.report) &&
+      !this.isConfirmingHide
+    );
+  }
+
   // Whether the rules were written, and only the check that they reached
   // visitors is left.
   private get isSaved() {
-    return this.areRulesWritten && !this.saveTask.isRunning;
+    return this.areRulesWritten && !this.isSaving;
+  }
+
+  private get isSaving() {
+    return this.saveTask.isRunning || this.hideTask.isRunning;
   }
 
   // ── Steps ──
@@ -198,7 +217,7 @@ export default class HostURLWizard extends Component<Signature> {
 
   private get warningTitle() {
     let count = this.hiddenCardCount;
-    return `Your home page links to ${count} private ${count === 1 ? 'card' : 'cards'}`;
+    return `Your home page links to ${count} ${count === 1 ? 'card' : 'cards'} visitors can’t see`;
   }
 
   private get warningText() {
@@ -209,7 +228,7 @@ export default class HostURLWizard extends Component<Signature> {
     let last = rest > 0 ? `${rest} more` : named.pop();
     let list = named.length > 0 ? `${named.join(', ')} and ${last}` : last;
     let them = this.hiddenCardCount === 1 ? 'it' : 'them';
-    return `${list}. No policy lets visitors see ${them} yet.`;
+    return `${list}. No policy lets visitors see ${them} yet. People signed in to Boxel may still be able to read ${them}.`;
   }
 
   // The button makes the policy card when the workspace has none, so the card
@@ -235,19 +254,61 @@ export default class HostURLWizard extends Component<Signature> {
     let keepFocus = keepFocusInStep(event);
     this.saveError = undefined;
     try {
-      let policyCard = await writeVisitorRules(this.cardService, {
-        realmURL: this.args.realmURL,
-        policyCard: report.policyCard,
-        rules: report.homePageRules,
-      });
-      this.report = { ...report, policyCard, policyCardInRealm: true };
-      this.areRulesWritten = true;
+      await this.writeRules(report);
     } catch (error) {
-      this.saveError = messageOf(error);
+      this.saveError = `Couldn’t make your home page public. Try again. ${messageOf(error)}`;
       return;
     }
     await this.recheck();
-    keepFocus();
+    await keepFocus();
+  });
+
+  private async writeRules(report: VisitorAccessReport) {
+    let policyCard = await writeVisitorRules(this.cardService, {
+      realmURL: this.args.realmURL,
+      policyCard: report.policyCard,
+      rules: report.homePageRules,
+    });
+    this.report = { ...report, policyCard, policyCardInRealm: true };
+    this.areRulesWritten = true;
+  }
+
+  // ── Hiding every card but the home page ──
+
+  private askToHide = () => {
+    this.isConfirmingHide = true;
+  };
+
+  private cancelHide = (event: Event) => {
+    let step = stepOf(event);
+    this.isConfirmingHide = false;
+    schedule('afterRender', () => {
+      step?.querySelector<HTMLElement>('[data-hide-cards]')?.focus();
+    });
+  };
+
+  // Takes back the permission that lets everyone read the workspace. The home
+  // page's rules are written first, so visitors can go on seeing it.
+  private hideTask = task(async (event: MouseEvent) => {
+    let { report } = this;
+    if (!report) {
+      return;
+    }
+    let keepFocus = keepFocusInStep(event);
+    this.saveError = undefined;
+    try {
+      await this.writeRules(report);
+      await this.realm.revokePublicRead(this.args.realmURL);
+    } catch (error) {
+      this.saveError = `Couldn’t hide your other cards. Try again. ${messageOf(error)}`;
+      return;
+    }
+    this.isConfirmingHide = false;
+    await this.recheck();
+    // The cards the home page links to are hidden now, so the warning names
+    // them.
+    await this.loadTask.perform();
+    await keepFocus();
   });
 
   // The home page may need other rules than the ones written, when its code
@@ -264,7 +325,7 @@ export default class HostURLWizard extends Component<Signature> {
         this.recheckError = messageOf(error);
       }
     }
-    keepFocus();
+    await keepFocus();
   });
 
   private async recheck() {
@@ -342,22 +403,63 @@ export default class HostURLWizard extends Component<Signature> {
                       <Button
                         @tone='primary'
                         @appearance='accent'
-                        @busy={{this.saveTask.isRunning}}
+                        @busy={{this.isSaving}}
                         @busyLabel='Saving'
                         @disabled={{not this.report}}
                         {{on 'click' (perform this.saveTask)}}
                         data-test-visitor-access-save
                       >Make home page public</Button>
                     {{/if}}
+                  {{else if this.canHide}}
+                    <Button
+                      @appearance='outlined'
+                      data-hide-cards
+                      {{on 'click' this.askToHide}}
+                      data-test-visitor-access-hide
+                    >Make only the home page public</Button>
                   {{/unless}}
                 </div>
+                {{#if this.isConfirmingHide}}
+                  <Alert
+                    @tone='warning'
+                    @title='Hide every card but the home page?'
+                    role='group'
+                    aria-label='Hide every card but the home page'
+                    tabindex='-1'
+                    {{focusOnInsert}}
+                    data-test-visitor-access-confirm-hide
+                  >
+                    <:default>
+                      Visitors will see only your home page. To show them other
+                      cards again, add rules for those cards in the policy card.
+                    </:default>
+                    <:action>
+                      <Button
+                        @tone='neutral'
+                        @appearance='plain'
+                        @size='sm'
+                        @disabled={{this.hideTask.isRunning}}
+                        {{on 'click' this.cancelHide}}
+                        data-test-visitor-access-cancel-hide
+                      >Cancel</Button>
+                      <Button
+                        @tone='primary'
+                        @appearance='accent'
+                        @size='sm'
+                        @busy={{this.hideTask.isRunning}}
+                        @busyLabel='Hiding'
+                        {{on 'click' (perform this.hideTask)}}
+                        data-test-visitor-access-confirm-hide-button
+                      >Hide other cards</Button>
+                    </:action>
+                  </Alert>
+                {{/if}}
                 {{#if this.saveError}}
                   <p
                     class='error'
                     role='alert'
                     data-test-visitor-access-save-error
                   >
-                    Couldn’t make your home page public. Try again.
                     {{this.saveError}}
                   </p>
                 {{/if}}
@@ -561,13 +663,19 @@ export default class HostURLWizard extends Component<Signature> {
 // a keyboard or screen reader user keeps their place.
 function keepFocusInStep(event: MouseEvent) {
   let button = event.currentTarget as HTMLElement;
-  let step = button.closest<HTMLElement>('[data-access-step]');
-  return () =>
-    schedule('afterRender', () => {
-      if (!button.isConnected) {
-        step?.focus();
-      }
-    });
+  let step = stepOf(event);
+  return async () => {
+    await renderSettled();
+    if (!button.isConnected) {
+      step?.focus();
+    }
+  };
+}
+
+function stepOf(event: Event) {
+  return (event.currentTarget as HTMLElement).closest<HTMLElement>(
+    '[data-access-step]',
+  );
 }
 
 function messageOf(error: unknown): string {

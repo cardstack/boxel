@@ -159,9 +159,9 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await openAccessStep();
     assert
       .dom('[data-test-visitor-access-hidden-cards]')
-      .containsText('Your home page links to 5 private cards')
+      .containsText('Your home page links to 5 cards visitors can’t see')
       .containsText(
-        'About us, Contact, Cedar Hearth and 2 more. No policy lets visitors see them yet.',
+        'About us, Contact, Cedar Hearth and 2 more. No policy lets visitors see them yet. People signed in to Boxel may still be able to read them.',
       );
     assert
       .dom('[data-test-visitor-access-open-policy]')
@@ -184,7 +184,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await openAccessStep();
     assert
       .dom('[data-test-visitor-access-hidden-cards]')
-      .containsText('Your home page links to 1 private card')
+      .containsText('Your home page links to 1 card visitors can’t see')
       .containsText('About us. No policy lets visitors see it yet.');
 
     fake.hiddenCards = ['About us', 'Contact'];
@@ -223,6 +223,81 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-visitor-access-hidden-cards]').exists();
     await click('[data-test-wizard-next]');
     assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
+  });
+
+  test('when everyone can read the workspace, hides every card but the home page once the user confirms', async function (assert) {
+    fake.isHomePagePublic = true;
+    // The test realm's user reads it by the same permission as everyone, so
+    // only its effect on the realm's info is faked.
+    let realmService = getService('realm') as any;
+    let revokePublicRead = realmService.revokePublicRead;
+    let rulesAtRevoke: unknown;
+    realmService.revokePublicRead = async (realmURL: string) => {
+      rulesAtRevoke = (await readRealmJSON('policy.json'))?.data.attributes
+        .rules;
+      fake.hiddenCards = ['About us'];
+      realmService.realms.get(realmURL).info.isPublic = false;
+    };
+    try {
+      await openManager();
+      await click('[data-test-wizard-back]');
+      assert
+        .dom('[data-test-visitor-access-state]')
+        .containsText('Every card in the workspace is public');
+
+      await click('[data-test-visitor-access-hide]');
+      assert.dom('[data-test-visitor-access-confirm-hide]').isFocused();
+      await click('[data-test-visitor-access-cancel-hide]');
+      assert.dom('[data-test-visitor-access-hide]').isFocused();
+      assert.strictEqual(rulesAtRevoke, undefined, 'nothing changes yet');
+
+      await click('[data-test-visitor-access-hide]');
+      await click('[data-test-visitor-access-confirm-hide-button]');
+      assert.deepEqual(
+        rulesAtRevoke,
+        HOME_PAGE_RULES,
+        'the home page has its own rules before the permission is removed',
+      );
+      assert
+        .dom('[data-test-visitor-access-state]')
+        .containsText('Visitors can see your home page.')
+        .doesNotContainText('Every card');
+      assert
+        .dom('[data-test-visitor-access-hidden-cards]')
+        .containsText('About us');
+      assert.dom('[data-test-visitor-access-hide]').doesNotExist();
+      assert.dom('[data-test-visitor-access]').isFocused();
+    } finally {
+      realmService.revokePublicRead = revokePublicRead;
+    }
+  });
+
+  test('when the other cards can’t be hidden, says why and keeps the question open', async function (assert) {
+    fake.isHomePagePublic = true;
+    let realmService = getService('realm') as any;
+    let revokePublicRead = realmService.revokePublicRead;
+    realmService.revokePublicRead = async () => {
+      throw new Error('Only an administrator can do this');
+    };
+    try {
+      await openManager();
+      await click('[data-test-wizard-back]');
+      await click('[data-test-visitor-access-hide]');
+      await click('[data-test-visitor-access-confirm-hide-button]');
+      assert
+        .dom('[data-test-visitor-access-save-error]')
+        .containsText('Couldn’t hide your other cards. Try again.')
+        .containsText('Only an administrator can do this');
+      assert
+        .dom('[data-test-visitor-access-confirm-hide-button]')
+        .isNotDisabled()
+        .isFocused();
+      assert
+        .dom('[data-test-visitor-access-state]')
+        .containsText('Every card in the workspace is public');
+    } finally {
+      realmService.revokePublicRead = revokePublicRead;
+    }
   });
 
   test('a workspace given a policy card in the meantime keeps it', async function (assert) {

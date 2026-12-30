@@ -922,7 +922,13 @@ module(basename(import.meta.filename), function () {
       await query(dbAdapter, [
         `DROP TRIGGER refuse_unpublish ON realm_registry`,
       ]);
-      assert.strictEqual((await takeOver(SPACE_URL)).status, 201);
+      let finished = await takeOver(SPACE_URL, WRITER);
+      assert.strictEqual(finished.status, 201);
+      assert.strictEqual(
+        finished.body.meta.keptBy,
+        OWNER,
+        'the workspace is the one who started the takeover’s',
+      );
       assert.false(await isPublished(SPACE_URL), 'the copy is unpublished');
       assert.deepEqual(await keptWorkspaces(), kept, 'in the same workspace');
       for (let file of ['hello.txt', 'edited.txt']) {

@@ -2167,13 +2167,16 @@ export default class RealmServerService
   async takeOverLegacyAddress(
     realmURL: string,
     publishedRealmURL: string,
-  ): Promise<HostURL> {
-    let hostURL = await this.hostURLOperation(takeOverLegacyAddressOperation, {
-      realmURL,
-      publishedRealmURL,
-    });
+  ): Promise<{ hostURL: HostURL; keptBy?: string }> {
+    let takenOver = await this.hostURLOperation(
+      takeOverLegacyAddressOperation,
+      {
+        realmURL,
+        publishedRealmURL,
+      },
+    );
     await this.fetchLegacyPublishedRealms();
-    return hostURL;
+    return takenOver;
   }
 
   async setCanonicalHostURL(id: string): Promise<HostURL> {

@@ -6,6 +6,7 @@ import { writeFileSync } from 'fs';
 import * as Sentry from '@sentry/node';
 import {
   deriveRealmName,
+  fetchRealmPermissions,
   legacyWorkspaceName,
   logger,
   param,
@@ -49,20 +50,26 @@ export type KeepPublishedCopyDeps = Pick<
 // the takeover is then run again. The workspace made the first time holds
 // every file, so its URL is noted beside the copy's files and no second one is
 // made while it exists. `forgetKeptCopy` deletes the note.
+//
+// Answers the user the workspace belongs to. That is `owner`, or whoever ran
+// the takeover the first time. Undefined when there were no files to keep.
 export async function keepPublishedCopy(
   copy: { url: string; disk_id: string; source_url: string },
   { owner, sourceName }: { owner: string; sourceName: string },
   deps: KeepPublishedCopyDeps,
-): Promise<void> {
+): Promise<string | undefined> {
   let { dbAdapter, realmsRootPath, reconciler } = deps;
   let copyPath = join(realmsRootPath, PUBLISHED_DIRECTORY_NAME, copy.disk_id);
   let keptAs = await readKeptAs(realmsRootPath, copy);
   if (keptAs && (await isRegistered(dbAdapter, keptAs))) {
-    return;
+    let permissions = await fetchRealmPermissions(dbAdapter, new URL(keptAs));
+    return Object.keys(permissions).find((user) =>
+      permissions[user]?.includes('realm-owner'),
+    );
   }
   if (!(await exists(copyPath))) {
     log.warn(`${copy.url} has no files on disk, so there is nothing to keep`);
-    return;
+    return undefined;
   }
   let stagedPath = `${copyPath}.kept`;
   let url: string;
@@ -73,15 +80,23 @@ export async function keepPublishedCopy(
       await remove(stagedPath);
       await copyDirectory(copyPath, stagedPath);
     });
+    let endpoint = await freeEndpoint(
+      `${deriveRealmName(copy.source_url)}-legacy-published-site`,
+      owner,
+      deps,
+    );
+    // Noted before the workspace is made: a process that stops in between
+    // leaves a note of a workspace that isn't registered, which the next run
+    // ignores, and never a workspace without a note.
+    writeFileSync(
+      keptAsPath(realmsRootPath, copy),
+      realmURLFor(new URL(deps.serverURL), owner, endpoint),
+    );
     ({ url } = await registerRealm(
       { ...deps, serverURL: new URL(deps.serverURL) },
       {
         ownerUserId: owner,
-        endpoint: await freeEndpoint(
-          `${deriveRealmName(copy.source_url)}-legacy-published-site`,
-          owner,
-          deps,
-        ),
+        endpoint,
         name: legacyWorkspaceName(sourceName),
         filesFrom: stagedPath,
       },
@@ -89,7 +104,6 @@ export async function keepPublishedCopy(
   } finally {
     await remove(stagedPath);
   }
-  writeFileSync(keptAsPath(realmsRootPath, copy), url);
 
   void mountCreatedRealm({ reconciler }, url).catch((error: unknown) => {
     log.error(`could not mount ${url}, which keeps ${copy.url}:`, error);
@@ -105,6 +119,7 @@ export async function keepPublishedCopy(
     log.error(`could not add ${url} to the workspace list of ${owner}:`, error);
     Sentry.captureException(error);
   }
+  return owner;
 }
 
 // Deletes the note of where a copy's files were kept, once the copy is gone.
