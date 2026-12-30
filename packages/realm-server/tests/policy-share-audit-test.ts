@@ -1458,4 +1458,80 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.deepEqual(await openToVisitors(), []);
   });
+  test('an opening a bound share reaches is held when the realm never recorded it, as when this ships', async function (assert) {
+    await shareBoth();
+    await governByComputedPolicy(assert);
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['forecast']),
+    );
+    assert.deepEqual(await openToVisitors(), []);
+
+    // A realm whose openings were never recorded, as every realm is before
+    // this ships, holds what its policy already opens to a bound share
+    // rather than taking it as confirmed by whoever triggers its first
+    // screen.
+    await dbAdapter.execute(`DELETE FROM policy_shared_key_openings`);
+    team.__testOnlyClearCaches();
+    assert.deepEqual(await openToVisitors(), [], 'it stays held');
+    let listed = await heldOpenings(OWNER);
+    assert.deepEqual(
+      (
+        listed.body.data?.attributes?.audit as PolicyShareAudit | undefined
+      )?.entries.map(({ label }) => label),
+      ['Forecast key'],
+      'and a direct writer is asked about it',
+    );
+  });
+
+  test('an opening the policy stops holding is forgotten, so opening it again asks again', async function (assert) {
+    await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Forecast key',
+      anonymous: true,
+    });
+    await governByComputedPolicy(assert);
+
+    // Opened while no share is bound to it, so the realm accepts it.
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['alerts']),
+    );
+    assert.deepEqual(await openToVisitors(), ['alerts']);
+
+    // Closed, then a key that allows visitors is bound to it.
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(),
+    );
+    assert.deepEqual(await openToVisitors(), []);
+    await sharedFor('alerts', {
+      owner: OTHER_OWNER,
+      label: 'Alerts key',
+      anonymous: true,
+    });
+
+    // Opening it again puts that key in front of visitors, so it is held,
+    // as the same change written to the policy card would be refused.
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['alerts']),
+    );
+    assert.deepEqual(await openToVisitors(), [], 'it is held');
+    let listed = await heldOpenings(OWNER);
+    assert.deepEqual(
+      (
+        listed.body.data?.attributes?.audit as PolicyShareAudit | undefined
+      )?.entries.map(({ label }) => label),
+      ['Alerts key'],
+    );
+  });
 });

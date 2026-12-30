@@ -189,6 +189,10 @@ import {
 import { handleAIBatchCallback } from './handlers/handle-ai-batch-callback.ts';
 import { waitingAutomationApprovals } from './realm-procedures/procedures/waiting-automation-approvals.ts';
 import {
+  allowHeldSharedKeyOpenings,
+  listHeldSharedKeyOpenings,
+} from './realm-procedures/procedures/policy-held-openings.ts';
+import {
   AI_BATCHES_PATH,
   AI_BATCH_CALLBACK_PATH,
 } from './lib/openrouter-batches.ts';
@@ -373,9 +377,9 @@ import {
   handleRevokeKeyBinding,
 } from './handlers/handle-key-bindings.ts';
 import {
-  handleConfirmHeldSharedKeyOpenings,
+  allowHeldSharedKeyOpeningsCodec,
   handleDeclineKeyPolicyNotice,
-  handleListHeldSharedKeyOpenings,
+  listHeldSharedKeyOpeningsCodec,
   handleListKeyPolicyNotices,
   handleListKeyShareNotices,
   handleListKeyShares,
@@ -979,12 +983,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     POLICY_HELD_OPENINGS_PATH,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleListHeldSharedKeyOpenings(args),
+    serve(listHeldSharedKeyOpenings, server, listHeldSharedKeyOpeningsCodec),
   );
   router.post(
     POLICY_HELD_OPENINGS_PATH,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleConfirmHeldSharedKeyOpenings(args),
+    serve(allowHeldSharedKeyOpenings, server, allowHeldSharedKeyOpeningsCodec),
   );
   router.get(
     KEY_LIMIT_NOTICES_PATH,

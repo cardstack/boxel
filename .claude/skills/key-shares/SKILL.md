@@ -336,39 +336,51 @@ console.
 The audit judges a write from what it writes, so it can't see a change that
 reaches the policy some other way: a write to a module the policy card is
 built from, or to a card a computed `rules` reads. The realm screens the
-compiled policy instead, every time it compiles one. Each call the policy
-opens to visitors with a shared key is an opening, named `<type key>#<operation>`.
-An opening a direct writer has allowed is recorded in
-`policy_shared_key_openings` (`accepted_by` null for one recorded without a
-person: the baseline, or one no binding reached when it opened). An opening
-that isn't recorded and that an active, interactive binding on an active share
-reaches is held: the realm takes `anonymous` off its grants, so visitors are
-refused it as before, and it stays held until a direct writer allows it.
-One no binding reaches is recorded as it opens, so a share bound later is
-audited by the binding's own approval. Narrowing the policy takes effect at
-once. A confirmed policy write records the openings it confirmed before the
-write lands, so a confirmed save is never held.
+compiled policy instead, every time it compiles or revalidates one. Each call
+the policy opens to visitors with a shared key is an opening, named
+`<type key>#<operation>`. An accepted opening has a row in
+`policy_shared_key_openings`: `accepted_by` is the person who allowed it, null
+for one the realm accepted because no binding reached it. An opening with no
+row that an active, interactive binding on an active share reaches is held:
+the realm takes `anonymous` off its grants, so visitors are refused it as
+before, until a direct writer allows it. Narrowing the policy takes effect at
+once.
 
-The first screen of a realm with no row in `policy_shared_key_baselines`
-records what its policy already opens as allowed, so deploying this holds
-nothing that was already in force. A screen that can't read the record holds
-every opening, and logs it.
+- **Binding to a call already open keeps it open.** Approving a binding
+  screens the realm's policy first (`handleApproveKeyBindings`), so what the
+  policy opens with no binding yet is accepted before the binding lands.
+- **A closed opening is forgotten.** Each screen deletes the rows of openings
+  the policy no longer holds, so opening one again asks again.
+- **A confirmed save is never held.** The write accepts the openings it
+  confirmed before it lands, with `seen_at` null. Such a row survives screens
+  of the policy the write replaces until a screen sees it in force, or for ten
+  minutes, after which a write that failed leaves nothing accepted.
+- **Nothing in force is taken as confirmed.** There is no baseline: a realm
+  whose openings were never recorded, as every realm was before this shipped,
+  holds those a bound share reaches until a direct writer allows them.
+- **A published realm reads its source.** It has no shares of its own, so it
+  screens against the source's bindings and accepted rows, with its own types
+  named as the source names them, and records nothing. Allowing the call in
+  the source allows it on the published site, without publishing again.
+- A screen that can't read the record holds every opening, and logs it.
 
 A direct writer reads what is held at
 `GET /_policy-held-openings?realm=<url>`, the same audit a policy save is
 refused with, and allows it with `POST /_policy-held-openings`
 (`data: { type: 'policy-held-openings', attributes: { realm, confirmation } }`,
-the fingerprint of that audit). A stale fingerprint is refused 409 with the
-current audit. Both routes take a realm-server session only, never an OAuth
-token, and refuse anyone who isn't a direct writer 403. Allowing sends each
-share's owner the same notice a confirmed save does. In the app, the shared
-keys section of the realm's settings shows the held calls with a Review
-button, which opens the policy confirmation dialog (`list-held-policy-openings`
-and `confirm-held-policy-openings` in `packages/host/app/tools/`).
+the fingerprint of that audit). A stale fingerprint, or a confirmation when
+nothing held opens a share, is refused 409. Both routes are procedures
+(`realm-procedures/procedures/policy-held-openings.ts`) that take only the
+user's own session, never an OAuth token, and refuse anyone who isn't a direct
+writer 403. Allowing sends each share's owner the same notice a confirmed save
+does. In the app, the shared keys section of the realm's settings shows the
+held calls with a Review held calls button, which opens the policy
+confirmation dialog (`list-held-policy-openings` and
+`confirm-held-policy-openings` in `packages/host/app/tools/`).
 
 ```sql
 -- What a realm's policy has been allowed to open to visitors, and by whom.
-SELECT opening, policy_card, accepted_by, accepted_at
+SELECT opening, policy_card, accepted_by, accepted_at, seen_at
 FROM policy_shared_key_openings
 WHERE realm_url = 'https://app.boxel.ai/someone/realm/' ORDER BY accepted_at;
 ```

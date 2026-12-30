@@ -6002,9 +6002,6 @@ export class Realm {
   #realmFor: ((url: URL) => Promise<ServedRealm | undefined>) | undefined;
   #callApi: CallApiSender | undefined;
   #policyWriteAuditor: PolicyWriteAuditor | undefined;
-  // Whether the realm's shared-key openings are known to be recorded once
-  // (`#screenSharedKeyOpenings`).
-  #sharedKeyBaselineRecorded = false;
   #oauth: RealmOAuthResource | undefined;
   // The clearance Clear granted each call it admitted, held for the call's
   // pipeline to tell a call Clear granted from one it refused, since a
@@ -8622,14 +8619,16 @@ export class Realm {
       throw policyShareAuditRefusal(audited.shown);
     }
     // Accepted before the write lands, so the policy it puts in force is
-    // never screened before its openings are accepted. A write that then
-    // fails leaves openings accepted that a person confirmed.
+    // never screened before its openings are accepted. They are pending
+    // until a screen sees them in force, and forgotten after a while if the
+    // write fails and none does.
     for (let { realm, policy, openings } of audited.openings) {
       if (openings.length > 0) {
         await auditor.acceptSharedKeyOpenings(realm, {
           policy,
           openings,
           acceptedBy: requested.actor,
+          pending: true,
         });
       }
     }
@@ -28457,14 +28456,36 @@ export class Realm {
     return found;
   }
 
+  // An opening's name, in the terms of the realm that records it: a
+  // published realm names a type in its own copy of its source as the
+  // source names it, since the source records what it accepted.
   #sharedKeyOpeningName(
     targetType: ResolvedCodeRef,
     grant: { operation: string },
   ): string {
     return sharedKeyOpeningName(
-      internalKeyFor(targetType, undefined, this.#virtualNetwork),
+      internalKeyFor(
+        this.#sourceCopyOf(targetType),
+        undefined,
+        this.#virtualNetwork,
+      ),
       grant.operation,
     );
+  }
+
+  // `#ownCopyOf` the other way round: a type in a published realm's copy of
+  // its source, as the source names it. Any other type is named as it is.
+  #sourceCopyOf(codeRef: ResolvedCodeRef): ResolvedCodeRef {
+    let source = this.#sourceRealmURL;
+    if (!source) {
+      return codeRef;
+    }
+    let original = sameResourceIn(
+      new RealmPaths(new URL(this.url)),
+      new RealmPaths(new URL(source)),
+      this.#virtualNetwork.toURL(codeRef.module),
+    );
+    return original ? { ...codeRef, module: original } : codeRef;
   }
 
   // Whether some opening in `found` reaches an operation on a type: it grants
@@ -28506,11 +28527,13 @@ export class Realm {
   }
 
   // The policy as the realm puts it in force: every shared-key opening the
-  // realm hasn't accepted is held back from visitors (`policy-share-audit.ts`
-  // has the reasons). One that reaches no share bound in the realm is
-  // accepted on the way, as is every opening the policy holds the first time
-  // the realm's policy is screened. Where what the realm accepted can't be
-  // read, every opening is held, so a policy is never put in force unscreened.
+  // realm hasn't accepted and that a share bound in the realm reaches is held
+  // back from visitors (`policy-share-audit.ts` has the reasons). One that
+  // reaches no bound share is accepted on the way, and an accepted one the
+  // policy no longer holds is forgotten. Where what the realm accepted can't
+  // be read, every opening is held, so a policy is never put in force
+  // unscreened. A published realm has no shares of its own: it reads what the
+  // realm it was published from accepted and binds, and records nothing.
   async #screenSharedKeyOpenings(
     compiled: CompiledRealmPolicy,
   ): Promise<CompiledRealmPolicy> {
@@ -28518,41 +28541,19 @@ export class Realm {
     if (!auditor || compiled.uncompilable) {
       return compiled;
     }
+    let recordRealm = this.#sourceRealmURL ?? this.url;
+    let records = !this.#sourceRealmURL;
     let openings = await this.#sharedKeyOpenings(compiled);
-    if (openings.length === 0) {
-      // Recorded once even when the policy opens nothing, so an opening that
-      // comes later is screened rather than taken as one held in force.
-      if (!this.#sharedKeyBaselineRecorded) {
-        try {
-          await auditor.acceptSharedKeyOpenings(this.url, {
-            policy: compiled.card,
-            openings: [],
-            acceptedBy: null,
-            baseline: true,
-          });
-          this.#sharedKeyBaselineRecorded = true;
-        } catch (err: unknown) {
-          this.#log.warn(
-            `could not record that ${this.url}'s policy opens no shared key to people who aren't signed in: ${stringifyErrorForLog(err)}`,
-          );
-        }
-      }
-      return compiled;
-    }
     let names = [...new Set(openings.map(({ opening }) => opening))].sort();
     let held: Set<string>;
     try {
-      let state = await auditor.sharedKeyOpenings(this.url);
-      this.#sharedKeyBaselineRecorded = true;
-      if (!state.baselined) {
-        await auditor.acceptSharedKeyOpenings(this.url, {
-          policy: compiled.card,
-          openings: names,
-          acceptedBy: null,
-          baseline: true,
-        });
+      if (records) {
+        await auditor.forgetSharedKeyOpenings(recordRealm, names);
+      }
+      if (openings.length === 0) {
         return compiled;
       }
+      let state = await auditor.sharedKeyOpenings(recordRealm);
       let unaccepted = openings.filter(
         ({ opening }) => !state.accepted.has(opening),
       );
@@ -28563,7 +28564,7 @@ export class Realm {
       held = new Set();
       for (let opening of unaccepted) {
         for (let { codeRef, operation } of state.bound) {
-          if (await reaches([opening], codeRef, operation)) {
+          if (await reaches([opening], this.#ownCopyOf(codeRef), operation)) {
             held.add(opening.opening);
             break;
           }
@@ -28572,8 +28573,8 @@ export class Realm {
       let accepted = [
         ...new Set(unaccepted.map(({ opening }) => opening)),
       ].filter((opening) => !held.has(opening));
-      if (accepted.length > 0) {
-        await auditor.acceptSharedKeyOpenings(this.url, {
+      if (records && accepted.length > 0) {
+        await auditor.acceptSharedKeyOpenings(recordRealm, {
           policy: compiled.card,
           openings: accepted,
           acceptedBy: null,

@@ -297,6 +297,11 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
         );
       }
     }
+    // The realm's policy is screened before the bindings land, so a call it
+    // already opens to visitors is recorded as accepted rather than held
+    // once a binding reaches it: approving the binding is what audits that
+    // call (`policy-share-audit.ts` in runtime-common).
+    await target.getCompiledPolicy();
     let { batchId, approved, affected } = await approveBindings(
       args.dbAdapter,
       secretsKeyring(),

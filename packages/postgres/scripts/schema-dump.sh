@@ -80,7 +80,6 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=automation_file_traffic_days \
   --exclude-table-and-children=key_policy_notices \
   --exclude-table-and-children=policy_shared_key_openings \
-  --exclude-table-and-children=policy_shared_key_baselines \
   --exclude-table-and-children=oauth_clients \
   --exclude-table-and-children=platform_oauth_clients \
   --exclude-table-and-children=oauth_connections \

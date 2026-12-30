@@ -613,6 +613,10 @@ export class RealmPolicyCache {
   // read screens the policy again.
   rescreen(): void {
     this.#stale = true;
+    this.#joinable = undefined;
+    for (let refresh of this.#inFlight) {
+      refresh.rescreened = true;
+    }
   }
 
   // Drops the cached compilation and zeroes the counts, so a test starts from
@@ -706,7 +710,10 @@ export class RealmPolicyCache {
     // that move replaced. Answered either way: it is the policy as this read
     // found it.
     let inputs = compilation.inputs;
-    if (!refresh.moved.some((moved) => readsFrom(inputs, moved))) {
+    if (
+      !refresh.rescreened &&
+      !refresh.moved.some((moved) => readsFrom(inputs, moved))
+    ) {
       this.#current = compilation;
       this.#screened = screened;
       this.#stale = false;
@@ -907,6 +914,9 @@ interface Refresh {
   inputs: string[];
   // Every realm whose index moved while this ran.
   moved: string[];
+  // Set when what the realm accepted of its policy's openings changed while
+  // this ran, so its screen may be out of date.
+  rescreened?: true;
 }
 
 // Where a declared create stores a card for a caller who can't read the

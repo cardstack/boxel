@@ -100,6 +100,8 @@ export function createPolicyWriteAuditor({
     sharedKeyOpenings: (realmURL) => sharedKeyOpeningsOf(dbAdapter, realmURL),
     acceptSharedKeyOpenings: (realmURL, accepted) =>
       acceptSharedKeyOpenings(dbAdapter, realmURL, accepted),
+    forgetSharedKeyOpenings: (realmURL, inForce) =>
+      forgetSharedKeyOpenings(dbAdapter, realmURL, inForce),
   };
 }
 
@@ -427,17 +429,12 @@ async function visitorBindings(
   ])) as unknown as VisitorBinding[];
 }
 
-// What screening a realm's policy reads: whether the realm's openings were
-// recorded once, which it accepted, and the operations its shares are bound
-// to that can serve a visitor.
+// What screening a realm's policy reads: the openings the realm accepted,
+// and the operations its shares are bound to that can serve a visitor.
 async function sharedKeyOpeningsOf(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<SharedKeyOpeningsState> {
-  let [baseline] = (await query(dbAdapter, [
-    `SELECT 1 AS recorded FROM policy_shared_key_baselines WHERE realm_url = `,
-    param(realmURL),
-  ])) as { recorded: number }[];
   let accepted = (await query(dbAdapter, [
     `SELECT opening FROM policy_shared_key_openings WHERE realm_url = `,
     param(realmURL),
@@ -453,7 +450,6 @@ async function sharedKeyOpeningsOf(
     });
   }
   return {
-    baselined: Boolean(baseline),
     accepted: new Set(accepted.map(({ opening }) => opening)),
     bound: [...bound.values()],
   };
@@ -466,40 +462,70 @@ async function acceptSharedKeyOpenings(
     policy,
     openings,
     acceptedBy,
-    baseline,
+    pending,
   }: {
     policy: string;
     openings: string[];
     acceptedBy: string | null;
-    baseline?: true;
+    pending?: true;
   },
 ): Promise<void> {
-  if (openings.length > 0) {
+  if (openings.length === 0) {
+    return;
+  }
+  await query(dbAdapter, [
+    `INSERT INTO policy_shared_key_openings (realm_url, opening, policy_card, accepted_by, seen_at) VALUES `,
+    ...separatedByCommas(
+      openings.map((opening) => [
+        '(',
+        param(realmURL),
+        ',',
+        param(opening),
+        ',',
+        param(policy),
+        ',',
+        param(acceptedBy),
+        pending ? ', NULL)' : ', NOW())',
+      ]),
+    ),
+    ` ON CONFLICT (realm_url, opening) DO NOTHING`,
+  ] as Expression);
+}
+
+// How long an opening a write accepted before landing is kept without a
+// screen seeing it in force: long enough for the write and its index pass to
+// land, after which a write that failed leaves nothing accepted.
+const PENDING_OPENING_TTL = `interval '10 minutes'`;
+
+async function forgetSharedKeyOpenings(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  inForce: string[],
+): Promise<void> {
+  let inForceSQL = (
+    inForce.length
+      ? [
+          `opening IN (`,
+          ...separatedByCommas(inForce.map((opening) => [param(opening)])),
+          `)`,
+        ]
+      : [`FALSE`]
+  ) as Expression;
+  if (inForce.length > 0) {
     await query(dbAdapter, [
-      `INSERT INTO policy_shared_key_openings (realm_url, opening, policy_card, accepted_by) VALUES `,
-      ...separatedByCommas(
-        openings.map((opening) => [
-          '(',
-          param(realmURL),
-          ',',
-          param(opening),
-          ',',
-          param(policy),
-          ',',
-          param(acceptedBy),
-          ')',
-        ]),
-      ),
-      ` ON CONFLICT (realm_url, opening) DO NOTHING`,
+      `UPDATE policy_shared_key_openings SET seen_at = NOW() WHERE realm_url = `,
+      param(realmURL),
+      ` AND seen_at IS NULL AND `,
+      ...inForceSQL,
     ] as Expression);
   }
-  if (baseline) {
-    await query(dbAdapter, [
-      `INSERT INTO policy_shared_key_baselines (realm_url) VALUES (`,
-      param(realmURL),
-      `) ON CONFLICT (realm_url) DO NOTHING`,
-    ]);
-  }
+  await query(dbAdapter, [
+    `DELETE FROM policy_shared_key_openings WHERE realm_url = `,
+    param(realmURL),
+    ` AND NOT (`,
+    ...inForceSQL,
+    `) AND (seen_at IS NOT NULL OR accepted_at < NOW() - ${PENDING_OPENING_TTL})`,
+  ] as Expression);
 }
 
 // The shared-key openings a realm's policy holds back from visitors, as the
@@ -544,18 +570,8 @@ export async function confirmHeldSharedKeyOpenings(
 ): Promise<void> {
   let held = await heldSharedKeyOpeningsAudit(dbAdapter, realm, actor);
   if (!held) {
-    // Nothing held opens a share, so the realm accepts it on its own the
-    // next time it screens its policy.
-    let { policy, openings } = await realm.heldSharedKeyOpenings();
-    if (policy && openings.length > 0) {
-      await acceptSharedKeyOpenings(dbAdapter, realm.url, {
-        policy,
-        openings,
-        acceptedBy: actor,
-      });
-      realm.sharedKeyOpeningsAccepted();
-      return;
-    }
+    // What is held, if anything, opens no share, so the realm accepts it on
+    // its own the next time it screens its policy.
     throw new UserKeyError(409, 'nothing is waiting for confirmation');
   }
   if (held.audit.confirmation !== confirmation) {

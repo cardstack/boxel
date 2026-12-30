@@ -743,13 +743,17 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
       return;
     }
     try {
-      let [result, held] = await Promise.all([
-        new ListRealmKeySharesTool(toolContext).execute({ realm }),
-        // The shares still show when the held calls can't be read.
-        new ListHeldPolicyOpeningsTool(toolContext)
-          .execute({ realm })
-          .catch(() => undefined),
-      ]);
+      let result = await new ListRealmKeySharesTool(toolContext).execute({
+        realm,
+      });
+      // Asked only of someone who sees the shares, as only they may allow
+      // what the policy holds back. The shares still show when the held
+      // calls can't be read.
+      let held = result.visible
+        ? await new ListHeldPolicyOpeningsTool(toolContext)
+            .execute({ realm })
+            .catch(() => undefined)
+        : undefined;
       this.visible = Boolean(result.visible);
       this.shares = [...(result.shares ?? [])];
       this.heldKeys = held?.visible ? (held.keys ?? 0) : 0;

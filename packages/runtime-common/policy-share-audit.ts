@@ -36,12 +36,24 @@ import type { LocalPath } from './paths.ts';
 // it, as does a person confirming it once it is held, and the realm accepts
 // one on its own where no share bound in the realm is reached by it. Any
 // other opening is held: its grant serves signed-in callers as written, and
-// visitors not at all, until a person confirms it. The openings a realm held
-// in force when it was first screened are accepted as they stood.
+// visitors not at all, until a person confirms it. A realm that comes to its
+// first screen already opening a shared key to visitors holds that opening
+// too: nothing records who confirmed it, and whoever times the first screen
+// could otherwise slip an opening in. An accepted opening the policy stops
+// holding is forgotten, so opening it again asks again, as the same change
+// written to the card would. A published realm holds no share of its own:
+// it reads what the realm it was published from accepted and binds.
 //
 // `/mcp` confirms nothing, a write or a held opening alike.
 
-import type { ResolvedCodeRef } from './code-ref.ts';
+import type { RealmResourceIdentifier } from './realm-identifiers.ts';
+
+// A type as a code ref names it. Spelled out rather than imported, so this
+// module stays free of the card API for its non-realm readers (boxel-cli).
+interface TypeRef {
+  module: RealmResourceIdentifier;
+  name: string;
+}
 
 export const POLICY_AUDIT_CONFIRMATION_HEADER =
   'x-boxel-policy-audit-confirmation';
@@ -125,13 +137,11 @@ export function sharedKeyOpeningName(typeKey: string, operation: string) {
 
 // What screening a realm's policy reads about the realm.
 export interface SharedKeyOpeningsState {
-  // Whether the openings the realm held in force were recorded once.
-  baselined: boolean;
   accepted: Set<string>;
   // The operations a share bound in the realm sends its key for, through a
   // binding that can serve a visitor: active, interactive, on an active share
   // whose key can serve visitors at all.
-  bound: { codeRef: ResolvedCodeRef; operation: string }[];
+  bound: { codeRef: TypeRef; operation: string }[];
 }
 
 // Supplied by the server a realm runs in, which knows the realms it serves and
@@ -149,17 +159,23 @@ export interface PolicyWriteAuditor {
   // What screening the realm's policy reads.
   sharedKeyOpenings(realmURL: string): Promise<SharedKeyOpeningsState>;
   // Records openings as accepted in a realm. `acceptedBy` is the person who
-  // confirmed them, null where the realm accepts them on its own. `baseline`
-  // also records that the realm's openings in force were recorded.
+  // confirmed them, null where the realm accepts them on its own. `pending`
+  // marks openings a write accepts before it lands, which no screen has seen
+  // in force yet.
   acceptSharedKeyOpenings(
     realmURL: string,
     accepted: {
       policy: string;
       openings: string[];
       acceptedBy: string | null;
-      baseline?: true;
+      pending?: true;
     },
   ): Promise<void>;
+  // Forgets the accepted openings of a realm its policy no longer holds,
+  // `inForce` being the ones it holds. An opening a write accepted before
+  // landing is kept until a screen sees it in force, or for a while if none
+  // does, so a screen of the policy the write replaces doesn't forget it.
+  forgetSharedKeyOpenings(realmURL: string, inForce: string[]): Promise<void>;
 }
 
 // What a write that may change a policy carries from its request.
