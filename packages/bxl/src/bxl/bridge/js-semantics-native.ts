@@ -259,10 +259,32 @@ function enginesDisagreeOn(text: string): boolean {
   return Number(day) <= 31 && Number(day) > lastDay.getUTCDate();
 }
 
+// The text `String(date)` prints, for a year of four digits that JavaScript
+// reads back as itself. The offset fixes the instant.
+const PRINTED_DATE =
+  /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) (\d\d) ([1-9]\d{3}) (\d\d:\d\d:\d\d) GMT([+-])(\d\d)(\d\d) \([^()]*\)$/;
+
 /**
- * `new Date(value)`. Text in any other form than `ZONED_DATE`'s is read in the
- * host's time zone, or by rules each JavaScript engine sets for itself, so it
- * throws unless JavaScript finds no date in it, which gives an invalid date.
+ * Whether `text` is what a date at the instant `date` prints in the zone the
+ * text names, so not a day its month doesn't have, or the wrong day's name.
+ */
+function isPrintedDate(text: string, date: Date): boolean {
+  const [match, weekday, month, day, year, time, sign, hours, minutes] =
+    PRINTED_DATE.exec(text) ?? [];
+  if (match === undefined) {
+    return false;
+  }
+  const offset = (Number(hours) * 60 + Number(minutes)) * 60_000;
+  const local = new Date(date.getTime() + (sign === '-' ? -offset : offset));
+  return (
+    local.toUTCString() === `${weekday}, ${day} ${month} ${year} ${time} GMT`
+  );
+}
+
+/**
+ * `new Date(value)`. Text in any other form than `ZONED_DATE`'s, or the one a
+ * date prints as, is read in the host's time zone, or by rules each JavaScript
+ * engine sets for itself, so it throws unless JavaScript finds no date in it, which gives an invalid date.
  * So does text that `enginesDisagreeOn`.
  */
 function jsDate(value: unknown): Date {
@@ -279,7 +301,11 @@ function jsDate(value: unknown): Date {
     );
   }
   const date = new Date(primitive);
-  if (!Number.isNaN(date.getTime()) && !ZONED_DATE.test(primitive)) {
+  if (
+    !Number.isNaN(date.getTime()) &&
+    !ZONED_DATE.test(primitive) &&
+    !isPrintedDate(primitive, date)
+  ) {
     throw new JqEvaluateError(
       'a date written without a time zone depends on the host time zone, so ' +
         'it has no reproducible value; write it as 2026-01-31 or ' +

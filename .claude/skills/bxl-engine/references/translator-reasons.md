@@ -102,9 +102,9 @@ what they are given, `js_number_is_nan` and `js_number_is_finite`. `toFixed` is
 `js_date_utc([y, m, d])`, and a date's methods are `js_get_time`,
 `js_to_iso_string` and the `js_get_utc_…` builtins. So
 `new Date(this.dueDate).getTime()` is `js_get_time(js_date(.dueDate))`. Dates
-compare with `<` and `>` as their times. Nothing here depends on where the
-formula runs: a method that reads the host's time zone or locale is
-`reads-zone-or-locale`.
+compare with `<` and `>` as their times. Only a date put in text depends on
+where the formula runs, as the JavaScript does. A method that reads the host's
+time zone or locale is `reads-zone-or-locale`.
 
 A template literal becomes a jq string with a `\(js_string(…))` for each
 value, and `join` becomes `js_join`. A callback's parameters become jq

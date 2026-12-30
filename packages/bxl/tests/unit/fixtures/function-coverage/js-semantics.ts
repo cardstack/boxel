@@ -879,6 +879,24 @@ export const jsSemanticsCases: CoverageCase[] = [
     input: { value: '2026-12-21T15:30:00.5Z' },
     expected: date,
   },
+  ...[
+    'Mon Dec 21 2026 10:30:00 GMT-0500 (Eastern Standard Time)',
+    'Mon Dec 21 2026 21:00:00 GMT+0530 (India Standard Time)',
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_date/1',
+      source: 'js_date(.value)',
+      input: { value },
+      expected: new Date('2026-12-21T15:30:00Z'),
+    }),
+  ),
+  {
+    covers: 'js_date/1',
+    // A date's own text is that date, to the second, in every zone.
+    source: 'js_date(js_string(.value))',
+    input: { value: date },
+    expected: new Date('2026-12-21T15:30:00Z'),
+  },
   {
     covers: 'js_date/1',
     source: 'js_date(.value)',
@@ -892,6 +910,11 @@ export const jsSemanticsCases: CoverageCase[] = [
     ' 2026-12-21',
     '-000000-01-01',
     '1',
+    // Not what any date prints as: no zone name, the wrong day's name, and a
+    // day February doesn't have.
+    'Mon Dec 21 2026 15:30:00 GMT+0000',
+    'Tue Dec 21 2026 15:30:00 GMT+0000 (Coordinated Universal Time)',
+    'Mon Feb 30 2026 15:30:00 GMT+0000 (Coordinated Universal Time)',
   ].map(
     (value): CoverageCase => ({
       covers: 'js_date/1',

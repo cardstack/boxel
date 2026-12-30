@@ -200,9 +200,9 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Changed
 
-- **A date's text is JavaScript's.** `js_string`, `js_add`, `js_join` and the
+- **A date's text is JavaScript's in the `js_…` builtins.** `js_string`, `js_add`, `js_join` and the
   other `js_…` builtins that make text of a value print a `Date` as `String(date)`
-  does, in the host's time zone, where they threw.
+  does, in the host's time zone, where they threw. `js_date` reads that text back.
 
 - **`derive` accepts non-recursive `def` helpers.** `bxl()` / `expression()`
   and any `derive` profile check accept a helper whose body passes the

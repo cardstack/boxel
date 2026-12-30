@@ -924,14 +924,15 @@ to call them.
   translator rejects an argument that may be `null` where JavaScript has a
   default for `undefined`.
   A row is for a method on a string unless its `on` says a number or a date.
-- **Only a date's text reads the host's time zone, and nothing reads its
-  locale.** `js_string`, `js_add` and `js_join` print a date as JavaScript does,
+- **Only a date's text reads the host's time zone and locale.** `js_string`, `js_add` and `js_join` print a date as JavaScript does,
   so a translated field keeps the text its body gave: the indexer runs in UTC,
-  as the prerender's tabs do, and a viewer's browser prints its own zone.
+  as the prerender's tabs do, and a viewer's browser prints its own zone. The
+  zone's name in that text follows the process's locale, which no image sets, so
+  both print `Coordinated Universal Time`.
   Everything else must give one answer everywhere. `js_date` takes a
   number, a `Date`, or text whose instant the text itself fixes: a date alone,
-  which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
-  throws on any other text JavaScript finds a date in, and on a day or second
+  which JavaScript reads as UTC, a date and time with `Z` or an offset,
+  or the text a date prints as, which has its offset. It throws on any other text JavaScript finds a date in, and on a day or second
   that doesn't exist, such as `2026-02-30`, which engines read differently. It
   gives an invalid date, as JavaScript does, when the text holds none. The
   local getters and `toLocaleDateString` have no builtin, and
@@ -957,19 +958,15 @@ to call them.
   `js_length`, `js_slice`, `js_includes`, `js_index_of`, `js_spread`,
   `js_flat` and `js_sort` have one.
 - `js_string` and `js_join` walk arrays element by element instead of calling
-  `String()` or `join` on them, so the Date refusal reaches a Date nested in
-  an array. `String([date])` would quietly give the host-zone string, and a coverage
-  case pins the refusal.
+  `String()` or `join` on them, so a long result is charged as it is built.
 - `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
   dispatch as helpers and take `,` or `;` between arguments. Without that
   entry a comma is jq's operator: `js_add(a, b)` fails as `js_add/1`, and
   `js_truthy(a, b)` silently emits two values.
 - Two field values aren't JSON and reach them raw: a `Date` (`DateField`,
   `DateTimeField`) and a `bigint` (`BigIntegerField`). Both follow
-  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, but
-  its string form depends on the host time zone, so `js_string` and `js_add`
-  throw on one rather than give a value that varies between indexing and the
-  browser. A `bigint` throws JavaScript's `TypeError` messages where
+  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, and
+  to JavaScript's text for `js_string` and `js_add`. A `bigint` throws JavaScript's `TypeError` messages where
   JavaScript does: added to a number, or passed to `js_round`.
 - BXL has no `undefined`, and that divergence is accepted rather than
   reproduced (ADR 069). Three reads are `undefined` to the JavaScript and
@@ -995,7 +992,9 @@ to call them.
   may be this divergence rather than a translator bug.
 - Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
   compute every expected value, or the error expected, by running the
-  JavaScript operator on the same input. The `Date` refusals are the one
+  JavaScript operator on the same input. A case that prints a date
+  runs the JavaScript under the zone the program ran in (`inHostZone`), and
+  `js_date`'s refusals, of text engines or zones read differently, are the
   written-down exception. Keep it that way: a case written down from what the helper returned
   would ratify a divergence from JavaScript, which is the one defect these
   helpers exist to prevent.
