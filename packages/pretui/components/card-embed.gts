@@ -351,7 +351,7 @@ export class CardEmbed extends Component<CardEmbedSignature> {
           font-weight: 500;
           letter-spacing: 0.06em;
           text-transform: uppercase;
-          color: var(--subtle-foreground);
+          color: var(--muted-foreground);
         }
         .pretui-embed-hat-title {
           min-width: 0;
