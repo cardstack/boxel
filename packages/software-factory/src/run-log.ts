@@ -231,6 +231,23 @@ const FEED_NOISE_KINDS = new Set(['status', 'iteration']);
 /** How many of the most-recent legacy entries a migration carries forward. */
 const MIGRATION_KEEP_RECENT = 60;
 
+/** The slug a run's cards are filed under: the brief URL's last segment. */
+export function runSlugForBriefUrl(briefUrl: string): string {
+  // Last NONEMPTY path segment: a trailing slash (common for --repo-url)
+  // must not yield an empty slug, or every such run writes Runs/.json
+  // and successive runs overwrite each other's history.
+  return (
+    (
+      briefUrl
+        .split('/')
+        .filter((segment) => segment.length > 0)
+        .pop() ?? ''
+    )
+      .replace(/\.json$/i, '')
+      .toLowerCase() || 'factory-run'
+  );
+}
+
 export class RunLogWriter {
   private opts: RunLogWriterOptions;
   /** The small RunLog "index" card: masthead, status, and milestone counters. */
@@ -1156,8 +1173,8 @@ export function cardPathsFromToolCalls(
 // ---------------------------------------------------------------------------
 // The RunLog CardDef module, written verbatim into the target realm.
 // Design language: Boxel Workspace (card-grid v2) — stage/surface paper,
-// hairlines, mono micro-labels, Boxel-teal accent; ALL motion (scan line,
-// pulse, arrival wash) is gated on status=running.
+// hairlines, mono micro-labels, the theme's primary accent; ALL motion (scan
+// line, pulse, arrival wash) is gated on status=running.
 // ---------------------------------------------------------------------------
 
 // Exported so the parse gate can be run against the exact bytes the factory
@@ -1325,28 +1342,28 @@ class RunLogEntryEmbedded extends Component<typeof RunLogEntry> {
         grid-template-columns: 52px 102px minmax(0, 1fr);
         gap: 0 14px;
         padding: 13px 0;
-        border-bottom: 1px solid var(--rl-hairline, #eceef1);
+        border-bottom: 1px solid var(--border);
         align-items: baseline;
-        font-family: var(--rl-sans, var(--boxel-font-family, sans-serif));
+        font-family: var(--font-sans);
       }
       .t {
-        font: 500 11px var(--rl-mono, monospace);
+        font: 500 11px var(--font-mono);
         font-variant-numeric: tabular-nums;
-        color: var(--rl-ink-meta, #a2a2ab);
+        color: var(--muted-foreground);
       }
       .ago {
         display: block;
-        font: 400 8.5px var(--rl-mono, monospace);
+        font: 400 8.5px var(--font-mono);
         letter-spacing: 0.02em;
-        color: var(--rl-ink-ghost, #c0c0c7);
+        color: var(--muted-foreground);
         margin-top: 2px;
         white-space: nowrap;
       }
       .chip {
-        font: 600 8.5px var(--rl-mono, monospace);
+        font: 600 8.5px var(--font-mono);
         letter-spacing: 0.1em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta, #a2a2ab);
+        color: var(--muted-foreground);
         white-space: nowrap;
       }
       .glyph {
@@ -1357,34 +1374,28 @@ class RunLogEntryEmbedded extends Component<typeof RunLogEntry> {
       .who {
         display: block;
         margin-top: 2px;
-        font: 500 8px var(--rl-mono, monospace);
+        font: 500 8px var(--font-mono);
         letter-spacing: 0.08em;
-        color: var(--rl-ink-ghost, #c0c0c7);
+        color: var(--muted-foreground);
       }
       .entry[data-kind='design'] .chip {
-        color: var(--rl-attention, #d97706);
+        color: var(--attention-ink);
       }
       .entry[data-kind='card-ready'] .chip,
       .entry[data-kind='run-done'] .chip,
       .entry[data-kind='status'] .chip,
       .entry[data-kind='status-change'] .chip {
-        color: var(--rl-interactive, #0c9d7c);
+        color: var(--primary-ink);
       }
       .entry[data-kind='blocked'] .chip {
-        color: #ff5050;
-      }
-      .entry[data-kind='iteration'] .chip,
-      .entry[data-kind='comment'] .chip,
-      .entry[data-kind='monitor'] .chip,
-      .entry[data-kind='telemetry'] .chip {
-        color: var(--rl-ink-quiet, #5c5967);
+        color: var(--destructive-ink);
       }
       /* Orchestrator meta-chatter reads smaller than build milestones. */
       .entry[data-kind='monitor'] .h,
       .entry[data-kind='telemetry'] .h {
         font-size: 12.5px;
         font-weight: 500;
-        color: var(--rl-ink-quiet, #5c5967);
+        color: var(--muted-foreground);
       }
       .showme {
         grid-column: 3;
@@ -1392,10 +1403,10 @@ class RunLogEntryEmbedded extends Component<typeof RunLogEntry> {
       }
       .showme-label {
         display: block;
-        font: 700 9px var(--rl-mono, monospace);
+        font: 700 9px var(--font-mono);
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta, #a2a2ab);
+        color: var(--muted-foreground);
         margin-bottom: 6px;
       }
       .showme-inline {
@@ -1411,10 +1422,10 @@ class RunLogEntryEmbedded extends Component<typeof RunLogEntry> {
         margin-top: 8px;
       }
       .entry-link-label {
-        font: 700 9px var(--rl-mono, monospace);
+        font: 700 9px var(--font-mono);
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta, #a2a2ab);
+        color: var(--muted-foreground);
       }
       .showme-inline .showme-label {
         display: inline;
@@ -1422,27 +1433,28 @@ class RunLogEntryEmbedded extends Component<typeof RunLogEntry> {
       }
       .atom-chip :deep(.boxel-card-container) {
         border-radius: 5px;
-        box-shadow: 0 0 0 1px var(--rl-border, #e2e8f0);
+        box-shadow: 0 0 0 1px var(--border);
         cursor: pointer;
       }
       .h {
-        font: 600 14px/1.35 var(--rl-sans, sans-serif);
-        color: var(--rl-ink, #272330);
+        font: 600 14px/1.35 var(--font-sans);
+        color: var(--foreground);
       }
       .b {
         grid-column: 3;
-        font: 400 12.5px/1.5 var(--rl-sans, sans-serif);
-        color: var(--rl-ink-quiet, #5c5967);
+        font: 400 12.5px/1.5 var(--font-sans);
+        color: var(--muted-foreground);
         margin-top: 3px;
       }
       .shot-frame {
         grid-column: 3;
         margin-top: 10px;
         max-width: 540px;
-        border: 1px solid var(--rl-border, #e2e8f0);
+        border: 1px solid var(--border);
         border-radius: 6px;
         overflow: hidden;
-        background: var(--rl-surface, #fff);
+        background: var(--card);
+        color: var(--card-foreground);
       }
       .shot-frame :deep(.boxel-card-container) {
         border-radius: 0;
@@ -1458,10 +1470,10 @@ class RunLogEntryEmbedded extends Component<typeof RunLogEntry> {
         max-width: 540px;
       }
       .shipped {
-        font: 700 9px var(--rl-mono, monospace);
+        font: 700 9px var(--font-mono);
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--rl-interactive, #0c9d7c);
+        color: var(--primary-ink);
         margin-bottom: 6px;
       }
       .cardwrap :deep(.boxel-card-container) {
@@ -1886,28 +1898,13 @@ class RunLogIsolated extends Component<typeof RunLog> {
     </article>
     <style scoped>
       .runlog {
-        --rl-ink: #272330;
-        --rl-ink-quiet: #5c5967;
-        --rl-ink-meta: #a2a2ab;
-        --rl-ink-ghost: #c0c0c7;
-        --rl-stage: var(--background, #f7f8fa);
-        --rl-surface: #ffffff;
-        --rl-track: #eef0f4;
-        --rl-border: #e2e8f0;
-        --rl-hairline: #eceef1;
-        --rl-interactive: var(--primary, #0c9d7c);
-        --rl-live: #00c495;
-        --rl-accent: var(--boxel-teal, #00ffba);
-        --rl-attention: #d97706;
-        --rl-mono: var(--boxel-monospace-font-family, 'IBM Plex Mono', monospace);
-        --rl-sans: var(--boxel-font-family, 'IBM Plex Sans', sans-serif);
         position: relative;
         container-type: inline-size;
         container-name: runlog;
         min-height: 100%;
-        background: var(--rl-stage);
-        color: var(--rl-ink);
-        font-family: var(--rl-sans);
+        background: var(--background);
+        color: var(--foreground);
+        font-family: var(--font-sans);
       }
       .scanline {
         position: absolute;
@@ -1919,8 +1916,8 @@ class RunLogIsolated extends Component<typeof RunLog> {
         background: linear-gradient(
           90deg,
           transparent,
-          var(--rl-accent),
-          var(--rl-live),
+          var(--primary),
+          var(--success),
           transparent
         );
         background-size: 200% 100%;
@@ -1939,22 +1936,23 @@ class RunLogIsolated extends Component<typeof RunLog> {
         align-items: center;
         gap: 12px;
         padding: 16px 22px 14px;
-        background: var(--rl-surface);
-        border-bottom: 1px solid var(--rl-hairline);
+        background: var(--card);
+        color: var(--card-foreground);
+        border-bottom: 1px solid var(--border);
       }
       .signage {
         padding: 3px 8px;
-        border: 1px solid var(--rl-border);
+        border: 1px solid var(--border);
         border-radius: 5px;
-        font: 600 9.5px var(--rl-mono);
+        font: 600 9.5px var(--font-mono);
         letter-spacing: 0.11em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta);
+        color: var(--muted-foreground);
         white-space: nowrap;
       }
       .run-title {
         margin: 0;
-        font: 650 20px/1.2 var(--rl-sans);
+        font: 650 20px/1.2 var(--font-sans);
         letter-spacing: -0.01em;
       }
       .live-block {
@@ -1967,34 +1965,35 @@ class RunLogIsolated extends Component<typeof RunLog> {
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background: var(--rl-live);
+        background: var(--primary-ink);
         animation: softpulse 2s ease-in-out infinite;
       }
       .live-word {
-        font: 700 10.5px var(--rl-mono);
+        font: 700 10.5px var(--font-mono);
         letter-spacing: 0.14em;
         text-transform: uppercase;
-        color: var(--rl-interactive);
+        color: var(--primary-ink);
       }
-      .runlog[data-status='failed'] .live-word { color: #ff5050; }
+      .runlog[data-status='failed'] .live-word { color: var(--destructive-ink); }
       .started {
-        font: 500 11px var(--rl-mono);
+        font: 500 11px var(--font-mono);
         font-variant-numeric: tabular-nums;
-        color: var(--rl-ink-meta);
+        color: var(--muted-foreground);
       }
       .nowband {
         display: flex;
         align-items: baseline;
         gap: 14px;
         padding: 14px 22px;
-        background: var(--rl-surface);
-        border-bottom: 1px solid var(--rl-hairline);
+        background: var(--card);
+        color: var(--card-foreground);
+        border-bottom: 1px solid var(--border);
       }
       .k {
-        font: 600 9.5px var(--rl-mono);
+        font: 600 9.5px var(--font-mono);
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta);
+        color: var(--muted-foreground);
         flex: none;
       }
       .throbber {
@@ -2008,7 +2007,7 @@ class RunLogIsolated extends Component<typeof RunLog> {
       .throbber i {
         width: 3px;
         border-radius: 1.5px;
-        background: var(--rl-live);
+        background: var(--primary-ink);
         animation: eq 1.1s ease-in-out infinite;
       }
       .throbber i:nth-child(1) { height: 8px; }
@@ -2019,7 +2018,7 @@ class RunLogIsolated extends Component<typeof RunLog> {
         50% { transform: scaleY(1); }
       }
       .now-item {
-        font: 400 24px/1.15 var(--rl-sans);
+        font: 400 24px/1.15 var(--font-sans);
         letter-spacing: -0.015em;
         min-width: 0;
       }
@@ -2030,8 +2029,8 @@ class RunLogIsolated extends Component<typeof RunLog> {
         gap: 8px;
       }
       .next-item {
-        font: 400 13px var(--rl-sans);
-        color: var(--rl-ink-quiet);
+        font: 400 13px var(--font-sans);
+        color: var(--muted-foreground);
       }
       .body-grid {
         display: grid;
@@ -2039,22 +2038,22 @@ class RunLogIsolated extends Component<typeof RunLog> {
       }
       .rail {
         padding: 20px 0 26px 22px;
-        border-right: 1px solid var(--rl-hairline);
+        border-right: 1px solid var(--border);
         display: flex;
         flex-direction: column;
         gap: 20px;
       }
       .stat .n {
-        font: 300 40px/1 var(--rl-sans);
+        font: 300 40px/1 var(--font-sans);
         letter-spacing: -0.02em;
         font-variant-numeric: tabular-nums;
       }
-      .stat .n.accent { color: var(--rl-interactive); }
+      .stat .n.accent { color: var(--primary-ink); }
       .stat .l {
-        font: 600 9px var(--rl-mono);
+        font: 600 9px var(--font-mono);
         letter-spacing: 0.11em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta);
+        color: var(--muted-foreground);
         margin-top: 5px;
       }
       .feed {
@@ -2103,13 +2102,13 @@ class RunLogIsolated extends Component<typeof RunLog> {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        border: 1px solid var(--rl-border);
+        border: 1px solid var(--border);
         border-radius: 999px;
-        background: color-mix(in srgb, var(--rl-surface) 88%, transparent);
+        background: color-mix(in srgb, var(--card) 88%, transparent);
         backdrop-filter: blur(6px);
         box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
-        color: var(--rl-ink-quiet);
-        font: 600 10.5px var(--rl-mono);
+        color: var(--muted-foreground);
+        font: 600 10.5px var(--font-mono);
         letter-spacing: 0.07em;
         text-transform: uppercase;
         cursor: pointer;
@@ -2118,8 +2117,8 @@ class RunLogIsolated extends Component<typeof RunLog> {
       }
       .newpill:hover {
         opacity: 1;
-        color: var(--rl-accent);
-        border-color: var(--rl-accent);
+        color: var(--primary-ink);
+        border-color: var(--primary-ink);
       }
       .newpill-arrow {
         font-size: 12px;
@@ -2132,38 +2131,37 @@ class RunLogIsolated extends Component<typeof RunLog> {
         padding: 14px 0 4px;
       }
       .feed-tail-label {
-        font: 500 10px var(--rl-mono);
+        font: 500 10px var(--font-mono);
         letter-spacing: 0.09em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta);
-        opacity: 0.7;
+        color: var(--muted-foreground);
       }
       .feed-end-note {
         margin: 14px 0 2px;
         text-align: center;
-        font: 500 10px var(--rl-mono);
+        font: 500 10px var(--font-mono);
         letter-spacing: 0.09em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta);
-        opacity: 0.7;
+        color: var(--muted-foreground);
       }
       .intro {
         margin-top: 16px;
         padding: 14px 16px;
-        border: 1px dashed var(--rl-border);
+        border: 1px dashed var(--border);
         border-radius: 8px;
-        background: var(--rl-surface);
+        background: var(--card);
+        color: var(--card-foreground);
       }
       .intro-signage {
-        font: 600 9px var(--rl-mono);
+        font: 600 9px var(--font-mono);
         letter-spacing: 0.11em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta);
+        color: var(--muted-foreground);
       }
       .intro-copy {
         margin: 6px 0 10px;
-        font: 400 12.5px/1.55 var(--rl-sans);
-        color: var(--rl-ink-quiet);
+        font: 400 12.5px/1.55 var(--font-sans);
+        color: var(--muted-foreground);
         max-width: 60ch;
       }
       .legend {
@@ -2175,10 +2173,10 @@ class RunLogIsolated extends Component<typeof RunLog> {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        font: 500 9.5px var(--rl-mono);
+        font: 500 9.5px var(--font-mono);
         letter-spacing: 0.08em;
         text-transform: uppercase;
-        color: var(--rl-ink-meta);
+        color: var(--muted-foreground);
       }
       .dot {
         width: 7px;
@@ -2186,24 +2184,24 @@ class RunLogIsolated extends Component<typeof RunLog> {
         border-radius: 50%;
         display: inline-block;
       }
-      .d-design { background: var(--rl-attention); }
-      .d-val { background: var(--rl-live); }
-      .d-ready { background: var(--rl-interactive); }
-      .d-issue { background: var(--rl-ink-ghost); }
+      .d-design { background: var(--attention-ink); }
+      .d-val { background: var(--success-ink); }
+      .d-ready { background: var(--primary-ink); }
+      .d-issue { background: var(--muted-foreground); }
       .now-hint {
         align-self: center;
-        font: 400 12px var(--rl-sans);
-        color: var(--rl-ink-meta);
+        font: 400 12px var(--font-sans);
+        color: var(--muted-foreground);
       }
       .feed > :first-child {
         border-bottom: 0;
       }
-      /* newest entry gets a one-shot teal arrival wash while live */
+      /* the note that ends a live feed gets a one-shot wash */
       .runlog[data-status='running'] .feed > :last-child {
         animation: arrive 3s ease-out 1;
       }
       @keyframes arrive {
-        0% { background: rgba(0, 255, 186, 0.14); }
+        0% { background: color-mix(in srgb, var(--primary) 14%, transparent); }
         100% { background: transparent; }
       }
       @container runlog (max-width: 700px) {
@@ -2213,11 +2211,19 @@ class RunLogIsolated extends Component<typeof RunLog> {
           gap: 26px;
           padding: 16px 22px;
           border-right: 0;
-          border-bottom: 1px solid var(--rl-hairline);
+          border-bottom: 1px solid var(--border);
         }
         .stat .n { font-size: 26px; }
         .now-item { font-size: 18px; }
         .next-wrap { display: none; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .scanline,
+        .live-dot,
+        .throbber i,
+        .runlog[data-status='running'] .feed > :last-child {
+          animation: none;
+        }
       }
     </style>
   </template>
@@ -2274,13 +2280,13 @@ export class RunLog extends CardDef {
           align-items: center;
           gap: 11px;
           padding: 11px 14px;
-          font-family: var(--boxel-font-family, 'IBM Plex Sans', sans-serif);
+          font-family: var(--font-sans);
         }
         .dot {
           width: 8px;
           height: 8px;
           border-radius: 50%;
-          background: #00c495;
+          background: var(--success);
           flex: none;
           animation: softpulse 2s ease-in-out infinite;
         }
@@ -2289,22 +2295,27 @@ export class RunLog extends CardDef {
           50% { opacity: 0.35; }
         }
         .mid { flex: 1; min-width: 0; }
-        .nm { font: 600 13.5px/1.3 var(--boxel-font-family, sans-serif); }
+        .nm { font: 600 13.5px/1.3 var(--font-sans); }
         .now {
-          font: 400 11.5px/1.4 var(--boxel-font-family, sans-serif);
-          color: #5c5967;
+          font: 400 11.5px/1.4 var(--font-sans);
+          color: var(--muted-foreground);
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
         }
         .counts {
           margin-left: auto;
-          font: 500 10.5px var(--boxel-monospace-font-family, monospace);
+          font: 500 10.5px var(--font-mono);
           font-variant-numeric: tabular-nums;
-          color: #a2a2ab;
+          color: var(--muted-foreground);
           white-space: nowrap;
         }
-        .counts em { font-style: normal; color: #0c9d7c; }
+        .counts em { font-style: normal; color: var(--success-ink); }
+        @media (prefers-reduced-motion: reduce) {
+          .dot {
+            animation: none;
+          }
+        }
       </style>
     </template>
   };
@@ -2332,26 +2343,26 @@ export class RunLog extends CardDef {
           height: 100%;
           min-height: 0;
           overflow: hidden;
-          font-family: var(--boxel-font-family, 'IBM Plex Sans', sans-serif);
+          font-family: var(--font-sans);
         }
         .dot {
           width: 7px;
           height: 7px;
           border-radius: 50%;
-          background: #00c495;
+          background: var(--success);
           flex: none;
         }
         .fit[data-status='running'] .dot {
           animation: softpulse 2s ease-in-out infinite;
         }
-        .fit[data-status='completed'] .dot { background: #0c9d7c; }
-        .fit[data-status='failed'] .dot { background: #ff5050; }
+        .fit[data-status='completed'] .dot { background: var(--success-ink); }
+        .fit[data-status='failed'] .dot { background: var(--destructive-ink); }
         @keyframes softpulse {
           0%, 100% { opacity: 1; }
           50% { opacity: 0.35; }
         }
         .nm {
-          font: 600 12px/1.3 var(--boxel-font-family, sans-serif);
+          font: 600 12px/1.3 var(--font-sans);
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
@@ -2362,17 +2373,17 @@ export class RunLog extends CardDef {
             display: block;
             flex: 1;
             min-width: 0;
-            font: 400 10.5px/1.3 var(--boxel-font-family, sans-serif);
-            color: #5c5967;
+            font: 400 10.5px/1.3 var(--font-sans);
+            color: var(--muted-foreground);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
           }
           .count {
             display: block;
-            font: 500 10px var(--boxel-monospace-font-family, monospace);
+            font: 500 10px var(--font-mono);
             font-variant-numeric: tabular-nums;
-            color: #0c9d7c;
+            color: var(--success-ink);
           }
         }
         @container fitted-card (min-height: 170px) {
@@ -2384,6 +2395,11 @@ export class RunLog extends CardDef {
           }
           .nm { font-size: 13.5px; white-space: normal; }
           .now { flex: none; white-space: normal; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .fit[data-status='running'] .dot {
+            animation: none;
+          }
         }
       </style>
     </template>

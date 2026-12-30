@@ -13,6 +13,7 @@ import StringField from '@cardstack/base/string';
 
 import { Person } from './person';
 import { Pet } from './pet';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class PetPerson extends CardDef {
   static displayName = 'Pet Person';
@@ -20,14 +21,14 @@ export class PetPerson extends CardDef {
   @field friend = linksTo(Person);
   @field pets = linksToMany(Pet, { searchable: true });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: PetPerson) {
-      return `${this.firstName} Pet Person`;
-    },
+    computeVia: bxl(jq`"\(js_string(.firstName)) Pet Person"`),
   });
   @field cardDescription = contains(StringField, {
-    computeVia: () => 'A person with pets',
+    computeVia: bxl(jq`"A person with pets"`),
   });
-  @field cardThumbnailURL = contains(StringField, { computeVia: () => null });
+  @field cardThumbnailURL = contains(StringField, {
+    computeVia: bxl(jq`null`),
+  });
 
   static fitted = class Fitted extends Component<typeof this> {
     <template>
@@ -47,14 +48,14 @@ export class PetPersonField extends FieldDef {
   @field friend = linksTo(Person);
   @field pets = linksToMany(Pet, { searchable: true });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: PetPersonField) {
-      return `${this.firstName} Pet Person`;
-    },
+    computeVia: bxl(jq`"\(js_string(.firstName)) Pet Person"`),
   });
   @field cardDescription = contains(StringField, {
-    computeVia: () => 'A person with pets',
+    computeVia: bxl(jq`"A person with pets"`),
   });
-  @field cardThumbnailURL = contains(StringField, { computeVia: () => null });
+  @field cardThumbnailURL = contains(StringField, {
+    computeVia: bxl(jq`null`),
+  });
   static fitted = class Fitted extends Component<typeof this> {
     <template>
       <GridContainer>

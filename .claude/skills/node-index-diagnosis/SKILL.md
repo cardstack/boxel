@@ -38,11 +38,14 @@ description: >-
   browser-built one, or was rejected, and where; since when a definition's
   cards have matched, and which card failed last; which definitions have no
   verdict yet; why a definition routes to the browser, and which definition
-  holds it back; where a realm
+  holds it back; which builder served a definition to a reader, and why not
+  Node; where a realm
   stands with the codemod, why the codemod left a definition unconverted, how
   to start a dry run, how to start, pause, resume or cancel a batch, why a batch
   paused or left a realm alone, and how to undo one realm's conversion; where a
-  slow Node row spent its time (`shadow_index.node_visit`); whether the realm
+  slow Node row spent its time (`shadow_index.node_visit`); what a visit reads
+  for a linked card in a live index pass, and how that differs from the shadow;
+  whether the realm
   server's definition pool is saturated; how to reproduce and
   read a row-parity failure in an indexing test ("both indexers give the same
   rows for the fixture"), and what may go in its known-gaps list. For staging and
@@ -57,7 +60,7 @@ description: >-
 
 # Node index diagnosis
 
-**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, in `shadow_row_history` and `shadow_failing_cards` for how each definition's cards have compared, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes and readiness get sections then. Nothing acts on a definition's route yet, but it can be worked out ("Why does this definition route to the browser?").
+**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, in `shadow_row_history` and `shadow_failing_cards` for how each definition's cards have compared, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes and readiness get sections then. Nothing acts on a definition's route yet, but it can be worked out ("Why does this definition route to the browser?"). A definition lookup can answer readers with Node's definition where it is trusted, but only when its process passes it the Node option, and no process does yet ("Which builder served this definition, and why not Node?").
 
 The job runs the Node indexer only when the shadow-index worker has `SHADOW_DEFINITIONS=true`. Without it, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`: a realm full of those is that flag being off, not a fault.
 
@@ -324,7 +327,11 @@ SELECT s.node_row->'instance'->'search_doc'->'<field>' AS node, i.search_doc->'<
  WHERE s.url = '<cardURL>' ORDER BY s.checked_at DESC LIMIT 1;
 ```
 
-Two mismatches aren't faults of the Node indexer: a card that has its module's name (`boom.json` beside `boom.gts`), whose `deps` leave the module out in the browser, and a card of a type the base realm bundles that was the first visit in a new tab, whose `deps` list `@cardstack/base/card-api` only in the browser.
+These mismatches aren't faults of the Node indexer:
+
+- A difference marked `nullVersusAbsent` where the browser holds the `null`. The card's file has no such key, so the browser took the field from somewhere other than the file. No search tells the two apart.
+- A linked file or card only the browser's `deps` list, when a formula falls back to it, as `this.thumbnail?.url ?? this.heroImage?.url` does. While the link it prefers is still loading, the formula reads the fallback, and that read stays in the `deps`.
+- A file row whose first type is a parent of the Node row's, such as `RasterImageDef` for a `.png`. The type's own extractor failed in the tab, often because the realm server answered the tab's read of the file with a 5xx, and the parent's was used. The row records no error. The index job's worker log does: `extractor fallback while indexing file <path>: <error>`.
 
 ### Has a definition's cards' rows kept matching?
 
@@ -408,6 +415,28 @@ What to know before reading them:
 - **`current` counts the definition verdicts that hold for a Node entry now in `modules`**: one with the hashes the verdict was checked against ("Which verdicts are current", below). A restart or a deploy drops it until the entries are built again, which changes no verdict. A definition the new version can build stays `rejected`, and its cards stay in the backlog, until a shadow job reaches its module again.
 - **A pass counts as run with the shadow on** when any part of it, from its enqueue to its end, overlaps a `shadow_index` job in the environment, from a minute before that job's enqueue until its worker finished. No table records the flag. A job no worker ever claimed counts only at its enqueue, so with the flag on and no shadow-index worker, passes read as off once jobs only join the waiting one: nothing is running to slow them.
 - **To judge a switch**, pick a range that spans it with like traffic on both sides; a busier day moves the overhead numbers too. `per_file` is `visitLoopMs / filesIndexed`, which leaves the queue out.
+
+## What a visit reads for a linked card
+
+A Node visit reads a linked card through one of two readers in `packages/runtime-common/index-runner/linked-card-reader.ts`. The shadow uses `withLinkedCardSnapshot`. `linkedCardsForPass` is for a visit whose row an index pass writes. No pass uses it yet.
+
+They share the rules about who may read what. Both read as the indexing realm's own user, so a card that user can't read is a broken link, as is one in an archived realm. Both read a card on another server over HTTP. And both take a card's stored fields from its file, never from `pristine_doc`. They differ in which rows they see:
+
+| The linked card                                      | The shadow                                           | A live pass                                                                                                                                                                                                       |
+| ---------------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The pass visited it earlier                          | Its committed row, as of the snapshot                | The row this pass staged (`boxel_index_pending`, by `staging_id`): found, or a broken link when it is an error                                                                                                    |
+| The pass will visit it and hasn't yet                | Its committed row, as of the snapshot                | Its file: found when the file holds a card, else missing. An error on its committed row is ignored                                                                                                                |
+| The pass deleted it                                  | Missing once that is committed                       | Missing                                                                                                                                                                                                           |
+| The pass doesn't touch it, or it is in another realm | Its committed row, as of the snapshot                | Its committed row, as of the read                                                                                                                                                                                 |
+| Another pass has staged a row for it                 | Not seen                                             | Not seen                                                                                                                                                                                                          |
+| Its file is ahead of its row                         | `superseded`, and so is the row that links to it     | Found, with the file's fields                                                                                                                                                                                     |
+| A linked file's metadata                             | The realm's document, once the committed row is live | The realm's document, once the checks above pass. The realm builds it from the committed row, so what an extractor took from a file this pass indexes again is from the pass before, as it is for a browser visit |
+
+The shadow holds one transaction open for a batch of URLs. A live pass can run for minutes, so its reader takes a connection only while a query runs, and a peer can commit between two of its reads. When the pass commits, it finds the rows a peer's commit left stale and visits them again. Each such round needs a new reader, because a reader keeps the answers it gave.
+
+When a card's row says a link is broken and the target looks fine, find what the pass had for the target. `diagnostics.writeSeq` gives the order the pass wrote its rows in (`indexing-diagnostics`). A target with a higher `writeSeq` and the same `invalidationId` was read from its file. One with a lower `writeSeq` was read from its staged row, with one exception: a card that takes a value from the target uses what the producer already holds. If an earlier card read the target before its visit, that is the target's file, even when the visit then failed. A card that only checks its link to the target gets the staged row either way.
+
+A file that couldn't be fetched (a timeout, a 5xx, a refused session) also reads as a broken link. A live pass's reader doesn't keep that answer, so a later card can have the same link intact. A server that gave no answer at all is left alone for two fetch timeouts, and links to it are broken until then. The shadow's reader keeps both for its whole snapshot.
 
 ## Where a slow Node row spent its time
 
@@ -646,6 +675,29 @@ SELECT DISTINCT ON (r.key) r.key, r.path, r.through_link, r.depth,
 
 A key with a null `verdict` row can also be one with no Node entry in `modules`. A type its module doesn't export has no key of its own, and is left out: its reasons are on the definition that names it. A `match` can be untrusted too; the queries under "When is a definition trusted?" find those.
 
+### Which builder served this definition, and why not Node?
+
+A definition lookup (`CachingDefinitionLookup` in `runtime-common/definition-lookup.ts`) answers a single definition (`lookupDefinition`, `lookupDefinitionEntry` and their cached forms) with Node's definition when it is trusted, and with the tab's otherwise, exactly as it would without Node. It does so only when its process constructs it with the `node` option (`NodeDefinitions.promotion`); a lookup without it reads and builds only tab entries. No process passes the option yet, and the shadow's own lookups never will, so they always compare against the tab's. Whole-module reads (`lookupCachedModuleEntry`, `getCachedDefinitions`, `getCachedDefinitionsBatch`, `populateDefinitionCacheEntry`) stay with the tab's entries.
+
+It decides per definition, by `definitionTrust` ("When is a definition trusted?"), so one module can have one export served from Node and another from the tab. It builds a missing Node entry from source, rendering nothing in a tab; the cached forms build nothing. After an edit it serves Node's definition of the new source at once (trusted, due a check) until the shadow checks it. When a shadow job records verdicts on a module, it sends `definition_trust_changed`, and every process whose lookup has the option moves its `definitionGeneration`, so caches built from definitions are dropped and the next lookup reads the new trust.
+
+Each process writes a `definition-answer` line on `boxel:node-index` when its answer for a definition changes, not on every lookup, so the latest line for a definition is what that process served at its last lookup of it. A process keeps the trust it read for up to 30 s, or until the shadow's notification or an edit tells it otherwise, and forgets the oldest of what it logged past 10,000 definitions, so a line can repeat. `builder` is `node` or `tab`; for `node`, `due` says a check is due; for `tab`, `reason` says why not Node:
+
+| `reason`                                                                                   | Meaning                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `never-checked`, `mismatch`, `rejected`, `builder-changed`, `new-builder`, `chain-changed` | Not trusted, as `definitionTrust` answers ("When is a definition trusted?").                                                                                                                                                                                                                 |
+| `unserved-realm`                                                                           | No realm on this server holds the module, or its owner is on another homeserver; the Node builder reads neither, so no Node build is tried                                                                                                                                                   |
+| `not-built`                                                                                | No Node entry: the cached forms found none and build none, or the module is gone; or the entry holds an error or lacks the export, as when the source doesn't parse                                                                                                                          |
+| `node-failed`                                                                              | Building or reading the Node entry, or its trust, threw, or took longer than the 5 s a lookup waits; a `definition-lookup` warning names the module and the error. A build that threw isn't tried again for 30 s; one that was too slow keeps running and stores its entry for later lookups |
+
+```logql
+{service="realm-server", env="$env"} |= "definition-answer" | json
+  | line_format "{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}" | json
+  | event="definition-answer" | module="<module URL without extension>" | name="<export>"
+```
+
+A process that wrote no line for a definition hasn't looked it up since it started. To work out what a lookup would answer now without the logs, run the queries under "When is a definition trusted?" for the definition.
+
 ### What verdicts do a realm's definitions get?
 
 ```sql
@@ -698,6 +750,25 @@ SELECT diff->>'code' AS code, regexp_replace(diff->>'path', '^fields\.[^.\[]+', 
  WHERE d.verdict = 'mismatch'
  GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;
 ```
+
+#### Expected definition mismatches
+
+Some mismatches need no fix. Recognize them, and leave them out of the count of mismatches that need work:
+
+- **`browser-error`:** the browser can't load the module, and Node, which never runs it, builds the definition from its source. The cards are already broken in the browser: a helper used in a template without an import (`eq`, `or`, `gt`, `concat`, `format-date` and others), a class used before it is defined, a name that doesn't exist, old compiled code that no longer runs, or an error in a module it imports. The tab entry's `error_doc` (`indexing-diagnostics`, Mode T) has the browser's error. Those cards stay in the browser, with the error they already have.
+
+The mismatches that need work, without those:
+
+```sql
+SELECT reason, count(*) AS definitions, count(DISTINCT realm_url) AS realms
+  FROM shadow_definitions, jsonb_array_elements_text(reasons) AS reason
+ WHERE verdict = 'mismatch' AND NOT reasons ? 'browser-error'
+ GROUP BY 1 ORDER BY 2 DESC;
+```
+
+A field declared with a `field` or field call that doesn't come straight from `@cardstack/base/card-api`, such as one a realm module re-exports, isn't a mismatch: the definition is rejected with `platform-name-not-imported`, and its differences show the field as `missing-field`. So is a module stored as compiled output, whose fields are `static { dt7948.g(this.prototype, "name", [field], …) }` blocks: it is rejected with `compiled-decorator`. An export a factory function builds, as `export const Status = statusField(…)` where `statusField` declares a class or calls `enumField`, is rejected with `class-factory`; its only difference is `code-ref`, since the tab has no export name for it.
+
+A boxel-icons module that doesn't exist is the 404 icon on both sides, as the host's loader serves `error-404` in its place, so it is neither a `node-error` nor a mismatch.
 
 ### Why was a definition rejected?
 
@@ -1019,6 +1090,8 @@ The `shadow-job` line:
 The `row-verdict` line has `realmURL`, `url`, `jobId`, `verdict`, `reason`, `definition`, `differences` (the first 20, each as `<column> <path> [<code>]`), `differenceCount`, `failedFields` (the first 20, each with its limit in parentheses), `browserCostMs` and `nodeCostMs`.
 
 The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's.
+
+A definition lookup with the Node option emits a `definition-answer` line, on the process that serves the lookup, when the builder it answers a definition with, or why not Node, changes: `realmURL` (the realm that holds the module), `module`, `name`, `cacheScope`, `builder` (`node` or `tab`), `due` for Node's, `reason` for the tab's, and `indexerVersion`. "Which builder served this definition, and why not Node?" reads it.
 
 Each codemod dry run that stores its outcome emits one `codemod-dry-run` line: `realmURL`, `jobId`, `state`, `skipReason` when skipped, otherwise the report's counts (`definitionsConverted`, `definitionsPartlyConverted`, `definitionsCommented`, `definitionsNotConverted`, `fieldsConverted`, `fieldsLeft`, `reasons` by code, `filesToChange`, `filesUnread`), `translatorVersion` and `dryRunMs`.
 

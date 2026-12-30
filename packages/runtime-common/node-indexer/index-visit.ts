@@ -76,7 +76,8 @@ export interface NodeIndexVisitOptions extends Pick<
   // The running build's `indexer_version`.
   version: string;
   definitions: VisitDefinitions;
-  // What the realm's cards have as their `realmInfo`.
+  // What the realm says of itself. Its name is what a card reads when the
+  // realm's `realm.json` can't be read.
   realmInfo: Record<string, unknown>;
   // A URL in the prefix form of the realm it is in, when that realm has one.
   unresolveURL(url: string): string;
@@ -178,6 +179,11 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     this.#lookups.clear();
     this.#used.clear();
     this.#linkLoads = 0;
+    // The browser's store keeps no load that failed, so the next card there
+    // tries it again. Whether this one's reader does is for the reader to say.
+    if (this.#pass?.computed.hasFailedReads) {
+      this.#pass.computed = this.#computedFieldsFrom(this.#pass.links);
+    }
     let statsBefore = this.#pass?.computed.stats();
 
     let resource = fileRead.parsedCardResource;
@@ -259,7 +265,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         `the visit of ${url.href} was given no linked-card reader`,
       );
     }
-    let { realmInfo, resolveURL, unresolveURL } = this.#options;
+    let { resolveURL, unresolveURL } = this.#options;
     let card: CardSource = {
       id: rri(unresolveURL(url.href.replace(/\.json$/, ''))),
       resource,
@@ -272,7 +278,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         ...card,
         realmURL,
         resolveURL,
-        meta: { lastModified: fileRead.lastModified, realmInfo },
+        meta: { lastModified: fileRead.lastModified },
         pass,
       });
     } catch (error) {
@@ -462,18 +468,19 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       );
     }
     if (!this.#pass) {
-      this.#pass = {
-        links,
-        computed: new ComputedFieldsPass({
-          ...this.#options,
-          lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
-          kindOf: (codeRef) => this.#kindOf(codeRef),
-          links: this.#measured(links),
-          clock: this.#clock,
-        }),
-      };
+      this.#pass = { links, computed: this.#computedFieldsFrom(links) };
     }
     return this.#pass.computed;
+  }
+
+  #computedFieldsFrom(links: LinkedCardReader): ComputedFieldsPass {
+    return new ComputedFieldsPass({
+      ...this.#options,
+      lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
+      kindOf: (codeRef) => this.#kindOf(codeRef),
+      links: this.#measured(links),
+      clock: this.#clock,
+    });
   }
 
   #measured(links: LinkedCardReader): LinkedCardReader {
@@ -484,6 +491,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     return {
       read: (id) => load(() => links.read(id)),
       readFile: (id) => load(() => links.readFile(id)),
+      realmOf: (id) => this.#read('links', () => links.realmOf(id)),
       linkStatuses: (targets) =>
         this.#read('links', () => links.linkStatuses(targets)),
       get offSnapshotReads() {

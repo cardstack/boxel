@@ -62,6 +62,21 @@ export function platformModuleOf(
   return name;
 }
 
+// The base realm may override the serialization hooks (ADR 065), so its
+// modules get no `serializer-override` marker. It is known by either of its
+// spellings.
+// The module's URL in the base realm's `https://cardstack.com/base/`
+// spelling, or undefined when the base realm doesn't serve it.
+export function baseRealmModuleURL(moduleURL: string): string | undefined {
+  if (moduleURL.startsWith(baseRealmAliasURL)) {
+    return moduleURL;
+  }
+  if (moduleURL.startsWith('@cardstack/base/')) {
+    return baseRealmAliasURL + moduleURL.slice('@cardstack/base/'.length);
+  }
+  return undefined;
+}
+
 export interface PlatformName {
   module: PlatformModule;
   // The export's name in its module; 'default' for a default export.
@@ -77,6 +92,8 @@ export interface PlatformName {
 export class PlatformNames {
   #named = new Map<string, PlatformName>();
   #namespaces = new Map<string, PlatformModule>();
+  // Every other import: local name → its name in its module, or '*'.
+  #otherImports = new Map<string, string>();
 
   // `baseModuleURL` is the module's URL when the base realm serves it, as
   // its `https://cardstack.com/base/` spelling. Base realm modules import one
@@ -101,6 +118,7 @@ export class PlatformNames {
       }
       let module = platformModuleOf(specifier);
       if (!module) {
+        this.#otherImports.set(binding.local, binding.imported);
         continue;
       }
       if (binding.imported === '*') {
@@ -142,6 +160,32 @@ export class PlatformNames {
       if (module) {
         return { module, name: node.property.name };
       }
+    }
+    return undefined;
+  }
+
+  // The name an expression that isn't a platform name spells: what an
+  // imported identifier is called in its module, any other identifier's own
+  // name, or the member of `ns.name` on a namespace import of another module.
+  // A platform name re-exported through a realm module, or imported from a
+  // spelling of its module the parser doesn't take, spells its platform name
+  // here.
+  spelledName(node: t.Node): string | undefined {
+    if (this.of(node)) {
+      return undefined;
+    }
+    if (node.type === 'Identifier') {
+      let imported = this.#otherImports.get(node.name);
+      return imported === '*' ? undefined : (imported ?? node.name);
+    }
+    if (
+      node.type === 'MemberExpression' &&
+      !node.computed &&
+      node.object.type === 'Identifier' &&
+      node.property.type === 'Identifier' &&
+      this.#otherImports.get(node.object.name) === '*'
+    ) {
+      return node.property.name;
     }
     return undefined;
   }

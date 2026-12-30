@@ -21,6 +21,7 @@ import {
   fixtureDir,
   matrixURL,
   runTestRealmServer,
+  testPort,
 } from './index.ts';
 import {
   testOAuthProviderConfig,
@@ -43,6 +44,13 @@ const { copySync, ensureDirSync, writeFileSync } = fsExtra;
 export const OAUTH_TEST_SERVER_URL = new URL('http://127.0.0.1:0/');
 export const OAUTH_TEST_ISSUER = 'http://127.0.0.1:0';
 export const OAUTH_TEST_MCP = `${OAUTH_TEST_ISSUER}/mcp`;
+// A browser refuses to load anything from port 0, so nothing in a realm at
+// `OAUTH_TEST_SERVER_URL` can be indexed. A test that needs its realm indexed
+// starts its server here instead.
+export const OAUTH_TEST_INDEXABLE_SERVER_URL = new URL(
+  `http://127.0.0.1:${testPort(4478)}/`,
+);
+export const OAUTH_TEST_INDEXABLE_MCP = `${OAUTH_TEST_INDEXABLE_SERVER_URL.href}mcp`;
 export const OAUTH_TEST_WEB_REDIRECT_URI =
   'https://app.connector.example.co.uk/callback';
 export const OAUTH_TEST_STATE = 'state-marker-7c2e';
@@ -94,6 +102,7 @@ export async function startOAuthProviderServer(
   },
   name: string,
   {
+    serverURL = OAUTH_TEST_SERVER_URL,
     onRealm,
     tokenLimit,
     authorizationLimit,
@@ -109,6 +118,8 @@ export async function startOAuthProviderServer(
     extraFiles,
     permissions,
   }: {
+    // Where the server answers, which is also the provider's issuer.
+    serverURL?: URL;
     // Handed the realm the server mounts at its root, for a test that writes
     // to it directly.
     onRealm?: (realm: Realm) => void;
@@ -155,9 +166,7 @@ export async function startOAuthProviderServer(
     virtualNetwork: createVirtualNetwork(),
     testRealmDir,
     realmsRootPath,
-    realmURL: realmPath
-      ? new URL(realmPath, OAUTH_TEST_SERVER_URL)
-      : OAUTH_TEST_SERVER_URL,
+    realmURL: realmPath ? new URL(realmPath, serverURL) : serverURL,
     ...(permissions ? { permissions } : {}),
     dbAdapter,
     publisher,
@@ -574,18 +583,20 @@ export function inProcessProviderTransport(
   };
 }
 
-// A fetch that sends each request to `server` in process, as the issuer's
-// host, for the MCP SDK's client.
+// A fetch that sends each request to `server` in process, as the host its URL
+// names, for the MCP SDK's client.
 export function inProcessFetch(server: Server): typeof fetch {
   return async (url, init = {}) => {
-    let { pathname, search } = new URL(url instanceof Request ? url.url : url);
+    let { host, pathname, search } = new URL(
+      url instanceof Request ? url.url : url,
+    );
     let method = (init.method ?? 'GET').toLowerCase() as
       | 'get'
       | 'post'
       | 'delete';
     let request = supertest(server)
       [method](`${pathname}${search}`)
-      .set('Host', OAUTH_TEST_SERVER_URL.host);
+      .set('Host', host);
     new Headers(init.headers).forEach((value, name) => {
       request = request.set(name, value);
     });
@@ -610,10 +621,11 @@ export function inProcessFetch(server: Server): typeof fetch {
 export async function connectMcpClient(
   server: Server,
   token: string,
+  mcpURL = OAUTH_TEST_MCP,
 ): Promise<Client> {
   let client = new Client({ name: 'mcp-test-client', version: '1.0.0' });
   await client.connect(
-    new StreamableHTTPClientTransport(new URL(OAUTH_TEST_MCP), {
+    new StreamableHTTPClientTransport(new URL(mcpURL), {
       fetch: inProcessFetch(server),
       requestInit: { headers: { Authorization: `Bearer ${token}` } },
     }),
