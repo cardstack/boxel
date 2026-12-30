@@ -78,6 +78,11 @@ function tierForScore(score: number | undefined | null): EffectivenessTier {
   return 'great';
 }
 
+// Verdicts where the host, ai-bot or runner broke first: the run says nothing
+// about the model. Such a result is left unscored rather than counted as a
+// zero, and the report's mean leaves it out.
+export const helper_isUnscored = jq`def helper_isUnscored($verdict): ["host-failure", "bot-failure", "runner-failure"] as $unscored | js_truthy($verdict) and js_includes($unscored; $verdict);`;
+
 // The BXL form of tierForScore, for computed fields. Change both together.
 export const helper_tierForScore = jq`def helper_tierForScore($score): if (($score == null) or (js_number_is_finite($score) | not)) then "pending" else if js_lt($score; 40) then "failed" else if js_lt($score; 70) then "rough" else if js_lt($score; 85) then "good" else "great" end end end end;`;
 
@@ -510,21 +515,20 @@ export class EvaluationResultCard extends CardDef {
 
   // One number, 0 to 100. Half of it is the judged quality; the rest rewards
   // getting there in few turns, cheaply, with the prompt cache working, and
-  // quickly. A run the model failed, or that a judge scored zero, is zero.
-  // Otherwise empty until the quality score is in. A verdict where the host,
-  // ai-bot or runner broke first says nothing about the model, so that run has
-  // no score, and the report's mean leaves it out.
+  // quickly. A run the model failed, or that a judge scored zero, is zero; a
+  // run with an unscored verdict has no score. Otherwise empty until the
+  // quality score is in.
   @field effectivenessScore = contains(NumberField, {
-    computeVia: bxl.with({ helper_clamp, helper_ramp })(
-      jq`["host-failure", "bot-failure", "runner-failure"] as $UNSCORED_VERDICTS | if js_truthy(if js_truthy(.verdict) then js_includes($UNSCORED_VERDICTS; .verdict) else .verdict end) then null else if js_truthy(if js_truthy(.verdict) then (.verdict != "pass") else .verdict end) then 0 else if (.qualityScore == null) then null else if js_le(.qualityScore; 0) then 0 else (js_mul(helper_clamp(.qualityScore; 0; 10); 10)) as $quality | (helper_ramp(.turnsCount; 5; 15)) as $turns | (helper_ramp(.cost; 0.1; 1)) as $cost | (helper_clamp(if .cachingRate == null then 0 else .cachingRate end; 0; 100)) as $cache | (helper_ramp(.durationSeconds; 120; 600)) as $time | js_round(js_add(js_add(js_add(js_add(js_mul(0.5; $quality); js_mul(0.2; $turns)); js_mul(0.1; $cost)); js_mul(0.1; $cache)); js_mul(0.1; $time))) end end end end`,
+    computeVia: bxl.with({ helper_clamp, helper_isUnscored, helper_ramp })(
+      jq`if helper_isUnscored(.verdict) then null else if js_truthy(if js_truthy(.verdict) then (.verdict != "pass") else .verdict end) then 0 else if (.qualityScore == null) then null else if js_le(.qualityScore; 0) then 0 else (js_mul(helper_clamp(.qualityScore; 0; 10); 10)) as $quality | (helper_ramp(.turnsCount; 5; 15)) as $turns | (helper_ramp(.cost; 0.1; 1)) as $cost | (helper_clamp(if .cachingRate == null then 0 else .cachingRate end; 0; 100)) as $cache | (helper_ramp(.durationSeconds; 120; 600)) as $time | js_round(js_add(js_add(js_add(js_add(js_mul(0.5; $quality); js_mul(0.2; $turns)); js_mul(0.1; $cost)); js_mul(0.1; $cache)); js_mul(0.1; $time))) end end end end`,
     ),
   });
 
   @field effectivenessTier = contains(
     enumField(StringField, { options: [...TIERS] }),
     {
-      computeVia: bxl.with({ helper_tierForScore })(
-        jq`["host-failure", "bot-failure", "runner-failure"] as $UNSCORED_VERDICTS | if js_truthy(if js_truthy(.verdict) then js_includes($UNSCORED_VERDICTS; .verdict) else .verdict end) then "unscored" else helper_tierForScore(.effectivenessScore) end`,
+      computeVia: bxl.with({ helper_isUnscored, helper_tierForScore })(
+        jq`if helper_isUnscored(.verdict) then "unscored" else helper_tierForScore(.effectivenessScore) end`,
       ),
     },
   );
