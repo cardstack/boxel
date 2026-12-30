@@ -326,8 +326,10 @@ export class FileDefAttributesExtractor {
   }
 
   // Whether the same read can succeed a moment later: the server or the network
-  // failed it, or the auth guard did. The guard fails a read with a refusal
-  // that another request may have met before it. A network failure is tried
+  // failed it, or it was refused. Every 401 or 403 counts, because the auth
+  // guard can fail a read with a refusal that another request met before it.
+  // When the refusal is the read's own, the guard throws it once more in place
+  // of the second try, so the realm is asked twice. A network failure is tried
   // again once, which is enough for a dropped connection. A server that is down
   // refuses every file of the pass, and is down for longer than the waits. A
   // 404 isn't tried again: when the file is there and the server doesn't see it

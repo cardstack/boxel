@@ -770,7 +770,7 @@ boxel:
 
   test('a read the realm refuses is an error that is not marked as one that may pass', async function (assert) {
     let url = fileURL('recipe.md');
-    answerReads(
+    let seen = answerReads(
       url,
       Array(20).fill(() => new Response('Forbidden', { status: 403 })),
     );
@@ -778,6 +778,7 @@ boxel:
     assert.strictEqual(result.status, 'error');
     assert.strictEqual(result.error?.error.status, 403);
     assert.strictEqual(result.error?.error.fileReadFailure, undefined);
+    assert.strictEqual(seen.count, 2, 'how often the file was read');
   });
 
   for (let { failure, answer } of [
