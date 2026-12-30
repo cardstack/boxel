@@ -11,8 +11,8 @@ import {
 
 // Minimal fake `Realm` — the listener calls `.url` (via lookup),
 // `.invalidateCache(path)` plus `.refreshDirectoryView(path)` for per-path
-// payloads, `.clearLocalSourceCaches()` for wildcard payloads, and
-// `.invalidateCachedRealmInfo()` for `realm.json` and wildcard payloads.
+// payloads, and `.clearLocalSourceCaches()` plus
+// `.invalidateCachedRealmInfo()` for wildcard payloads.
 // Stub all four; tests pick whichever they care about.
 function makeFakeRealm(
   url: string,
@@ -193,7 +193,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test("handleNotification drops the realm's memoized info when realm.json changes, and only then", function (assert) {
+    test("handleNotification drops the realm's memoized info itself only for a bulk change", function (assert) {
       let infoInvalidations: string[] = [];
       let current = '';
       const realmA = makeFakeRealm('http://x.test/a/', {
@@ -218,8 +218,8 @@ module(basename(import.meta.filename), function () {
 
       assert.deepEqual(
         infoInvalidations,
-        ['realm.json', '*'],
-        "the realm's own realm.json and a bulk change drop it; any other file does not",
+        ['*'],
+        'for a single path, `invalidateCache` decides',
       );
     });
 

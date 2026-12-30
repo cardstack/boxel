@@ -9,12 +9,11 @@ import {
   contentTagPreprocessor,
   loadContentTag,
 } from '../content-tag-loader.ts';
-import { baseRealmAliasURL } from '../realm-prefixes.ts';
 import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { liftIcon, readIcon } from './icons.ts';
 import { readLoads } from './loads.ts';
 import { readClassMembers } from './members.ts';
-import { PlatformNames } from './platform-names.ts';
+import { baseRealmModuleURL, PlatformNames } from './platform-names.ts';
 import {
   findNonStaticPlatformNames,
   programPath,
@@ -291,21 +290,6 @@ function offsetOf(source: string, line: number, column: number): number {
 
 function nameOf(node: t.Identifier | t.StringLiteral): string {
   return node.type === 'Identifier' ? node.name : node.value;
-}
-
-// The base realm may override the serialization hooks (ADR 065), so its
-// modules get no `serializer-override` marker. It is known by either of its
-// spellings.
-// The module's URL in the base realm's `https://cardstack.com/base/`
-// spelling, or undefined when the base realm doesn't serve it.
-function baseRealmModuleURL(moduleURL: string): string | undefined {
-  if (moduleURL.startsWith(baseRealmAliasURL)) {
-    return moduleURL;
-  }
-  if (moduleURL.startsWith('@cardstack/base/')) {
-    return baseRealmAliasURL + moduleURL.slice('@cardstack/base/'.length);
-  }
-  return undefined;
 }
 
 class ModuleReader {
