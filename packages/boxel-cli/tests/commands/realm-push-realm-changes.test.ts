@@ -210,6 +210,62 @@ describe('realm push and sync → writes the realm turns away for now', () => {
     expect(realm.files.get('a.gts')).toBe('a2\n');
   });
 
+  it("doesn't resend over a change made on the realm while the batch was turned away", async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({
+      meanwhile: () => realm.write('a.gts', 'theirs\n'),
+    });
+
+    const result = await runPush();
+
+    expect(result.exitCode).not.toBe(0);
+    expect(atomicWrites()).toBe(1);
+    expect(realm.files.get('a.gts')).toBe('theirs\n');
+    expect(result.stdout).toContain('Not sending the batch again');
+
+    const next = await runPush();
+    expect(next.exitCode).toBe(1);
+    expect(next.stderr).toContain('a.gts (changed on the realm)');
+  });
+
+  it("doesn't resend a sync batch over a change made on the realm meanwhile", async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({
+      meanwhile: () => realm.write('a.gts', 'theirs\n'),
+    });
+
+    let result: Awaited<ReturnType<typeof sync>> | undefined;
+    await runCommand(async () => {
+      result = await sync(localDir, ROOT, {
+        authenticator: realm.authenticator(),
+        claudeSkills: false,
+      });
+    });
+
+    expect(result?.error).toContain('503');
+    expect(atomicWrites()).toBe(1);
+    expect(realm.files.get('a.gts')).toBe('theirs\n');
+  });
+
+  it('resends over a change made on the realm meanwhile with --force', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({
+      meanwhile: () => realm.write('a.gts', 'theirs\n'),
+    });
+
+    const result = await runPush({ force: true });
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(atomicWrites()).toBe(2);
+    expect(realm.files.get('a.gts')).toBe('a2\n');
+  });
+
   it('reports a batch the realm keeps turning away after three resends', async () => {
     realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
     await runPull();

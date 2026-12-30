@@ -165,10 +165,12 @@ const MODULE_EXTENSIONS = /\.(gts|ts|gjs|js)$/;
 // realm names, capped at five seconds, at most three times. These are the
 // host app's limits for a write the realm refuses the same way; the host also
 // adds a random delay to spread out the many tabs it may be serving, which a
-// single CLI client doesn't need. The realm can hold each send
-// for its whole staging wait limit before turning it away, so a batch it keeps
-// turning away is reported after four such holds and up to fifteen seconds of
-// waiting.
+// single CLI client doesn't need. The realm can hold each send before turning
+// it away: for its staging wait limit (30 seconds) when the request waits for
+// indexing, and for its write-lock wait (60 seconds by default) when another
+// writer holds the same files. A batch the realm keeps turning away is reported
+// after four such holds and up to fifteen seconds of waiting: about four
+// minutes when each send waits out the write lock.
 const MAX_UNAVAILABLE_RETRIES = 3;
 const MAX_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 
@@ -177,8 +179,11 @@ const MAX_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 // nothing, except a batch whose modules landed before its cards were refused,
 // which says so in an error's `meta.modulesWritten`. That one is answered as
 // it is: sending it again could overwrite a module someone changed meanwhile.
+// `mayResend` is asked before each resend, and a batch it turns down is
+// answered with the refusal.
 async function sendRetryingUnavailable(
   send: () => Promise<Response>,
+  mayResend?: () => Promise<boolean>,
 ): Promise<Response> {
   for (let retriesSent = 0; ; retriesSent++) {
     const response = await send();
@@ -197,12 +202,15 @@ async function sendRetryingUnavailable(
       seconds = 1;
     }
     seconds = Math.min(seconds, MAX_UNAVAILABLE_RETRY_AFTER_SECONDS);
-    // Ends the response so its connection is free for the next send.
-    await response.body?.cancel();
     console.log(
       `  The realm is busy (503); sending the batch again in ${seconds}s`,
     );
     await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    if (mayResend && !(await mayResend())) {
+      return response;
+    }
+    // Ends the response so its connection is free for the next send.
+    await response.body?.cancel();
   }
 }
 
@@ -667,10 +675,15 @@ export abstract class RealmSyncBase {
   // mark. Binary uploads run concurrently with the text batches, so the
   // marked request is held back until every other request has been answered:
   // the last text batch, or the last binary file when there is no text.
+  //
+  // `realmMtimes` is the realm's mtimes the caller decided what to upload
+  // from. With it, a batch the realm turns away for now is sent again only
+  // while none of its files changed on the realm since; without it, the
+  // caller means to replace the realm's copies whatever they hold.
   protected async uploadFilesAtomic(
     files: Map<string, string>,
     addPaths: Set<string>,
-    opts?: { final?: boolean },
+    opts?: { final?: boolean; realmMtimes?: Map<string, number> },
   ): Promise<{
     succeeded: string[];
     unanswered: string[];
@@ -722,6 +735,7 @@ export abstract class RealmSyncBase {
         textEntries,
         addPaths,
         final ? { finalAfter: binaryUploads } : undefined,
+        opts?.realmMtimes,
       ),
     ]);
     if (heldBinary) {
@@ -835,6 +849,7 @@ export abstract class RealmSyncBase {
     textEntries: Array<[string, string]>,
     addPaths: Set<string>,
     last?: { finalAfter: Promise<unknown> },
+    realmMtimes?: Map<string, number>,
   ): Promise<{
     succeeded: string[];
     unanswered: string[];
@@ -857,6 +872,7 @@ export abstract class RealmSyncBase {
         batch,
         addPaths,
         isLast && Boolean(last),
+        realmMtimes,
       );
       succeeded.push(...outcome.succeeded);
       if (outcome.fatal) {
@@ -888,6 +904,7 @@ export abstract class RealmSyncBase {
     textEntries: Array<[string, string]>,
     addPaths: Set<string>,
     final = false,
+    realmMtimes?: Map<string, number>,
   ): Promise<{
     succeeded: string[];
     failed: UploadFailure[];
@@ -914,23 +931,44 @@ export abstract class RealmSyncBase {
     const url = this.options.waitForIndex
       ? `${this.normalizedRealmUrl}_atomic?waitForIndex=true`
       : `${this.normalizedRealmUrl}_atomic`;
+    // A resend replaces the realm's copies of the batch's files, so it goes
+    // out only while they are still the ones the caller compared against: the
+    // realm can hold a turned-away request long enough for someone to save a
+    // file in it. A realm whose mtimes can't be read says nothing either way,
+    // so its batch isn't sent again.
+    const mayResend = realmMtimes
+      ? async () => {
+          const now = await this.getRemoteMtimes();
+          const unchanged =
+            now.size > 0 &&
+            textEntries.every(([rel]) => now.get(rel) === realmMtimes.get(rel));
+          if (!unchanged) {
+            console.log(
+              '  Not sending the batch again: a file in it changed on the realm meanwhile, or its modification times could not be read',
+            );
+          }
+          return unchanged;
+        }
+      : undefined;
     let response: Response;
     try {
       response = await sendConfirmingPolicyAudit(
         (confirmation) =>
-          sendRetryingUnavailable(() =>
-            this.authenticator.authedRealmFetch(url, {
-              method: 'POST',
-              headers: this.writeHeaders(
-                {
-                  ...confirmation,
-                  'Content-Type': 'application/vnd.api+json',
-                  Accept: 'application/vnd.api+json',
-                },
-                final,
-              ),
-              body: JSON.stringify({ 'atomic:operations': operations }),
-            }),
+          sendRetryingUnavailable(
+            () =>
+              this.authenticator.authedRealmFetch(url, {
+                method: 'POST',
+                headers: this.writeHeaders(
+                  {
+                    ...confirmation,
+                    'Content-Type': 'application/vnd.api+json',
+                    Accept: 'application/vnd.api+json',
+                  },
+                  final,
+                ),
+                body: JSON.stringify({ 'atomic:operations': operations }),
+              }),
+            mayResend,
           ),
         this.options.confirmPolicyAudit,
       );
