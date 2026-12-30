@@ -528,7 +528,7 @@ const GET_FIELDS = Symbol.for('cardstack.getFields');
 // order its class declares them, which is the order the browser writes them in.
 // A stored definition doesn't keep it: Postgres orders the keys of a `jsonb`
 // object itself.
-const themeTypographyFields = [
+export const themeTypographyFields = [
   'heading',
   'sectionHeading',
   'subheading',
@@ -537,7 +537,7 @@ const themeTypographyFields = [
   'label',
   'eyebrow',
 ];
-const typographyFields = [
+export const typographyFields = [
   'fontFamily',
   'fontSize',
   'fontWeight',
@@ -545,14 +545,14 @@ const typographyFields = [
   'letterSpacing',
   'sampleText',
 ];
-const brandFunctionalPaletteFields = [
+export const brandFunctionalPaletteFields = [
   'primary',
   'secondary',
   'accent',
   'light',
   'dark',
 ];
-const brandLogoFields = [
+export const brandLogoFields = [
   'primaryMarkClearanceRatio',
   'primaryMarkMinHeight',
   'primaryMark1',

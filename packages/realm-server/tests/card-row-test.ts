@@ -35,6 +35,10 @@ import {
 import {
   baseComputed,
   baseComputedReads,
+  brandFunctionalPaletteFields,
+  brandLogoFields,
+  themeTypographyFields,
+  typographyFields,
 } from '@cardstack/runtime-common/node-indexer/base-computeds';
 import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
 import { internalKeyOf } from '@cardstack/runtime-common/internal-key';
@@ -2055,6 +2059,36 @@ export class Quoting extends StructuredTheme {
       'first.total',
       'items.total',
     ]);
+  });
+
+  test('lists the fields CSS variables come from in the order the base realm declares them', async function (assert) {
+    let context = contextFor(REALM, {});
+    for (let [module, name, listed] of [
+      [
+        'structured-theme-variables',
+        'ThemeTypographyField',
+        themeTypographyFields,
+      ],
+      ['typography', 'TypographyField', typographyFields],
+      [
+        'brand-functional-palette',
+        'BrandFunctionalPalette',
+        brandFunctionalPaletteFields,
+      ],
+      ['brand-logo', 'BrandLogo', brandLogoFields],
+    ] as const) {
+      let { ir } = (await context.lookupModule(
+        rri(`@cardstack/base/${module}`),
+      )) as ModuleSource;
+      let declared = ir.classes.find(({ exportedAs, local }) =>
+        [exportedAs, local].includes(name),
+      )!;
+      assert.deepEqual(
+        declared.fields.map((field) => field.name),
+        listed,
+        name,
+      );
+    }
   });
 
   test('has every computed field of the base realm', async function (assert) {

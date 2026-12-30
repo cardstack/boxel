@@ -5,6 +5,7 @@ import type { DBAdapter } from '../db.ts';
 import { isCardError } from '../error.ts';
 import { dbAdapterQuerier } from '../expression.ts';
 import { getContentMeta } from '../file-meta.ts';
+import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
 import {
   RealmPaths,
   rri,
@@ -568,16 +569,27 @@ class RowComparer {
       this.#graph,
     );
     let modules = new Set([...staticGraph, ...schema]);
+    let elsewhere: string[] = [];
     for (let dep of browserDeps) {
-      // A card in another realm is spelled as a module is. What no realm here
-      // serves is a package's module, unless the card links to it.
-      if (
-        !modules.has(dep) &&
-        !dep.endsWith('.json') &&
-        !files.includes(dep) &&
-        (await this.#definitions.lookupModule(rri(dep))) !== 'missing'
-      ) {
+      if (modules.has(dep) || dep.endsWith('.json') || files.includes(dep)) {
+        continue;
+      }
+      // A card in another realm is spelled as a module is.
+      let found = await this.#definitions.lookupModule(rri(dep));
+      if (found === 'non-realm') {
+        elsewhere.push(dep);
+      } else if (found !== 'missing') {
         modules.add(dep);
+      }
+    }
+    // What no realm here serves can be a package's module, or a file that a
+    // linked card links to.
+    if (elsewhere.length > 0) {
+      let imported = await this.#graph.importedModules(modules);
+      for (let dep of elsewhere) {
+        if (await this.#isPackageModule(dep, imported)) {
+          modules.add(dep);
+        }
       }
     }
     return {
@@ -590,6 +602,36 @@ class RowComparer {
         return [target, `${target}.json`];
       },
     };
+  }
+
+  // Whether a dep that no realm here serves is a module of a package. The Node
+  // indexer doesn't read packages, so it knows one by its server: the host's, or
+  // one that a module among the `imported` comes from.
+  async #isPackageModule(
+    dep: string,
+    imported: ReadonlySet<string>,
+  ): Promise<boolean> {
+    // The host provides a package named without a URL.
+    if (!URL.canParse(dep)) {
+      return true;
+    }
+    let { origin } = new URL(dep);
+    let isFromOrigin = (url: string) =>
+      URL.canParse(url) && new URL(url).origin === origin;
+    if (
+      [PACKAGES_FAKE_ORIGIN, this.#context.settings.iconsURL].some(isFromOrigin)
+    ) {
+      return true;
+    }
+    for (let module of imported) {
+      if (
+        isFromOrigin(module) &&
+        (await this.#definitions.lookupModule(rri(module))) === 'non-realm'
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // The card with those whose stored fields its row was read from, the others
