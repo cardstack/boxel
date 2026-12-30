@@ -71,6 +71,7 @@ import { Address, Built, Fancy, addressOf } from '../parts';
 import { broken, pair, since, loop, sum } from '../helpers';
 import { Far, farOf } from '../ring-a';
 import { Round } from '../round-a';
+import { Mid } from '../mid';
 import { Sealed, sealed } from '${vault}secret';
 import { Unsaved, unsaved } from '../nowhere';
 
@@ -80,6 +81,7 @@ export class Order extends CardDef {
   @field fancy = contains(Fancy);
   @field made = contains(addressOf);
   @field built = contains(Built);
+  @field mid = contains(Mid);
   @field asAddress = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Address }) });
   @field asFancy = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Fancy }) });
   @field broken = contains(NumberField, { computeVia: bxl.with({ broken })\`broken(Price)\` });
@@ -135,6 +137,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             export const since = jq\`def since(d): now - d;\`;
             export const loop = jq\`def loop(n): loop(n);\`;
             export const sum = jq\`def sum(a; b): a + b;\`;
+          `,
+          // A class with no members of its own on one a function builds.
+          'mid.gts': `
+            import { Built } from './parts';
+            export class Mid extends Built {}
           `,
           // Two modules that re-export each other.
           'ring-a.gts': `
@@ -326,6 +333,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     fancy: ['non-realm-definition'],
     made: ['class-factory'],
     built: ['class-factory'],
+    mid: ['class-factory'],
     asFancy: ['bxl-options'],
     broken: ['bxl-syntax'],
     pair: ['helper-not-one-def'],

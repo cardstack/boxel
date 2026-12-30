@@ -91,12 +91,14 @@ async function describe(
   graph: ClassGraph,
 ): Promise<ImportedTarget | undefined> {
   if (target.kind === 'class') {
-    if (graph.isBuilt(target.cls)) {
-      // A call builds it, so the module that uses it reports the
-      // `class-factory`: the declaring module has no marker (ADR 066 §1.10).
+    let lineage = await graph.lineage(target);
+    if (lineage.classes.some(({ cls }) => graph.isBuilt(cls))) {
+      // A call builds it or a class it extends, so the module that uses it
+      // reports the `class-factory`: the module that builds it has no marker,
+      // and one that only extends it may not count its class as a
+      // definition (ADR 066 §1.10).
       return { kind: 'other' };
     }
-    let lineage = await graph.lineage(target);
     return {
       kind: 'class',
       isDefinition: isDefinition(lineage),

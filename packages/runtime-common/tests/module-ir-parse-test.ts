@@ -640,6 +640,7 @@ import StringField from '@cardstack/base/string';
 import { statusField } from './status';
 import * as fields from './fields';
 import GlimmerComponent from '@glimmer/component';
+import { markDefinition } from '@cardstack/base/mark-definition';
 
 export function tierField(options: string[]) {
   return class TierField extends FieldDef {
@@ -662,6 +663,25 @@ function createStore() {
 }
 const makeModal = () => class Modal extends GlimmerComponent {};
 const makeError = () => class extends Error {};
+function boundEnum() {
+  const E = enumField(StringField, { options: [] });
+  return E;
+}
+function castClass() {
+  const S = class extends FieldDef {} as typeof FieldDef;
+  return S;
+}
+function either(x: boolean) {
+  return x ? class A extends FieldDef {} : class B extends FieldDef {};
+}
+function marked() {
+  return markDefinition(class S extends FieldDef {});
+}
+function looped() {
+  const a: any = b;
+  const b: any = a;
+  return a;
+}
 export const Tier = tierField(['gold']);
 export const Kind = (kindField(['a']) as typeof FieldDef);
 export const Status = statusField({ options: [] });
@@ -674,7 +694,15 @@ export const value = globalThis.compute();
     let ir = await parseModuleIR('https://realm/factories.gts', source);
     assert.deepEqual(
       ir.factories,
-      ['tierField', 'kindField', 'namedField'],
+      [
+        'tierField',
+        'kindField',
+        'namedField',
+        'boundEnum',
+        'castClass',
+        'either',
+        'marked',
+      ],
       "a class a function only declares, or builds on a package's or a global, isn't one",
     );
     assert.deepEqual(
@@ -711,8 +739,8 @@ export const value = globalThis.compute();
     assert.deepEqual(ir.classes, [], 'none is read as a class');
     assert.deepEqual(
       ir.unread.map(({ reason }) => reason),
-      ['platform-name-not-static'],
-      'none has a marker but the enumField a function calls',
+      ['platform-name-not-static', 'platform-name-not-static'],
+      'none has a marker but the enumField calls in two functions',
     );
   },
 

@@ -401,7 +401,12 @@ class ModuleReader {
     );
     this.built = this.built.filter(({ local }) => exported.has(local));
     this.factories = factoriesOf(programPath, (node) =>
-      this.#isEnumField(node),
+      this.#isEnumField(node)
+        ? 'enumField'
+        : node.type === 'CallExpression' &&
+            this.#platform.is(node.callee, 'mark-definition', 'markDefinition')
+          ? 'markDefinition'
+          : undefined,
     );
     this.#readHelpers();
     this.#liftIcons(programPath);
@@ -1040,11 +1045,11 @@ function exportedLocalNames(program: t.Program): Set<string> {
 // such as a Glimmer component, or on a global, such as `Error`, isn't one.
 function factoriesOf(
   program: NodePath<t.Program>,
-  isEnumField: (node: t.Node) => boolean,
+  platformCall: PlatformCall,
 ): string[] {
   let factories: string[] = [];
   let consider = (name: string, fn: NodePath<t.Function>) => {
-    if (returnedValues(fn).some((value) => builds(value, fn, isEnumField))) {
+    if (returnedValues(fn).some((value) => builds(value, fn, platformCall))) {
       factories.push(name);
     }
   };
@@ -1093,12 +1098,21 @@ function returnedValues(fn: NodePath<t.Function>): NodePath[] {
   return values;
 }
 
+// Which platform call, if either, a call to a function that builds a class
+// may be.
+type PlatformCall = (
+  node: t.Node,
+) => 'enumField' | 'markDefinition' | undefined;
+
 // Whether a value `fn` returns is an `enumField` call, or a class `fn`
-// declares on a parent that a realm may serve.
+// declares on a parent that a realm may serve: directly, through a binding
+// `fn` declares, in either branch of a conditional, or wrapped in
+// `markDefinition`. `seen` stops bindings that refer to each other.
 function builds(
   value: NodePath,
   fn: NodePath<t.Function>,
-  isEnumField: (node: t.Node) => boolean,
+  platformCall: PlatformCall,
+  seen = new Set<t.Node>(),
 ): boolean {
   while (
     value.isParenthesizedExpression() ||
@@ -1108,17 +1122,35 @@ function builds(
   ) {
     value = value.get('expression') as NodePath;
   }
-  if (isEnumField(value.node)) {
+  if (seen.has(value.node)) {
+    return false;
+  }
+  seen.add(value.node);
+  let again = (next: NodePath) => builds(next, fn, platformCall, seen);
+  let call = platformCall(value.node);
+  if (call === 'enumField') {
     return true;
+  }
+  if (call === 'markDefinition') {
+    let [argument] = value.get('arguments') as NodePath[];
+    return argument ? again(argument) : false;
+  }
+  if (value.isConditionalExpression()) {
+    return (
+      again(value.get('consequent') as NodePath) ||
+      again(value.get('alternate') as NodePath)
+    );
   }
   if (value.isIdentifier()) {
     let declared = value.scope.getBinding(value.node.name)?.path;
     if (!declared?.isDescendant(fn)) {
       return false;
     }
-    value = declared.isVariableDeclarator()
-      ? (declared.get('init') as NodePath)
-      : declared;
+    if (declared.isVariableDeclarator()) {
+      let init = declared.get('init') as NodePath;
+      return init.node ? again(init) : false;
+    }
+    value = declared;
   }
   if (!value.isClass()) {
     return false;

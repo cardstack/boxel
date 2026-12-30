@@ -151,8 +151,9 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | Anything else: functions, constants, components, templates                                                                                                                   | Ignored                                                                                                                               |
 
 An export whose value is a call to a function that returns a class, or an
-`enumField` call, is a class built by a function, wherever that function's
-module is. A returned class whose parent is a global or comes from a package,
+`enumField` call, directly, through a binding the function declares, in
+either branch of a conditional, or wrapped in `markDefinition`, is a class
+built by a function, wherever that function's module is. A returned class whose parent is a global or comes from a package,
 such as a Glimmer component, can't be a definition and doesn't count, and
 neither does a class the function declares without returning it. The parser MUST record each exported
 call and each such function, and the resolver MUST follow the call to decide,
