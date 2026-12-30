@@ -152,11 +152,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   }
 
   // The visible title asks "Where to?"; the name says what is published.
-  // With Host Mode v2 nothing is published: the dialog lists the realm's
-  // host URLs.
   private get publishDialogLabel() {
-    let name = this.realmName;
-    return this.isHostModeV2 ? `Host URLs for ${name}` : `Publish ${name}`;
+    return `Publish ${this.realmName}`;
   }
 
   private get realmName() {
@@ -170,10 +167,12 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     this.publishButton = element;
   });
 
+  private publishFocusTarget = () => ifConnected(this.publishButton);
+
   private get publishFocusTrapOptions() {
     return modalFocusTrapOptions(this.publishDialogId, {
       onClose: this.closePublishRealmModal,
-      returnFocusTarget: () => ifConnected(this.publishButton),
+      returnFocusTarget: this.publishFocusTarget,
     });
   }
 
@@ -549,10 +548,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @realmName={{this.realmName}}
           @v1SiteURLs={{this.publishedRealmURLs}}
           @removeV1Site={{this.removeV1Site}}
-          aria-label={{this.publishDialogLabel}}
-          id={{this.publishDialogId}}
-          tabindex='-1'
-          {{focusTrap focusTrapOptions=this.publishFocusTrapOptions}}
+          @returnFocusTarget={{this.publishFocusTarget}}
         />
       {{else}}
         <PublishRealmModal

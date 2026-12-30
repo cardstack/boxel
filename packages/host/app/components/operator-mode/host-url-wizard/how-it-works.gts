@@ -298,6 +298,7 @@ const HowItWorks: TemplateOnlyComponent<Signature> = <template>
     }
     .address {
       max-width: 100%;
+      margin: 0;
       padding: var(--boxel-sp-4xs) var(--boxel-sp-sm);
       border: 1px solid color-mix(in oklab, var(--graphic-ink) 25%, transparent);
       border-radius: var(--boxel-border-radius-xl);

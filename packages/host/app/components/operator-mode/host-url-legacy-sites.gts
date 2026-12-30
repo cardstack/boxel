@@ -7,7 +7,11 @@ import { tracked } from '@glimmer/tracking';
 
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
-import { Link } from '@cardstack/pretui/components/typography';
+import {
+  Link,
+  Paragraph,
+  Title,
+} from '@cardstack/pretui/components/typography';
 import { task } from 'ember-concurrency';
 
 import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
@@ -80,11 +84,12 @@ export default class HostURLLegacySites extends Component<Signature> {
 
   <template>
     <section class='section' aria-labelledby='host-urls-v1'>
-      <h4 id='host-urls-v1' class='section-title'>Legacy published workspaces</h4>
-      <p class='muted'>
+      <Title id='host-urls-v1' class='section-title' @level={{4}}>Legacy
+        published workspaces</Title>
+      <Paragraph @tone='muted' @size='md'>
         These are separate copies at their own addresses. They don’t show
         changes to this workspace.
-      </p>
+      </Paragraph>
       <ul class='rows'>
         {{#each @urls key='@identity' as |url|}}
           <li class='row' data-test-v1-site={{url}}>
@@ -95,6 +100,7 @@ export default class HostURLLegacySites extends Component<Signature> {
               @variant='quiet'
             >{{displayURL url}}</Link>
             <Button
+              @tone='neutral'
               @appearance='outlined'
               @size='sm'
               @disabled={{this.removeTask.isRunning}}
@@ -104,16 +110,16 @@ export default class HostURLLegacySites extends Component<Signature> {
             >{{if (@isReplaced url) 'Unpublish' 'Remove'}}</Button>
             {{#let (this.errorFor url) as |error|}}
               {{#if error}}
-                <p
-                  class='row-error'
-                  role='alert'
+                <Alert
+                  class='wide'
+                  @tone='danger'
                   data-test-v1-site-error={{url}}
-                >{{error}}</p>
+                >{{error}}</Alert>
               {{/if}}
             {{/let}}
             {{#if (this.isConfirming url)}}
               <Alert
-                class='confirm'
+                class='wide'
                 @tone='warning'
                 @title={{if
                   (@isReplaced url)
@@ -174,13 +180,6 @@ export default class HostURLLegacySites extends Component<Signature> {
       }
       .section-title {
         font-size: var(--boxel-font-size-sm);
-        font-weight: 600;
-        line-height: var(--boxel-line-height-sm);
-      }
-      .muted {
-        color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
       }
       .rows {
         display: flex;
@@ -206,15 +205,9 @@ export default class HostURLLegacySites extends Component<Signature> {
         min-width: 0;
         overflow-wrap: break-word;
       }
-      .confirm,
-      .row-error {
+      .wide {
         flex: 1 1 100%;
         min-width: 0;
-      }
-      .row-error {
-        color: var(--destructive-ink);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
       }
     </style>
   </template>

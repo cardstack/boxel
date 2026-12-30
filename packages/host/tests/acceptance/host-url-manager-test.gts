@@ -132,7 +132,9 @@ module('Acceptance | host URL manager', function (hooks) {
     await openManager();
     await click('[data-test-mount="boxel-space"]');
     await waitFor('[data-test-mount-error="boxel-space"]');
-    assert.dom('[data-test-mount-error="boxel-space"]').hasText(fake.refusal);
+    assert
+      .dom('[data-test-mount-error="boxel-space"]')
+      .containsText(fake.refusal);
   });
 
   test('hides the "Mount at" section when there is nowhere left to mount', async function (assert) {
@@ -379,7 +381,7 @@ module('Acceptance | host URL manager', function (hooks) {
       assert.dom('[data-test-confirm-unmount]').doesNotExist();
       assert
         .dom(`[data-test-host-url-error="${SPACE_URL}"]`)
-        .hasText('The host URL could not be unmounted');
+        .containsText('The host URL could not be unmounted');
       assert
         .dom(`[data-test-host-url="${shopURL}"] [data-test-host-url-canonical]`)
         .exists('the list shows the canonical host URL moved');
@@ -550,7 +552,9 @@ module('Acceptance | host URL manager', function (hooks) {
     await click('[data-test-take-over]');
     await click('[data-test-confirm-take-over-button]');
     await waitFor('[data-test-mount-error="boxel-space"]');
-    assert.dom('[data-test-mount-error="boxel-space"]').hasText(fake.refusal);
+    assert
+      .dom('[data-test-mount-error="boxel-space"]')
+      .containsText(fake.refusal);
     assert.dom('[data-test-take-over]').isNotDisabled().isFocused();
   });
 
@@ -654,7 +658,7 @@ module('Acceptance | host URL manager', function (hooks) {
     };
     try {
       await openManager();
-      await fillIn('[data-test-site-name-input]', 'shop');
+      await fillIn('[data-test-site-name-input] input', 'shop');
       await click('[data-test-claim-site-name]');
       await waitFor(`[data-test-host-url="https://shop.${siteDomain}/"]`);
       assert.deepEqual(claimed, [`shop.${siteDomain}`]);
@@ -681,7 +685,7 @@ module('Acceptance | host URL manager', function (hooks) {
     };
     try {
       await openManager();
-      await fillIn('[data-test-site-name-input]', 'shop');
+      await fillIn('[data-test-site-name-input] input', 'shop');
       await click('[data-test-claim-site-name]');
       await waitFor(
         '[data-test-host-url="https://shop.sites.localhost:4201/"]',

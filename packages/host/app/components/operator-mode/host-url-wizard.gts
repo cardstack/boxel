@@ -6,11 +6,16 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
-import Check from '@cardstack/boxel-icons/check';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
+import {
+  Code,
+  Paragraph,
+  Text,
+  Title,
+} from '@cardstack/pretui/components/typography';
 import { Wizard, type WizardStep } from '@cardstack/pretui/components/wizard';
-import { cn, eq, not, or } from '@cardstack/pretui/helpers';
+import { eq, not, or } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import { isEqual } from 'lodash-es';
@@ -339,10 +344,14 @@ export default class HostURLWizard extends Component<Signature> {
 
   <template>
     {{#if (eq this.step undefined)}}
-      <p class='muted' data-test-host-url-wizard-loading>Loading…</p>
+      <Paragraph
+        @tone='muted'
+        @size='md'
+        role='status'
+        data-test-host-url-wizard-loading
+      >Loading…</Paragraph>
     {{else}}
       <Wizard
-        class='wizard'
         @steps={{this.steps}}
         @activeIndex={{this.step}}
         @onStepChange={{this.goToStep}}
@@ -361,64 +370,66 @@ export default class HostURLWizard extends Component<Signature> {
               data-access-step
               data-test-visitor-access
             >
-              <h3 class='step-title'>Who can see your site</h3>
+              <Title @level={{3}} @size='subheading'>Who can see your site</Title>
               {{#if this.redirects}}
                 {{#if @homePage}}
                   <HostURLHomePageProblem @homePage={{@homePage}} />
                 {{/if}}
               {{else}}
-                <div
-                  class={{cn 'state' is-public=this.isHomePageViewable}}
+                <Alert
+                  @tone={{if this.isHomePageViewable 'success' 'info'}}
+                  @title={{if
+                    this.isHomePageViewable
+                    'Visitors can see your home page'
+                    'Visitors can’t see your home page yet'
+                  }}
                   data-test-visitor-access-state
                 >
-                  <p role='status'>
-                    {{#if this.isHomePageViewable}}
-                      <Check
-                        class='state-icon'
-                        width='16'
-                        height='16'
-                        aria-hidden='true'
-                      />
-                      <strong>Visitors can see your home page.</strong>
-                      {{#if this.everyoneCanRead}}
-                        Every card in the workspace is public, including new
-                        ones.
-                      {{/if}}
-                    {{else}}
-                      <strong>Visitors can’t see your home page yet.</strong>
-                      {{#if this.isSaved}}
-                        A change can take a minute to reach them.
-                      {{/if}}
-                    {{/if}}
-                  </p>
                   {{#if this.isHomePageViewable}}
+                    {{#if this.everyoneCanRead}}
+                      Every card in the workspace is public, including new ones.
+                    {{/if}}
                     {{#if this.canHide}}
-                      <Button
-                        @appearance='outlined'
-                        data-hide-cards
-                        {{on 'click' this.askToHide}}
-                        data-test-visitor-access-hide
-                      >Make only the home page public</Button>
+                      <div class='alert-action'>
+                        <Button
+                          class='alert-button'
+                          @tone='neutral'
+                          @appearance='outlined'
+                          @size='sm'
+                          data-hide-cards
+                          {{on 'click' this.askToHide}}
+                          data-test-visitor-access-hide
+                        >Make only the home page public</Button>
+                      </div>
                     {{/if}}
                   {{else if this.isSaved}}
-                    <Button
-                      @appearance='outlined'
-                      @busy={{this.recheckTask.isRunning}}
-                      {{on 'click' (perform this.recheckTask)}}
-                      data-test-visitor-access-recheck
-                    >Check again</Button>
+                    A change can take a minute to reach them.
+                    <div class='alert-action'>
+                      <Button
+                        class='alert-button'
+                        @tone='neutral'
+                        @appearance='outlined'
+                        @size='sm'
+                        @busy={{this.recheckTask.isRunning}}
+                        {{on 'click' (perform this.recheckTask)}}
+                        data-test-visitor-access-recheck
+                      >Check again</Button>
+                    </div>
                   {{else if this.canSave}}
-                    <Button
-                      @tone='primary'
-                      @appearance='accent'
-                      @busy={{this.isSaving}}
-                      @busyLabel='Saving'
-                      @disabled={{not this.report}}
-                      {{on 'click' (perform this.saveTask)}}
-                      data-test-visitor-access-save
-                    >Make home page public</Button>
+                    <div class='alert-action'>
+                      <Button
+                        @tone='primary'
+                        @appearance='accent'
+                        @size='sm'
+                        @busy={{this.isSaving}}
+                        @busyLabel='Saving'
+                        @disabled={{not this.report}}
+                        {{on 'click' (perform this.saveTask)}}
+                        data-test-visitor-access-save
+                      >Make home page public</Button>
+                    </div>
                   {{/if}}
-                </div>
+                </Alert>
                 {{#if this.isConfirmingHide}}
                   <Alert
                     @tone='warning'
@@ -455,23 +466,18 @@ export default class HostURLWizard extends Component<Signature> {
                   </Alert>
                 {{/if}}
                 {{#if this.saveError}}
-                  <p
-                    class='error'
-                    role='alert'
-                    data-test-visitor-access-save-error
-                  >
+                  <Alert @tone='danger' data-test-visitor-access-save-error>
                     {{this.saveError}}
-                  </p>
+                  </Alert>
                 {{/if}}
                 {{#if this.recheckError}}
-                  <p
-                    class='error'
-                    role='alert'
+                  <Alert
+                    @tone='danger'
+                    @title='Couldn’t check your home page'
                     data-test-visitor-access-recheck-error
                   >
-                    Couldn’t check your home page.
                     {{this.recheckError}}
-                  </p>
+                  </Alert>
                 {{/if}}
                 {{#unless this.isHomePageViewable}}
                   {{#if this.isSaved}}
@@ -496,7 +502,7 @@ export default class HostURLWizard extends Component<Signature> {
                     >
                       Its rules may govern other workspaces too, so this wizard
                       doesn’t change them. To make your home page public, edit
-                      <code>{{this.foreignPolicyCard}}</code>.
+                      <Code>{{this.foreignPolicyCard}}</Code>.
                     </Alert>
                   {{/if}}
                 {{/unless}}
@@ -519,7 +525,12 @@ export default class HostURLWizard extends Component<Signature> {
                     </:action>
                   </Alert>
                 {{else if this.loadTask.isRunning}}
-                  <p class='muted' data-test-visitor-access-loading>Loading…</p>
+                  <Paragraph
+                    @tone='muted'
+                    @size='md'
+                    role='status'
+                    data-test-visitor-access-loading
+                  >Loading…</Paragraph>
                 {{else if this.hiddenCardCount}}
                   <Alert
                     @tone='warning'
@@ -528,7 +539,7 @@ export default class HostURLWizard extends Component<Signature> {
                   >
                     {{this.warningText}}
                     {{#if this.policyCard}}
-                      <div class='policy-action'>
+                      <div class='alert-action'>
                         <Button
                           class='alert-button'
                           @tone='neutral'
@@ -545,9 +556,11 @@ export default class HostURLWizard extends Component<Signature> {
             </div>
           {{else}}
             <div class='access' data-test-host-url-address-step>
-              <h3 class='step-title'>Where it lives</h3>
+              <Title @level={{3}} @size='subheading'>Where it lives</Title>
               {{#unless @isMounted}}
-                <p class='muted'>Pick an address. You can add more later.</p>
+                <Paragraph @tone='muted' @size='md'>
+                  Pick an address. You can add more later.
+                </Paragraph>
               {{/unless}}
               {{yield to='address'}}
             </div>
@@ -556,20 +569,19 @@ export default class HostURLWizard extends Component<Signature> {
         <:footer as |wizard|>
           {{#unless wizard.isFirst}}
             <Button
+              @tone='neutral'
               @appearance='outlined'
               {{on 'click' wizard.back}}
               data-test-wizard-back
             >Back</Button>
           {{/unless}}
           {{#if wizard.isLast}}
-            <span class='muted'>
-              Changes are saved as you make them.
-            </span>
+            <Text @tone='muted'>Changes are saved as you make them.</Text>
           {{else}}
             {{#unless (or wizard.canAdvance wizard.refused)}}
-              <span class='muted' data-test-wizard-hint>
+              <Text @tone='muted' data-test-wizard-hint>
                 {{this.blockedReason}}
-              </span>
+              </Text>
             {{/unless}}
             <Button
               class='next'
@@ -585,15 +597,6 @@ export default class HostURLWizard extends Component<Signature> {
     {{/if}}
 
     <style scoped>
-      .wizard {
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
-      }
-      .step-title {
-        font-size: var(--boxel-font-size);
-        font-weight: 600;
-        line-height: var(--boxel-line-height);
-      }
       .access {
         display: flex;
         flex-direction: column;
@@ -604,29 +607,7 @@ export default class HostURLWizard extends Component<Signature> {
       .access:focus {
         outline: none;
       }
-      .muted {
-        color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
-      }
-      .state {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--boxel-sp-xs) var(--boxel-sp);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        border-radius: var(--boxel-border-radius);
-        background: var(--muted);
-      }
-      .is-public {
-        background: color-mix(in oklab, var(--success) 12%, var(--background));
-      }
-      .state-icon {
-        /* Sits on the line of the text beside it. */
-        vertical-align: text-bottom;
-      }
-      .policy-action {
+      .alert-action {
         margin-top: var(--boxel-sp-2xs);
       }
       /* Stands out from the alert's tint. The policy card's label is longer
@@ -634,10 +615,6 @@ export default class HostURLWizard extends Component<Signature> {
       .alert-button {
         --pretui-button-secondary-bg: var(--background);
         white-space: normal;
-      }
-      .error {
-        color: var(--destructive-ink);
-        overflow-wrap: break-word;
       }
       .next {
         margin-inline-start: auto;
@@ -651,9 +628,6 @@ export default class HostURLWizard extends Component<Signature> {
         .next {
           margin-inline-start: 0;
         }
-      }
-      code {
-        overflow-wrap: break-word;
       }
     </style>
   </template>

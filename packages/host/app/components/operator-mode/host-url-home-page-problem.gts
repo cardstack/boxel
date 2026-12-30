@@ -1,6 +1,7 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import { Alert } from '@cardstack/pretui/components/alert';
+import { Code } from '@cardstack/pretui/components/typography';
 
 import type { HostURLHomePage } from '@cardstack/runtime-common/realm-operations';
 
@@ -33,11 +34,11 @@ const HostURLHomePageProblem: TemplateOnlyComponent<Signature> = <template>
       {{/unless}}
       {{#if @homePage.unloadableModules.length}}
         They can’t load this code, which needs a
-        <code>readSource</code>
+        <Code>readSource</Code>
         grant:
         <ul class='modules' data-test-unloadable-modules>
           {{#each @homePage.unloadableModules as |module|}}
-            <li><code>{{module.url}}</code></li>
+            <li><Code>{{module.url}}</Code></li>
           {{/each}}
         </ul>
       {{/if}}
@@ -49,9 +50,6 @@ const HostURLHomePageProblem: TemplateOnlyComponent<Signature> = <template>
     .modules {
       margin: var(--boxel-sp-2xs) 0 0;
       padding-inline-start: var(--boxel-sp);
-    }
-    code {
-      overflow-wrap: break-word;
     }
   </style>
 </template>;

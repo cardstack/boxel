@@ -8,7 +8,8 @@ import { tracked } from '@glimmer/tracking';
 
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
-import { Input as PretInput } from '@cardstack/pretui/components/input';
+import { InputGroup } from '@cardstack/pretui/components/input-group';
+import { Text } from '@cardstack/pretui/components/typography';
 
 import { legacyWorkspaceName } from '@cardstack/runtime-common';
 import type {
@@ -137,7 +138,7 @@ export default class HostURLMountTargets extends Component<Signature> {
       {{#each @targets key='url' as |target|}}
         <li class='row' data-test-mount-target={{target.kind}}>
           <div class='row-main'>
-            <span class='target-label'>{{target.label}}</span>
+            <Text @strong={{true}}>{{target.label}}</Text>
             <span class='url'>{{displayURL target.url}}</span>
           </div>
           {{#unless target.legacySite}}
@@ -153,11 +154,11 @@ export default class HostURLMountTargets extends Component<Signature> {
           {{/unless}}
           {{#let (@errorFor target.url) as |error|}}
             {{#if error}}
-              <p
-                class='row-error'
-                role='alert'
+              <Alert
+                class='wide'
+                @tone='danger'
                 data-test-mount-error={{target.kind}}
-              >{{error}}</p>
+              >{{error}}</Alert>
             {{/if}}
           {{/let}}
           {{#let target.legacySite as |site|}}
@@ -262,19 +263,19 @@ export default class HostURLMountTargets extends Component<Signature> {
       {{#if @offersSiteName}}
         <li class='row' data-test-mount-target='site-name-claim'>
           <div class='row-main'>
-            <label class='target-label' for='host-url-site-name'>Site name</label>
-            <div class='site-name'>
-              <div class='site-name-field'>
-                <PretInput
-                  @controlId='host-url-site-name'
-                  @value={{this.siteName}}
-                  placeholder='your-site'
-                  @onInput={{this.updateSiteName}}
-                  data-test-site-name-input
-                />
-              </div>
-              <span class='domain'>.{{@siteDomain}}</span>
-            </div>
+            <label for='host-url-site-name'>
+              <Text @strong={{true}}>Site name</Text>
+            </label>
+            <InputGroup
+              class='site-name'
+              @controlId='host-url-site-name'
+              @value={{this.siteName}}
+              @placeholder='your-site'
+              @onInput={{this.updateSiteName}}
+              data-test-site-name-input
+            >
+              <:end>.{{@siteDomain}}</:end>
+            </InputGroup>
           </div>
           <Button
             @tone='primary'
@@ -287,11 +288,11 @@ export default class HostURLMountTargets extends Component<Signature> {
           >Claim and mount</Button>
           {{#let (@errorFor this.siteNameURL) as |error|}}
             {{#if error}}
-              <p
-                class='row-error'
-                role='alert'
+              <Alert
+                class='wide'
+                @tone='danger'
                 data-test-mount-error='site-name-claim'
-              >{{error}}</p>
+              >{{error}}</Alert>
             {{/if}}
           {{/let}}
         </li>
@@ -325,8 +326,7 @@ export default class HostURLMountTargets extends Component<Signature> {
         gap: var(--boxel-sp-xs);
         min-width: 0;
       }
-      .wide,
-      .row-error {
+      .wide {
         flex: 1 1 100%;
         min-width: 0;
       }
@@ -338,34 +338,13 @@ export default class HostURLMountTargets extends Component<Signature> {
       .download {
         --pretui-button-secondary-bg: var(--background);
       }
-      .row-error {
-        color: var(--destructive-ink);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
-      }
       .url {
         min-width: 0;
         overflow-wrap: break-word;
       }
-      .target-label {
-        font-weight: 600;
-      }
       .site-name {
-        display: flex;
-        flex: 1 1 12rem;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--boxel-sp-2xs);
+        flex: 1 1 14rem;
         min-width: 0;
-      }
-      .site-name-field {
-        flex: 0 1 10rem;
-        min-width: 7rem;
-      }
-      .domain {
-        color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
       }
     </style>
   </template>

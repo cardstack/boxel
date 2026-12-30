@@ -99,7 +99,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await click('[data-test-wizard-next]');
     assert
       .dom('[data-test-visitor-access-state]')
-      .containsText('Visitors can’t see your home page yet.');
+      .containsText('Visitors can’t see your home page yet');
     assert
       .dom('[data-test-visitor-access-hidden-cards]')
       .doesNotExist('the home page links to no hidden card');
@@ -121,7 +121,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await click('[data-test-visitor-access-save]');
     assert
       .dom('[data-test-visitor-access-state]')
-      .containsText('Visitors can see your home page.');
+      .containsText('Visitors can see your home page');
     assert.dom('[data-test-visitor-access-save]').doesNotExist();
     assert
       .dom('[data-test-visitor-access]')
@@ -149,7 +149,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await click('[data-test-wizard-back]');
     assert
       .dom('[data-test-visitor-access-state]')
-      .containsText('Visitors can see your home page.');
+      .containsText('Visitors can see your home page');
     await click('[data-test-wizard-back]');
     assert
       .dom('[data-test-host-url-how-it-works]')
@@ -213,7 +213,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await click('[data-test-wizard-back]');
     assert
       .dom('[data-test-visitor-access-state]')
-      .containsText('Visitors can see your home page.');
+      .containsText('Visitors can see your home page');
     assert.dom('[data-test-visitor-access-save]').doesNotExist();
   });
 
@@ -267,7 +267,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       );
       assert
         .dom('[data-test-visitor-access-state]')
-        .containsText('Visitors can see your home page.')
+        .containsText('Visitors can see your home page')
         .doesNotContainText('Every card');
       assert
         .dom('[data-test-visitor-access-hidden-cards]')
@@ -526,7 +526,7 @@ module(
       await click('[data-test-visitor-access-confirm-hide-button]');
       assert
         .dom('[data-test-visitor-access-state]')
-        .containsText('Visitors can see your home page.')
+        .containsText('Visitors can see your home page')
         .doesNotContainText('Every card');
       assert.dom('[data-test-visitor-access-hide]').doesNotExist();
     });

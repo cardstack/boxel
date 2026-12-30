@@ -7,12 +7,19 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import X from '@cardstack/boxel-icons/x';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
+import { Dialog } from '@cardstack/pretui/components/dialog';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { Tooltip } from '@cardstack/pretui/components/tooltip';
-import { Link } from '@cardstack/pretui/components/typography';
+import {
+  Link,
+  Paragraph,
+  Title,
+} from '@cardstack/pretui/components/typography';
 import { not } from '@cardstack/pretui/helpers';
 import { restartableTask, task, timeout } from 'ember-concurrency';
 
@@ -28,7 +35,6 @@ import type {
   LegacySite,
 } from '@cardstack/runtime-common/realm-operations';
 
-import ModalContainer from '@cardstack/host/components/modal-container';
 import DanglingRoutingWarning from '@cardstack/host/components/operator-mode/dangling-routing-warning';
 import HostURLHomePageProblem from '@cardstack/host/components/operator-mode/host-url-home-page-problem';
 import HostURLLegacySites from '@cardstack/host/components/operator-mode/host-url-legacy-sites';
@@ -38,6 +44,7 @@ import HostURLMountTargets, {
 import HostURLWizard from '@cardstack/host/components/operator-mode/host-url-wizard';
 import config from '@cardstack/host/config/environment';
 import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
+import returnFocusOnRemove from '@cardstack/host/modifiers/return-focus-on-remove';
 
 import type HostURLService from '@cardstack/host/services/host-url-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
@@ -79,10 +86,11 @@ interface ContentArgs {
 }
 
 interface Signature {
-  Element: HTMLElement;
   Args: ContentArgs & {
     isOpen: boolean;
     onClose: () => void;
+    // What gets focus when the dialog closes.
+    returnFocusTarget: () => HTMLElement | undefined;
   };
 }
 
@@ -635,7 +643,12 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   <template>
     {{#if this.isLoading}}
-      <p class='muted' data-test-host-urls-loading>Loading…</p>
+      <Paragraph
+        @tone='muted'
+        @size='md'
+        role='status'
+        data-test-host-urls-loading
+      >Loading…</Paragraph>
     {{else if this.loadError}}
       <Alert
         @tone='danger'
@@ -689,12 +702,16 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
               aria-labelledby='host-urls-mounted'
               data-test-mounted-at
             >
-              <h4 id='host-urls-mounted' class='section-title'>Mounted at</h4>
-              <p class='muted' data-test-canonical-note>
+              <Title
+                id='host-urls-mounted'
+                class='section-title'
+                @level={{4}}
+              >Mounted at</Title>
+              <Paragraph @tone='muted' @size='md' data-test-canonical-note>
                 The canonical host URL is the workspace’s main address. Search
                 engines, link previews and the sitemap use it, whichever address
                 a visitor opens.
-              </p>
+              </Paragraph>
               <ul class='rows'>
                 {{#each this.hostURLs as |hostURL|}}
                   <li class='row' data-test-host-url={{hostURL.url}}>
@@ -749,16 +766,16 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                     </div>
                     {{#let (this.errorFor hostURL.url) as |error|}}
                       {{#if error}}
-                        <p
-                          class='row-error'
-                          role='alert'
+                        <Alert
+                          class='wide'
+                          @tone='danger'
                           data-test-host-url-error={{hostURL.url}}
-                        >{{error}}</p>
+                        >{{error}}</Alert>
                       {{/if}}
                     {{/let}}
                     {{#if (this.isConfirmingUnmount hostURL)}}
                       <Alert
-                        class='confirm'
+                        class='wide'
                         @tone='warning'
                         @title='Unmount this host URL?'
                         role='group'
@@ -835,7 +852,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
               aria-labelledby={{if this.isMountedAnywhere 'host-urls-add'}}
             >
               {{#if this.isMountedAnywhere}}
-                <h4 id='host-urls-add' class='section-title'>Add another address</h4>
+                <Title id='host-urls-add' class='section-title' @level={{4}}>Add
+                  another address</Title>
               {{/if}}
               <HostURLMountTargets
                 @realmName={{@realmName}}
@@ -864,11 +882,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     {{/if}}
 
     <style scoped>
-      .muted {
-        color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
-      }
       /* Stands out from the alert's tint. */
       .retry {
         --pretui-button-secondary-bg: var(--background);
@@ -880,8 +893,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       }
       .section-title {
         font-size: var(--boxel-font-size-sm);
-        font-weight: 600;
-        line-height: var(--boxel-line-height-sm);
       }
       .rows {
         display: flex;
@@ -914,15 +925,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         flex-wrap: wrap;
         gap: var(--boxel-sp-xs);
       }
-      .confirm,
-      .row-error {
+      .wide {
         flex: 1 1 100%;
         min-width: 0;
-      }
-      .row-error {
-        color: var(--destructive-ink);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
       }
       .url {
         --pretui-link-ink: var(--foreground);
@@ -933,7 +938,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         --pretui-tooltip-measure: 16rem;
       }
       .confirm-text {
-        margin-bottom: var(--boxel-sp-xs);
+        margin: 0 0 var(--boxel-sp-xs);
         overflow-wrap: break-word;
       }
     </style>
@@ -952,46 +957,55 @@ export default class HostURLManager extends Component<Signature> {
   }
 
   <template>
-    <ModalContainer
-      class='host-url-manager'
-      @cardContainerClass='host-url-manager-box'
-      @title={{this.title}}
-      @size='medium'
-      @isOpen={{@isOpen}}
-      @onClose={{@onClose}}
-      data-test-host-url-manager
-      ...attributes
-    >
-      <:content>
-        <HostURLs
-          @realmURL={{@realmURL}}
-          @realmName={{@realmName}}
-          @v1SiteURLs={{@v1SiteURLs}}
-          @removeV1Site={{@removeV1Site}}
-        />
-      </:content>
-    </ModalContainer>
+    {{#if @isOpen}}
+      <Dialog
+        @open={{true}}
+        @onClose={{@onClose}}
+        @label={{concat 'Host URLs for ' @realmName}}
+        @size='l'
+        {{returnFocusOnRemove @returnFocusTarget}}
+        data-test-host-url-manager
+      >
+        <:title>
+          <div class='header'>
+            <h2 class='title'>{{this.title}}</h2>
+            <IconButton
+              class='close'
+              @label='Close'
+              @icon={{X}}
+              @appearance='plain'
+              {{on 'click' @onClose}}
+              data-test-close-modal
+            />
+          </div>
+        </:title>
+        <:default>
+          <HostURLs
+            @realmURL={{@realmURL}}
+            @realmName={{@realmName}}
+            @v1SiteURLs={{@v1SiteURLs}}
+            @removeV1Site={{@removeV1Site}}
+          />
+        </:default>
+      </Dialog>
+    {{/if}}
 
     <style scoped>
-      /* The dialog is as tall as its content, and scrolls its content when
-       that is taller than the window. Operator mode makes the modal's inner
-       wrapper a block, so the wrapper is made a flex box again to centre the
-       dialog, as the other dialogs sized to their content do. */
-      .host-url-manager > :deep(.boxel-modal__inner) {
+      .header {
         display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: var(--boxel-sp-sm);
       }
-      :deep(.host-url-manager-box) {
-        height: auto;
-        max-height: 100%;
+      /* Lines the icon up with the edge of the content below it. */
+      .close {
+        flex: none;
+        margin-inline-end: calc(-1 * var(--boxel-sp-3xs));
       }
-      /* The title names the workspace, so a long one wraps instead of being cut
-         off, and leaves room for the close button. The shared header takes no
-         argument or property for either, so its title is reached with
-         :deep(). */
-      :deep(.host-url-manager-box > .dialog-box__header > .boxel-ellipsize) {
-        padding-inline-end: var(--boxel-sp-lg);
-        overflow-wrap: break-word;
-        white-space: normal;
+      .title {
+        min-width: 0;
+        margin: 0;
+        font: inherit;
       }
     </style>
   </template>
