@@ -544,13 +544,9 @@ function localHelper(local: string, ir: ModuleIR, exported?: string) {
 
 // The name the compiler tags a class with, which is the name its code ref
 // carries, or undefined for a class with no identity of its own: one the
-// module doesn't export, or an `enumField` without `markDefinition`. The name
-// its own declaration exports it under comes first, then the first in source
-// order.
+// module doesn't export. The name its own declaration exports it under comes
+// first, then the first in source order.
 export function exportedNameOf({ ir, cls }: ClassNode): string | undefined {
-  if (cls.form === 'enumField' && !cls.marked) {
-    return undefined;
-  }
   return (
     cls.exportedAs ??
     ir.exports.find((e) => 'local' in e && e.local === cls.local)?.exported

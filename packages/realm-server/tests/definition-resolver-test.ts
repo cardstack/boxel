@@ -187,6 +187,7 @@ class Point extends FieldDef {
 }
 const Level = enumField(StringField, { displayName: 'Level', options: ['low', 'high'] });
 export const Status = markDefinition(enumField(StringField, { options: ['open'] }));
+export const Priority = enumField(StringField, { options: ['low'] });
 
 export class Shape extends CardDef {
   static displayName = 'Shape';
@@ -195,6 +196,7 @@ export class Shape extends CardDef {
   @field corners = containsMany(Point);
   @field level = contains(Level);
   @field status = contains(Status);
+  @field priority = contains(Priority);
   @field tone = contains(enumField(StringField, { options: ['a'] }));
 }
 export class Square extends Shape {
@@ -1490,7 +1492,7 @@ export class Card extends CardDef {
       let definitions = await resolveAll(FIXTURE, 'private-types.gts');
       assert.deepEqual(
         Object.keys(definitions).sort(),
-        ['Shape', 'Square', 'Status'],
+        ['Priority', 'Shape', 'Square', 'Status'],
         'a component is not a definition',
       );
       let shape = await resolveOne(FIXTURE, 'private-types.gts', 'Shape');
@@ -1511,6 +1513,11 @@ export class Card extends CardDef {
         module: `${REALM}private-types`,
         name: 'Status',
       });
+      assert.deepEqual(
+        fieldOf(shape, 'priority').fieldOrCard as any,
+        { module: `${REALM}private-types`, name: 'Priority' },
+        'an exported enumField is named by its export, wrapped or not',
+      );
       assert.false(fieldOf(shape, 'start').isPrimitive);
       assert.deepEqual(shape.translation, { status: 'authored' });
       let status = await resolveOne(FIXTURE, 'private-types.gts', 'Status');

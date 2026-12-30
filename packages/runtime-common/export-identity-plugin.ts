@@ -7,9 +7,12 @@ import type { NodePath } from '@babel/traverse';
 //
 // A class written in the module gets the member in its body. A definition the
 // module gets from a function call has no body in the module to put it in, so
-// the module marks it by wrapping the call in `markDefinition` — `export const
-// Status = markDefinition(enumField(StringField, ...))` — and it is tagged by a
-// statement after the binding, once the call has returned it.
+// it is tagged by a statement after the binding, once the call has returned
+// it. A direct `enumField(…)` call is known by its import, as the Node
+// definition builder knows it, so `export const Status = enumField(…)` is
+// tagged whether or not it is wrapped. Any other call is tagged only when the
+// module marks it by wrapping it in `markDefinition` — `export const Status =
+// markDefinition(statusField(...))`.
 export const exportIdentitySymbolKey = 'cardstack-ident';
 
 // The one specifier `markDefinition` is recognized by. Importing it by any
@@ -104,6 +107,7 @@ export function exportIdentityPlugin(babel: typeof Babel): PluginObj<State> {
         let moduleIdentifier: string = resolved;
         let exportedNames = collectLocalExports(program);
         let markedDefinitionCall = markedDefinitionMatcher(program);
+        let enumFieldCall = enumFieldMatcher(program);
         let tagged = new Set<t.Node>();
 
         function tag(
@@ -146,7 +150,8 @@ export function exportIdentityPlugin(babel: typeof Babel): PluginObj<State> {
                 continue;
               }
               let exportedName = exportedNameOf(id.name);
-              let marked = markedDefinitionCall(init.node);
+              let marked =
+                markedDefinitionCall(init.node) ?? enumFieldCall(init.node);
               if (init.isClassExpression()) {
                 tag(init, exportedName);
               } else if (exportedName !== undefined && marked) {
@@ -172,9 +177,13 @@ export function exportIdentityPlugin(babel: typeof Babel): PluginObj<State> {
               tag(declaration, 'default');
             } else if (
               declaration.isExpression() &&
-              markedDefinitionCall(declaration.node)
+              (markedDefinitionCall(declaration.node) ??
+                enumFieldCall(declaration.node))
             ) {
-              tagged.add(markedDefinitionCall(declaration.node)!);
+              tagged.add(
+                (markedDefinitionCall(declaration.node) ??
+                  enumFieldCall(declaration.node))!,
+              );
               // `export default markDefinition(...)`: the value is bound to a
               // name the tagging statement can reach, and that name exported.
               let binding = statement.scope.generateUidIdentifier('default');
@@ -270,6 +279,62 @@ function markedDefinitionMatcher(
       namespaces.has(callee.object.name) &&
       callee.property.type === 'Identifier' &&
       callee.property.name === markDefinitionName
+    ) {
+      return call;
+    }
+    return undefined;
+  };
+}
+
+// The base realm's enum module, under either of its spellings, with or
+// without an extension: the specifiers the Node definition builder reads
+// `enumField` from.
+export const enumModule =
+  /^(?:@cardstack\/base\/|https:\/\/cardstack\.com\/base\/)enum(?:\.gts|\.ts)?$/;
+
+// Recognizes a direct call to `enumField`, the enum module's default export,
+// imported by any local name or reached through a namespace as `ns.default`,
+// and returns the call.
+function enumFieldMatcher(
+  program: NodePath<t.Program>,
+): (expression: t.Node | null | undefined) => t.CallExpression | undefined {
+  let names = new Set<string>();
+  let namespaces = new Set<string>();
+  for (let statement of program.get('body')) {
+    if (
+      !statement.isImportDeclaration() ||
+      !enumModule.test(statement.node.source.value)
+    ) {
+      continue;
+    }
+    for (let specifier of statement.node.specifiers) {
+      if (
+        specifier.type === 'ImportDefaultSpecifier' ||
+        (specifier.type === 'ImportSpecifier' &&
+          importedName(specifier) === 'default')
+      ) {
+        names.add(specifier.local.name);
+      } else if (specifier.type === 'ImportNamespaceSpecifier') {
+        namespaces.add(specifier.local.name);
+      }
+    }
+  }
+  return function enumFieldCall(expression) {
+    let call = unwrap(expression);
+    if (call?.type !== 'CallExpression') {
+      return undefined;
+    }
+    let callee = call.callee;
+    if (callee.type === 'Identifier' && names.has(callee.name)) {
+      return call;
+    }
+    if (
+      callee.type === 'MemberExpression' &&
+      !callee.computed &&
+      callee.object.type === 'Identifier' &&
+      namespaces.has(callee.object.name) &&
+      callee.property.type === 'Identifier' &&
+      callee.property.name === 'default'
     ) {
       return call;
     }

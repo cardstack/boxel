@@ -267,14 +267,15 @@ export class Contact extends CardDef {
 
 A module may export any number of definitions, and a class doesn't have to be exported to be used as a field type or a parent in the same module. `export { A, B as C }`, `export { A } from './a'` and `export *` all work.
 
-The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. It is there for the compiler, which needs it around an exported `enumField(…)`, and refuses it around a call that isn't exported.
+The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. An exported `enumField(…)` doesn't need it, and the compiler refuses it around a call that isn't exported.
 
 The second argument of `enumField` is an object literal with no spread. Its `displayName` and `icon` follow the same rules as a class's, and its `options` may be any JavaScript.
 
 ```ts
-export const Priority = markDefinition(
-  enumField(StringField, { displayName: 'Priority', options: ['low', 'high'] }),
-);
+export const Priority = enumField(StringField, {
+  displayName: 'Priority',
+  options: ['low', 'high'],
+});
 
 const Size = enumField(StringField, { options: ['S', 'M', 'L'] });
 

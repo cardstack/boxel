@@ -43,7 +43,7 @@ type Members = Partial<
 // unless given.
 function cls(
   head: Pick<ClassIR, 'local' | 'form' | 'extends'> &
-    Partial<Pick<ClassIR, 'exportedAs' | 'marked' | 'displayName'>>,
+    Partial<Pick<ClassIR, 'exportedAs' | 'displayName'>>,
   span: Span,
   members: Members = {},
 ): ClassIR {
@@ -499,7 +499,6 @@ export const total = jq\`${blank}.price\`;`;
                 specifier: '@cardstack/base/string',
                 imported: 'default',
               },
-              marked: true,
             },
             at(
               TICKET,
@@ -572,15 +571,9 @@ export const Plain = makeEnum(StringField, { options: [] });
       imported: 'CardDef',
     });
     assert.deepEqual(
-      ir.classes.map((c) => [
-        c.local,
-        c.form,
-        c.extends,
-        c.marked,
-        c.displayName,
-      ]),
+      ir.classes.map((c) => [c.local, c.form, c.extends, c.displayName]),
       [
-        ['Note', 'class', CARD_DEF, undefined, undefined],
+        ['Note', 'class', CARD_DEF, undefined],
         [
           'Tone',
           'enumField',
@@ -589,7 +582,6 @@ export const Plain = makeEnum(StringField, { options: [] });
             specifier: `${BASE_URL}string`,
             imported: 'default',
           },
-          true,
           'Tone',
         ],
         [
@@ -600,7 +592,6 @@ export const Plain = makeEnum(StringField, { options: [] });
             specifier: `${BASE_URL}string`,
             imported: 'default',
           },
-          undefined,
           undefined,
         ],
       ],
@@ -620,8 +611,8 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
       // Under the URL spelling markDefinition is an ordinary call, so the
       // export it wraps is not read; the bare enumField still is.
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.marked]),
-        [['Bare', 'enumField', undefined]],
+        ir.classes.map((c) => [c.local, c.form]),
+        [['Bare', 'enumField']],
       );
       assert.deepEqual(ir.unread, []);
 
@@ -812,13 +803,12 @@ export class Ticket extends CardDef {
       // The owner first, then each inline class in source order; none is
       // exported.
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.extends, c.marked, c.span]),
+        ir.classes.map((c) => [c.local, c.form, c.extends, c.span]),
         [
           [
             'Ticket',
             'class',
             CARD_DEF,
-            undefined,
             {
               start: source.indexOf('class Ticket'),
               end: source.lastIndexOf('}') + 1,
@@ -828,7 +818,6 @@ export class Ticket extends CardDef {
             'Ticket.kind',
             'enumField',
             stringField,
-            undefined,
             at(
               source,
               "enumField(StringField, { displayName: 'Kind', icon: Dot, options: ['a'] })",
@@ -838,7 +827,6 @@ export class Ticket extends CardDef {
             'Ticket.tone',
             'enumField',
             stringField,
-            true,
             at(
               source,
               "markDefinition(enumField(StringField, { options: ['b'] }))",
@@ -1122,8 +1110,8 @@ export const Status = markDefinition(enumField(StringField, { displayName: 'Stat
 `;
       let ir = await parseModuleIR('https://realm/template-only.gts', source);
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.marked, c.displayName]),
-        [['Status', 'enumField', true, 'Status']],
+        ir.classes.map((c) => [c.local, c.form, c.displayName]),
+        [['Status', 'enumField', 'Status']],
       );
       assert.deepEqual(ir.exports, [
         { exported: 'Status', local: 'Status' },

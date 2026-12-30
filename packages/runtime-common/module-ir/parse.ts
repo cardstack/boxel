@@ -720,14 +720,14 @@ class ModuleReader {
       let inner = expression.arguments[0];
       let unwrapped = inner ? unwrap(inner) : undefined;
       if (unwrapped && this.#isEnumField(unwrapped)) {
-        this.#readEnumField(unwrapped as t.CallExpression, local, span, true);
+        this.#readEnumField(unwrapped as t.CallExpression, local, span);
       } else {
         this.#pushFactory(local, inner ?? expression, span);
       }
       return;
     }
     if (this.#isEnumField(expression)) {
-      this.#readEnumField(expression, local, span, false);
+      this.#readEnumField(expression, local, span);
     }
   }
 
@@ -746,7 +746,7 @@ class ModuleReader {
       return undefined;
     }
     this.classes = this.classes.filter((c) => c.local !== local);
-    this.#readEnumField(call as t.CallExpression, local, spanOf(node), marked);
+    this.#readEnumField(call as t.CallExpression, local, spanOf(node));
     return { kind: 'local', name: local };
   }
 
@@ -775,12 +775,7 @@ class ModuleReader {
   // `enumField(Base, config)` is a subclass of `Base` whose `displayName` and
   // `icon` come from the literal config or are inherited. `options` is
   // configuration, and not recorded.
-  #readEnumField(
-    call: t.CallExpression,
-    local: string,
-    span: Span,
-    marked: boolean,
-  ) {
+  #readEnumField(call: t.CallExpression, local: string, span: Span) {
     let [base, configArg] = call.arguments;
     let parent = base ? unwrap(base) : undefined;
     let config = configArg ? unwrap(configArg) : undefined;
@@ -811,7 +806,6 @@ class ModuleReader {
       extends:
         (parent && this.#refOf(parent)) ??
         this.#marker('non-literal-extends', base ?? call),
-      ...(marked ? { marked: true as const } : {}),
       ...(displayName !== undefined ? { displayName } : {}),
       ...(icon ? { icon } : {}),
       fields: [],

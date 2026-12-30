@@ -70,8 +70,6 @@ export interface ClassIR {
   // A class expression keeps its parent, and its `class-factory` marker is
   // only in `unread`.
   extends: Ref | Unread;
-  // enumField wrapped in markDefinition.
-  marked?: true;
   // A literal static displayName, or the `non-literal-display-name` marker in
   // place of one; absent when the class inherits its name.
   displayName?: string | Unread;

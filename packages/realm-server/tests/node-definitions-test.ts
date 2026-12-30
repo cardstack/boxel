@@ -1898,6 +1898,37 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('an exported enumField without markDefinition, and a card that uses it, match', async function (assert) {
+      await edit(
+        'ticket.gts',
+        `
+          import { CardDef, field, contains } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import enumField from "@cardstack/base/enum";
+          export const Priority = enumField(StringField, {
+            displayName: "Priority",
+            options: ["low", "high"],
+          });
+          export class Ticket extends CardDef {
+            static displayName = "Ticket";
+            @field priority = contains(Priority);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}ticket.gts`);
+
+      let found = await verdicts(clinic);
+      for (let name of ['Priority', 'Ticket']) {
+        let verdict = found.find((v) => v.name === name);
+        assert.strictEqual(verdict?.verdict, 'match', `${name} matches`);
+        assert.deepEqual(
+          verdict?.differences,
+          [],
+          `${name} has no differences`,
+        );
+      }
+    });
+
     test('an icon its module does not export is no icon, as it is in a tab, and the definition matches', async function (assert) {
       await edit(
         'caption.gts',

@@ -421,15 +421,48 @@ const tests = Object.freeze({
       }
     },
 
+  'tags an exported enumField call without markDefinition, and leaves one no export holds alone':
+    async (assert) => {
+      // eslint-disable-next-line @cardstack/boxel/no-url-form-base-imports -- enumField is recognized under the alias spelling too, as the Node parser recognizes it
+      let enumURL = 'https://cardstack.com/base/enum.gts';
+      assert.codeEqual(
+        transform(`
+          import enumField from '@cardstack/base/enum';
+          import * as enums from '${enumURL}';
+          export const DogStatus = enumField(StringField, { options: ['good'] });
+          const Mood = enums.default(StringField, { options: ['calm'] });
+          export { Mood as DogMood };
+          export default enumField(StringField, { options: ['big'] });
+          export class Dog extends CardDef { static size = contains(enumField(StringField, {})); }
+        `),
+        `
+          import enumField from '@cardstack/base/enum';
+          import * as enums from '${enumURL}';
+          export const DogStatus = enumField(StringField, { options: ['good'] });
+          Object.defineProperty(DogStatus, Symbol.for('cardstack-ident'), { value: ['https://example.com/pets/dog', 'DogStatus'], configurable: true, writable: true });
+          const Mood = enums.default(StringField, { options: ['calm'] });
+          Object.defineProperty(Mood, Symbol.for('cardstack-ident'), { value: ['https://example.com/pets/dog', 'DogMood'], configurable: true, writable: true });
+          export { Mood as DogMood };
+          const _default = enumField(StringField, { options: ['big'] });
+          Object.defineProperty(_default, Symbol.for('cardstack-ident'), { value: ['https://example.com/pets/dog', 'default'], configurable: true, writable: true });
+          export default _default;
+          export class Dog extends CardDef {
+            static [Symbol.for('cardstack-ident')] = ['https://example.com/pets/dog', 'Dog'];
+            static size = contains(enumField(StringField, {}));
+          }
+        `,
+      );
+    },
+
   'leaves a call to an unmarked function alone': async (assert) => {
     assert.codeEqual(
       transform(`
-        import enumField from '@cardstack/base/enum';
-        export const DogStatus = enumField(StringField, { options: ['good'] });
+        import { statusField } from './status';
+        export const DogStatus = statusField({ options: ['good'] });
       `),
       `
-        import enumField from '@cardstack/base/enum';
-        export const DogStatus = enumField(StringField, { options: ['good'] });
+        import { statusField } from './status';
+        export const DogStatus = statusField({ options: ['good'] });
       `,
     );
   },
