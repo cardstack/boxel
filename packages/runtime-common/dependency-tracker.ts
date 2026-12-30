@@ -2,7 +2,9 @@ import { executableExtensions } from './index.ts';
 import { isAbsoluteIdentifier } from './realm-identifiers.ts';
 
 export type RuntimeDependencyNodeKind = 'module' | 'instance' | 'file';
-export type RuntimeDependencyContextMode = 'query' | 'non-query';
+// `untracked` is for what the platform reads for itself rather than for the
+// card, which records nothing.
+export type RuntimeDependencyContextMode = 'query' | 'non-query' | 'untracked';
 
 export interface RuntimeDependencyTrackingContext {
   mode?: RuntimeDependencyContextMode;
@@ -14,7 +16,9 @@ export interface RuntimeDependencyTrackingContext {
 
 export interface RuntimeDependencyTrackerSessionOptions {
   sessionKey: string;
-  rootURL?: string;
+  // The resource being rendered, which is left out of its own deps. The match
+  // is on the string tracked, so give every spelling it can be tracked by.
+  rootURL?: string | readonly string[];
   rootKind?: Extract<RuntimeDependencyNodeKind, 'instance' | 'file'>;
 }
 
@@ -271,6 +275,9 @@ export class RuntimeDependencyTracker {
       return false;
     }
     let context = explicitContext ?? this.#currentContext();
+    if (context.mode === 'untracked') {
+      return false;
+    }
     // consumerKind only influences recording when a consumer is present, and
     // then it defaults to 'instance' (mirroring #normalizeConsumer) — fold the
     // same resolution into the key so an omitted consumerKind dedups against
@@ -410,23 +417,22 @@ export class RuntimeDependencyTracker {
   }
 
   #setRoot(
-    rootURL: string | undefined,
+    rootURL: string | readonly string[] | undefined,
     rootKind: Extract<RuntimeDependencyNodeKind, 'instance' | 'file'>,
   ) {
     this.#rootCandidates.clear();
-    if (!rootURL) {
-      return;
+    for (let url of [rootURL ?? []].flat()) {
+      let normalized = this.#normalize(rootKind, url);
+      if (!normalized) {
+        continue;
+      }
+      this.#rootCandidates.add(normalized);
+      // Root exclusion needs to account for callers that may reference the same
+      // resource via extensionless and `.json` forms.
+      let extensionless = normalized.replace(/\.json$/, '');
+      this.#rootCandidates.add(extensionless);
+      this.#rootCandidates.add(`${extensionless}.json`);
     }
-    let normalized = this.#normalize(rootKind, rootURL);
-    if (!normalized) {
-      return;
-    }
-    this.#rootCandidates.add(normalized);
-    // Root exclusion needs to account for callers that may reference the same
-    // resource via extensionless and `.json` forms.
-    let extensionless = normalized.replace(/\.json$/, '');
-    this.#rootCandidates.add(extensionless);
-    this.#rootCandidates.add(`${extensionless}.json`);
   }
 
   #track(
@@ -439,6 +445,9 @@ export class RuntimeDependencyTracker {
     }
 
     let context = explicitContext ?? this.#currentContext();
+    if (context.mode === 'untracked') {
+      return;
+    }
     let key = normalizeCacheKey(kind, rawURL);
 
     // Already recorded this (kind, rawURL) under this stack-top context —

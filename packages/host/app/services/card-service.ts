@@ -110,8 +110,11 @@ export default class CardService extends Service {
   async getAPI(): Promise<typeof CardAPI> {
     let loader = this.loaderService.loader;
     if (!this.loaderToCardAPILoadingCache.has(loader)) {
+      // Loaded once per loader, so tracking it would make it a dependency of
+      // whichever card happens to be rendered first.
       let apiPromise = loader.import<typeof CardAPI>(
         '@cardstack/base/card-api',
+        { mode: 'untracked' },
       );
       this.loaderToCardAPILoadingCache.set(loader, apiPromise);
       return apiPromise;
@@ -124,6 +127,7 @@ export default class CardService extends Service {
     if (!this.loaderToSearchableLoadingCache.has(loader)) {
       let searchablePromise = loader.import<typeof Searchable>(
         '@cardstack/base/searchable',
+        { mode: 'untracked' },
       );
       this.loaderToSearchableLoadingCache.set(loader, searchablePromise);
       return searchablePromise;

@@ -138,9 +138,6 @@ export async function assertRealmRowParity(
     reads.set(file, await visits.read(file));
   }
   let browser = await visits.browserProducer();
-  // The first visit in a tab records the platform modules that load for it, and
-  // the next ones don't.
-  await visits.visit(browser, files[0], { fileRead: reads.get(files[0])! });
   let browserVisits = new Map<string, IndexVisitRenderResult>();
   for (let file of files) {
     browserVisits.set(
