@@ -7,6 +7,8 @@ scope:
   - packages/realm-server/lib/upload-staging.ts
   - packages/realm-server/lib/realm-policy-pointer.ts
   - packages/realm-server/lib/realm-registry-backfill.ts
+  - packages/realm-server/lib/keep-published-copy.ts
+  - packages/realm-server/handlers/create-realm.ts
   - packages/realm-server/handlers/handle-publish-realm.ts
   - packages/realm-server/realm-procedures/procedures/publish-realm.ts
   - packages/realm-server/handlers/handle-download-realm.ts

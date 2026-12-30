@@ -163,6 +163,26 @@ module('Acceptance | dashboard | legacy published workspace', function (hooks) {
     assert.dom(NOTICE).doesNotExist('another workspace is open');
   });
 
+  test('once its original answers at its address, the app takes no session there', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    let realm = getService('realm');
+    let matrixService = getService('matrix-service') as any;
+    let createRealmSession = matrixService.createRealmSession;
+    assert.ok(realm.token(copyURL), 'the copy has a session');
+    try {
+      matrixService.createRealmSession = () =>
+        createRealmSession.call(matrixService, new URL(realmURL));
+      await realm.reauthenticate(copyURL);
+      assert.strictEqual(
+        realm.token(copyURL),
+        undefined,
+        'a session for the original would save the copy’s cards into it',
+      );
+    } finally {
+      matrixService.createRealmSession = createRealmSession;
+    }
+  });
+
   test('no chooser or default offers it from outside it', async function (assert) {
     await visitOperatorMode({ workspaceChooserOpened: true });
     let realm = getService('realm');

@@ -197,7 +197,9 @@ When a source takes over its copy's address, the realm server MUST keep the
 copy's files, with every edit made while the copy still answered there, as a
 workspace that only the administrator who asked can open. The workspace MUST
 NOT take the copy's policy. The copy MUST NOT be removed before that workspace
-exists, and the address MUST answer throughout.
+exists, and the address MUST answer throughout. A takeover run again after it
+failed MUST keep one workspace. A session issued for the copy MUST NOT write
+to the source, which now answers at the copy's address.
 
 A copy's editors are its first publisher and every administrator of its source
 realm (ADR 024 §1.3). They MUST be able to write the copy, through a

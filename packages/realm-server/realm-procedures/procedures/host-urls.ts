@@ -9,7 +9,8 @@
 //
 // Only an administrator of the realm, a user whose own permission row grants
 // `write`, may use them. A grant in the realm's policy does not admit them
-// (ADR 033 §1.6). None writes a permission or mints anything, so the Boxel
+// (ADR 033 §1.6). None changes who can reach an existing realm or mints
+// anything, and a takeover's new workspace is its caller's alone, so the Boxel
 // API admits an OAuth caller to them at its read or write scope (ADR 021
 // §1.6): each asks Clear for the realm's administrators at `read` or `write`
 // (`asAdministrator`), rather than at `administer`, which no scope reaches.
@@ -49,6 +50,7 @@ import {
   hostURLsLockKey,
 } from '../../lib/realm-host-urls.ts';
 import {
+  forgetKeptCopy,
   keepPublishedCopy,
   type KeepPublishedCopyDeps,
 } from '../../lib/keep-published-copy.ts';
@@ -604,6 +606,7 @@ async function takeOverLegacyAddressRun(
       deps,
     );
     await removePublishedRealm(copy, deps);
+    await forgetKeptCopy(copy, deps);
     // The realm's info lists its published copies, so the apps read it again.
     await tellAppsHostURLsChanged(realm.url, reconciler);
   });
@@ -755,7 +758,7 @@ async function unmountHostURLRun(
         return {
           refused: unprocessable(
             requester,
-            `The legacy workspace at ${displayAddress(address)} is still there. Delete it before you unmount this address.`,
+            `The legacy workspace at ${displayAddress(address)} is still there. Unpublish it before you unmount this address.`,
           ),
         };
       }

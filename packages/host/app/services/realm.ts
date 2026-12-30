@@ -457,6 +457,18 @@ class RealmResource {
       let token = await this.matrixService.createRealmSession(
         new URL(this.realmURL),
       );
+      // Once a workspace has taken over the address of its published copy, a
+      // sign-in there answers with a session for that workspace. The app still
+      // shows the copy's cards, so it takes no session that would save them
+      // into the workspace.
+      if (
+        this.realmServer.wasLegacyPublishedRealm(this.realmURL) &&
+        claimsFromRawToken(token).realm !== this.realmURL
+      ) {
+        throw new Error(
+          `${this.realmURL} was replaced by the workspace it was published from. Reload the page.`,
+        );
+      }
       this.refreshSchedule.minted(token);
       this.token = token;
     } catch (e: any) {

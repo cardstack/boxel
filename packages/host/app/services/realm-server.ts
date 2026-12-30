@@ -182,6 +182,9 @@ export default class RealmServerService
   // The published copies of workspaces that the user may edit (see
   // `legacyPublishedRealmIdentifiers`).
   private legacyPublishedRealmList = new TrackedArray<string>([]);
+  // Every copy that list has held since the user signed in (see
+  // `wasLegacyPublishedRealm`).
+  private legacyPublishedRealmsSeen = new Set<string>();
   // Trusted servers whose `_realm-auth` call failed at boot assembly (network
   // error, timeout, or non-2xx). Tracked so the UI can surface an unobtrusive
   // "couldn't reach <server>" notice; entries clear as a retry recovers each
@@ -254,6 +257,7 @@ export default class RealmServerService
       0,
       this.legacyPublishedRealmList.length,
     );
+    this.legacyPublishedRealmsSeen.clear();
     this.unreachableRealmServersList.splice(
       0,
       this.unreachableRealmServersList.length,
@@ -584,6 +588,7 @@ export default class RealmServerService
       0,
       this.legacyPublishedRealmList.length,
     );
+    this.legacyPublishedRealmsSeen.clear();
     this.unreachableRealmServersList.splice(
       0,
       this.unreachableRealmServersList.length,
@@ -868,6 +873,12 @@ export default class RealmServerService
     return this.legacyPublishedRealmList.includes(
       ensureTrailingSlash(realmURL),
     );
+  }
+
+  // Whether the URL was a published copy's at some time since the user signed
+  // in. Its cards can still be open in this tab once the copy is gone.
+  wasLegacyPublishedRealm(realmURL: string): boolean {
+    return this.legacyPublishedRealmsSeen.has(ensureTrailingSlash(realmURL));
   }
 
   // The index cards of every realm the user can open as a workspace.
@@ -1257,6 +1268,9 @@ export default class RealmServerService
         this.legacyPublishedRealmList.length,
         ...listed,
       );
+      for (let url of listed) {
+        this.legacyPublishedRealmsSeen.add(url);
+      }
       for (let url of left) {
         this.realm.removeRealm(url);
       }

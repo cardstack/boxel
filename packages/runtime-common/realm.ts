@@ -246,6 +246,7 @@ import {
   fetchDirectWriters,
   isDirectWriter,
 } from './db-queries/realm-permission-queries.ts';
+import { isHostURLOf } from './db-queries/realm-host-url-queries.ts';
 import {
   RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
@@ -16929,6 +16930,7 @@ export class Realm {
       sameRealmSpelling: (realm) => this.#sameRealmSpelling(realm),
       isSessionRevoked: (user, iat) =>
         isSessionRevoked(this.#dbAdapter, user, iat),
+      isHostURL: (url) => isHostURLOf(this.#dbAdapter, this.url, url),
       permissions: (rows) =>
         new RealmPermissionChecker(
           rows,

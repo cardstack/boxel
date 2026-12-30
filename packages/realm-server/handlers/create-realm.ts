@@ -1,6 +1,6 @@
-import { resolve, join } from 'path';
+import { dirname, resolve, join } from 'path';
 import fsExtra from 'fs-extra';
-const { ensureDirSync, move, readJson, writeFileSync, writeJSONSync } = fsExtra;
+const { ensureDirSync, writeFileSync, writeJSONSync } = fsExtra;
 import * as Sentry from '@sentry/node';
 import type {
   ChangeEventInput,
@@ -22,6 +22,7 @@ import {
   withChangeEvent,
 } from '@cardstack/runtime-common';
 import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
+import { mkdir, readFile, rename } from '../lib/limited-fs.ts';
 import { insertSourceRealmInRegistry } from '../lib/realm-registry-writes.ts';
 import {
   REALM_README_FILENAME,
@@ -164,7 +165,8 @@ export async function registerRealm(
   let realmPath = resolve(join(realmsRootPath, ownerUsername, endpoint));
   if (filesFrom) {
     await prepareRealmConfig(filesFrom, name);
-    await move(filesFrom, realmPath);
+    await mkdir(dirname(realmPath), { recursive: true });
+    await rename(filesFrom, realmPath);
   } else {
     ensureDirSync(realmPath);
   }
@@ -372,7 +374,7 @@ async function prepareRealmConfig(path: string, name: string): Promise<void> {
   let realmJsonPath = join(path, 'realm.json');
   let document: any;
   try {
-    document = await readJson(realmJsonPath);
+    document = JSON.parse(await readFile(realmJsonPath));
   } catch (error: any) {
     if (error?.code !== 'ENOENT' && !(error instanceof SyntaxError)) {
       throw error;

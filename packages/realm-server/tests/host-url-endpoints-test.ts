@@ -28,7 +28,14 @@ import {
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { upsertPublishedRealmInRegistry } from '../lib/realm-registry-writes.ts';
 
-const { ensureDirSync, pathExistsSync, readJSONSync, writeFileSync } = fsExtra;
+const {
+  ensureDirSync,
+  pathExistsSync,
+  readdirSync,
+  readJSONSync,
+  removeSync,
+  writeFileSync,
+} = fsExtra;
 import {
   testOAuthProviderConfig,
   testOAuthSecureOriginURL,
@@ -894,6 +901,73 @@ module(basename(import.meta.filename), function () {
       );
       assert.false(await isPublished(SPACE_URL));
       assert.strictEqual((await keptWorkspaces()).length, 1);
+    });
+
+    test('a takeover run again after removing the copy failed keeps the copy once, with every file', async function (assert) {
+      let copyDir = await publishLegacyCopy(SPACE_URL);
+      writeFileSync(join(copyDir, 'edited.txt'), 'edited in the copy alone');
+      await query(dbAdapter, [
+        `CREATE FUNCTION refuse_unpublish() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'unpublishing fails'; END $$ LANGUAGE plpgsql`,
+      ]);
+      await query(dbAdapter, [
+        `CREATE TRIGGER refuse_unpublish BEFORE DELETE ON realm_registry FOR EACH ROW WHEN (OLD.kind = 'published') EXECUTE FUNCTION refuse_unpublish()`,
+      ]);
+      assert.strictEqual((await takeOver(SPACE_URL)).status, 500);
+      assert.true(await isPublished(SPACE_URL), 'the copy is still there');
+      let kept = await keptWorkspaces();
+      assert.strictEqual(kept.length, 1, 'its files are kept');
+
+      // As a removal that got further leaves it.
+      removeSync(join(copyDir, 'edited.txt'));
+      await query(dbAdapter, [
+        `DROP TRIGGER refuse_unpublish ON realm_registry`,
+      ]);
+      assert.strictEqual((await takeOver(SPACE_URL)).status, 201);
+      assert.false(await isPublished(SPACE_URL), 'the copy is unpublished');
+      assert.deepEqual(await keptWorkspaces(), kept, 'in the same workspace');
+      for (let file of ['hello.txt', 'edited.txt']) {
+        assert.true(pathExistsSync(join(realmsRootPath, kept[0], file)), file);
+      }
+      assert.deepEqual(
+        readdirSync(join(realmsRootPath, '_published')),
+        [],
+        'nothing of the copy is left',
+      );
+    });
+
+    test('a session for a copy can’t write to the realm that took over its address', async function (assert) {
+      await publishLegacyCopy(SPACE_URL);
+      assert.strictEqual((await takeOver(SPACE_URL)).status, 201);
+
+      let write = (realm: string, content: string) =>
+        request
+          .post('/test/hello.txt')
+          .set('Host', 'mango.localhost')
+          .set('Accept', SupportedMimeType.CardSource)
+          .set(
+            'Authorization',
+            `Bearer ${createRealmServerJWT(
+              {
+                user: OWNER,
+                realm,
+                permissions: DEFAULT_PERMISSIONS,
+                sessionRoom: 'session-room-test',
+                realmServerURL: new URL('/', testRealmURL).href,
+              } as any,
+              realmSecretSeed,
+            )}`,
+          )
+          .send(content);
+      let served = async () =>
+        (await getOnHost('mango.localhost', '/test/hello.txt')).text;
+
+      let refused = await write(SPACE_URL, 'an edit meant for the copy');
+      assert.strictEqual(refused.status, 403, 'HTTP 403 status');
+      assert.strictEqual(await served(), 'hello from the realm');
+
+      let accepted = await write(REALM_URL, 'an edit meant for the realm');
+      assert.strictEqual(accepted.status, 204, 'HTTP 204 status');
+      assert.strictEqual(await served(), 'an edit meant for the realm');
     });
 
     test('taking over a legacy address at an unclaimed site name claims the name for the caller', async function (assert) {

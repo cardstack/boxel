@@ -2,7 +2,7 @@
 // to be removed because its source takes over its address (ADR 033 §1.10).
 
 import { join } from 'path';
-import fsExtra from 'fs-extra';
+import { writeFileSync } from 'fs';
 import * as Sentry from '@sentry/node';
 import {
   deriveRealmName,
@@ -20,10 +20,9 @@ import {
   registerRealm,
 } from '../handlers/create-realm.ts';
 import type { RealmServerDeps } from '../realm-procedures/server.ts';
-import { copyDirectory, remove } from './limited-fs.ts';
+import { copyDirectory, readFile, remove, stat } from './limited-fs.ts';
 import { addToWorkspaceList } from './workspace-list.ts';
 
-const { pathExists } = fsExtra;
 const log = logger('realm-server:keep-published-copy');
 
 export type KeepPublishedCopyDeps = Pick<
@@ -45,6 +44,11 @@ export type KeepPublishedCopyDeps = Pick<
 // after the workspace the copy was published from. Returns once the files and
 // the registry row are in place, so the copy may be removed. Indexing the
 // workspace goes on after that, since a large one takes minutes.
+//
+// Removing the copy can fail partway, with some of its files gone already, and
+// the takeover is then run again. The workspace made the first time holds
+// every file, so its URL is noted beside the copy's files and no second one is
+// made while it exists. `forgetKeptCopy` deletes the note.
 export async function keepPublishedCopy(
   copy: { url: string; disk_id: string; source_url: string },
   { owner, sourceName }: { owner: string; sourceName: string },
@@ -52,7 +56,11 @@ export async function keepPublishedCopy(
 ): Promise<void> {
   let { dbAdapter, realmsRootPath, reconciler } = deps;
   let copyPath = join(realmsRootPath, PUBLISHED_DIRECTORY_NAME, copy.disk_id);
-  if (!(await pathExists(copyPath))) {
+  let keptAs = await readKeptAs(realmsRootPath, copy);
+  if (keptAs && (await isRegistered(dbAdapter, keptAs))) {
+    return;
+  }
+  if (!(await exists(copyPath))) {
     log.warn(`${copy.url} has no files on disk, so there is nothing to keep`);
     return;
   }
@@ -81,6 +89,7 @@ export async function keepPublishedCopy(
   } finally {
     await remove(stagedPath);
   }
+  writeFileSync(keptAsPath(realmsRootPath, copy), url);
 
   void mountCreatedRealm({ reconciler }, url).catch((error: unknown) => {
     log.error(`could not mount ${url}, which keeps ${copy.url}:`, error);
@@ -98,6 +107,59 @@ export async function keepPublishedCopy(
   }
 }
 
+// Deletes the note of where a copy's files were kept, once the copy is gone.
+export async function forgetKeptCopy(
+  copy: { disk_id: string },
+  { realmsRootPath }: Pick<KeepPublishedCopyDeps, 'realmsRootPath'>,
+): Promise<void> {
+  await remove(keptAsPath(realmsRootPath, copy));
+}
+
+function keptAsPath(realmsRootPath: string, copy: { disk_id: string }): string {
+  return join(
+    realmsRootPath,
+    PUBLISHED_DIRECTORY_NAME,
+    `${copy.disk_id}.kept-as`,
+  );
+}
+
+async function readKeptAs(
+  realmsRootPath: string,
+  copy: { disk_id: string },
+): Promise<string | undefined> {
+  try {
+    return await readFile(keptAsPath(realmsRootPath, copy));
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function isRegistered(
+  dbAdapter: KeepPublishedCopyDeps['dbAdapter'],
+  url: string,
+): Promise<boolean> {
+  let rows = await query(dbAdapter, [
+    `SELECT 1 FROM realm_registry WHERE url =`,
+    param(url),
+  ]);
+  return rows.length > 0;
+}
+
 // The first of `endpoint`, `endpoint-2`, `endpoint-3` and so on that holds no
 // realm of the owner's, on disk or in the registry.
 async function freeEndpoint(
@@ -111,15 +173,12 @@ async function freeEndpoint(
 ): Promise<string> {
   for (let n = 1; ; n++) {
     let candidate = n === 1 ? endpoint : `${endpoint}-${n}`;
-    let rows = await query(dbAdapter, [
-      `SELECT 1 FROM realm_registry WHERE url =`,
-      param(realmURLFor(new URL(serverURL), owner, candidate)),
-    ]);
     if (
-      rows.length === 0 &&
-      !(await pathExists(
-        join(realmsRootPath, getMatrixUsername(owner), candidate),
-      ))
+      !(await isRegistered(
+        dbAdapter,
+        realmURLFor(new URL(serverURL), owner, candidate),
+      )) &&
+      !(await exists(join(realmsRootPath, getMatrixUsername(owner), candidate)))
     ) {
       return candidate;
     }
