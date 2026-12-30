@@ -11,7 +11,7 @@ import {
   shimStandInTools,
   standInToolContext,
 } from '@cardstack/host/kernel/stand-in-tools';
-import { shimCardExternals } from '@cardstack/host/lib/card-externals';
+import { shimExternals } from '@cardstack/host/lib/externals';
 import { HOST_TOOL_NAMES } from '@cardstack/host/lib/host-tool-names';
 import { shimHostTools } from '@cardstack/host/tools';
 
@@ -39,7 +39,7 @@ module('Unit | kernel stand-in tools', function (hooks) {
 
   hooks.beforeEach(function () {
     let virtualNetwork = new VirtualNetwork();
-    shimCardExternals(virtualNetwork);
+    shimExternals(virtualNetwork);
     shimStandInTools(virtualNetwork);
     virtualNetwork.mount(async (request) =>
       request.url === MODULE_URL

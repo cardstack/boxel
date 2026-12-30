@@ -2,7 +2,7 @@ import Service from '@ember/service';
 
 import type { VirtualNetwork } from '@cardstack/runtime-common';
 
-import { shimExternals } from '../lib/externals';
+import { shimAppExternals } from '../lib/app-externals';
 
 // Which modules the network service puts on its virtual network for card code
 // to import. It is a service rather than a direct import of the network
@@ -12,7 +12,7 @@ import { shimExternals } from '../lib/externals';
 // import the list itself, every application using it would carry both.
 export default class ExternalsService extends Service {
   shim(virtualNetwork: VirtualNetwork): void {
-    shimExternals(virtualNetwork);
+    shimAppExternals(virtualNetwork);
   }
 }
 

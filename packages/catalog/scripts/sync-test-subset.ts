@@ -51,7 +51,12 @@ const repoRoot = resolve(catalogDir, '..', '..');
 const manifestPath = join(catalogDir, 'test-subset.json');
 const subsetDir = join(catalogDir, 'test-subset');
 const cloneDir = join(catalogDir, 'contents');
-const externalsPath = join(repoRoot, 'packages/host/app/lib/externals.ts');
+// What the host shims for card code, and what only the Boxel app adds to it.
+// A test stack runs the Boxel app, so it resolves both.
+const externalsPaths = [
+  join(repoRoot, 'packages/host/app/lib/externals.ts'),
+  join(repoRoot, 'packages/host/app/lib/app-externals.ts'),
+];
 const hostToolsPath = join(repoRoot, 'packages/host/app/tools/index.ts');
 
 // Served by the catalog realm, so its name must not look like a card or a
@@ -242,9 +247,12 @@ async function loadContents(manifest: Manifest) {
 }
 
 function shimmedModules() {
-  let source = readFileSync(externalsPath, 'utf8');
   let shims = new Set(
-    [...source.matchAll(/shimModule\(\s*'([^']+)'/g)].map((m) => m[1]),
+    externalsPaths.flatMap((path) =>
+      [...readFileSync(path, 'utf8').matchAll(/shimModule\(\s*'([^']+)'/g)].map(
+        (m) => m[1],
+      ),
+    ),
   );
   // Host tools are shimmed by name, under both their tools/ and their older
   // commands/ path.

@@ -24,8 +24,8 @@ import {
 } from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
+import { shimAppExternals } from '@cardstack/host/lib/app-externals';
 import { shimBundledPretui } from '@cardstack/host/lib/bundled-pretui';
-import { shimExternals } from '@cardstack/host/lib/externals';
 import type SQLiteAdapter from '@cardstack/host/lib/sqlite-adapter';
 
 import {
@@ -81,7 +81,7 @@ module('Unit | query', function (hooks) {
       '@cardstack/pretui/',
       ENV.resolvedPretuiRealmURL,
     );
-    shimExternals(virtualNetwork);
+    shimAppExternals(virtualNetwork);
     shimBundledPretui(virtualNetwork);
     let fetch = fetcher(virtualNetwork.fetch, [
       async (req, next) => {

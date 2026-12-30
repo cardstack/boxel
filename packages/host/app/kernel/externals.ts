@@ -2,7 +2,7 @@ import Service from '@ember/service';
 
 import type { VirtualNetwork } from '@cardstack/runtime-common';
 
-import { shimCardExternals } from '../lib/card-externals';
+import { shimExternals } from '../lib/externals';
 
 import { shimStandInTools } from './stand-in-tools';
 
@@ -13,7 +13,7 @@ import { shimStandInTools } from './stand-in-tools';
 // bundle.
 export default class KernelExternalsService extends Service {
   shim(virtualNetwork: VirtualNetwork): void {
-    shimCardExternals(virtualNetwork);
+    shimExternals(virtualNetwork);
     shimStandInTools(virtualNetwork);
   }
 }
