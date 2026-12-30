@@ -5,7 +5,8 @@
 // such file" for a path another host just wrote, so a miss says nothing, and
 // it goes to the realm server like everything else the disk doesn't settle: a
 // realm that isn't on the volume, a card's id that has no file of its own, a
-// file replaced each time it was read, a volume that isn't mounted.
+// file replaced each time it was read, a volume that isn't mounted or doesn't
+// answer.
 
 import { isUtf8 } from 'node:buffer';
 import {
@@ -30,8 +31,15 @@ import type { RealmRegistryRow } from './realm-registry-reconciler.ts';
 
 const log = logger('worker');
 
+// A call on a network volume that has stalled waits for as long as the stall
+// lasts, and holds its turn in `limited-fs.ts` meanwhile. So this covers the
+// wait for a turn as well as the call.
+const DISK_TIMEOUT_MS = 10_000;
+
 // The reads skip the realm server's permission check, so they are for a caller
-// that reads the realm as its owner.
+// that reads the realm as its owner. Whether the realm is archived is checked
+// when the reader is made, so a caller with many files to read makes one for
+// each batch.
 export function readFromDisk({
   dbAdapter,
   realmsRootPath,
@@ -60,11 +68,36 @@ async function realmDirectory(
   if (!directory || (await isRealmArchived(dbAdapter, new URL(realmURL)))) {
     return undefined;
   }
-  try {
-    return (await stat(directory)).isDirectory() ? directory : undefined;
-  } catch {
+  let isThere = await withinTimeout(
+    stat(directory).then(
+      (stats) => stats.isDirectory(),
+      () => false,
+    ),
+  );
+  if (isThere === 'timeout') {
+    warnOfStall(directory);
     return undefined;
   }
+  return isThere ? directory : undefined;
+}
+
+// The work keeps running after a timeout, so it must not reject.
+async function withinTimeout<T>(work: Promise<T>): Promise<T | 'timeout'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), DISK_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function warnOfStall(path: string) {
+  log.warn(
+    `the disk did not answer for ${path} in ${DISK_TIMEOUT_MS} ms; reading over HTTP`,
+  );
 }
 
 function diskReader(
@@ -73,13 +106,24 @@ function diskReader(
   overHTTP: Reader,
 ): Reader {
   let paths = new RealmPaths(new URL(realmURL));
+  // Set once a read times out, so that the reader's other files don't each
+  // wait for the same stalled volume.
+  let stalled = false;
   return {
     ...overHTTP,
     async readFile(url, opts) {
       let path = paths.local(url);
       let file = safeJoinUnderRoot(directory, path);
       let startedAt = performance.now();
-      let read = file ? await readFromVolume(file) : undefined;
+      let read =
+        file && !stalled
+          ? await withinTimeout(readFromVolume(file))
+          : undefined;
+      if (read === 'timeout') {
+        stalled = true;
+        warnOfStall(path);
+        read = undefined;
+      }
       // The realm server sends a card's or a module's file as text, which
       // changes one that isn't valid UTF-8.
       let isSentAsText = path.endsWith('.json') || hasExecutableExtension(path);
@@ -132,7 +176,8 @@ async function readFromVolume(file: string): Promise<VolumeRead | undefined> {
 }
 
 // The bytes and the time are the open file's, so they belong together whatever
-// is renamed over the path meanwhile.
+// is renamed over the path meanwhile. A read that a rename doesn't disturb
+// gives the version that was there when it began, as the realm server's does.
 async function readOnce(
   file: string,
 ): Promise<VolumeRead | 'changed' | undefined> {

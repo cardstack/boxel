@@ -414,6 +414,7 @@ A visit reads its file once, and the extract uses the same bytes. A shadow-index
 - the volume isn't mounted, or the realm has no `realm_registry` row or directory there;
 - the realm is archived;
 - the disk has no such file. NFS can remember "no such file" for up to a minute after another host wrote it, so only the realm server's answer counts as missing;
+- the disk didn't answer in 10 seconds, as on a stalled mount. The rest of that batch of up to 50 files then goes over HTTP too. It is logged on the `worker` channel as `the disk did not answer for <path>`;
 - the file was replaced on each of five tries, or the read failed. A failure is logged on the `worker` channel as `could not read <path> from disk`;
 - it is a card's or a module's file that isn't valid UTF-8.
 

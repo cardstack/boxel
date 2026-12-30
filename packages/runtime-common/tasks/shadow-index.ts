@@ -487,13 +487,12 @@ async function checkAndRecordRows(
   // evaluated before the package's index, which loads this file.
   let { checkRows } = await import('../shadow-index/check-rows.ts');
   let overHTTP = taskArgs.getReader(fetch, realmURL);
-  let context: RowCheckContext = {
+  let context: Omit<RowCheckContext, 'reader'> = {
     dbAdapter,
     virtualNetwork,
     realmURL,
     realmUserId: owner,
     fetch,
-    reader: (await taskArgs.readFromDisk?.(realmURL, overHTTP)) ?? overHTTP,
     realmInfo: await fetchRealmInfo(fetch, realmURL),
     nodeDefinitions,
     settings,
@@ -510,7 +509,11 @@ async function checkAndRecordRows(
       break;
     }
     let startedAt = Date.now();
-    let { checks, failed } = await checkRows(chunk, context);
+    // Made for each chunk, so that a realm archived while the job runs stops
+    // being read from disk (ADR 078 §1.1).
+    let reader =
+      (await taskArgs.readFromDisk?.(realmURL, overHTTP)) ?? overHTTP;
+    let { checks, failed } = await checkRows(chunk, { ...context, reader });
     done.checkMs += Date.now() - startedAt;
     done.failed += failed;
     // Made once the snapshot is closed, since it can wait on a tab for minutes.

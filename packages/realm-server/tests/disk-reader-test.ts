@@ -12,6 +12,7 @@ import * as fsPromises from 'node:fs/promises';
 import { constants as osConstants } from 'node:os';
 import { basename, join } from 'path';
 import {
+  Deferred,
   param,
   query,
   type Reader,
@@ -21,6 +22,7 @@ import type { PgAdapter } from '@cardstack/postgres';
 import sinon from 'sinon';
 import { dirSync } from 'tmp';
 import { readFromDisk } from '../lib/disk-reader.ts';
+import { fileOperationLimit, limitFileOperation } from '../lib/limited-fs.ts';
 import { setupDB } from './helpers/index.ts';
 
 const REALM = 'http://127.0.0.1:4444/luke/notes/';
@@ -219,5 +221,33 @@ module(basename(import.meta.filename), function (hooks) {
     await handle.close();
     let file = await (await reader()).readFile(new URL(`${REALM}note.md`));
     assert.strictEqual(file?.content, 'served');
+  });
+
+  test('a file the disk doesn’t answer for is read over HTTP, and so are the reader’s other files', async function (assert) {
+    writeFileSync(join(directory, 'note.md'), 'on disk');
+    served.set(`${REALM}note.md`, 'served');
+    let note = new URL(`${REALM}note.md`);
+    let disk = await reader();
+    // As calls on a stalled volume do, these hold every turn.
+    let stall = new Deferred<void>();
+    let stalledCalls = Array.from({ length: fileOperationLimit }, () =>
+      limitFileOperation(() => stall.promise),
+    );
+    let clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let reading = disk.readFile(note);
+      await clock.tickAsync(60_000);
+      assert.strictEqual((await reading)?.content, 'served');
+    } finally {
+      clock.restore();
+      stall.fulfill();
+      await Promise.all(stalledCalls);
+    }
+    assert.strictEqual((await disk.readFile(note))?.content, 'served');
+    assert.strictEqual(
+      (await (await reader()).readFile(note))?.content,
+      'on disk',
+      'a reader made once the volume answers reads there again',
+    );
   });
 });

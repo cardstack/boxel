@@ -24,8 +24,11 @@ that way and what the disk's answer is taken for.
 A worker MUST read a realm's files from disk only for work it does as that
 realm's owner. It MUST NOT serve what it reads there to a caller, and MUST read
 the files of any other realm, such as one a card links to, through the realm
-server. It MUST NOT read an archived realm from disk, since the realm server
-refuses to serve one.
+server.
+
+The realm server refuses to serve an archived realm. So a worker MUST check
+that a realm isn't archived before each batch of files it reads from disk, and
+MUST NOT read the batch there if it is.
 
 ### 1.2. The volume is read-only
 
@@ -36,13 +39,17 @@ realm through the realm server.
 
 A file that the disk doesn't have, or that can't be read there, MUST be asked
 of the realm server, whose answer decides. A worker without the volume MUST
-work as one that has it, only slower.
+work as one that has it, only slower. A read from disk MUST time out, counting
+the wait for its turn (ADR 071 §1.1), and the file is then asked of the realm
+server too.
 
 ### 1.4. The same answer either way
 
 A file read from disk MUST give the bytes, text and modified time the realm
-server would send for it. The bytes and the time MUST come from one open file,
-and a read during which the file was replaced MUST be made again.
+server would send for it. The bytes and the time MUST come from one open file.
+A read MUST be made again when it fails because the file was replaced, or when
+the open file changed during it. A read that a replacement doesn't disturb
+gives the version that was there when it began, as the realm server's does.
 
 ## 2. Rationale
 
@@ -54,6 +61,15 @@ server lets the owner read every file.
 An NFS client remembers for up to a minute that a name wasn't there, and
 another host may have written the file since. Taking that for a removal would
 drop a card that was just written.
+
+A call on a network filesystem that has stalled doesn't fail; it waits until
+the filesystem answers. Without a timeout, a stalled mount on one worker would
+hold up work the realm server could still answer for.
+
+A worker runs no JavaScript that a card or a script supplies; that stays in
+the prerender service, which has no mount. A card's formulas are BXL, which has
+no way to read a file. So a mount that reaches every realm's files is not
+within reach of what a realm's authors write.
 
 ## 3. Considered options
 

@@ -488,6 +488,7 @@ module(basename(import.meta.filename), function (hooks) {
       onFetch = undefined;
       displayNameInTab = undefined;
       realmsRootPath = undefined;
+      onDiskReader = undefined;
       // A deployed realm server's database lists the base realm. The test
       // stack's base realm is in another database.
       await insertPermissions(dbAdapter, new URL(baseRealm.url), {
@@ -557,6 +558,8 @@ module(basename(import.meta.filename), function (hooks) {
 
     // Set for a worker that has the volume the realms' files sit on.
     let realmsRootPath: string | undefined;
+    // Called each time a job has made a reader of that volume.
+    let onDiskReader: (() => Promise<void>) | undefined;
 
     async function checkRowsOf(...urls: string[]): Promise<RowCheckRow[]> {
       await publisher.publish<unknown>({
@@ -578,7 +581,14 @@ module(basename(import.meta.filename), function (hooks) {
           iconsURL: process.env.ICONS_URL ?? 'http://localhost:4206',
         },
         readFromDisk: realmsRootPath
-          ? readFromDisk({ dbAdapter, realmsRootPath })
+          ? async (realmURL, overHTTP) => {
+              let reader = await readFromDisk({
+                dbAdapter,
+                realmsRootPath: realmsRootPath!,
+              })(realmURL, overHTTP);
+              await onDiskReader?.();
+              return reader;
+            }
           : undefined,
         createNodeDefinitions: ({ getAuthedFetch }) =>
           makeNodeDefinitions(async (args) => {
@@ -724,7 +734,7 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('a worker with the realms’ volume reads the files it visits there', async function (assert) {
+    async function giveWorkerTheVolume() {
       await dbAdapter.execute(
         `insert into realm_registry (url, kind, disk_id, owner_username)
          values ($1, 'bootstrap', $2, 'node-test_realm')
@@ -732,6 +742,30 @@ module(basename(import.meta.filename), function (hooks) {
         { bind: [realm.url, realmPath] },
       );
       realmsRootPath = realmPath;
+    }
+
+    test('a realm archived while a job runs stops being read from disk', async function (assert) {
+      await giveWorkerTheVolume();
+      onDiskReader = async () => {
+        await dbAdapter.execute(
+          `insert into realm_metadata (url, archived_at) values ($1, now())
+           on conflict (url) do update set archived_at = now()`,
+          { bind: [realm.url] },
+        );
+      };
+      // Enough files without a row to put the card in the job's second chunk.
+      let missing = Array.from(
+        { length: 50 },
+        (_, i) => `${testRealm}missing-${i}.json`,
+      );
+      let requests = await requestsFor(mango, async () => {
+        await checkRowsOf(...missing, mango);
+      });
+      assert.true(requests > 0, 'the realm server is asked for the card');
+    });
+
+    test('a worker with the realms’ volume reads the files it visits there', async function (assert) {
+      await giveWorkerTheVolume();
       let requests = await requestsFor(mango, async () => {
         let [row] = await checkRowsOf(mango);
         assert.strictEqual(row.verdict, 'match');
