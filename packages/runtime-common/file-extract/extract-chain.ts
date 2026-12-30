@@ -61,7 +61,8 @@ export interface ExtractStep {
 // search doc and file-meta resource from it. A step that fails records the
 // first failure as the result's error, and a `FileContentMismatchError` marks
 // the result `mismatch`, so a file whose bytes aren't its type's format still
-// indexes as the supertype that could read it.
+// indexes as the supertype that could read it. A file that couldn't be read is
+// an error instead (`stopError`).
 export async function runExtractChain({
   fileURL,
   fileDefCodeRef,
@@ -89,8 +90,8 @@ export async function runExtractChain({
   options: ExtractOptions;
   // Runs after every attempt, whether it succeeded or not.
   afterAttempt?: () => Promise<void>;
-  // An error that, once an attempt has met it, says nothing about the file:
-  // the walk stops there and reports it.
+  // An error that, once an attempt has met it, says nothing about the file's
+  // type, such as a read that failed: the walk stops there and reports it.
   stopError?: () => unknown;
   // The file's timestamps for the resource's `meta`, read once a step has
   // succeeded.
@@ -136,7 +137,7 @@ export async function runExtractChain({
 
   for (let step of steps) {
     let searchDoc = await tryExtract(step);
-    // An expired session says nothing about the file, so what a class makes
+    // A failed read says nothing about the file's type, so what a class makes
     // without its bytes isn't the file's extract: neither an ancestor that
     // needs no read, nor a class that carries on after a failed one.
     let stop = stopError?.();

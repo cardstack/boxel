@@ -36,8 +36,8 @@ import { registerListUser } from './helpers/workspace-list.ts';
 // cards that use a removed module is `mcp-delete-test.ts`'s.
 // ============================================================================
 
-// The server's realm is served on a port its prerenderer can't load cards
-// from, so the file removed is a plain file, which indexes without rendering.
+// The server's realm is served on a port its prerenderer can't load from, so
+// the file is never indexed. The removal doesn't need it to be.
 const NOTES = '# Notes\n\nWritten before the removal.\n';
 
 function start(
