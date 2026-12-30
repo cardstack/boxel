@@ -1387,6 +1387,56 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test("a file that is gone doesn't wait for another's re-reads", async function (assert) {
+      let release!: () => void;
+      let slept = new Promise<void>((resolve) => (release = resolve));
+      let sleeping!: () => void;
+      let sleeps = new Promise<void>((resolve) => (sleeping = resolve));
+      let old = `${REALM}Person/old`;
+      let recorded = new Map([
+        [`${MANGO}.json`, 1_000],
+        [`${old}.json`, 1],
+      ]);
+      let links = linksOf(await startPass(), [MANGO, VAN_GOGH, old], {
+        rereads: {
+          budget: new WrittenFileRereads({
+            delaysMs: [1],
+            sleep: async () => {
+              sleeping();
+              await slept;
+            },
+            now: () => 1_000_000,
+          }),
+          recordedCreatedAt: async (url) => recorded.get(url),
+        },
+      });
+      let created = links.read(MANGO);
+      await sleeps;
+      let order: string[] = [];
+      let gone = Promise.all(
+        [VAN_GOGH, old].map(async (id) => {
+          assert.strictEqual((await links.read(id)).status, 'not-found');
+          order.push(id);
+        }),
+      );
+      await Promise.race([
+        gone,
+        new Promise((resolve) => setTimeout(resolve, 2_000)),
+      ]);
+      assert.deepEqual(
+        order.sort(),
+        [old, VAN_GOGH].sort(),
+        'neither a file with no record nor one created long ago waits',
+      );
+      release();
+      await gone;
+      assert.strictEqual((await created).status, 'not-found');
+      assert.strictEqual(
+        fetched.filter((url) => url === `${VAN_GOGH}.json`).length,
+        1,
+      );
+    });
+
     test("doesn't take a realm's answer to a caller it refuses as a file", async function (assert) {
       let id = `${REALM}images/gone.svg`;
       let methods: string[] = [];

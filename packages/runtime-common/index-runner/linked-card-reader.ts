@@ -1094,6 +1094,11 @@ class IndexLinkedCardReader implements LinkedCardReader {
     if (first.status !== 'not-found' || !rereads) {
       return first;
     }
+    let recordedCreatedAt = () => rereads.recordedCreatedAt(fileURL);
+    // A file that is gone doesn't wait for a turn it has no use for.
+    if (!(await rereads.budget.mayStillAppear(recordedCreatedAt))) {
+      return first;
+    }
     // The budget is a stretch of time for the realm's view to catch up, and
     // misses that waited side by side would spend it in a fraction of that. So
     // they take turns, and each reads its file again once its turn comes, since
@@ -1107,15 +1112,10 @@ class IndexLinkedCardReader implements LinkedCardReader {
           return again;
         }
       }
-      let { value } = await rereads.budget.reread<FetchedSource>(
-        async () => {
-          let file = await this.#fetchSource(fileURL, request);
-          return file.status === 'not-found'
-            ? { missingStatus: 404 }
-            : { file };
-        },
-        () => rereads.recordedCreatedAt(fileURL),
-      );
+      let { value } = await rereads.budget.reread<FetchedSource>(async () => {
+        let file = await this.#fetchSource(fileURL, request);
+        return file.status === 'not-found' ? { missingStatus: 404 } : { file };
+      }, recordedCreatedAt);
       return value ?? first;
     })();
     let end = () => {
