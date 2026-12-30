@@ -1558,6 +1558,28 @@ export default class StoreService extends Service implements StoreInterface {
     if (opts?.doNotPersist) {
       await this.stopAutoSaving(instance);
     }
+    await this.applyPatch(instance, patch);
+    let shouldPersist = !opts?.doNotPersist;
+    let shouldAwaitPersist = shouldPersist && !opts?.doNotWaitForPersist;
+    let persistedResult: CardDef | CardErrorJSONAPI | undefined = instance;
+
+    if (opts?.doNotPersist) {
+      await this.startAutoSaving(instance);
+    } else if (shouldPersist) {
+      let persistPromise = this.persistAndUpdate(instance, {
+        clientRequestId: opts?.clientRequestId,
+      });
+      if (shouldAwaitPersist) {
+        persistedResult = await persistPromise;
+      }
+    }
+
+    return persistedResult;
+  }
+
+  // Applies a patch to the live instance, in memory only: whether and when
+  // the result is saved is the caller's choice.
+  protected async applyPatch(instance: CardDef, patch: PatchData) {
     // Resolve any linked-card relationships first. This can require a
     // network fetch, and a sibling task elsewhere may mutate other fields on
     // this same live instance while we wait. Snapshotting the instance below
@@ -1613,22 +1635,6 @@ export default class StoreService extends Service implements StoreInterface {
       doc.data.meta = merge(doc.data.meta, patch.meta);
     }
     await api.updateFromSerialized(instance, doc, this.store);
-    let shouldPersist = !opts?.doNotPersist;
-    let shouldAwaitPersist = shouldPersist && !opts?.doNotWaitForPersist;
-    let persistedResult: CardDef | CardErrorJSONAPI | undefined = instance;
-
-    if (opts?.doNotPersist) {
-      await this.startAutoSaving(instance);
-    } else if (shouldPersist) {
-      let persistPromise = this.persistAndUpdate(instance, {
-        clientRequestId: opts?.clientRequestId,
-      });
-      if (shouldAwaitPersist) {
-        persistedResult = await persistPromise;
-      }
-    }
-
-    return persistedResult;
   }
 
   // Instances only: the query runs against the search requesting full
@@ -2795,6 +2801,12 @@ export default class StoreService extends Service implements StoreInterface {
     );
   }
 
+  // Whether a card's timers are held while it deserializes, so a prerender
+  // captures one deterministic render. Wherever persistence is blocked.
+  protected stubsRenderTimers(): boolean {
+    return this.renderContextBlocksPersistence();
+  }
+
   private async createFromSerialized<T extends CardDef>(
     resource: LooseCardResource,
     doc: LooseSingleCardDocument | CardDocument,
@@ -2803,8 +2815,7 @@ export default class StoreService extends Service implements StoreInterface {
     hydrateFieldsMs?: Record<string, number>,
   ): Promise<T> {
     let api = await this.cardService.getAPI();
-    let shouldStubTimers =
-      this.renderContextBlocksPersistence() && !isTesting();
+    let shouldStubTimers = this.stubsRenderTimers() && !isTesting();
     let performCreate = async () =>
       (await api.createFromSerialized(resource, doc, relativeTo, {
         store: this.store,
@@ -4257,9 +4268,10 @@ export default class StoreService extends Service implements StoreInterface {
     if (!isCardInstance(instanceOrError)) {
       return;
     }
-    if (this.renderContextBlocksPersistence()) {
-      // Persistence is blocked in this context, so the change subscription that
-      // drives autosave can never produce a save. Skipping it avoids the
+    if (!this.autoSaves()) {
+      // Autosave is off in this context (always where persistence is
+      // blocked), so the change subscription that drives it would never
+      // produce a save. Skipping it avoids the
       // per-instance subscribe/unsubscribe churn — and the `getFields`
       // dependency-graph walk each one triggers — for every instance a render
       // loads.
@@ -4271,6 +4283,12 @@ export default class StoreService extends Service implements StoreInterface {
     this.cardApiCache = await this.cardService.getAPI();
     this.cardApiCache.unsubscribeFromChanges(instance, this.onInstanceUpdated);
     this.cardApiCache.subscribeToChanges(instance, this.onInstanceUpdated);
+  }
+
+  // Whether a card's own changes are saved as they happen. Never where
+  // persistence is blocked.
+  protected autoSaves(): boolean {
+    return !this.renderContextBlocksPersistence();
   }
 
   private async stopAutoSaving(instanceOrError: CardDef | CardErrorJSONAPI) {
@@ -5781,12 +5799,18 @@ export default class StoreService extends Service implements StoreInterface {
     });
   }
 
+  // Whether this store listens for the realm events that reload what it
+  // holds when a realm re-indexes it. Host mode listens for none.
+  protected subscribesToRealmEvents(): boolean {
+    return !this.hostModeService.isActive;
+  }
+
   // Answers whether the realm is known, so a caller can try again once it is.
   private subscribeToRealm(
     url: RealmResourceIdentifier | URL,
     { warn = true }: { warn?: boolean } = {},
   ): boolean {
-    if (this.hostModeService.isActive) {
+    if (!this.subscribesToRealmEvents()) {
       return true;
     }
 
