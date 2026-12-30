@@ -44,8 +44,9 @@ if [ "${#missing[@]}" -gt 0 ]; then
 ${missing[*]}. A project setting enables a plugin but doesn't fetch it. Before
 any other work, ask the user to run, for each one:
   claude plugin install <plugin> --scope local
-then /reload-plugins. Until then a review of a UI change runs without that
-lens, and its opening sentence has to say which lens skill wasn't reviewed.
+then /reload-plugins. Until then this session can't load those lens skills.
+Posting a review of a UI change still needs a full UI lens run, which the
+review gate starts on its own and which doesn't need these plugins.
 EOF
 fi
 

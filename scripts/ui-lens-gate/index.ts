@@ -1,64 +1,21 @@
 // The Amp plugin. Published as a copy to Cardstack's Workspace Plugins; this
 // directory is the source.
 
-import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import type { PluginAPI, PluginUI } from '@ampcode/plugin';
 
-import {
-  checkoutRepo,
-  localDiff,
-  namedRepo,
-  REPOS,
-  reviewDiff,
-} from './diff.mjs';
+import { checkoutRepo, reviewDiff } from './diff.mjs';
 import { POST_WITHOUT, refusal, TRY_AGAIN } from './gate.mjs';
+import { inGatedRepo, lensRun } from './lens.mjs';
 import { savedRun, stopRuns } from './run.mjs';
-import {
-  isRunning,
-  savedSkip,
-  saveSkip,
-  startRun,
-  waitForRun,
-} from './state.mjs';
+import { isRunning, savedSkip, saveSkip, startRun } from './state.mjs';
 
 export const description =
   'Runs the full UI lens before a review of a Boxel UI change is posted.';
 
 // Below the limit a client may put on one tool call.
 const TOOL_WAIT = 4 * 60 * 1000;
-
-interface Finding {
-  file: string;
-  line: number;
-  owner: string;
-  introduced: boolean;
-  problem: string;
-  fix: string;
-}
-
-function report(run: any): string {
-  if (!run.complete) {
-    return `The UI lens couldn't complete: ${run.reason}. Fix the cause and call this tool with retry set to true. Posting a review without it asks the person first.`;
-  }
-  let { findings, unverified, hits } = run.result;
-  let list = (introduced: boolean) =>
-    findings
-      .filter((finding: Finding) => finding.introduced === introduced)
-      .map(
-        ({ file, line, owner, problem, fix }: Finding) =>
-          `- ${file}:${line} (${owner}) ${problem} Fix: ${fix}`,
-      )
-      .join('\n') || '- none';
-  return [
-    `The full UI lens ran on ${run.head.slice(0, 10)} in ${run.seconds} seconds (${run.cli}): ${run.files.length} files, ${hits.length} pattern hits, all steps and domains.`,
-    `Findings the change introduced:\n${list(true)}`,
-    `Findings that were there before:\n${list(false)}`,
-    `Not checked, because it needs a rendered page:\n${unverified.map((item: string) => `- ${item}`).join('\n') || '- none'}`,
-    "Findings don't block. Check each against the code before acting on it. A UI change made after this needs a new run.",
-  ].join('\n\n');
-}
 
 async function ask(ui: PluginUI, reason: string) {
   let person: string | undefined;
@@ -83,19 +40,6 @@ interface GatedCall {
   tool_name: string;
   tool_input: Record<string, unknown>;
   cwd: string;
-}
-
-// Whether a call the gate can't fully read is on a repository it covers. A
-// directory that is a variable, or doesn't exist yet, falls back to the call's.
-async function inGatedRepo(
-  action: { cwd: string; repo?: string; selector?: string },
-  cwd: string,
-) {
-  let repo = namedRepo(action);
-  if (repo && !/[$`]/.test(repo)) {
-    return REPOS.has(repo);
-  }
-  return Boolean(await checkoutRepo(existsSync(action.cwd) ? action.cwd : cwd));
 }
 
 export default function (amp: PluginAPI) {
@@ -133,8 +77,11 @@ export default function (amp: PluginAPI) {
     try {
       message = await refusal(call, {
         ask: (reason: string) => ask(ctx.ui, reason),
-        inGatedRepo: (action: Parameters<typeof inGatedRepo>[0]) =>
-          inGatedRepo(action, cwd),
+        inGatedRepo: (action: {
+          cwd: string;
+          repo?: string;
+          selector?: string;
+        }) => inGatedRepo(action, cwd),
         isRunning,
         reviewDiff,
         savedRun,
@@ -185,30 +132,8 @@ export default function (amp: PluginAPI) {
       },
       required: ['directory'],
     },
-    async execute({ directory, pull_request, repository, retry }) {
-      let cwd = String(directory);
-      let diff = await (pull_request
-        ? reviewDiff({ cwd, repo: repository, selector: String(pull_request) })
-        : localDiff(cwd));
-      if (!diff) {
-        return "This isn't a repository the UI lens covers.";
-      }
-      if (!diff.key) {
-        return 'This change has no UI files, so it needs no lens run.';
-      }
-      let saved = (await isRunning(diff.key))
-        ? undefined
-        : await savedRun(diff.key);
-      if (!saved || (retry && !saved.complete)) {
-        await startRun(diff);
-        saved = await waitForRun(diff.key, TOOL_WAIT);
-      }
-      if (saved) {
-        return report(saved);
-      }
-      return (await isRunning(diff.key))
-        ? 'The UI lens is still running. Call this tool again to keep waiting.'
-        : "The UI lens ended without saving a result. Tell the person, and don't retry in a loop.";
+    async execute(args) {
+      return lensRun(args, { startRun, timeout: TOOL_WAIT });
     },
   });
 }

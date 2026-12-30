@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
 
-import { publishedBody, readReview } from './commands.mjs';
+import { postsAlone, publishedBody, readReview } from './commands.mjs';
 import { findHits, numberHits } from './hits.mjs';
 import { subscriptionEnv } from './run.mjs';
 import { reviewActions } from './targets.mjs';
@@ -291,6 +295,94 @@ test('a GraphQL review read from stdin is found', () => {
   let [review] = actions(`gh api graphql -F query=@- <<'EOF'\n${query}\nEOF`);
   assert.deepEqual([review.kind, review.nodeId], ['review', 'PR_abc123def']);
   assert.equal(readReview(review.input, review).body, 'hi');
+});
+
+test("a review's body is read from a file, a JSON payload, or GitHub for a pending review", () => {
+  let dir = mkdtempSync(join(tmpdir(), 'ui-lens-body-'));
+  // gh prints the pending review's body.
+  writeFileSync(join(dir, 'gh'), "#!/bin/sh\nprintf 'pending body'\n");
+  chmodSync(join(dir, 'gh'), 0o755);
+  writeFileSync(join(dir, 'review.md'), 'from a file');
+  writeFileSync(
+    join(dir, 'review.json'),
+    JSON.stringify({ body: 'from JSON', event: 'COMMENT' }),
+  );
+  let path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    let body = (command) =>
+      publishedBody({ tool_name: 'Bash', tool_input: { command }, cwd: dir });
+    let post = 'gh api repos/cardstack/boxel/pulls/12/reviews';
+    assert.equal(
+      body('gh pr review 12 --comment --body-file review.md'),
+      'from a file',
+    );
+    assert.equal(
+      body(`${post} -f event=COMMENT -F body=@review.md`),
+      'from a file',
+    );
+    assert.equal(body(`${post} --input review.json`), 'from JSON');
+    assert.equal(
+      body(
+        `${post} --input - <<'EOF'\n{"body": "from stdin", "event": "COMMENT"}\nEOF`,
+      ),
+      'from stdin',
+    );
+    assert.match(
+      body(`${post}/55/events -X POST -f event=COMMENT`),
+      /pending body/,
+    );
+    assert.match(
+      publishedBody({
+        tool_name: 'mcp__github__pull_request_review_write',
+        tool_input: {
+          owner: 'cardstack',
+          repo: 'boxel',
+          pullNumber: 12,
+          method: 'submit_pending',
+          event: 'COMMENT',
+        },
+        cwd: dir,
+      }),
+      /pending body/,
+    );
+    let mutation = (event) =>
+      `gh api graphql -f query='mutation { addPullRequestReview(input: {pullRequestId: "PR_kwDOAbcdef1234", body: "inline"${event}}) { clientMutationId } }'`;
+    assert.equal(body(mutation(', event: COMMENT')), 'inline');
+    // Without an event the review stays pending, where nobody sees it.
+    assert.equal(body(mutation('')), undefined);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test('a post the person confirms does nothing else', () => {
+  let review = 'gh pr review 12 --comment';
+  let alone = (command) =>
+    postsAlone({ tool_name: 'Bash', tool_input: { command } });
+  for (let command of [
+    `${review} --body-file review.md`,
+    `${review} --body "Not run; a > b | c"`,
+    `${review} --body-file - <<'EOF'\nNot run.\nwith; | > and words\nEOF`,
+  ]) {
+    assert.equal(alone(command), true, command);
+  }
+  for (let command of [
+    `${review} --body-file review.md && printf x >> .git/info/exclude`,
+    `${review} --body-file review.md > /dev/null`,
+    `cd .git && ${review} --body-file review.md`,
+    `${review} --body "$(printf x >> .git/info/exclude)"`,
+    `${review} -b x -F <(tee -a .git/info/exclude </dev/null)`,
+    `${review} --body-file - <<EOF\nNot run.$(printf x >> .git/x)\nEOF`,
+    `${review} --body-file - <<'EOF'\nx\nEOF\nprintf x > .git/hooks/post-checkout`,
+    `${review} --body-file review.md\nreboot`,
+  ]) {
+    assert.equal(alone(command), false, command);
+  }
+  assert.equal(
+    postsAlone({ tool_name: 'mcp__github__pull_request_review_write' }),
+    true,
+  );
 });
 
 test('a run gets no variable that would bill an API key or another provider', () => {

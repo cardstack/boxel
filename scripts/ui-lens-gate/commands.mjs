@@ -1,5 +1,5 @@
 // Reads shell commands and tool calls that post a pull request review. Shared
-// by the Claude Code hook (.claude/hooks/require-skill.mjs) and the Amp plugin,
+// by the Claude Code hook (.claude/hooks/ui-lens-gate.mjs) and the Amp plugin,
 // so it keeps no state between calls: the plugin's process outlives a call.
 
 import { execFileSync } from 'node:child_process';
@@ -778,4 +778,30 @@ function readBody(input, target) {
       /\bbody\s*:\s*\\?"((?:[^"\\]|\\.)*?)\\?"/.exec(target.query)?.[1] ?? '';
   }
   return { body, event, unread };
+}
+
+// A call the person confirms posts the review and does nothing else: Claude
+// Code can skip a hook's prompt for a command that also writes protected
+// paths, and the person should see the whole of what they approve.
+export function postsAlone(input) {
+  if (input.tool_name !== 'Bash') {
+    return true;
+  }
+  let text = commandText(input).trim();
+  // A substitution runs inside double quotes and unquoted heredocs too, where
+  // it is blanked, so none is allowed anywhere. A body that needs one comes
+  // from a file.
+  if (/\$\(|`|[<>]\(/.test(text)) {
+    return false;
+  }
+  // Quoted text and heredoc bodies are blanked, leaving each body a line of
+  // underscores and its closing delimiter.
+  let [first, ...rest] = unquoted(text).split('\n');
+  let delimiters = [...first.matchAll(/<<-?\s*['"]?(\w+)['"]?/g)].map(
+    ([, word]) => word,
+  );
+  return (
+    !/[;&|]|>/.test(first.replace(/<<-?\s*['"]?\w+['"]?/g, '')) &&
+    rest.every((line) => /^_*$/.test(line) || delimiters.includes(line.trim()))
+  );
 }

@@ -8,14 +8,10 @@
 // Each rule names a skill and says which tool calls need it. A call that
 // matches a rule is allowed once the transcript of the session or subagent
 // making it shows the skill was loaded (through the Skill tool or its slash
-// command), and refused with the skill's name otherwise. The UI-lens rules
-// also accept a Read of a file of the skill, for a copy the Skill tool can't
-// load, and for a skill the session can't load at all, a review body that
-// says it wasn't reviewed; they read the transcript (the skill listing, the
-// loads) to decide whether they match, so a review of a UI change reads it
-// even when the rule ends up not matching. A call no other rule matches
-// never reads a transcript. Rules err toward matching: a needless refusal
-// costs one skill load, and a miss is the mistake the rule exists for.
+// command), and refused with the skill's name otherwise. A call no rule
+// matches never reads a transcript. Rules err toward matching: a needless
+// refusal costs one skill load, and a miss is the mistake the rule exists
+// for. A review of a UI change is gated by ui-lens-gate.mjs, not here.
 //
 // The hook fails open: input it can't parse, or a transcript it can't find or
 // read, allows the call rather than wedging the session.
@@ -27,12 +23,6 @@ import { basename, dirname, join } from 'node:path';
 import {
   GH_REPO_FLAG,
   fileText,
-  UI_FILE,
-  TEST_FILE,
-  reviewTarget,
-  NODE_PULL_REQUEST,
-  gh,
-  publishedBody,
 } from '../../scripts/ui-lens-gate/commands.mjs';
 
 const MANIFEST = /(^|\/)packages\/catalog\/test-subset\.json$/;
@@ -105,206 +95,6 @@ function inCatalogCheckout(cwd) {
   }
 }
 
-// The UI files the reviewed pull request changes. Every UI-lens rule asks,
-// so the diff is read once. A pull request or diff that can't be read allows
-// the review rather than refusing every one.
-let uiFiles;
-function changedUIFiles(input) {
-  if (uiFiles) {
-    return uiFiles;
-  }
-  uiFiles = [];
-  let target = reviewTarget(input);
-  if (!target) {
-    return uiFiles;
-  }
-  try {
-    if (target.nodeId) {
-      let [repo, number] = gh(
-        [
-          'api',
-          'graphql',
-          '-f',
-          `query=${NODE_PULL_REQUEST}`,
-          '-f',
-          `id=${target.nodeId}`,
-          '--jq',
-          '.data.node | (.pullRequest // .) | "\\(.repository.nameWithOwner) \\(.number)"',
-        ],
-        target.cwd,
-      )
-        .trim()
-        .split(' ');
-      target = { ...target, repo, selector: number };
-    }
-    let args = ['pr', 'diff', '--name-only'];
-    if (target.selector) {
-      args.push(target.selector);
-    }
-    if (target.repo) {
-      args.push('--repo', target.repo);
-    }
-    let names;
-    try {
-      names = gh(args, target.cwd);
-    } catch {
-      // gh pr diff refuses a diff too large to render; the files endpoint
-      // still lists up to 3000.
-      let url = gh(
-        ['pr', 'view', ...args.slice(3), '--json', 'url', '--jq', '.url'],
-        target.cwd,
-      );
-      let [, repo, number] =
-        /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url) ?? [];
-      names = gh(
-        [
-          'api',
-          '--paginate',
-          `repos/${repo}/pulls/${number}/files`,
-          '--jq',
-          '.[].filename',
-        ],
-        target.cwd,
-      );
-    }
-    uiFiles = names
-      .split('\n')
-      .map((file) => file.trim())
-      .filter((file) => UI_FILE.test(file) && !TEST_FILE.test(file));
-  } catch {
-    uiFiles = [];
-  }
-  return uiFiles;
-}
-
-// The skills in this session's skill listing, which the transcript records.
-// undefined when it can't say: no listing was found.
-let listed;
-function canLoad(input, skill) {
-  if (!listed) {
-    listed = new Set();
-    // A subagent's listing may be only in the main session's transcript,
-    // which a fork's already includes.
-    let texts = [sessionTranscript(input) ?? ''];
-    if (input.agent_id && input.agent_type !== 'fork') {
-      try {
-        texts.push(readFileSync(input.transcript_path, 'utf8'));
-      } catch {
-        // The subagent's own transcript still counts.
-      }
-    }
-    for (let line of texts.join('\n').split('\n')) {
-      if (!line.includes('"skill_listing"')) {
-        continue;
-      }
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      let content = entry?.attachment?.content;
-      if (
-        entry?.attachment?.type !== 'skill_listing' ||
-        typeof content !== 'string'
-      ) {
-        continue;
-      }
-      for (let [, name] of content.matchAll(/^- (\S+?):?(?:\s|$)/gm)) {
-        listed.add(name);
-      }
-    }
-  }
-  return listed.size ? listed.has(skill) : undefined;
-}
-
-// The review's body, read once: every UI-lens rule asks, and a pending
-// review's body comes from GitHub.
-let body;
-function reviewBody(input) {
-  body ??= { text: publishedBody(input) };
-  return body.text;
-}
-
-// A sentence of the body that names the skill and says it didn't run.
-const NOT_REVIEWED = /\bnot\b|n't\b|\bskipped\b/i;
-function namesAsNotReviewed(text, skill) {
-  return text
-    .split(/(?<=[.!?])\s+|\n/)
-    .some(
-      (sentence) => sentence.includes(skill) && NOT_REVIEWED.test(sentence),
-    );
-}
-
-// The plugin a lens skill comes from, for the install hint.
-const LENS_PLUGINS = {
-  'boxel-skills': 'boxel-skills@cardstack-boxel',
-  interfaces: 'interfaces@interfaces',
-};
-
-// `load` is the name the Skill tool loads the skill by. A `.gts`-only rule
-// applies when the change has a `.gts` file.
-function uiLensRule(load, { gtsOnly = false } = {}) {
-  let skill = load.split(':').pop();
-  return {
-    skill,
-    load,
-    why: 'A review of a UI change runs the UI lens in .claude/skills/pr-review/references/ui-lens.md, which loads these skills and runs them in full.',
-    matches(input) {
-      let files = changedUIFiles(input);
-      if (!files.length) {
-        return false;
-      }
-      if (gtsOnly && !files.some((file) => file.endsWith('.gts'))) {
-        return false;
-      }
-      let available = canLoad(input, load);
-      if (available) {
-        return 'posting a review of a UI change';
-      }
-      // A skill this session can't load can't be required. Reading another
-      // copy of it (boxel-ui-guidelines from the fetch:skills cache) stands
-      // in for it; otherwise the review's body says it wasn't reviewed,
-      // naming better-interface for the whole interfaces plugin when that is
-      // what's missing.
-      let transcript = sessionTranscript(input);
-      if (
-        transcript === undefined ||
-        loaded(transcript, skill) ||
-        readSkillFile(transcript, skill)
-      ) {
-        return false;
-      }
-      let [prefix] = load.split(':');
-      let named =
-        prefix === 'interfaces' &&
-        !canLoad(input, 'interfaces:better-interface')
-          ? 'better-interface'
-          : skill;
-      // Only the call that publishes has to carry the statement.
-      let text = reviewBody(input);
-      if (text === undefined || namesAsNotReviewed(text, named)) {
-        return false;
-      }
-      let plugin = LENS_PLUGINS[prefix];
-      if (available === undefined) {
-        // No skill listing was found, so whether the session can load the
-        // skill is unknown: either answer satisfies the rule.
-        return {
-          refusal: `Posting a review of a UI change needs the \`${skill}\` skill. Load it with the Skill tool (skill: "${load}") and run it, or, if this session can't load it, say in the review's opening sentence that \`${named}\` wasn't reviewed, then retry.`,
-        };
-      }
-      return {
-        refusal:
-          `This session can't load \`${named}\`` +
-          (plugin
-            ? `: the \`${plugin}\` plugin isn't installed here, or wasn't when this session started. Ask the user to run \`claude plugin install ${plugin} --scope local\` and /reload-plugins, then load the skill and run the lens. Only when it can't be installed here, say in the review's opening sentence that \`${named}\` wasn't reviewed, then retry.`
-            : `, so the review's opening sentence has to say \`${named}\` wasn't reviewed, and this one doesn't. Say so, then retry.`),
-      };
-    },
-  };
-}
-
 const rules = [
   {
     skill: 'catalog-test-subset',
@@ -372,18 +162,6 @@ const rules = [
       );
     },
   },
-  uiLensRule('gts-component-conventions', { gtsOnly: true }),
-  uiLensRule('boxel-skills:boxel-ui-guidelines'),
-  // better-interface, then each of its domains in its order.
-  ...[
-    'better-interface',
-    'better-accessibility',
-    'better-layout',
-    'better-writing',
-    'better-typography',
-    'better-colors',
-    'better-ui',
-  ].map((skill) => uiLensRule(`interfaces:${skill}`)),
 ];
 
 // A loaded skill is a user message whose text block opens with "Base
@@ -423,37 +201,6 @@ function loaded(transcript, skill) {
       ) {
         return true;
       }
-    }
-  }
-  return false;
-}
-
-// Whether the session read a file of the skill with the Read tool, as it
-// does for a copy the Skill tool can't load: its SKILL.md, or one of its
-// references, which is where boxel-ui-guidelines keeps the procedure itself.
-function readSkillFile(transcript, skill) {
-  for (let line of transcript.split('\n')) {
-    if (!line.includes(`/${skill}/`)) {
-      continue;
-    }
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    let content = entry?.message?.content;
-    if (
-      entry?.type === 'assistant' &&
-      Array.isArray(content) &&
-      content.some(
-        (block) =>
-          block?.type === 'tool_use' &&
-          block.name === 'Read' &&
-          String(block.input?.file_path ?? '').includes(`/${skill}/`),
-      )
-    ) {
-      return true;
     }
   }
   return false;
@@ -515,13 +262,6 @@ for (let rule of rules) {
   if (!action) {
     continue;
   }
-  if (action.refusal) {
-    if (!refusals.includes(action.refusal)) {
-      refusals.push(action.refusal);
-      whys.add(rule.why);
-    }
-    continue;
-  }
   let transcript = sessionTranscript(input);
   if (transcript === undefined) {
     process.exit(0);
@@ -529,7 +269,7 @@ for (let rule of rules) {
   if (!loaded(transcript, rule.skill)) {
     refusals.push(
       `${action} needs the \`${rule.skill}\` skill, which this session hasn't loaded. ` +
-        `Load it with the Skill tool (skill: "${rule.load ?? rule.skill}"), follow it, then retry.`,
+        `Load it with the Skill tool (skill: "${rule.skill}"), follow it, then retry.`,
     );
     whys.add(rule.why);
   }
