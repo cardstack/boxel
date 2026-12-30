@@ -101,8 +101,9 @@ module('Acceptance | host URL manager', function (hooks) {
 
     assert.deepEqual(fake.calls, [`mount ${SPACE_URL}`]);
     assert
-      .dom('[data-test-mounted-at]')
-      .isFocused('focus moves to the list when the button is gone');
+      .dom('[data-test-host-url-notice]')
+      .isFocused('focus moves to the notice when the button is gone')
+      .containsText(`open it at ${SPACE_URL.replace('https://', '')}`);
     assert
       .dom(`[data-test-host-url="${SPACE_URL}"] a`)
       .hasAttribute('href', SPACE_URL);
@@ -205,7 +206,7 @@ module('Acceptance | host URL manager', function (hooks) {
       .dom(`[data-test-host-url="${shopURL}"] [data-test-host-url-canonical]`)
       .exists();
     assert
-      .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+      .dom('[data-test-host-url-notice]')
       .containsText(`shop.${siteDomain}/ is now the canonical host URL`);
   });
 
@@ -266,7 +267,7 @@ module('Acceptance | host URL manager', function (hooks) {
       .exists();
     assert.dom('[data-test-confirm-unmount]').doesNotExist();
     assert
-      .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+      .dom('[data-test-host-url-notice]')
       .containsText(`shop.${siteDomain}/ is now the canonical host URL`);
   });
 
@@ -287,7 +288,7 @@ module('Acceptance | host URL manager', function (hooks) {
       .dom('[data-test-mount="boxel-space"]')
       .isEnabled('the address can be mounted again');
     assert
-      .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+      .dom('[data-test-host-url-notice]')
       .containsText('is no longer on the web');
   });
 
@@ -322,13 +323,11 @@ module('Acceptance | host URL manager', function (hooks) {
       await openManager();
       await click(`[data-test-unmount-host-url="${SPACE_URL}"]`);
       await click('[data-test-confirm-unmount-button]');
-      await waitFor(
-        '[data-test-host-url-toaster] [data-test-pretui-toast-item]',
-      );
+      await waitFor('[data-test-host-url-notice]');
 
       assert.deepEqual(fake.calls, ['canonical b', 'unmount a']);
       assert
-        .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+        .dom('[data-test-host-url-notice]')
         .containsText('which was unmounted');
     } finally {
       realmServer.unmountHostURL = fakeUnmount;
@@ -361,7 +360,7 @@ module('Acceptance | host URL manager', function (hooks) {
         .dom(`[data-test-host-url="${shopURL}"] [data-test-host-url-canonical]`)
         .exists('the list shows the canonical host URL moved');
       assert
-        .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+        .dom('[data-test-host-url-notice]')
         .containsText('which was not unmounted');
     } finally {
       realmServer.unmountHostURL = fakeUnmount;
@@ -477,8 +476,9 @@ module('Acceptance | host URL manager', function (hooks) {
     assert.deepEqual(fake.calls, [`take over ${SPACE_URL}`]);
     assert.dom('[data-test-legacy-site-blocks]').doesNotExist();
     assert
-      .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
-      .containsText('The legacy workspace is now private');
+      .dom('[data-test-host-url-notice]')
+      .isFocused('focus moves to what the change did')
+      .containsText('Your old published site was kept as a private workspace');
   });
 
   test('unpublishes a legacy workspace left at an address the workspace is already mounted at', async function (assert) {

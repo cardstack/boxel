@@ -2,7 +2,6 @@ import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
-import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -11,12 +10,10 @@ import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
-import { ToastStore, Toaster } from '@cardstack/pretui/components/toaster';
 import { Tooltip } from '@cardstack/pretui/components/tooltip';
 import { Link } from '@cardstack/pretui/components/typography';
 import { not } from '@cardstack/pretui/helpers';
 import { restartableTask, task, timeout } from 'ember-concurrency';
-import { modifier } from 'ember-modifier';
 
 import {
   ensureTrailingSlash,
@@ -86,6 +83,13 @@ interface Signature {
   };
 }
 
+// What a change that went through did, shown above the addresses.
+interface Notice {
+  tone: 'success' | 'warning';
+  title: string;
+  message: string;
+}
+
 const CANONICAL_EXPLANATION =
   'The main address of this workspace. Search engines, link previews and the sitemap use it, whichever address a visitor opens.';
 const MAKE_CANONICAL_EXPLANATION =
@@ -117,8 +121,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   // The new canonical host URL the user picked, when the canonical one is
   // unmounted and more than one other remains.
   @tracked private newCanonicalId: string | undefined;
-  private toasts = new ToastStore();
-  private mountedList: HTMLElement | undefined;
+  // What the last change did, until the next one starts.
+  @tracked private notice: Notice | undefined;
 
   constructor(owner: Owner, args: ContentArgs) {
     super(owner, args);
@@ -293,6 +297,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   // Runs a change to `url`, and marks that URL busy while it runs.
   private async changing(url: string, change: () => Promise<void>) {
+    this.notice = undefined;
     this.pendingURL = url;
     try {
       await change();
@@ -305,29 +310,16 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     await this.hostUrlService.refresh(this.args.realmURL);
   };
 
-  private registerMountedList = modifier((element: HTMLElement) => {
-    this.mountedList = element;
-    return () => {
-      this.mountedList = undefined;
-    };
-  });
-
-  // An address leaves the form once it is mounted, with the button that had
-  // focus. Focus then moves to the list the address is now in.
-  private focusMountedList() {
-    schedule('afterRender', () => this.mountedList?.focus());
-  }
-
   private mountTask = task(async (url: string) => {
     this.setError(url, undefined);
     await this.changing(url, async () => {
       try {
         await this.hostUrlService.mount(this.args.realmURL, url);
-        this.toasts.show({
-          title: `${displayURL(url)} now serves ${this.args.realmName}`,
+        this.notice = {
           tone: 'success',
-        });
-        this.focusMountedList();
+          title: `${this.args.realmName} is live`,
+          message: `Visitors can open it at ${displayURL(url)}.`,
+        };
       } catch (error) {
         this.setError(url, error);
       }
@@ -348,12 +340,11 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           this.args.realmURL,
           legacySite.url,
         );
-        this.toasts.show({
-          title: `${displayURL(url)} now serves ${this.args.realmName}`,
-          message: `The legacy workspace is now private: “${legacyWorkspaceName(this.args.realmName)}”.`,
+        this.notice = {
           tone: 'success',
-        });
-        this.focusMountedList();
+          title: `${this.args.realmName} is live`,
+          message: `Visitors can open it at ${displayURL(url)}. Your old published site was kept as a private workspace, “${legacyWorkspaceName(this.args.realmName)}”.`,
+        };
       } catch (error) {
         this.setError(url, error);
       }
@@ -470,7 +461,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   }
 
   // Makes `newCanonical` canonical when it is given, then unmounts `hostURL`.
-  // A toast says when the canonical host URL moved, including when the
+  // A notice says when the canonical host URL moved, including when the
   // unmount is then refused.
   private unmountTask = task(
     async (hostURL: HostURL, newCanonical: HostURL | undefined) => {
@@ -502,19 +493,19 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         }
       });
       if (newCanonical && movedCanonical) {
-        this.toasts.show({
+        this.notice = {
+          tone: unmounted ? 'success' : 'warning',
           title: `${displayURL(newCanonical.url)} is now the canonical host URL`,
           message: unmounted
             ? `It took over from ${displayURL(hostURL.url)}, which was unmounted.`
             : `It took over from ${displayURL(hostURL.url)}, which was not unmounted.`,
-          tone: unmounted ? 'success' : 'warning',
-        });
+        };
       } else if (unmounted && this.hostURLs.length === 0) {
-        this.toasts.show({
+        this.notice = {
+          tone: 'success',
           title: `${displayURL(hostURL.url)} was unmounted`,
           message: `${this.args.realmName} is no longer on the web.`,
-          tone: 'success',
-        });
+        };
       }
     },
   );
@@ -622,6 +613,17 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         @recheckHomePage={{this.recheckHomePage}}
       >
         <:address>
+          {{! The button that made the change goes away with it, so focus moves
+              to what the change did. }}
+          {{#if this.notice}}
+            <Alert
+              @tone={{this.notice.tone}}
+              @title={{this.notice.title}}
+              tabindex='-1'
+              {{focusOnInsert}}
+              data-test-host-url-notice
+            >{{this.notice.message}}</Alert>
+          {{/if}}
           <DanglingRoutingWarning @rules={{this.danglingRules}} />
           {{#if this.homePage}}
             {{#unless this.canMount}}
@@ -634,8 +636,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
             <section
               class='section'
               aria-labelledby='host-urls-mounted'
-              tabindex='-1'
-              {{this.registerMountedList}}
               data-test-mounted-at
             >
               <h4 id='host-urls-mounted' class='section-title'>Mounted at</h4>
@@ -810,7 +810,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         </:address>
       </HostURLWizard>
     {{/if}}
-    <Toaster @store={{this.toasts}} data-test-host-url-toaster />
 
     <style scoped>
       .muted {
@@ -826,10 +825,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);
-      }
-      /* It takes focus only from code, after a mount. */
-      .section:focus {
-        outline: none;
       }
       .section-title {
         font-size: var(--boxel-font-size-sm);
