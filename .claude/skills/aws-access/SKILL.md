@@ -414,24 +414,33 @@ The realm-server's persistent storage lives on EFS, mounted into the realm-serve
 2. The fs-explorer task's IAM role has `elasticfilesystem:ClientMount` and `ClientRootAccess`, which reading as root needs, but **not** `ClientWrite`. The file system's own policy (`aws_efs_file_system_policy.storage` in infra's `boxel-realm-server` config) grants the realm server alone, so EFS holds every other client to its role.
 3. Caddy `file-server` has no write endpoints.
 
-To see what EFS lets each client do, read the permissions it recorded for each connection. `NewClientConnection` is a client connecting, and `UpdateClientConnection` is a connected client whose permissions changed. Only `boxel-realm-server` and `boxel-realm-historian` should have `ClientWrite`. Start at or after the time the file system's policy was applied: a connection made before it keeps a record that shows `ClientWrite`, even once EFS has taken write away. A client that connects without a role may not be recorded, so finding none doesn't show that none tried.
+To see what EFS lets each client of the realms' file system do, read the permissions it recorded for each connection. `NewClientConnection` is a client connecting, and `UpdateClientConnection` is a connected client whose permissions changed. Only `boxel-realm-server` and `boxel-realm-historian` should have `ClientWrite`. The lookup starts when the file system's policy was applied: a connection made before it keeps a record that shows `ClientWrite`, even once EFS has taken write away. When CloudTrail, which keeps 90 days, has no record of the policy being applied, every connection it has came after the policy, and the lookup reads them all. A client that connects without a role may not be recorded, so finding none doesn't show that none tried.
 
 ```sh
 PROFILE=claude-staging                         # or claude-prod
-SINCE=2027-01-05T15:00:00Z                     # no earlier than the policy; CloudTrail keeps 90 days
+CLUSTER=staging                                # or production
+FS=$(aws --profile $PROFILE ecs describe-task-definition \
+  --task-definition boxel-realm-server-$CLUSTER \
+  --query 'taskDefinition.volumes[].efsVolumeConfiguration.fileSystemId | [0]' --output text)
+SINCE=$(aws --profile $PROFILE cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=PutFileSystemPolicy \
+  --query 'Events[].CloudTrailEvent' --output json \
+  | jq -r --arg fs "$FS" '[.[] | fromjson
+      | select(.requestParameters.fileSystemId == $fs and .errorCode == null)][0].eventTime // empty')
 for EVENT in NewClientConnection UpdateClientConnection; do
-  aws --profile $PROFILE cloudtrail lookup-events --start-time "$SINCE" \
+  aws --profile $PROFILE cloudtrail lookup-events --start-time "${SINCE:-2020-01-01T00:00:00Z}" \
     --lookup-attributes AttributeKey=EventName,AttributeValue=$EVENT \
     --query 'Events[].CloudTrailEvent' --output json \
-    | jq -r '.[] | fromjson | [.eventTime, .eventName,
-        (.userIdentity.sessionContext.sessionIssuer.userName // .userIdentity.accountId),
-        (.serviceEventDetails.sourceIpAddress // ""),
-        ([.resources[]?.ARN | select(contains(":file-system/")) | split("/")[1]] | join(",")),
-        (.serviceEventDetails.permissions | tojson), (.errorCode // "")] | @tsv'
+    | jq -r --arg fs "$FS" '.[] | fromjson
+        | select(any(.resources[]?.ARN; endswith(":file-system/" + $fs)))
+        | [.eventTime, .eventName,
+           (.userIdentity.sessionContext.sessionIssuer.userName // .userIdentity.accountId),
+           (.serviceEventDetails.sourceIpAddress // ""),
+           (.serviceEventDetails.permissions | tojson), (.errorCode // "")] | @tsv'
 done
 ```
 
-The address tells apart tasks that share a role. Loki's and Synapse's file systems show up too, under the `loki-` and `matrix-` roles.
+The address tells apart tasks that share a role.
 
 ### Filesystem layout
 
