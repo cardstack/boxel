@@ -1,0 +1,37 @@
+## What it is
+
+The icon for a **status**: info, success, warning or danger. It comes in two sets, filled and outline, so the same status looks the same everywhere.
+
+Reach for a neighbour when the mark is something else:
+
+- **Cue** is a line of text beside a control, and draws this icon itself.
+- **StatusChip** is a status with its own label.
+- **Indicator** is a dot on the corner of another element.
+
+## The contract
+
+```
+@tone?   'info' (default) | 'success' | 'warning' | 'danger', or a React spelling
+@style?  'filled' (default) | 'outline'
+@label?  the status in words, for an icon with no text beside it
+Element: HTMLSpanElement
+```
+
+| Tone    | Filled                | Outline              |
+| ------- | --------------------- | -------------------- |
+| info    | an i in a disc        | an i in a circle     |
+| success | a check in a disc     | a check in a circle  |
+| warning | a solid triangle      | an outlined triangle |
+| danger  | a ! cut out of a disc | a ! in a circle      |
+
+Use one set on a page.
+
+## Accessibility
+
+Without `@label` the icon is `aria-hidden`, for when the text beside it says the status. With `@label` it is an image with that name. The shapes differ as well as the colors.
+
+## Theming
+
+Filled icons use the tone and its paired `-foreground`, except danger, which is `--destructive-ink` with the surface showing through the !. Outline icons use the tone's `-ink`. `--pretui-status-icon-size` (1rem by default) scales the whole icon; `--pretui-status-icon-font-size` and `--pretui-status-icon-font-weight` adjust the filled i.
+
+The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

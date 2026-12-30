@@ -186,6 +186,7 @@ export class PasswordInput extends Component<PasswordInputSignature> {
         @value={{@value}}
         @placeholder={{@placeholder}}
         @disabled={{this.disabled}}
+        @field={{field}}
         @required={{this.required}}
         @autocomplete={{this.autocomplete}}
         @hasEnd={{this.revealable}}

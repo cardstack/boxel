@@ -1,8 +1,8 @@
 // Pretui — Cue: the signage primitive behind Field's message line.
 import Component from '@glimmer/component';
 import { guidFor } from '@ember/object/internals';
-import CheckIcon from '@cardstack/boxel-icons/check';
-import { WarningTriangle } from '../internal/warning-triangle';
+import { StatusIcon } from './status-icon';
+import type { StatusIconStyle } from './status-icon';
 import { resolveTone } from '../pretui-primitives';
 import type { PretuiToneArg } from '../pretui-primitives';
 
@@ -43,16 +43,6 @@ export const CUE_TONES: readonly CueTone[] = [
   'danger',
 ];
 
-// Alert's check; i stays text, since boxel-icons draws it too faint at this
-// size
-const CUE_GLYPHS = {
-  neutral: undefined,
-  info: 'i',
-  success: CheckIcon,
-  warning: WarningTriangle,
-  danger: undefined,
-};
-
 // A long run with a slash, like a URL or path, gets a soft break after each
 // slash and before . ? # & =, so it wraps there instead of mid-word. An email
 // or a dotted name has no slash and stays whole.
@@ -92,6 +82,9 @@ export interface CueSignature {
     /** false drops the tone glyph, for a caller whose control already
      * shows the tone */
     glyph?: boolean;
+    /** `filled` (default) draws the glyph on a background in the tone;
+     * `outline` draws it with none */
+    glyphStyle?: StatusIconStyle;
   };
   Blocks: { default: [] };
   Element: HTMLSpanElement;
@@ -111,17 +104,16 @@ export class Cue extends Component<CueSignature> {
   get cueId() {
     return this.args.id ?? `${guidFor(this)}-cue`;
   }
-  get glyph() {
-    return this.args.glyph === false ? undefined : CUE_GLYPHS[this.tone];
+  // An error is text alone, so danger has no mark.
+  get mark() {
+    return this.args.glyph === false ||
+      this.tone === 'neutral' ||
+      this.tone === 'danger'
+      ? undefined
+      : this.tone;
   }
   get textParts() {
     return this.args.text ? textParts(this.args.text) : [];
-  }
-  get glyphText() {
-    return typeof this.glyph === 'string' ? this.glyph : undefined;
-  }
-  get glyphIcon() {
-    return typeof this.glyph === 'string' ? undefined : this.glyph;
   }
   // Held in getters rather than written as `{{if}}` literals in the template:
   // ember-template-lint validates a literal `role` and would reject the
@@ -145,16 +137,11 @@ export class Cue extends Component<CueSignature> {
       data-test-pretui-cue
       ...attributes
     >
-      {{#if this.glyph}}<span class='pretui-cue-mark'><span
-            class='pretui-cue-glyph'
-            aria-hidden='true'
-            data-test-pretui-cue-glyph={{this.tone}}
-          >{{#if this.glyphIcon}}<this.glyphIcon
-                class='pretui-cue-icon'
-                width='12'
-                height='12'
-                stroke-width='3.5'
-              />{{else}}{{this.glyphText}}{{/if}}</span></span>{{/if}}
+      {{#if this.mark}}<span class='pretui-cue-mark'><StatusIcon
+            @tone={{this.mark}}
+            @style={{@glyphStyle}}
+            data-test-pretui-cue-glyph={{this.mark}}
+          /></span>{{/if}}
       <span class='pretui-cue-text'>{{#if @text}}{{#each this.textParts as |part index|}}{{#if index}}<wbr />{{/if}}{{part}}{{/each}}{{else}}{{yield}}{{/if}}</span>
     </span>
     <style scoped>
@@ -176,23 +163,15 @@ export class Cue extends Component<CueSignature> {
           letter-spacing: var(--boxel-lsp);
           color: var(--muted-foreground);
         }
-        /* a tone's text is its -ink; its glyph, if it has one, is filled in the
-           tone with the paired -foreground */
+        /* a tone's text is its -ink */
         .pretui-cue[data-tone='info'] {
           color: var(--info-ink);
-          --pretui-cue-fill: var(--info);
-          --pretui-cue-on-fill: var(--info-foreground);
         }
         .pretui-cue[data-tone='success'] {
           color: var(--success-ink);
-          --pretui-cue-fill: var(--success);
-          --pretui-cue-on-fill: var(--success-foreground);
         }
         .pretui-cue[data-tone='warning'] {
           color: var(--warning-ink);
-          /* the triangle is its own shape, so no disc behind it */
-          --pretui-cue-fill: transparent;
-          --pretui-cue-on-fill: var(--warning);
         }
         .pretui-cue[data-tone='danger'] {
           color: var(--destructive-ink);
@@ -215,35 +194,14 @@ export class Cue extends Component<CueSignature> {
         /* top-aligned and one line tall at the cue's own font size, so the glyph
            centers on the first line of a wrapped message */
         .pretui-cue-mark {
+          --pretui-status-icon-size: var(--pretui-cue-glyph-size);
+          --pretui-status-icon-font-size: var(--pretui-cue-glyph-font-size);
+          --pretui-status-icon-font-weight: var(--pretui-cue-glyph-font-weight);
           display: flex;
           align-items: center;
           align-self: flex-start;
           block-size: 1lh;
           flex: none;
-        }
-        /* the second, non-color channel the source lacked */
-        .pretui-cue-glyph {
-          display: inline-grid;
-          place-items: center;
-          inline-size: var(--pretui-cue-glyph-size);
-          block-size: var(--pretui-cue-glyph-size);
-          border-radius: 50%;
-          font-size: var(--pretui-cue-glyph-font-size);
-          font-weight: var(--pretui-cue-glyph-font-weight);
-          /* the cue's line height would overflow the circle */
-          line-height: 1;
-          background-color: var(--pretui-cue-fill);
-          color: var(--pretui-cue-on-fill);
-        }
-        /* the icon's width/height attributes hold it before this CSS applies;
-           here it scales with the circle */
-        .pretui-cue-icon {
-          inline-size: 62.5%;
-          block-size: 62.5%;
-        }
-        .pretui-cue[data-tone='warning'] .pretui-cue-icon {
-          inline-size: 100%;
-          block-size: 100%;
         }
         /* one flex item, so yielded markup stays inline; a long word with no
            break point wraps anywhere rather than widening the row */

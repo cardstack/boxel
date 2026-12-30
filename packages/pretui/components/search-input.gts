@@ -44,6 +44,7 @@ const SearchField: TemplateOnlyComponent<SearchFieldSignature> = <template>
     @value={{@value}}
     @placeholder={{@placeholder}}
     @disabled={{@disabled}}
+    @field={{@field}}
     @hasStart={{true}}
     @hasEnd={{true}}
     @onInput={{@onInput}}
