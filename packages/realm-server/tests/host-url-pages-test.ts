@@ -1431,19 +1431,19 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(markup(unhosted.text).includes('Realm markup'));
   });
 
-  // Asks for a capture until it answers 200, as the render jobs that draw it
-  // run in the background.
+  // Asks for a capture until it answers anything but the 404 of a capture
+  // not drawn yet, as the render jobs that draw it run in the background.
   async function captureOnceServed(
     path: string,
     { host, authorization }: { host?: string; authorization?: string } = {},
   ) {
-    let deadline = Date.now() + 60_000;
+    let deadline = Date.now() + 30_000;
     for (;;) {
       let req = request.get(path);
       if (host) req = req.set('Host', host);
       if (authorization) req = req.set('Authorization', authorization);
       let response = await req;
-      if (response.status === 200 || Date.now() > deadline) {
+      if (response.status !== 404 || Date.now() > deadline) {
         return response;
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1572,7 +1572,11 @@ module(basename(import.meta.filename), function (hooks) {
     let visitor = await captureOnceServed(`${url.pathname}${url.search}`, {
       host: url.host,
     });
-    assert.strictEqual(visitor.status, 200, 'a visitor is served a capture');
+    assert.strictEqual(
+      visitor.status,
+      200,
+      `a visitor is served a capture: ${visitor.status} ${visitor.text}`,
+    );
     assert.strictEqual(
       magentaCoverage(visitor.headers.etag),
       0,
