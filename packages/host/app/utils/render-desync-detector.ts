@@ -32,7 +32,7 @@
 //      The render route's existing error handlers cannot observe it.
 //
 //   3. After the throw, model() resolves cleanly and the route's
-//      #waitForRenderLoadStability completes. modelState.isReady flips
+//      waitForRenderLoadStability completes. modelState.isReady flips
 //      to true, and modelState.state.set('status', 'ready') runs.
 //      But Glimmer's binding for [data-prerender-status] never
 //      re-renders (the failed template invalidates the render tree
@@ -84,7 +84,7 @@
 //  we exit cleanly before even reaching the first hop.
 //
 //  In-flight loads are filtered out upstream by
-//  #waitForRenderLoadStability before we even call this detector — by
+//  waitForRenderLoadStability before we even call this detector — by
 //  the time we reach here, the loader is quiescent.
 //
 //  We deliberately use Promise resolves + native setTimeout(0) instead

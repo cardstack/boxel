@@ -3,8 +3,12 @@ import { getOwner } from '@ember/owner';
 import type Owner from '@ember/owner';
 
 import {
+  CardError,
   cleanCapturedHTML,
+  coerceErrorMessage,
   Deferred,
+  isCardError,
+  isCardErrorJSONAPI,
   loadCardDef,
   rri,
   type DefinitionIconPrerenderModel,
@@ -26,6 +30,7 @@ import {
   type ModuleModelContext,
 } from './module';
 
+import type * as CardAPI from '@cardstack/base/card-api';
 import type { CardOrFieldTypeIcon } from '@cardstack/base/card-api';
 import type { SimpleElement } from '@simple-dom/interface';
 
@@ -67,11 +72,21 @@ export default class DefinitionIconRoute extends ModuleRenderRoute<
       return await context.authGuard.race(async () => {
         let step = 'loading';
         try {
+          let { loader } = context.loaderService;
           let definition = await loadCardDef(
             { module: rri(id), name },
-            { loader: context.loaderService.loader },
+            { loader },
           );
           step = 'rendering the icon of';
+          let { BaseDef } = await loader.import<typeof CardAPI>(
+            '@cardstack/base/card-api',
+          );
+          // A card's icon route asks this method, which takes the card.
+          if (definition.getIconComponent !== BaseDef.getIconComponent) {
+            throw new Error(
+              `${name} chooses its icon in getIconComponent, which needs a card`,
+            );
+          }
           let icon = definition.icon as CardOrFieldTypeIcon | undefined;
           if (!icon) {
             throw new Error(
@@ -84,8 +99,9 @@ export default class DefinitionIconRoute extends ModuleRenderRoute<
             store: context.store,
           });
           return { id, name, nonce, status: 'ready' as const, iconHTML };
-        } catch (err: any) {
-          let message = `encountered error ${step} definition "${id}/${name}": ${err?.message ?? err}`;
+        } catch (thrown) {
+          let err = errorForModel(thrown);
+          let message = `encountered error ${step} definition "${id}/${name}": ${err.message}`;
           console.warn(message);
           return failed(
             modelWithError({
@@ -105,6 +121,26 @@ export default class DefinitionIconRoute extends ModuleRenderRoute<
       throw err;
     }
   }
+}
+
+// The model reaches the prerender server as JSON, and an icon can throw
+// anything, such as an error that holds a cycle. Of an error that isn't ours,
+// this keeps what a reader needs.
+function errorForModel(thrown: unknown): any {
+  if (isCardErrorJSONAPI(thrown)) {
+    return thrown;
+  }
+  if (isCardError(thrown)) {
+    thrown.additionalErrors =
+      thrown.additionalErrors?.map((inner) => errorForModel(inner)) ?? null;
+    return thrown;
+  }
+  let { status, stack } = (thrown ?? {}) as Record<string, unknown>;
+  let err = new CardError(coerceErrorMessage(thrown, 'no reason was given'), {
+    status: typeof status === 'number' ? status : undefined,
+  });
+  err.stack = typeof stack === 'string' ? stack : undefined;
+  return err;
 }
 
 // The markup of the first element the icon renders, once it has settled. A

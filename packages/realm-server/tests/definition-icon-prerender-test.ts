@@ -87,6 +87,38 @@ const ICONS_MODULE = `
     static icon = Rejecting;
   }
 
+  function cyclicError(message) {
+    let error = new Error(message);
+    error.self = error;
+    return error;
+  }
+  class ThrowingCycle extends GlimmerComponent {
+    get color() {
+      throw cyclicError('the thrown error holds itself');
+    }
+    <template><svg fill={{this.color}}></svg></template>
+  }
+  export class ThrowingCycleIcon extends CardDef {
+    static icon = ThrowingCycle;
+  }
+  class RejectingCycle extends GlimmerComponent {
+    constructor(owner, args) {
+      super(owner, args);
+      Promise.reject(cyclicError('the rejection holds itself'));
+    }
+    <template><svg></svg></template>
+  }
+  export class RejectingCycleIcon extends CardDef {
+    static icon = RejectingCycle;
+  }
+
+  export class PerCardIcon extends CardDef {
+    static icon = Star;
+    static getIconComponent() {
+      return Coin;
+    }
+  }
+
   export class TextIcon extends CardDef {
     static icon = <template>star</template>;
   }
@@ -237,6 +269,9 @@ module(basename(import.meta.filename), function (hooks) {
   for (let [name, status, reason] of [
     ['ThrowingIcon', 500, /no such color/],
     ['RejectingIcon', 500, /palette is missing/],
+    ['ThrowingCycleIcon', 500, /the thrown error holds itself/],
+    ['RejectingCycleIcon', 500, /the rejection holds itself/],
+    ['PerCardIcon', 500, /getIconComponent, which needs a card/],
     ['TextIcon', 500, /rendered no element/],
     ['NoIcon', 500, /static icon of NoIcon is undefined/],
     ['RestlessIcon', 500, /never settled/],
