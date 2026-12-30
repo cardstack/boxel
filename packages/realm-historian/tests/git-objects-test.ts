@@ -270,7 +270,8 @@ module('git objects', (hooks) => {
     let used = (await store.writeBlob('used during the pass')).id;
     let racing = (await store.writeBlob('written while it is removed')).id;
     let unused = (await store.writeBlob('never used again')).id;
-    for (let id of [used, racing, unused]) {
+    let packed = (await store.writeBlob('packed during the pass')).id;
+    for (let id of [used, racing, unused, packed]) {
       await age(id);
     }
 
@@ -291,6 +292,15 @@ module('git objects', (hooks) => {
         await git(gitDir, 'cat-file', 'blob', used),
         'used during the pass',
       );
+
+      // A pack's write uses the object as a loose write does.
+      let pack = await PackWriter.create(gitDir);
+      try {
+        await pack.write('blob', blobBody('packed during the pass'));
+      } finally {
+        await pack.discard();
+      }
+      assert.false(await removal.remove(packed, { olderThan }));
 
       // The write comes while the removal is under way: it waits, then
       // writes the object again.

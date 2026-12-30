@@ -194,6 +194,18 @@ export class ObjectStore {
     return this.write('commit', commitBody(commit));
   }
 
+  // Tells a removal under way on this repo that the object is in use. Call
+  // it before anything else is awaited, so a removal that hasn't begun
+  // leaves the object alone, and one under way finishes first and the
+  // caller writes the object again.
+  protected async markUsed(id: string): Promise<void> {
+    let removal = removals.get(resolve(this.#gitDir));
+    if (removal) {
+      removal.used.add(id);
+      await removal.removing.get(id);
+    }
+  }
+
   // Writes the object unless its file exists, and returns its id. An
   // existing file's modification time is set to now, as git sets it when it
   // would write an object it already has: `git prune` removes an object HEAD
@@ -202,14 +214,7 @@ export class ObjectStore {
   async write(type: ObjectType, body: Uint8Array): Promise<WriteResult> {
     let id = hashObject(type, body);
     let path = this.pathOf(id);
-    let removal = removals.get(resolve(this.#gitDir));
-    if (removal) {
-      // Marked before anything is awaited, so a removal that hasn't begun
-      // leaves the object alone, and one under way finishes first and the
-      // object is written again below.
-      removal.used.add(id);
-      await removal.removing.get(id);
-    }
+    await this.markUsed(id);
     if (await freshen(path)) {
       return { id, written: false };
     }
