@@ -172,6 +172,9 @@ module('Acceptance | host URL manager', function (hooks) {
     assert
       .dom(`[data-test-host-url="${SPACE_URL}"] [data-test-host-url-canonical]`)
       .doesNotExist();
+    assert
+      .dom('[data-test-host-url-notice]')
+      .containsText(`shop.${siteDomain}/ is now the canonical host URL`);
   });
 
   test('to unmount the canonical host URL with one other, says that one becomes canonical, then makes it so', async function (assert) {
@@ -271,6 +274,24 @@ module('Acceptance | host URL manager', function (hooks) {
       .containsText(`shop.${siteDomain}/ is now the canonical host URL`);
   });
 
+  test('unmounting one of several host URLs says where visitors can still open the workspace', async function (assert) {
+    let shopURL = `https://shop.${siteDomain}/`;
+    fake.hostURLs = [
+      { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
+      { id: 'b', url: shopURL, kind: 'site-name', isCanonical: false },
+    ];
+    await openManager();
+    await click(`[data-test-unmount-host-url="${shopURL}"]`);
+    await click('[data-test-confirm-unmount-button]');
+    await waitFor(`[data-test-host-url="${shopURL}"]`, { count: 0 });
+    assert
+      .dom('[data-test-host-url-notice]')
+      .containsText(`shop.${siteDomain}/ was unmounted`)
+      .containsText(
+        `Visitors can still open Test Workspace B at ${SPACE_URL.replace('https://', '')}.`,
+      );
+  });
+
   test('unmounts the only host URL once the user confirms it', async function (assert) {
     fake.hostURLs = [
       { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
@@ -301,6 +322,9 @@ module('Acceptance | host URL manager', function (hooks) {
     await click('[data-test-cancel-unmount]');
     assert.dom('[data-test-confirm-unmount]').doesNotExist();
     assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
+    assert
+      .dom(`[data-test-unmount-host-url="${SPACE_URL}"]`)
+      .isFocused('focus goes back to the button that asked');
     assert.deepEqual(fake.calls, []);
   });
 
@@ -507,6 +531,12 @@ module('Acceptance | host URL manager', function (hooks) {
         [`take over ${SPACE_URL}`],
         'its files are kept, not deleted',
       );
+      assert
+        .dom('[data-test-host-url-notice]')
+        .containsText('was unpublished')
+        .containsText(
+          'Your old published site was kept as a private workspace',
+        );
       assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
     } finally {
       resource.info = previousInfo;
@@ -555,6 +585,10 @@ module('Acceptance | host URL manager', function (hooks) {
       await click('[data-test-confirm-remove-v1-site-button]');
       await waitFor(`[data-test-v1-site="${v1URL}"]`, { count: 0 });
       assert.deepEqual(fake.calls, [`unpublish ${v1URL}`]);
+      assert
+        .dom('[data-test-host-url-notice]')
+        .containsText('was removed')
+        .doesNotContainText('kept', 'its files are gone');
     } finally {
       resource.info = previousInfo;
     }

@@ -12,6 +12,7 @@ import { Wizard, type WizardStep } from '@cardstack/pretui/components/wizard';
 import { cn, eq, not, or } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
+import { isEqual } from 'lodash-es';
 
 import type {
   HostURLHomePage,
@@ -249,9 +250,20 @@ export default class HostURLWizard extends Component<Signature> {
     keepFocus();
   });
 
+  // The home page may need other rules than the ones written, when its code
+  // changed meanwhile. The button that writes them is then offered again.
   private recheckTask = task(async (event: MouseEvent) => {
     let keepFocus = keepFocusInStep(event);
     await this.recheck();
+    if (!this.isHomePageViewable && !this.recheckError) {
+      try {
+        let written = this.report?.homePageRules;
+        this.report = await this.realmServer.visitorAccess(this.args.realmURL);
+        this.areRulesWritten = isEqual(this.report.homePageRules, written);
+      } catch (error) {
+        this.recheckError = messageOf(error);
+      }
+    }
     keepFocus();
   });
 

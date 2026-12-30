@@ -2,6 +2,7 @@ import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
+import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -223,12 +224,27 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     this.isMounted(url) && Boolean(this.legacySiteAt(url)?.canTakeOver);
 
   private removeV1Site = async (url: string) => {
+    this.notice = undefined;
     if (this.isReplaced(url)) {
       await this.hostUrlService.takeOverLegacyAddress(this.args.realmURL, url);
+      this.notice = {
+        tone: 'success',
+        title: `The legacy workspace at ${displayURL(url)} was unpublished`,
+        message: this.keptCopyMessage,
+      };
     } else {
       await this.args.removeV1Site(url);
+      this.notice = {
+        tone: 'success',
+        title: `The legacy workspace at ${displayURL(url)} was removed`,
+        message: 'Its address no longer serves anything.',
+      };
     }
   };
+
+  private get keptCopyMessage() {
+    return `Your old published site was kept as a private workspace, “${legacyWorkspaceName(this.args.realmName)}”.`;
+  }
 
   // The addresses the realm can be mounted at, and isn't yet.
   private get mountTargets(): MountTarget[] {
@@ -343,7 +359,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         this.notice = {
           tone: 'success',
           title: `${this.args.realmName} is live`,
-          message: `Visitors can open it at ${displayURL(url)}. Your old published site was kept as a private workspace, “${legacyWorkspaceName(this.args.realmName)}”.`,
+          message: `Visitors can open it at ${displayURL(url)}. ${this.keptCopyMessage}`,
         };
       } catch (error) {
         this.setError(url, error);
@@ -381,6 +397,12 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     await this.changing(hostURL.url, async () => {
       try {
         await this.hostUrlService.setCanonical(this.args.realmURL, hostURL.id);
+        this.notice = {
+          tone: 'success',
+          title: `${displayURL(hostURL.url)} is now the canonical host URL`,
+          message:
+            'Search engines, link previews and the sitemap use it from now on.',
+        };
       } catch (error) {
         this.setError(hostURL.url, error);
       }
@@ -446,8 +468,18 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     this.newCanonicalId = id;
   }
 
+  // The confirmation closes with the button that had focus, so focus goes back
+  // to the button that opened it.
   @action
-  private cancelUnmount() {
+  private cancelUnmount(event: Event) {
+    let row = (event.currentTarget as HTMLElement).closest('li');
+    this.closeUnmount();
+    schedule('afterRender', () => {
+      row?.querySelector<HTMLElement>('[data-unmount]')?.focus();
+    });
+  }
+
+  private closeUnmount() {
     this.unmounting = undefined;
     this.newCanonicalId = undefined;
   }
@@ -482,10 +514,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
             refresh: false,
           });
           unmounted = true;
-          this.cancelUnmount();
+          this.closeUnmount();
           await this.afterUnmount(hostURL);
         } catch (error) {
-          this.cancelUnmount();
+          this.closeUnmount();
           this.setError(hostURL.url, error);
           if (movedCanonical) {
             await this.refreshAfterRefusal();
@@ -500,11 +532,16 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
             ? `It took over from ${displayURL(hostURL.url)}, which was unmounted.`
             : `It took over from ${displayURL(hostURL.url)}, which was not unmounted.`,
         };
-      } else if (unmounted && this.hostURLs.length === 0) {
+      } else if (unmounted) {
+        let canonical = this.hostURLs.find(
+          ({ id, isCanonical }) => isCanonical && id !== hostURL.id,
+        );
         this.notice = {
           tone: 'success',
           title: `${displayURL(hostURL.url)} was unmounted`,
-          message: `${this.args.realmName} is no longer on the web.`,
+          message: canonical
+            ? `Visitors can still open ${this.args.realmName} at ${displayURL(canonical.url)}.`
+            : `${this.args.realmName} is no longer on the web.`,
         };
       }
     },
@@ -691,6 +728,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                         @size='sm'
                         @busy={{this.isPending hostURL.url}}
                         @disabled={{this.waitsForOther hostURL.url}}
+                        data-unmount
                         {{on 'click' (fn this.askToUnmount hostURL)}}
                         data-test-unmount-host-url={{hostURL.url}}
                       >Unmount</Button>

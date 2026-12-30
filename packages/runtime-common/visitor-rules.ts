@@ -38,11 +38,13 @@ function isUnset(value: unknown): boolean {
 }
 
 // Whether a stored rule is the wizard's: it carries the wizard's mark and
-// still has the one form the wizard writes, which is a type, some paths, and
-// only `read` or `readSource` grants, each with either exactly the condition
-// that admits a visitor who isn't signed in or no condition, and nothing else.
-// A rule without the mark, or one someone has changed in any other way, is
-// theirs, and the wizard leaves it alone.
+// still has the one form a marked rule is written in, which is a type, some
+// paths, and only `read`, `query` or `readSource` grants, each with either
+// exactly the condition that admits a visitor who isn't signed in or no
+// condition, and nothing else. The wizard grants no `query` itself. Stored
+// policies hold marked rules that open whole folders and do, and those are
+// replaced like its own. A rule without the mark, or one someone has changed
+// in any other way, is theirs, and the wizard leaves it alone.
 export function isVisitorRule(rule: unknown): boolean {
   if (!rule || typeof rule !== 'object') {
     return false;
@@ -70,7 +72,9 @@ export function isVisitorRule(rule: unknown): boolean {
     let { operation, where, ...others } = grant as Record<string, unknown>;
     let condition = predicateSource(where);
     return (
-      (operation === 'read' || operation === 'readSource') &&
+      (operation === 'read' ||
+        operation === 'query' ||
+        operation === 'readSource') &&
       (condition === ANONYMOUS_VISITOR ||
         (condition === undefined && !hasUnreadableCondition(where))) &&
       Object.values(others).every(isUnset)

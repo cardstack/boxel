@@ -72,6 +72,8 @@ export class FakeHostURLs {
   claimedDomain: ClaimedDomain | null = null;
   // The titles of the cards the home page shows that visitors can't see.
   hiddenCards: string[] = [];
+  // The rules the server proposes to make the home page public.
+  homePageRules: VisitorAccessRule[] = HOME_PAGE_RULES;
   // Whether visitors can view the home page without a rule in the realm's
   // policy card. The wizard then starts at its last step.
   isHomePagePublic = true;
@@ -124,7 +126,7 @@ export class FakeHostURLs {
           title,
         })),
         hiddenCardCount: hiddenCards.length,
-        homePageRules: isForeign ? [] : HOME_PAGE_RULES,
+        homePageRules: isForeign ? [] : this.homePageRules,
       };
     });
     // A takeover serves the realm at the site's address and unpublishes the

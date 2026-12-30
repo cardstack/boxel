@@ -4,7 +4,10 @@ import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import { realmPolicyRef } from '@cardstack/runtime-common';
-import { VISITOR_RULE_SOURCE } from '@cardstack/runtime-common/visitor-rules';
+import {
+  ANONYMOUS_VISITOR,
+  VISITOR_RULE_SOURCE,
+} from '@cardstack/runtime-common/visitor-rules';
 
 import { realmConfigCardJSON, testRealmURL } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
@@ -285,6 +288,23 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-host-url-address-step]').exists();
   });
 
+  test('when the home page needs other rules than the ones saved, checking again offers to save those', async function (assert) {
+    fake.homePage = NOT_VIEWABLE;
+    await openAccessStep();
+    await click('[data-test-visitor-access-save]');
+
+    let changed = [{ ...HOME_PAGE_RULES[0], paths: ['new-home.json'] }];
+    fake.homePageRules = changed;
+    await click('[data-test-visitor-access-recheck]');
+    assert.dom('[data-test-visitor-access-recheck]').doesNotExist();
+    fake.homePage = VIEWABLE;
+    await click('[data-test-visitor-access-save]');
+    assert.deepEqual(
+      (await readRealmJSON('policy.json')).data.attributes.rules,
+      changed,
+    );
+  });
+
   test('when the home page can’t be checked after the save, says so and offers to check again', async function (assert) {
     let failing = false;
     Object.defineProperty(fake, 'homePage', {
@@ -355,8 +375,9 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
 module(
   'Acceptance | host URL manager | visitor access with a policy',
   function (hooks) {
-    // A policy card in the realm that holds two rules written by hand, and one
-    // the wizard wrote for an earlier home page.
+    // A policy card in the realm that holds two rules written by hand, one the
+    // wizard wrote for an earlier home page, and a marked one that opens a
+    // whole folder, to searches too.
     let state = setupHostURLManager(
       hooks,
       realmConfigCardJSON({
@@ -372,6 +393,14 @@ module(
                 HAND_WRITTEN_RULE,
                 PLAIN_RULE,
                 { ...HOME_PAGE_RULES[0], paths: ['old-home.json'] },
+                {
+                  ...HOME_PAGE_RULES[0],
+                  paths: ['Person/'],
+                  grants: [
+                    { operation: 'read', where: ANONYMOUS_VISITOR },
+                    { operation: 'query', where: ANONYMOUS_VISITOR },
+                  ],
+                },
               ],
             },
             meta: { adoptsFrom: realmPolicyRef },
