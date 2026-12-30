@@ -192,6 +192,7 @@ import { reconcileRealm } from './reconciler.ts';
 import { emitRealmHistory, msSince } from './telemetry.ts';
 import {
   readRealmFile,
+  SWEEP_RETRY_AFTER_MS,
   walkRealm,
   type RecordedPath,
   type SweptChange,
@@ -1727,7 +1728,16 @@ export class Recorder implements ManagedRecorder {
     await pack.discard();
     this.#walkFailed(error, 'dropping the initial snapshot');
     await this.#hook('cursor');
-    await this.#persist({ cursor, head: this.#head, requestSweep: true });
+    // The sweep waits as long as a sweep job that failed would: the job that
+    // asked for this one has already returned, and a cause that persists
+    // would otherwise have the realm walked and its pack written again at
+    // every poll.
+    await this.#persist({
+      cursor,
+      head: this.#head,
+      requestSweep: true,
+      requestSweepAfterMs: SWEEP_RETRY_AFTER_MS,
+    });
     return 'committed';
   }
 
@@ -2422,6 +2432,7 @@ export class Recorder implements ManagedRecorder {
     deletes = [],
     lastSweptAt,
     requestSweep = false,
+    requestSweepAfterMs = 0,
     clearGap = false,
   }: {
     cursor: ReadPosition;
@@ -2430,6 +2441,8 @@ export class Recorder implements ManagedRecorder {
     deletes?: string[];
     lastSweptAt?: number;
     requestSweep?: boolean;
+    // How long after now the sweep asked for comes due.
+    requestSweepAfterMs?: number;
     clearGap?: boolean;
   }): Promise<void> {
     let { db, realm } = this.#options;
@@ -2452,7 +2465,13 @@ export class Recorder implements ManagedRecorder {
                 '::float8)',
               ]
             : []),
-          ...(requestSweep ? [', sweep_requested_at = now()'] : []),
+          ...(requestSweep
+            ? [
+                ', sweep_requested_at = now() +',
+                param(requestSweepAfterMs),
+                "::float8 * interval '1 millisecond'",
+              ]
+            : []),
           ...(clearGap ? [', gap_pending = false'] : []),
           'WHERE realm_id =',
           param(realm.id),

@@ -33,6 +33,7 @@ import { LeaseLostError } from '../src/lease.ts';
 import { expireJournal } from '../src/journal-retention.ts';
 import { DEFAULT_GROUPING_LIMITS } from '../src/grouper.ts';
 import { sweepKind } from '../src/sweeper.ts';
+import type { RecordedRealm } from '../src/realms.ts';
 import { Historian } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
 import {
@@ -2555,6 +2556,58 @@ module('recorder', (hooks) => {
       );
       assert.strictEqual(row.status, 'ok', 'the realm is not stalled');
       assert.notStrictEqual((await sweepTimes()).sweepRequestedAt, null);
+      assert.deepEqual(await objectFiles(), {
+        loose: 0,
+        packs: 0,
+        temporary: [],
+      });
+    });
+
+    test('an initial snapshot whose pack fails to finish asks for a sweep only after the retry wait', async (assert) => {
+      await onDisk('a.json', '{"a":1}');
+      let target = recorder({
+        before: async (step) => {
+          if (step !== 'commit') {
+            return;
+          }
+          // The trees and commit go into the pack; creating its index then
+          // fails, since a file already has the index's temporary name.
+          let [temporary] = (await objectFiles()).temporary;
+          await writeFile(
+            join(
+              gitDir,
+              'objects',
+              'pack',
+              temporary.replace('tmp_pack_', 'tmp_idx_'),
+            ),
+            '',
+          );
+        },
+      });
+      assert.strictEqual(
+        await target.runBackground({ ...sweepJob, kind: 'backfill' }),
+        'ran',
+      );
+      target.tick(past());
+      await target.settled();
+
+      assert.deepEqual(fatals, []);
+      assert.strictEqual(await readMain(gitDir), undefined);
+      let [row] = await database.db.execute(
+        `SELECT status,
+                sweep_requested_at > now() + interval '9 minutes' AS waits
+         FROM realm_history_state WHERE realm_id = $1`,
+        { bind: [realm.id] },
+      );
+      assert.strictEqual(row.status, 'ok', 'the realm is not stalled');
+      assert.true(row.waits, 'the sweep asked for comes due after the wait');
+      assert.false(
+        // `isDue` reads only the realm's id.
+        await sweepKind({ db: database.db }).isDue!({
+          id: realm.id,
+        } as RecordedRealm),
+        'the sweep is not due before then',
+      );
       assert.deepEqual(await objectFiles(), {
         loose: 0,
         packs: 0,

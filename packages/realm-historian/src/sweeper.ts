@@ -95,7 +95,7 @@ export interface WalkOptions {
 export const DEFAULT_SWEEP_EVERY_MS = 24 * 60 * 60_000;
 
 // How long a sweep whose walk failed waits before it is tried again.
-const SWEEP_RETRY_AFTER_MS = 10 * 60_000;
+export const SWEEP_RETRY_AFTER_MS = 10 * 60_000;
 
 export interface SweepKindOptions {
   db: DBAdapter;
@@ -126,7 +126,8 @@ export function sweepKind({
 
 // The realms among `realmIds` due a sweep: a realm with a HEAD whose last
 // sweep is `everyMs` old, or that has never been swept, and any realm a
-// sweep has been asked for since its last. A realm with no HEAD is the
+// sweep has been asked for since its last, once the time it was asked for
+// has come. A realm with no HEAD is the
 // backfill's (`backfill.ts`) unless a sweep is asked for.
 async function sweepsDue(
   db: DBAdapter,
@@ -139,7 +140,8 @@ async function sweepsDue(
        AND ((head IS NOT NULL
              AND (last_swept_at IS NULL
                   OR last_swept_at <= now() - $2::float8 * interval '1 millisecond'))
-            OR sweep_requested_at > COALESCE(last_swept_at, '-infinity'))`,
+            OR (sweep_requested_at > COALESCE(last_swept_at, '-infinity')
+                AND sweep_requested_at <= now()))`,
     { bind: [realmIds, everyMs] },
   );
   return rows.map((row) => row.realm_id as string);
