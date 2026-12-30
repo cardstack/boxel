@@ -6,6 +6,7 @@ import { isCardError } from '../error.ts';
 import { dbAdapterQuerier } from '../expression.ts';
 import { getContentMeta } from '../file-meta.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
+import { internalKeyOf } from '../internal-key.ts';
 import {
   RealmPaths,
   rri,
@@ -114,7 +115,8 @@ export interface RowCheck {
   failedFields: Omit<FailedField, 'error'>[];
   // The exported definitions the visit used.
   definitions: ResolvedCodeRef[];
-  // The card's own type.
+  // The card's own type, or the file's when it isn't a card. Null when neither
+  // the committed row nor the visit has one.
   type: string | null;
 }
 
@@ -290,8 +292,15 @@ function checkOf(
         : []),
     ],
     definitions: result?.definitions ?? [],
-    type: row.types?.[0] ?? null,
+    // The row of a card the browser never rendered has no types.
+    type: row.types?.[0] ?? cardTypeOf(result) ?? null,
   };
+}
+
+// The type a visit found its card to have.
+function cardTypeOf(result: Visited['result']): string | undefined {
+  let ref = result?.parsedCardResource && result.definitions[0];
+  return ref && internalKeyOf(ref);
 }
 
 function superseded(reason: RowCheckReason): Outcome {

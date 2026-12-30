@@ -104,7 +104,7 @@ export interface NodeIndexVisitOutput
   // such as `#DIV/0!`, and for any other fails to index the card.
   failedFields?: FailedField[];
   // The exported definitions the visit used, those of the linked cards it
-  // read and of the file's own type included.
+  // read and of the file's own type included. A card's own type is the first.
   definitions: ResolvedCodeRef[];
   // Set when the file's extract lacks something that takes running realm code
   // or a browser to make, with what: `skill-tool-definitions` for a skill that

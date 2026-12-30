@@ -1,7 +1,8 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { utimesSync } from 'fs';
-import { basename, join } from 'path';
+import { createRequire } from 'module';
+import { basename, dirname, join } from 'path';
 
 import {
   baseRealm,
@@ -23,6 +24,10 @@ import {
 } from '@cardstack/runtime-common/jobs/shadow-index';
 import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
+import {
+  readRowHistory,
+  type RowHistory,
+} from '@cardstack/runtime-common/node-definitions/row-history';
 import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
 import sinon from 'sinon';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
@@ -43,6 +48,14 @@ const slow = `${testRealm}slow.json`;
 const oversized = `${testRealm}oversized.json`;
 const owner = '@node-test_realm:localhost';
 const VERSION = 'test-version';
+const Person = `${testRealm}person/Person`;
+
+const require = createRequire(import.meta.url);
+const BACKFILL = join(
+  dirname(require.resolve('@cardstack/postgres/package.json')),
+  'migrations-removal',
+  '1798647829573_backfill-shadow-row-history.js',
+);
 
 function personDoc(firstName: string) {
   return {
@@ -197,6 +210,10 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function writeCard(path: string, firstName: string) {
     await realm.write(path, JSON.stringify(personDoc(firstName)));
+  }
+
+  async function historyOf(definition: string): Promise<RowHistory> {
+    return (await readRowHistory(dbAdapter, [definition])).get(definition)!;
   }
 
   // A worker on the shadow-index lane, as `--shadowIndexCount` starts one:
@@ -780,6 +797,11 @@ module(basename(import.meta.filename), function (hooks) {
           ],
         ],
       );
+      let { lastMatchedAt, lastFailure } = await historyOf(
+        `${testRealm}formulas/Slow`,
+      );
+      assert.strictEqual(lastMatchedAt, null);
+      assert.strictEqual(lastFailure?.url, slow, 'it counts as a failure');
     });
 
     test('a formula over its memory or regex limit is recorded as over budget', async function (assert) {
@@ -797,6 +819,15 @@ module(basename(import.meta.filename), function (hooks) {
       ]);
       let job = events().find(({ event }) => event === 'shadow-job')!;
       assert.strictEqual(job.overBudgetFormulas, 2);
+      let { lastFailure, failingCard } = await historyOf(
+        `${testRealm}formulas/Oversized`,
+      );
+      assert.strictEqual(
+        lastFailure?.url,
+        oversized,
+        'it counts, though the browser’s row has no type',
+      );
+      assert.strictEqual(failingCard?.url, oversized);
     });
 
     test('a card whose definition fails definition parity is recorded against the definition', async function (assert) {
@@ -809,6 +840,117 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(row.verdict, 'rejected');
       assert.strictEqual(row.reason, 'definition-mismatch');
       assert.deepEqual(row.differences, []);
+      assert.strictEqual(row.definition, Person);
+      assert.strictEqual(
+        (await readRowHistory(dbAdapter, [Person])).size,
+        0,
+        'and is no part of how its rows compared',
+      );
+    });
+
+    // Changes a value of a committed row's search doc, so that it differs from
+    // the one Node computes, or puts it back.
+    async function setInSearchDoc(
+      url: string,
+      type: 'instance' | 'file',
+      key: string,
+      value: string,
+    ) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set search_doc = jsonb_set(search_doc, array[$3], to_jsonb($4::text))
+          where url = $1 and type = $2`,
+        { bind: [url, type, key, value] },
+      );
+    }
+
+    test('a definition keeps when its rows matched and failed after shadow_index has forgotten, and a later match mends the card', async function (assert) {
+      await setInSearchDoc(vangogh, 'instance', 'firstName', 'Someone');
+      let [{ checked_at }] = await checkRowsOf(mango, vangogh);
+      let checkedAt = Number(checked_at);
+      let failure = { url: vangogh, at: checkedAt, indexerVersion: VERSION };
+      let expected: RowHistory = {
+        firstCheckedAt: checkedAt,
+        lastMatchedAt: checkedAt,
+        lastFailure: failure,
+        failingCard: failure,
+      };
+      await dbAdapter.execute(`delete from shadow_index`);
+      assert.deepEqual(await historyOf(Person), expected, 'it outlives them');
+
+      let [{ hash }] = (await dbAdapter.execute(
+        `select search_doc->>'contentHash' as hash from boxel_index
+          where url = $1 and type = 'file'`,
+        { bind: [vangogh] },
+      )) as { hash: string }[];
+      await setInSearchDoc(vangogh, 'file', 'contentHash', 'other');
+      let [superseded] = await checkRowsOf(vangogh);
+      assert.strictEqual(superseded.verdict, 'superseded');
+      assert.deepEqual(
+        await historyOf(Person),
+        expected,
+        'a superseded check changes nothing',
+      );
+      await setInSearchDoc(vangogh, 'file', 'contentHash', hash);
+      await setInSearchDoc(vangogh, 'instance', 'firstName', 'Van Gogh');
+      await dbAdapter.execute(`delete from shadow_index`);
+      let [matched] = await checkRowsOf(vangogh);
+      assert.strictEqual(matched.verdict, 'match');
+      assert.deepEqual(await historyOf(Person), {
+        ...expected,
+        lastMatchedAt: Number(matched.checked_at),
+        failingCard: null,
+      });
+    });
+
+    test('a failing card that is deleted, or given another type, no longer counts against the definition', async function (assert) {
+      await setInSearchDoc(mango, 'instance', 'firstName', 'Someone');
+      await setInSearchDoc(vangogh, 'instance', 'firstName', 'Someone');
+      await checkRowsOf(mango, vangogh);
+      assert.strictEqual((await historyOf(Person)).failingCard?.url, mango);
+
+      await realm.write('mango.json', JSON.stringify(cardOf('Pair')));
+      assert.strictEqual((await historyOf(Person)).failingCard?.url, vangogh);
+
+      await realm.delete('vangogh.json');
+      let { failingCard, lastFailure } = await historyOf(Person);
+      assert.strictEqual(failingCard, null);
+      assert.strictEqual(lastFailure?.url, mango, 'the failure is still known');
+    });
+
+    test('a history covers every realm that holds the definition’s cards, from before it was kept', async function (assert) {
+      let otherRealm = 'http://127.0.0.1:4445/other/';
+      let theirs = `${otherRealm}mango.json`;
+      await dbAdapter.execute(
+        `insert into boxel_index (url, file_alias, realm_url, type, generation, types)
+         select $1, $1, $2, type, generation, types from boxel_index
+          where url = $3 and type = 'instance'`,
+        { bind: [theirs, otherRealm, mango] },
+      );
+      await dbAdapter.execute(
+        `insert into shadow_index
+           (realm_url, url, verdict, definition, indexer_version, checked_at)
+         values ($1, $2, 'mismatch', $3, 'old-version', 1000)`,
+        { bind: [otherRealm, theirs, Person] },
+      );
+      let backfill: string[] = [];
+      require(BACKFILL).up({ sql: (sql: string) => backfill.push(sql) });
+      await dbAdapter.withTransaction(async (query) => {
+        for (let sql of backfill) {
+          await query([sql]);
+        }
+      });
+
+      let rows = await checkRowsOf(mango);
+      let ours = rows.find(({ url }) => url === mango)!;
+      assert.strictEqual(ours.verdict, 'match');
+      let failure = { url: theirs, at: 1000, indexerVersion: 'old-version' };
+      assert.deepEqual(await historyOf(Person), {
+        firstCheckedAt: 1000,
+        lastMatchedAt: Number(ours.checked_at),
+        lastFailure: failure,
+        failingCard: failure,
+      });
     });
   });
 });

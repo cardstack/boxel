@@ -231,6 +231,22 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         `INSERT INTO module_transpile_cache (realm_url, canonical_path, body) VALUES ($1, $2, 'compiled') ON CONFLICT DO NOTHING`,
         { bind: [url, `${url}person.gts`] },
       );
+      await context.dbAdapter.execute(
+        `INSERT INTO shadow_definitions
+           (realm_url, module_url, name, verdict, reasons, differences, indexer_version, node_built_at, checked_at)
+         VALUES ($1, $2, 'Person', 'match', '[]', '[]', 'v1', 1, 1)`,
+        { bind: [url, `${url}person`] },
+      );
+      await context.dbAdapter.execute(
+        `INSERT INTO shadow_row_history (definition, first_checked_at) VALUES ($1, 1)`,
+        { bind: [`${url}person/Person`] },
+      );
+      await context.dbAdapter.execute(
+        `INSERT INTO shadow_failing_cards (realm_url, url, definition, failed_at) VALUES ($1, $2, $3, 1)`,
+        {
+          bind: [url, `${url}mango.json`, `${unrelatedRealmURL}person/Person`],
+        },
+      );
     }
 
     let existingSourceRealmVersionRows = await context.dbAdapter.execute(
@@ -570,6 +586,19 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       transpiledRealms,
       [unrelatedRealmURL],
       'module_transpile_cache keeps only the unrelated realm rows',
+    );
+
+    assert.deepEqual(
+      await context.dbAdapter.execute(
+        `SELECT definition FROM shadow_row_history`,
+      ),
+      [{ definition: `${unrelatedRealmURL}person/Person` }],
+      'only the history of the unrelated realm’s definition is left',
+    );
+    assert.deepEqual(
+      await context.dbAdapter.execute(`SELECT url FROM shadow_failing_cards`),
+      [{ url: `${unrelatedRealmURL}mango.json` }],
+      'and only its failing card',
     );
 
     let pendingSourceJobs = await context.dbAdapter.execute(

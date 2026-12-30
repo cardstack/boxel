@@ -214,6 +214,24 @@ export async function removeRealmDatabaseArtifacts(args: {
   ]);
   await q([`DELETE FROM shadow_index WHERE realm_url =`, param(realmURL)]);
   await q([
+    `DELETE FROM shadow_failing_cards WHERE realm_url =`,
+    param(realmURL),
+  ]);
+  // A definition's history goes with the realm that holds the definition, so
+  // that one of the same name in a realm later made at the same URL starts its
+  // own. What this realm's cards added to the history of definitions in other
+  // realms stays. The rows are locked in the order a shadow job of another
+  // realm takes them (`recordChecks`), so that neither can deadlock the other.
+  await q([
+    `DELETE FROM shadow_row_history WHERE definition IN (
+       SELECT h.definition FROM shadow_row_history h
+         JOIN shadow_definitions d
+           ON h.definition = d.module_url || '/' || d.name
+        WHERE d.realm_url =`,
+    param(realmURL),
+    `ORDER BY h.definition FOR UPDATE OF h)`,
+  ]);
+  await q([
     `DELETE FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
   ]);
