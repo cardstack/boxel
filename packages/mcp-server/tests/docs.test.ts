@@ -540,7 +540,8 @@ test('the boxel-mcp skill maps every runner call or names it as having no tool',
   let section =
     /^### Runner calls with no tool\n([\s\S]*?)(?=^#|(?![\s\S]))/m.exec(
       text,
-    )?.[1] ?? '';
+    )?.[1];
+  assert.ok(section, 'the skill has a "Runner calls with no tool" section');
   // As `realm.x.y`, `room.y`, `console.*` or a family such as `realm.web.*`.
   let named = [...section.matchAll(/`((?:realm\.)?[a-zA-Z.]+\*?)`/g)].map((m) =>
     m[1]!.replace(/^realm\./, ''),

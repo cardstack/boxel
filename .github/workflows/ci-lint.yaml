@@ -158,12 +158,18 @@ jobs:
         run: |
           pnpm run lint
           pnpm build:plugin
-          git diff --exit-code -- plugin || (echo "::error::The boxel-mcp plugin's generated files are out of date. Run 'pnpm build:plugin' in packages/mcp-server and commit the result." && exit 1)
+          if [ -n "$(git status --porcelain -- plugin)" ]; then
+            git status --short -- plugin
+            echo "::error::The boxel-mcp plugin's generated files are out of date. Run 'pnpm build:plugin' in packages/mcp-server and commit the result."
+            exit 1
+          fi
         working-directory: packages/mcp-server
       - name: Check the boxel-mcp Codex manifest version moves with its skills
         # Codex caches an installed plugin under its manifest's version and
         # skips reinstalling while that version is unchanged, so a skill change
-        # without a higher version leaves Codex users on the old copy.
+        # without a higher version leaves Codex users on the old copy. It
+        # compares against the base the run saw, so two open PRs that raise the
+        # same version both pass; re-run it after main moves.
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -174,8 +180,8 @@ jobs:
             echo "The boxel-mcp skills are unchanged."
             exit 0
           fi
-          old=$(git show "$BASE_SHA:$MANIFEST" | jq -r .version)
-          new=$(jq -r .version "$MANIFEST")
+          old=$(git show "$BASE_SHA:$MANIFEST" | jq -er .version)
+          new=$(jq -er .version "$MANIFEST")
           if [ "$old" = "$new" ] || [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]; then
             echo "::error file=$MANIFEST::packages/mcp-server/plugin/skills/ changed, so raise \"version\" in $MANIFEST above $old."
             exit 1
@@ -246,7 +252,11 @@ jobs:
         run: |
           pnpm run lint
           pnpm build:plugin
-          git diff --exit-code -- plugin || (echo "::error::The boxel-cli plugin's generated files are out of date. Run 'pnpm build:plugin' in packages/boxel-cli and commit the result." && exit 1)
+          if [ -n "$(git status --porcelain -- plugin)" ]; then
+            git status --short -- plugin
+            echo "::error::The boxel-cli plugin's generated files are out of date. Run 'pnpm build:plugin' in packages/boxel-cli and commit the result."
+            exit 1
+          fi
         working-directory: packages/boxel-cli
       - name: Lint BXL
         if: ${{ !cancelled() }}
