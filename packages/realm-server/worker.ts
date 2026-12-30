@@ -64,6 +64,7 @@ import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { createMediaCacheAdapterFromEnv } from './media-cache/index.ts';
 import { finalizeChildReservationAsFailure } from './lib/finalize-child-fatal-failure.ts';
 import { receiveSecretsKeyring } from './lib/secrets-at-rest/index.ts';
+import { readFromDisk } from './lib/disk-reader.ts';
 import { initIndexerVersion } from './lib/indexer-version.ts';
 import { sizeLimitsFromEnv } from './lib/size-limits.ts';
 import { getInstanceId } from './lib/instance-id.ts';
@@ -132,6 +133,7 @@ let {
   prerendererUrl,
   indexJobsOnly = false,
   shadowIndexOnly = false,
+  realmsRootPath,
   skipPrerenderHtmlRealm: skipPrerenderHtmlRealms = [],
 } = yargs(process.argv.slice(2))
   .usage('Start worker')
@@ -175,6 +177,11 @@ let {
       description:
         'When set, the worker registers only the shadow_index job type, making it the shadow indexer lane. Every other worker leaves that type out.',
       type: 'boolean',
+    },
+    realmsRootPath: {
+      description:
+        "Where the volume that holds the realms' files is mounted: the realm server's own --realmsRootPath. The Node indexer then reads the files it visits there, and over HTTP those it doesn't find. Without it, it reads every file over HTTP.",
+      type: 'string',
     },
     skipPrerenderHtmlRealm: {
       description:
@@ -374,6 +381,10 @@ let autoMigrate = migrateDB || undefined;
             iconsURL: ICONS_URL.replace(/\/$/, ''),
             fileSizeLimitBytes: sizeLimitsFromEnv().file,
           }
+        : undefined,
+    readFromDisk:
+      runsNodeIndexer && realmsRootPath
+        ? readFromDisk({ dbAdapter, realmsRootPath })
         : undefined,
     createNodeDefinitions: runsNodeIndexer
       ? ({ getAuthedFetch }) =>
