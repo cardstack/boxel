@@ -29,7 +29,10 @@ import {
 import { lowerOperationDeclarations } from '../card-operations/index.ts';
 import { computeContentHash } from '../content-hash.ts';
 import { moduleFrom, type CodeRef } from '../code-ref.ts';
-import type { DefinitionCacheEntries } from '../definition-lookup.ts';
+import type {
+  DefinitionCacheEntries,
+  NodeDefinitionPromotion,
+} from '../definition-lookup.ts';
 import {
   resolveDefinition,
   resolveModuleDefinitions,
@@ -49,6 +52,7 @@ import type {
 } from '../node-indexer/index-visit.ts';
 import type { TaskArgs } from '../tasks/index.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
+import { definitionTrust } from './definition-trust.ts';
 import {
   buildDefinitionEntry,
   failureStatus,
@@ -532,17 +536,37 @@ export class NodeDefinitions {
   // removes none: the realm that holds a module does, through its own lookup.
   // This one hears of that through a `ModuleCacheInvalidationListener`.
   readonly lookup: CachingDefinitionLookup;
+  // What a reader's lookup is given to answer with these definitions where
+  // they are trusted (`CachingDefinitionLookupOptions.node`). Its trust is
+  // read from the verdicts on the module where the shadow records them, under
+  // the realm that holds it, whatever key the reader's lookup uses.
+  readonly promotion: NodeDefinitionPromotion;
   #args: NodeDefinitionsArgs;
   #modules: RealmModules;
 
   constructor(args: NodeDefinitionsArgs) {
     this.#args = args;
     this.#modules = new RealmModules(args);
+    let builder = new NodeDefinitionBuilder(this.#modules, args);
     this.lookup = new CachingDefinitionLookup(
       args.dbAdapter,
-      new NodeDefinitionBuilder(this.#modules, args),
+      builder,
       args.virtualNetwork,
     );
+    this.promotion = {
+      builder,
+      trust: async (moduleURL, entry) => {
+        let realm = await this.#modules.owningRealm(moduleURL);
+        let dep = this.#modules.depFor(moduleURL);
+        return realm && dep
+          ? await definitionTrust(
+              args.dbAdapter,
+              { realmURL: realm.realmURL, moduleURL: dep, entry },
+              args.indexerVersion,
+            )
+          : new Map();
+      },
+    };
   }
 
   // Makes sure each module has an entry, and so does every module of another
