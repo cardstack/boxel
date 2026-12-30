@@ -114,6 +114,11 @@ const REJECTED = {
     }`,
   'platform-name-not-static': `
     const stored = «field»;`,
+  'platform-name-not-imported': `
+    import { field as stored } from './shared';
+    export class Contact extends CardDef {
+      «@stored» email = contains(StringField);
+    }`,
   'bxl-options': `
     export class Survey extends CardDef {
       @field best = contains(NumberField, {

@@ -1838,6 +1838,35 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a field declared with a `field` a realm module re-exports rejects its definition, rather than going missing', async function (assert) {
+      await edit(
+        'card-api-helpers.gts',
+        `export { field, contains } from "@cardstack/base/card-api";`,
+      );
+      await edit(
+        'badge.gts',
+        `
+          import { CardDef } from "@cardstack/base/card-api";
+          import { field, contains } from "./card-api-helpers";
+          import StringField from "@cardstack/base/string";
+          export class Badge extends CardDef {
+            static displayName = "Badge";
+            @field label = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}badge.gts`);
+
+      let badge = (await verdicts(clinic)).find((v) => v.name === 'Badge');
+      assert.strictEqual(badge?.verdict, 'rejected');
+      assert.deepEqual(badge?.reasons, ['platform-name-not-imported']);
+      assert.deepEqual(
+        badge?.differences,
+        [{ path: 'fields.label', code: 'missing-field' }],
+        'the tab has the field, which the Node builder could not read',
+      );
+    });
+
     test('a tab entry that is missing is built at the shadow’s priority', async function (assert) {
       let before = await tabRow(`${clinic}person.gts`);
       await deleteTabRow(`${clinic}person.gts`);

@@ -209,6 +209,10 @@ export const unreadReasons = [
   // A platform function assigned to another binding, passed as an argument,
   // wrapped, or reached through a computed member (ADR 066 §1.3)
   'platform-name-not-static',
+  // A decorated class member whose `field` or `operation` decorator, or whose
+  // `contains`, `containsMany`, `linksTo` or `linksToMany` call, isn't imported
+  // from the platform module, such as one a realm module re-exports
+  'platform-name-not-imported',
   // A bxl(fx/jq, …) call whose second argument isn't { as: Identifier }
   // (ADR 066 §1.8)
   'bxl-options',

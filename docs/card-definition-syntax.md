@@ -187,7 +187,7 @@ export class Note extends cardApi.CardDef {
 }
 ```
 
-Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. A field declared with one gets no reason code: the parser misses it. For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
+Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports (`platform-name-not-imported`). For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
 
 ### `platform-name-not-static`
 
@@ -212,6 +212,30 @@ export class Contact extends CardDef {
 ```
 
 **Fix:** write the platform function out at each place you use it. To give it a shorter name, rename it in the import: `import { field as stored }`.
+
+### `platform-name-not-imported`
+
+Import `field`, `operation` and the field functions straight from the module in the table above. A decorated member whose `@field` or `@operation`, or whose `contains`, `containsMany`, `linksTo` or `linksToMany` call, comes from any other module is rejected, even when that module re-exports the card API's own function. The browser follows the re-export and gets a field, but the parser can't see that, so it would leave the field out.
+
+**Allowed**
+
+```ts
+export class Contact extends CardDef {
+  @field email = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+import { field as stored, contains as has } from './card-api-helpers';
+
+export class Contact extends CardDef {
+  @stored email = has(StringField);
+}
+```
+
+**Fix:** import each one from `@cardstack/base/card-api`, or `@cardstack/base/operations` for `operation`.
 
 ## Classes
 

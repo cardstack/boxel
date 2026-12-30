@@ -97,6 +97,11 @@ export function readClassMembers(
       }
       continue;
     }
+    let lookalike = platformLookalike(member, decorators, ctx);
+    if (lookalike) {
+      ctx.marker('platform-name-not-imported', lookalike);
+      continue;
+    }
     if (!member.static) {
       continue;
     }
@@ -150,6 +155,43 @@ export function readClassMembers(
     ...(serializerName !== undefined ? { serializerName } : {}),
     overrides,
   };
+}
+
+// The name in a decorated member that would make it a field or an operation
+// if it were the platform's: a decorator spelled `field` or `operation`, or a
+// call spelled like a field call as its value. The browser runs such a member
+// as a field when the name reaches the card API some way the parser doesn't
+// follow, such as a realm module that re-exports it, so leaving it out would
+// lose the field without saying so. A member with no decorator is neither in
+// the browser.
+function platformLookalike(
+  member: t.ClassProperty | t.ClassMethod | t.ClassAccessorProperty,
+  decorators: t.Decorator[],
+  ctx: ReaderContext,
+): t.Node | undefined {
+  if (decorators.length === 0) {
+    return undefined;
+  }
+  let decorator = decorators.find((d) => {
+    let name = ctx.platform.spelledName(d.expression);
+    return name === 'field' || name === 'operation';
+  });
+  if (decorator) {
+    return decorator;
+  }
+  let value =
+    member.type !== 'ClassMethod' && member.value
+      ? unwrap(member.value)
+      : undefined;
+  if (
+    value?.type === 'CallExpression' &&
+    (FIELD_CALLS as readonly (string | undefined)[]).includes(
+      ctx.platform.spelledName(value.callee),
+    )
+  ) {
+    return value.callee;
+  }
+  return undefined;
 }
 
 // The names in a `static captures`, and which of them feeds the thumbnail. The

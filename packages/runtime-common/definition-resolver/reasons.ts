@@ -63,6 +63,7 @@ export function contains(outer: Span, inner: Span): boolean {
 const DEFINITION_MARKERS = new Set<UnreadReason>([
   'field-initializer',
   'operation-form',
+  'platform-name-not-imported',
   'non-literal-serializer',
   'serializer-override',
 ]);

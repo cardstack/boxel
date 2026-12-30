@@ -274,6 +274,11 @@ const UNREAD_FIXTURES: Record<
     at: 'contains',
     after: 'const has',
   },
+  'platform-name-not-imported': {
+    source:
+      "import { field as f } from './shared';\nexport class A extends CardDef { @f name = contains(StringField); }",
+    at: '@f',
+  },
   'bxl-options': {
     source:
       'export class A extends CardDef { @field name = contains(StringField, { computeVia: bxl(fx`1`, { as: StringField, extra: 1 }) }); }',

@@ -89,7 +89,13 @@ relative specifier names the module it resolves to. An aliased import and
 `ns.name` on a namespace import of one of these modules MUST be recognized. A local binding
 that only shares a platform name, and a platform name re-exported through a
 realm module, MUST be treated as ordinary code, because the parser never
-follows an import.
+follows an import. A decorated class member that such a name would make a
+field or an operation MUST NOT be left out quietly: a `field` or `operation`
+decorator, or a `contains`, `containsMany`, `linksTo` or `linksToMany` call as
+its value, spelled by an import's name or a local binding's own name but not
+imported from its platform module, is rejecting with
+`platform-name-not-imported`. The browser follows the import and gets a field,
+so skipping the member would build a definition without it.
 
 A platform module defines its platform names rather than importing them. When
 the module parsed is one, its own top-level declaration of one of its
@@ -148,6 +154,7 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
 | `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                          | Read                                          |
 | `@field` with any other initializer                                                                                          | Rejecting: `field-initializer`                |
+| A decorated member with a `field`, `operation` or field call that isn't imported from its platform module (§1.2)             | Rejecting: `platform-name-not-imported`       |
 | `Type` as an identifier, `ns.Type`, an `enumField(Base, { … })` call (§1.5), or for links a thunk `() => Identifier`         | Read                                          |
 | Any other `Type` expression                                                                                                  | Rejecting: `non-reference-type`               |
 | `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                     | Read; any other: `operation-form`             |
