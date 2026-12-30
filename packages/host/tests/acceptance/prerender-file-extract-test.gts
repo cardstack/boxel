@@ -10,6 +10,7 @@ import {
   buildToolFunctionNameFromResolvedRef,
   FILEDEF_CODE_REF_BY_EXTENSION,
   type FileExtractResponse,
+  type Realm,
   type RenderRouteOptions,
   type ResolvedCodeRef,
   type RealmResourceIdentifier,
@@ -19,6 +20,7 @@ import type RenderFileExtractRoute from '@cardstack/host/routes/render/file-extr
 import type RenderStoreService from '@cardstack/host/services/render-store';
 
 import {
+  getDbAdapter,
   setupLocalIndexing,
   setupOnSave,
   setupRealmCacheTeardown,
@@ -36,6 +38,7 @@ module('Acceptance | prerender | file-extract', function (hooks) {
   setupOnSave(hooks);
   setupRealmCacheTeardown(hooks);
 
+  let realm: Realm;
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
   });
@@ -99,7 +102,7 @@ module('Acceptance | prerender | file-extract', function (hooks) {
 
   hooks.beforeEach(async function () {
     await withCachedRealmSetup(async () => {
-      await setupAcceptanceTestRealm({
+      ({ realm } = await setupAcceptanceTestRealm({
         mockMatrixUtils,
         contents: {
           ...SYSTEM_CARD_FIXTURE_CONTENTS,
@@ -114,6 +117,20 @@ module('Acceptance | prerender | file-extract', function (hooks) {
                 contentType: "text/plain",
                 custom: true,
               };
+            }
+          }
+        `,
+          'filedef-refused.gts': `
+          import { FileDef as BaseFileDef } from "${baseRealm.url}file-api";
+
+          export class RefusedDef extends BaseFileDef {
+            static async extractAttributes(url, getStream, options) {
+              window.dispatchEvent(
+                new CustomEvent("boxel-auth-error", {
+                  detail: { status: 403, message: "refused elsewhere" },
+                }),
+              );
+              return await super.extractAttributes(url, getStream, options);
             }
           }
         `,
@@ -246,7 +263,7 @@ boxel:
           'sample.txt': 'hello world',
           'mismatch.txt': 'mismatch content',
         },
-      });
+      }));
     });
   });
 
@@ -652,6 +669,193 @@ boxel:
       );
     });
   }
+
+  // Answers each read of `url` with the next of `answers`, then lets reads
+  // through, as it does for an answer that is undefined. Returns the count of
+  // the reads it saw.
+  function answerReads(url: string, answers: ((() => Response) | undefined)[]) {
+    let reads = { count: 0 };
+    getService('network').mount(
+      async (request: Request) =>
+        request.url === url ? (answers[reads.count++]?.() ?? null) : null,
+      { prepend: true },
+    );
+    return reads;
+  }
+
+  async function extractAs(url: string, extension: string) {
+    await visit(
+      renderPath(url, {
+        fileExtract: true,
+        fileDefCodeRef: FILEDEF_CODE_REF_BY_EXTENSION[extension],
+        fileContentHash: 'content-hash',
+        fileContentSize: 11,
+      }),
+    );
+    return await captureFileExtractResult();
+  }
+
+  let badGateway = () =>
+    new Response('<html>502 Bad Gateway</html>', { status: 502 });
+  let networkFailure = (): Response => {
+    throw new TypeError('Failed to fetch');
+  };
+  let brokenOffBody = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          // A PNG's signature, so what was read is no mismatch.
+          controller.enqueue(
+            new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          );
+        },
+        pull(controller) {
+          controller.error(new TypeError('network error'));
+        },
+      }),
+    );
+
+  // The parent types need no read, so a failed read taken for a verdict on the
+  // file gives it a parent type.
+  for (let { failure, answer, reads } of [
+    { failure: 'a 502', answer: badGateway, reads: 3 },
+    {
+      failure: 'a 500',
+      answer: () => new Response('Internal Server Error', { status: 500 }),
+      reads: 3,
+    },
+    { failure: 'a network failure', answer: networkFailure, reads: 3 },
+    {
+      failure: 'a 404',
+      answer: () => new Response('Not Found', { status: 404 }),
+      reads: 1,
+    },
+    { failure: 'a body that breaks off', answer: brokenOffBody, reads: 1 },
+  ]) {
+    test(`${failure} on the read of a file is an error, not a parent type`, async function (assert) {
+      let url = fileURL('recipe.md');
+      let seen = answerReads(url, Array(20).fill(answer));
+      let result = await extractAs(url, '.png');
+      assert.strictEqual(result.status, 'error');
+      assert.strictEqual(result.resource, undefined);
+      assert.strictEqual(result.types, undefined);
+      assert.true(
+        result.error?.error.fileReadFailure,
+        "the error says the read failed, so the indexer keeps the file's last good row and reads it again",
+      );
+      assert.strictEqual(seen.count, reads, 'how often the file was read');
+    });
+  }
+
+  test('a read the realm refuses is an error that is not marked as one that may pass', async function (assert) {
+    let url = fileURL('recipe.md');
+    answerReads(
+      url,
+      Array(20).fill(() => new Response('Forbidden', { status: 403 })),
+    );
+    let result = await extractAs(url, '.md');
+    assert.strictEqual(result.status, 'error');
+    assert.strictEqual(result.error?.error.status, 403);
+    assert.strictEqual(result.error?.error.fileReadFailure, undefined);
+  });
+
+  for (let { failure, answer } of [
+    { failure: 'a 502', answer: badGateway },
+    { failure: 'a network failure', answer: networkFailure },
+  ]) {
+    test(`a file whose first read meets ${failure} gets its own type from the next`, async function (assert) {
+      let url = fileURL('recipe.md');
+      let seen = answerReads(url, [answer]);
+      let result = await extractAs(url, '.md');
+      assert.strictEqual(result.status, 'ready');
+      assert.strictEqual(result.error, undefined);
+      assert.true(result.types?.[0]?.endsWith('/MarkdownDef'));
+      assert.strictEqual(seen.count, 2);
+    });
+  }
+
+  // The indexer reads the file first, for its hash and size, and the extract
+  // reads it again.
+  const indexerRead = undefined;
+
+  async function fileRow(url: string) {
+    let [row] = (await (
+      await getDbAdapter()
+    ).execute(
+      `SELECT types, has_error, pristine_doc, error_doc, diagnostics FROM boxel_index WHERE url = $1 AND type = 'file'`,
+      {
+        bind: [url],
+        coerceTypes: {
+          types: 'JSON',
+          has_error: 'BOOLEAN',
+          pristine_doc: 'JSON',
+          error_doc: 'JSON',
+          diagnostics: 'JSON',
+        },
+      },
+    )) as Record<string, any>[];
+    return row;
+  }
+
+  test('indexing a new file whose reads fail stores an error, not a parent type', async function (assert) {
+    let url = fileURL('notes.md');
+    let seen = answerReads(url, [indexerRead, ...Array(20).fill(badGateway)]);
+    await realm.write('notes.md', '# Notes');
+    let row = await fileRow(url);
+    assert.true(seen.count > 1, 'the extract read the file');
+    assert.true(row.has_error);
+    assert.true(row.error_doc.fileReadFailure);
+    assert.deepEqual(
+      row.diagnostics.transientRenderFailure,
+      ['file'],
+      'the file is due to be indexed again',
+    );
+    assert.notOk(row.types, 'the row claims no type');
+  });
+
+  test('indexing a file whose reads fail keeps its last good row', async function (assert) {
+    let url = fileURL('recipe.md');
+    let before = await fileRow(url);
+    assert.true(before.types[0].endsWith('/MarkdownDef'));
+    answerReads(url, [indexerRead, ...Array(20).fill(badGateway)]);
+    await realm.write('recipe.md', '# A new recipe');
+    let row = await fileRow(url);
+    assert.false(Boolean(row.has_error));
+    assert.deepEqual(row.types, before.types);
+    assert.deepEqual(row.pristine_doc, before.pristine_doc);
+    assert.deepEqual(row.diagnostics.transientRenderFailure, ['file']);
+  });
+
+  test('indexing a file whose read fails once gives it its own type', async function (assert) {
+    let url = fileURL('notes.md');
+    let seen = answerReads(url, [indexerRead, badGateway]);
+    await realm.write('notes.md', '# Notes');
+    let row = await fileRow(url);
+    assert.true(seen.count > 2, 'the extract read the file again');
+    assert.false(Boolean(row.has_error));
+    assert.true(row.types[0].endsWith('/MarkdownDef'));
+    assert.strictEqual(row.diagnostics.transientRenderFailure, undefined);
+  });
+
+  test('a refusal another request met before the read does not fail the extract', async function (assert) {
+    let url = fileURL('sample.txt');
+    await visit(
+      renderPath(url, {
+        fileExtract: true,
+        fileDefCodeRef: fileDefCodeRef('filedef-refused', 'RefusedDef'),
+      }),
+    );
+    let result = await captureFileExtractResult();
+    assert.strictEqual(result.status, 'ready');
+    assert.true(result.types?.[0]?.endsWith('/RefusedDef'));
+  });
+
+  test('a file read in full whose bytes are not its extension’s format gets the parent type', async function (assert) {
+    let result = await extractAs(fileURL('sample.txt'), '.png');
+    assert.strictEqual(result.status, 'ready');
+    assert.true(result.mismatch);
+    assert.true(result.types?.[0]?.endsWith('/RasterImageDef'));
+  });
 
   test('blocks saves while file-extract is active', async function (assert) {
     let renderStore = this.owner.lookup(

@@ -20,11 +20,18 @@ import {
   type FileDefExtractResult,
 } from '@cardstack/runtime-common/file-extract/extract-chain';
 
+import { scheduleNativeTimeout } from './render-timer-stub';
+
 import type LoaderService from '../services/loader-service';
 import type NetworkService from '../services/network';
 import type { createAuthErrorGuard } from './auth-error-guard';
 import type { BaseDef } from '@cardstack/base/card-api';
 import type * as CardAPI from '@cardstack/base/card-api';
+
+// The waits between tries of a read that failed. They cover a failure that is
+// over in a moment. One that lasts longer is an error of the extract, and the
+// indexer reads the file again minutes later (`fileReadFailure`).
+const READ_RETRY_DELAYS_MS = [250, 1000];
 
 export type FileDefExport = {
   extractAttributes: (
@@ -65,9 +72,8 @@ export class FileDefAttributesExtractor {
   #buildError: (url: string, error: unknown) => RenderError;
   #toolContext: ToolContext | undefined;
   #cancelAttempt: (() => Promise<void>) | undefined;
-  // The refusal a read of the file met because the session it carried had
-  // expired.
-  #sessionExpiredError: CardError | undefined;
+  // Why a read of the file failed, once one has.
+  #readError: CardError | undefined;
 
   constructor({
     loaderService,
@@ -220,7 +226,7 @@ export class FileDefAttributesExtractor {
         await this.#cancelAttempt?.();
         this.#cancelAttempt = undefined;
       },
-      stopError: () => this.#sessionExpiredError,
+      stopError: () => this.#readError,
       timestamps: () => ({
         lastModified: this.#lastModified ?? this.#headerLastModified,
         createdAt: this.#createdAt ?? this.#headerCreatedAt,
@@ -250,6 +256,7 @@ export class FileDefAttributesExtractor {
         reader.releaseLock();
       }
     };
+    let noteReadError = (error: unknown) => this.#noteReadError(error);
     this.#cancelAttempt = async () => {
       if (released) return;
       try {
@@ -271,6 +278,7 @@ export class FileDefAttributesExtractor {
             } else controller.enqueue(value);
           } catch (err) {
             release();
+            noteReadError(err);
             controller.error(err);
           }
         },
@@ -288,6 +296,38 @@ export class FileDefAttributesExtractor {
   };
 
   async #fetch(): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.#fetchOnce();
+      } catch (error) {
+        let delay = READ_RETRY_DELAYS_MS[attempt];
+        if (delay === undefined || !this.#isWorthRetrying(error)) {
+          this.#noteReadError(error);
+          throw error;
+        }
+        await new Promise<void>((resolve) =>
+          scheduleNativeTimeout(resolve, delay),
+        );
+      }
+    }
+  }
+
+  // Whether the same read can succeed a moment later: the server or the network
+  // failed it, or the auth guard did. The guard fails a read with a refusal
+  // that another request may have met before it. A 404 isn't tried again: when
+  // the file is there and the server doesn't see it yet, that lasts up to a
+  // minute.
+  #isWorthRetrying(error: unknown): boolean {
+    if (!isCardError(error)) {
+      return true;
+    }
+    return (
+      !error.sessionExpired &&
+      (error.status >= 500 || Boolean(this.#authGuard?.isAuthError(error)))
+    );
+  }
+
+  async #fetchOnce(): Promise<Response> {
     let response: Response;
     try {
       let request = new Request(this.#fileURL, {
@@ -308,7 +348,6 @@ export class FileDefAttributesExtractor {
         fileURL: this.#fileURL,
         error,
       });
-      this.#noteSessionExpired(error);
       throw error;
     }
     if (!response.ok) {
@@ -316,9 +355,7 @@ export class FileDefAttributesExtractor {
         fileURL: this.#fileURL,
         status: response.status,
       });
-      let error = await CardError.fromFetchResponse(this.#fileURL, response);
-      this.#noteSessionExpired(error);
-      throw error;
+      throw await CardError.fromFetchResponse(this.#fileURL, response);
     }
     // A file response carries the realm's `last-modified` (and, when the
     // realm knows it, `x-created`) header. Keep them as the fallback
@@ -332,10 +369,21 @@ export class FileDefAttributesExtractor {
     return response;
   }
 
-  #noteSessionExpired(error: unknown) {
-    if (isCardError(error) && error.sessionExpired) {
-      this.#sessionExpiredError = error;
+  // Records why a read failed, so the extract ends with that error. Any failure
+  // but a refusal is marked as one that may pass. A 404 is too: the indexer
+  // read the file just before this, so it was removed since, or this server
+  // doesn't see it yet, and reading it again tells which.
+  #noteReadError(error: unknown) {
+    let readError = isCardError(error)
+      ? error
+      : new CardError(
+          `unable to fetch ${this.#fileURL}: ${(error as Error)?.message ?? error}`,
+          { id: this.#fileURL, status: 502 },
+        );
+    if (![401, 403].includes(readError.status)) {
+      readError.fileReadFailure = true;
     }
+    this.#readError ??= readError;
   }
 
   // Extract query field definitions (linksTo/linksToMany with a query) from
