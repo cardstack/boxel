@@ -61,6 +61,10 @@ interface ReadFileForIndexingOptions {
   // Stop at a first read that finds no file, instead of spending the re-read
   // budget now (see IndexVisitDeferredRereads).
   deferRereads?: boolean;
+  // Keep the file's bytes beside its text, for a visit that extracts the file
+  // in this process. Off for a pass that visits in the browser, which reads
+  // several files ahead and has no use for the bytes.
+  keepBytes?: boolean;
   logDebug(message: string): void;
   logInfo(message: string): void;
   logWarn(message: string): void;
@@ -158,6 +162,8 @@ interface RouteIndexVisitCallbacks {
 export interface IndexVisitFileRead {
   localPath: LocalPath;
   content: string;
+  // The bytes `content` was decoded from, with `keepBytes`.
+  bytes?: Uint8Array;
   lastModified: number | undefined;
   resourceCreatedAt: number;
   isModule: boolean;
@@ -201,6 +207,7 @@ export async function readFileForIndexing({
   jobInfo,
   writtenFileRereads,
   deferRereads,
+  keepBytes,
   logDebug,
   logInfo,
   logWarn,
@@ -249,6 +256,9 @@ export async function readFileForIndexing({
     readSteps.fetchBody = fetchTimings.bodyMs;
     readSteps.fetchMetadata = fetchTimings.metadataMs;
     readSteps.fetches = fetchTimings.requests;
+    if (fetchTimings.diskMs !== undefined) {
+      readSteps.disk = fetchTimings.diskMs;
+    }
   } catch (err) {
     clearTimeout(loopLagTimer);
     throw err;
@@ -333,6 +343,7 @@ export async function readFileForIndexing({
       return {
         localPath,
         content,
+        ...(keepBytes ? { bytes: fileRef.bytes } : {}),
         lastModified,
         resourceCreatedAt,
         isModule: hasExecutableExtension(url.href),
@@ -620,7 +631,6 @@ export async function produceIndexVisit({
   realmURL,
   fileRead,
   claimedAt,
-  reader,
   definitions,
   links,
   jobInfo,
@@ -632,7 +642,6 @@ export async function produceIndexVisit({
   realmURL: URL;
   fileRead: IndexVisitFileRead;
   claimedAt: number;
-  reader: Reader;
   definitions: DefinitionLookup;
   links?: LinkedCardReader;
   jobInfo: JobInfo;
@@ -651,15 +660,6 @@ export async function produceIndexVisit({
     realmURL,
     fileRead: { ...fileRead, lastModified },
     claimedAt,
-    openFile: async () => {
-      let file = await reader.readStream(url);
-      if (!file) {
-        let error = new CardError(`missing file ${url.href}`, { status: 404 });
-        error.deps = [url.href];
-        throw error;
-      }
-      return file.stream;
-    },
     definitions,
     ...(links ? { links } : {}),
     jobInfo,

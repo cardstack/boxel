@@ -52,6 +52,7 @@ NODE_ENV=development \
   --systemIndexCount="${WORKER_SYSTEM_INDEX_COUNT:-1}" \
   --shadowIndexCount="${WORKER_SHADOW_INDEX_COUNT:-0}" \
   --port="${WORKER_PORT}" \
+  --realmsRootPath="${REALMS_ROOT}" \
   --matrixURL="${MATRIX_URL_VAL}" \
   --prerendererUrl="${PRERENDER_MGR_URL}" \
   --indexingDashboard \

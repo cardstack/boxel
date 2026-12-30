@@ -10,7 +10,6 @@ import {
   extractFile,
   type FileTypeStep,
 } from '../file-extract/extract-file.ts';
-import type { ByteStream } from '../file-extract/types.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import type {
   NodeIndexVisitTimings,
@@ -214,6 +213,9 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     let nodeVisit: NodeIndexVisitTimings = {
       totalMs: round(readMs + endedAt - startedAt),
       fileReadMs: round(readMs),
+      ...(fileRead.readSteps.disk !== undefined
+        ? { diskReadMs: round(fileRead.readSteps.disk) }
+        : {}),
       definitionsMs: round(spent.definitions),
       definitionHits: this.#lookups.size - built,
       definitionMisses: built,
@@ -411,54 +413,24 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     }));
   }
 
-  async #extract(
-    { url, fileRead, openFile }: IndexVisitInput,
-    chain: FileTypeStep[],
-  ) {
-    let { content, fileContentHash, fileContentSize } = fileRead;
-    // The bytes the text was decoded from, unless decoding lost some of them.
-    let bytes = new TextEncoder().encode(content);
-    let isWhole =
-      fileContentHash !== undefined &&
-      computeContentHash(bytes) === fileContentHash;
-    // An extractor takes a read that fails, at the start or partway, for a file
-    // it can't make sense of, and leaves it to a supertype that may not need
-    // the bytes.
-    let failure: { error: unknown } | undefined;
-    let onFailure = (error: unknown) => {
-      failure ??= { error };
-    };
-    let extracted = await extractFile(
-      url.href,
-      async (): Promise<ByteStream> => {
-        if (isWhole) {
-          return bytes;
-        }
-        try {
-          return watched(await openFile(), onFailure);
-        } catch (error) {
-          onFailure(error);
-          throw error;
-        }
-      },
-      {
-        chain,
-        fileDefCodeRef: chain[0].ref,
-        contentHash: fileContentHash,
-        contentSize: fileContentSize,
-        lastModified: fileRead.lastModified,
-        createdAt: fileRead.resourceCreatedAt,
-        fileSizeLimitBytes: this.#options.fileSizeLimitBytes,
-        buildError: (id, error): RenderError => ({
-          type: 'instance-error',
-          error: { ...errorOf(error), id },
-        }),
-      },
-    );
-    if (failure) {
-      throw failure.error;
+  async #extract({ url, fileRead }: IndexVisitInput, chain: FileTypeStep[]) {
+    let { bytes, fileContentHash, fileContentSize } = fileRead;
+    if (!bytes) {
+      throw new Error(`the visit of ${url.href} was given no bytes`);
     }
-    return extracted;
+    return await extractFile(url.href, async () => bytes, {
+      chain,
+      fileDefCodeRef: chain[0].ref,
+      contentHash: fileContentHash,
+      contentSize: fileContentSize,
+      lastModified: fileRead.lastModified,
+      createdAt: fileRead.resourceCreatedAt,
+      fileSizeLimitBytes: this.#options.fileSizeLimitBytes,
+      buildError: (id, error): RenderError => ({
+        type: 'instance-error',
+        error: { ...errorOf(error), id },
+      }),
+    });
   }
 
   #passFor(links: LinkedCardReader): ComputedFieldsPass {
@@ -582,37 +554,6 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
 
 function isTimeout(error: unknown): error is EvaluationTimeoutError {
   return error instanceof EvaluationTimeoutError;
-}
-
-// The same bytes, telling `onFailure` of a read that fails. It reads no further
-// ahead than it is read, so a failure past what the reader needs isn't one.
-function watched(
-  stream: ByteStream,
-  onFailure: (error: unknown) => void,
-): ByteStream {
-  if (stream instanceof Uint8Array) {
-    return stream;
-  }
-  let reader = stream.getReader();
-  return new ReadableStream<Uint8Array>(
-    {
-      async pull(controller) {
-        try {
-          let { done, value } = await reader.read();
-          if (done) {
-            controller.close();
-          } else {
-            controller.enqueue(value);
-          }
-        } catch (error) {
-          onFailure(error);
-          throw error;
-        }
-      },
-      cancel: (reason) => reader.cancel(reason),
-    },
-    { highWaterMark: 0 },
-  );
 }
 
 const noHTML = {

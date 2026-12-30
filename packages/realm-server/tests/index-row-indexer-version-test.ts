@@ -102,9 +102,6 @@ module(basename(import.meta.filename), function (hooks) {
         ? { content: JSON.stringify(doc), lastModified: 1, path: name }
         : undefined;
     },
-    async readStream() {
-      return undefined;
-    },
     async mtimes() {
       return {};
     },
