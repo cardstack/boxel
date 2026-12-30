@@ -134,8 +134,12 @@ import type {
   EntryCollectionDocument,
   EntrySingleDocument,
 } from './document-types.ts';
-import type { CardResource, HtmlResource } from './resource-types.ts';
-import { HtmlResourceType } from './resource-types.ts';
+import type {
+  CardResource,
+  HtmlResource,
+  IconResource,
+} from './resource-types.ts';
+import { HtmlResourceType, IconResourceType } from './resource-types.ts';
 import type { HostRoutingRule } from './host-routing-validation.ts';
 import {
   hostRouteTypeRefs,
@@ -2934,8 +2938,8 @@ function renderChannelEtagFingerprint({
 // rename / icon / publish) and so advances neither generation. So fold the
 // realm-info hash in for item-bearing responses, exactly as the card+json GET
 // does, or a validator would pin the stale realmInfo across such a change. A
-// pure-html response carries no realmInfo, so its validator stays the clean
-// index:html composite.
+// pure-html response carries no realmInfo, so its validator stays the
+// index:html composite, with the stored icon's version when it shows one.
 // An item whose links were answered but not side-loaded is a different
 // serialization at the same two generations, so it takes its own validator for
 // the same reason the card+json variant does: without one, turning the setting
@@ -2961,6 +2965,17 @@ function buildEntryHtmlEtag(
     htmlGeneration = htmlResource?.meta?.generation;
   }
   let base = `${indexGeneration}:${htmlGeneration ?? 'none'}`;
+  // The icon stored for the card's type can change while both generations
+  // stand still, so it is named by its version. A row's own icon moves only
+  // with the index generation and isn't named.
+  let iconId = doc.data.relationships.icon?.data.id;
+  let iconVersion = doc.included?.find(
+    (resource): resource is IconResource =>
+      resource.type === IconResourceType && resource.id === iconId,
+  )?.meta?.version;
+  if (iconVersion !== undefined) {
+    base = `${base}:icon-${iconVersion}`;
+  }
   if (doc.data.relationships.item && realmInfoHash) {
     base = `${base}:${realmInfoHash}`;
   }
@@ -28541,7 +28556,11 @@ export class Realm {
       instanceTypesUnder: (codeRef) =>
         this.#realmIndexQueryEngine.instanceTypesUnder(codeRef),
       instanceTypeKeys: async () =>
-        (await this.#realmIndexQueryEngine.fetchCardTypeSummary()).instances
+        (
+          await this.#realmIndexQueryEngine.fetchCardTypeSummary({
+            withStoredIcons: false,
+          })
+        ).instances
           .map((summary) => summary.code_ref)
           .sort(),
       realmSettings: () => this.getRealmConfig(),

@@ -17,6 +17,14 @@ import {
   type RealmFixtureName,
 } from '../helpers/index.ts';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import {
+  APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE,
+  REALMS_LIST_UPDATED_EVENT_TYPE,
+} from '@cardstack/runtime-common/matrix-constants';
+import type {
+  MatrixEvent,
+  RealmServerEventContent,
+} from '@cardstack/base/matrix-event';
 import { randomBytes } from 'node:crypto';
 import { sha256Hex } from '../../lib/oauth-provider/objects.ts';
 import { oauthIssuer } from '../../lib/oauth-provider/registry.ts';
@@ -185,4 +193,44 @@ export async function createRealmServerSession(
     jwt,
     status: response.status,
   };
+}
+
+function isRealmServerEventContent(
+  content: MatrixEvent['content'],
+): content is RealmServerEventContent {
+  return (
+    'msgtype' in content &&
+    (content.msgtype as string) === APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE
+  );
+}
+
+// Poll a session room for a `realms-list-updated` push. The realm server
+// delivers it into the session DM room after a permission grant, the same
+// channel create/delete/archive use.
+export async function receivedRealmsListUpdated(
+  matrixClient: MatrixClient,
+  roomId: string,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    let messages = await matrixClient.roomMessages(roomId);
+    let found = messages.some((event: MatrixEvent) => {
+      let { content } = event;
+      if (!isRealmServerEventContent(content)) {
+        return false;
+      }
+      try {
+        return (
+          (JSON.parse(content.body) as { eventType?: string }).eventType ===
+          REALMS_LIST_UPDATED_EVENT_TYPE
+        );
+      } catch {
+        return false;
+      }
+    });
+    if (found) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return false;
 }

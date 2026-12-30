@@ -231,6 +231,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         `INSERT INTO module_transpile_cache (realm_url, canonical_path, body) VALUES ($1, $2, 'compiled') ON CONFLICT DO NOTHING`,
         { bind: [url, `${url}person.gts`] },
       );
+      await context.dbAdapter.execute(
+        `INSERT INTO definition_icons (type_key, realm_url, module_url, icon_html, source_hash, rendered_at) VALUES ($1, $2, $3, '<svg></svg>', 'hash', 1)`,
+        { bind: [`${url}person/Person`, url, `${url}person.gts`] },
+      );
     }
 
     let existingSourceRealmVersionRows = await context.dbAdapter.execute(
@@ -570,6 +574,18 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       transpiledRealms,
       [unrelatedRealmURL],
       'module_transpile_cache keeps only the unrelated realm rows',
+    );
+
+    let realmsWithIcons = (
+      await context.dbAdapter.execute(
+        `SELECT DISTINCT realm_url FROM definition_icons WHERE realm_url IN ($1, $2, $3)`,
+        { bind: [realmURL, publishedRealmURL, unrelatedRealmURL] },
+      )
+    ).map(({ realm_url }) => realm_url);
+    assert.deepEqual(
+      realmsWithIcons,
+      [unrelatedRealmURL],
+      'definition_icons keeps only the unrelated realm rows',
     );
 
     let pendingSourceJobs = await context.dbAdapter.execute(

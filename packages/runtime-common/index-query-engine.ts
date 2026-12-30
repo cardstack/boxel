@@ -12,6 +12,7 @@ import {
   baseRealmRRI,
   getSerializer,
 } from './index.ts';
+import { fetchDefinitionIcons } from './definition-icons.ts';
 import { isValidPrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import { verdictCoversRow } from './index-writer.ts';
 import { publiclyReadablePrerenderColumn } from './publicly-readable-prerender.ts';
@@ -77,6 +78,7 @@ import {
   normalizeRealmMetaValue,
   storedHostRoutes,
   type BoxelIndexTable,
+  type CardTypeSummary,
   type StoredHostRoutes,
   type PrerenderedHtmlTable,
   type RealmMetaValue,
@@ -209,7 +211,6 @@ export interface IndexedFile {
   embeddedHtml: { [refURL: string]: string } | null;
   fittedHtml: { [refURL: string]: string } | null;
   atomHtml: string | null;
-  iconHtml: string | null;
   markdown: string | null;
   // The file row's declared-capture manifest
   // (`prerendered_html.captures`, type 'file') — joined into the served
@@ -1140,7 +1141,6 @@ export class IndexQueryEngine {
       embedded_html: embeddedHtml,
       fitted_html: fittedHtml,
       atom_html: atomHtml,
-      icon_html: iconHtml,
       markdown,
       captures,
       generation,
@@ -1167,7 +1167,6 @@ export class IndexQueryEngine {
       embeddedHtml,
       fittedHtml,
       atomHtml,
-      iconHtml: iconHtml ?? null,
       markdown,
       captures: (captures as CaptureManifest | null) ?? null,
       lastModified: lastModified != null ? parseInt(lastModified) : null,
@@ -1530,6 +1529,9 @@ export class IndexQueryEngine {
       // prerendered row exists) — distinct from `generation`, the entry's
       // index-data generation.
       html_generation?: number | null;
+      // Set when `icon_html` is the icon stored for the row's type rather than
+      // the row's own (see `#showStoredIcons`).
+      icon_version?: string;
     })[];
   }> {
     // File-only columns the assembly loop reads to build a `file` row's
@@ -1573,7 +1575,7 @@ export class IndexQueryEngine {
       selectClauseExpression =
         entryType !== 'instance'
           ? [
-              `${dataOnly}, ANY_VALUE(i.types) as types, ANY_VALUE(i.display_names) as display_names, ${fileOnly('ph.deps')} as deps, ANY_VALUE(i.icon_html) as icon_html${fileColumns}`,
+              `${dataOnly}, ANY_VALUE(i.types) as types, ANY_VALUE(i.display_names) as display_names, ${fileOnly('ph.deps')} as deps${fileColumns}`,
             ]
           : [dataOnly];
     } else {
@@ -1603,7 +1605,7 @@ export class IndexQueryEngine {
         entryType !== 'instance' ? [`${renderSet}${fileColumns}`] : [renderSet];
     }
 
-    return (await this.#inReadScope(opts)._search(
+    let found = (await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
@@ -1615,8 +1617,41 @@ export class IndexQueryEngine {
       results: (Partial<IndexRowWithHtml> & {
         html?: string | null;
         used_render_type?: string | null;
+        icon_version?: string;
       })[];
     };
+    if (projection.kind === 'renderSet') {
+      await this.#showStoredIcons(realmURL, found.results);
+    }
+    return found;
+  }
+
+  // Gives each row the icon stored for its type, where one is stored that this
+  // read may show; any other row keeps the `icon_html` of its own index visit.
+  //
+  // A read of its own over the page's types rather than a join, which would
+  // look an icon up for every row the filter matches, not just for the page.
+  async #showStoredIcons(
+    realmURL: URL,
+    rows: (Partial<IndexRowWithHtml> & { icon_version?: string })[],
+  ): Promise<void> {
+    let typeOf = (row: Partial<IndexRowWithHtml>) =>
+      (row.types as string[] | null | undefined)?.[0];
+    let icons = await fetchDefinitionIcons(
+      this.#dbAdapter,
+      realmURL.href,
+      rows.map(typeOf).filter((type): type is string => type !== undefined),
+    );
+    if (icons.size === 0) {
+      return;
+    }
+    for (let row of rows) {
+      let icon = icons.get(typeOf(row) ?? '');
+      if (icon) {
+        row.icon_html = icon.iconHtml;
+        row.icon_version = icon.version;
+      }
+    }
   }
 
   async searchCards(
@@ -1650,7 +1685,7 @@ export class IndexQueryEngine {
       { filter, sort, page },
       opts,
       [
-        `SELECT i.url AS url, ANY_VALUE(i.pristine_doc) AS pristine_doc, ANY_VALUE(i.search_doc) AS search_doc, ANY_VALUE(i.types) AS types, ANY_VALUE(i.display_names) AS display_names, ANY_VALUE(ph.deps) AS deps, ANY_VALUE(i.last_modified) AS last_modified, ANY_VALUE(i.resource_created_at) AS resource_created_at, ANY_VALUE(ph.isolated_html) AS isolated_html, ANY_VALUE(ph.head_html) AS head_html, ANY_VALUE(ph.embedded_html) AS embedded_html, ANY_VALUE(ph.fitted_html) AS fitted_html, ANY_VALUE(ph.atom_html) AS atom_html, ANY_VALUE(i.icon_html) AS icon_html, ANY_VALUE(ph.markdown) AS markdown, ANY_VALUE(i.generation) AS generation, ANY_VALUE(ph.generation) AS html_generation, ANY_VALUE(i.realm_url) AS realm_url, ANY_VALUE(i.indexed_at) AS indexed_at`,
+        `SELECT i.url AS url, ANY_VALUE(i.pristine_doc) AS pristine_doc, ANY_VALUE(i.search_doc) AS search_doc, ANY_VALUE(i.types) AS types, ANY_VALUE(i.display_names) AS display_names, ANY_VALUE(ph.deps) AS deps, ANY_VALUE(i.last_modified) AS last_modified, ANY_VALUE(i.resource_created_at) AS resource_created_at, ANY_VALUE(ph.isolated_html) AS isolated_html, ANY_VALUE(ph.head_html) AS head_html, ANY_VALUE(ph.embedded_html) AS embedded_html, ANY_VALUE(ph.fitted_html) AS fitted_html, ANY_VALUE(ph.atom_html) AS atom_html, ANY_VALUE(ph.markdown) AS markdown, ANY_VALUE(i.generation) AS generation, ANY_VALUE(ph.generation) AS html_generation, ANY_VALUE(i.realm_url) AS realm_url, ANY_VALUE(i.indexed_at) AS indexed_at`,
       ],
       'file',
     );
@@ -1760,7 +1795,14 @@ export class IndexQueryEngine {
     };
   }
 
-  async fetchCardTypeSummary(realmURL: URL): Promise<RealmMetaValue> {
+  // Each type is shown with the icon stored for it, where one is stored that
+  // this read may show. The rest keep the icon the summary took from the
+  // type's rows. A caller that shows no icons passes `withStoredIcons: false`,
+  // which spares it the read.
+  async fetchCardTypeSummary(
+    realmURL: URL,
+    { withStoredIcons = true }: { withStoredIcons?: boolean } = {},
+  ): Promise<RealmMetaValue> {
     // JOIN against realm_generations.current_generation so we always pick the
     // realm_meta row that matches the realm's authoritative current
     // generation. Naive `SELECT … WHERE realm_url=…` returns an arbitrary
@@ -1782,7 +1824,27 @@ export class IndexQueryEngine {
       `LIMIT 1`,
     ] as Expression)) as { value: unknown }[];
 
-    return normalizeRealmMetaValue(results[0]?.value);
+    let summary = normalizeRealmMetaValue(results[0]?.value);
+    if (!withStoredIcons) {
+      return summary;
+    }
+    let icons = await fetchDefinitionIcons(
+      this.#dbAdapter,
+      realmURL.href,
+      [...summary.instances, ...summary.files].map(({ code_ref }) => code_ref),
+    );
+    if (icons.size === 0) {
+      return summary;
+    }
+    let withStoredIcon = (entry: CardTypeSummary): CardTypeSummary => {
+      let icon = icons.get(entry.code_ref);
+      return icon ? { ...entry, icon_html: icon.iconHtml } : entry;
+    };
+    return {
+      ...summary,
+      instances: summary.instances.map(withStoredIcon),
+      files: summary.files.map(withStoredIcon),
+    };
   }
 
   // The validated host routes the realm's current index stored, or undefined
@@ -3102,7 +3164,6 @@ export function fileEntryFromResult(
     fittedHtml:
       (result.fitted_html as { [refURL: string]: string } | null) ?? null,
     atomHtml: result.atom_html ?? null,
-    iconHtml: result.icon_html ?? null,
     markdown: result.markdown ?? null,
     // The search projections don't select the manifest — like an instance
     // search entry, whose `meta.captures` joins only on the single-card
