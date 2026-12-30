@@ -34,7 +34,8 @@ description: >-
   go over a time, memory or regex limit; why a definition mismatched the
   browser-built one, or was rejected, and where; which definitions have no
   verdict yet; why a definition routes to the browser, and which definition
-  holds it back; where a realm
+  holds it back; which builder served a definition to a reader, and why not
+  Node; where a realm
   stands with the codemod, why the codemod left a definition unconverted, how
   to start a dry run, how to start, pause, resume or cancel a batch, why a batch
   paused or left a realm alone, and how to undo one realm's conversion; where a
@@ -53,7 +54,7 @@ description: >-
 
 # Node index diagnosis
 
-**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes and readiness get sections then. Nothing acts on a definition's route yet, but it can be worked out ("Why does this definition route to the browser?").
+**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes and readiness get sections then. Nothing acts on a definition's route yet, but it can be worked out ("Why does this definition route to the browser?"). A definition lookup can answer readers with Node's definition where it is trusted, but only when its process passes it the Node option, and no process does yet ("Which builder served this definition, and why not Node?").
 
 The job runs the Node indexer only when the shadow-index worker has `SHADOW_DEFINITIONS=true`. Without it, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`: a realm full of those is that flag being off, not a fault.
 
@@ -607,6 +608,29 @@ SELECT DISTINCT ON (r.key) r.key, r.path, r.through_link, r.depth,
 
 A key with a null `verdict` row can also be one with no Node entry in `modules`. A type its module doesn't export has no key of its own, and is left out: its reasons are on the definition that names it. A `match` can be untrusted too; the queries under "When is a definition trusted?" find those.
 
+### Which builder served this definition, and why not Node?
+
+A definition lookup (`CachingDefinitionLookup` in `runtime-common/definition-lookup.ts`) answers a single definition (`lookupDefinition`, `lookupDefinitionEntry` and their cached forms) with Node's definition when it is trusted, and with the tab's otherwise, exactly as it would without Node. It does so only when its process constructs it with the `node` option (`NodeDefinitions.promotion`); a lookup without it reads and builds only tab entries. No process passes the option yet, and the shadow's own lookups never will, so they always compare against the tab's. Whole-module reads (`lookupCachedModuleEntry`, `getCachedDefinitions`, `getCachedDefinitionsBatch`, `populateDefinitionCacheEntry`) stay with the tab's entries.
+
+It decides per definition, by `definitionTrust` ("When is a definition trusted?"), so one module can have one export served from Node and another from the tab. It builds a missing Node entry from source, rendering nothing in a tab; the cached forms build nothing. After an edit it serves Node's definition of the new source at once (trusted, due a check) until the shadow checks it. When a shadow job records verdicts on a module, it sends `definition_trust_changed`, and every process whose lookup has the option moves its `definitionGeneration`, so caches built from definitions are dropped and the next lookup reads the new trust.
+
+Each process writes a `definition-answer` line on `boxel:node-index` when its answer for a definition changes, not on every lookup, so the latest line for a definition is what that process served at its last lookup of it. A process keeps the trust it read for up to 30 s, or until the shadow's notification or an edit tells it otherwise, and forgets the oldest of what it logged past 10,000 definitions, so a line can repeat. `builder` is `node` or `tab`; for `node`, `due` says a check is due; for `tab`, `reason` says why not Node:
+
+| `reason`                                                                                   | Meaning                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `never-checked`, `mismatch`, `rejected`, `builder-changed`, `new-builder`, `chain-changed` | Not trusted, as `definitionTrust` answers ("When is a definition trusted?").                                                                                                                                                                                                                 |
+| `unserved-realm`                                                                           | No realm on this server holds the module, or its owner is on another homeserver; the Node builder reads neither, so no Node build is tried                                                                                                                                                   |
+| `not-built`                                                                                | No Node entry: the cached forms found none and build none, or the module is gone; or the entry holds an error or lacks the export, as when the source doesn't parse                                                                                                                          |
+| `node-failed`                                                                              | Building or reading the Node entry, or its trust, threw, or took longer than the 5 s a lookup waits; a `definition-lookup` warning names the module and the error. A build that threw isn't tried again for 30 s; one that was too slow keeps running and stores its entry for later lookups |
+
+```logql
+{service="realm-server", env="$env"} |= "definition-answer" | json
+  | line_format "{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}" | json
+  | event="definition-answer" | module="<module URL without extension>" | name="<export>"
+```
+
+A process that wrote no line for a definition hasn't looked it up since it started. To work out what a lookup would answer now without the logs, run the queries under "When is a definition trusted?" for the definition.
+
 ### What verdicts do a realm's definitions get?
 
 ```sql
@@ -999,6 +1023,8 @@ The `shadow-job` line:
 The `row-verdict` line has `realmURL`, `url`, `jobId`, `verdict`, `reason`, `definition`, `differences` (the first 20, each as `<column> <path> [<code>]`), `differenceCount`, `failedFields` (the first 20, each with its limit in parentheses), `browserCostMs` and `nodeCostMs`.
 
 The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's.
+
+A definition lookup with the Node option emits a `definition-answer` line, on the process that serves the lookup, when the builder it answers a definition with, or why not Node, changes: `realmURL` (the realm that holds the module), `module`, `name`, `cacheScope`, `builder` (`node` or `tab`), `due` for Node's, `reason` for the tab's, and `indexerVersion`. "Which builder served this definition, and why not Node?" reads it.
 
 Each codemod dry run that stores its outcome emits one `codemod-dry-run` line: `realmURL`, `jobId`, `state`, `skipReason` when skipped, otherwise the report's counts (`definitionsConverted`, `definitionsPartlyConverted`, `definitionsCommented`, `definitionsNotConverted`, `fieldsConverted`, `fieldsLeft`, `reasons` by code, `filesToChange`, `filesUnread`), `translatorVersion` and `dryRunMs`.
 
