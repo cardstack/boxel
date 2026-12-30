@@ -111,6 +111,8 @@ export class RealmWatcher extends RealmSyncBase {
     const url = `${this.normalizedRealmUrl}_mtimes`;
     const response = await this.authenticator.authedRealmFetch(url, {
       headers: { Accept: 'application/vnd.api+json' },
+      // An open request would keep the process alive after a stop.
+      signal: this.stopController.signal,
     });
     if (!response.ok) {
       throw new Error(
@@ -267,10 +269,11 @@ export class RealmWatcher extends RealmSyncBase {
   }
 
   /**
-   * Apply `drained` file by file, then record what was applied. A failed
-   * download or a stop ends the loop early, and the files applied by then are
-   * still recorded: left out of the manifest, they would read as local edits
-   * and be skipped from then on.
+   * Apply `drained` file by file, then record what was applied. A file that
+   * fails doesn't hold back the others, and a stop ends the loop early. Either
+   * way the files that were applied are recorded: left out of the manifest,
+   * they would read as local edits and be skipped from then on. Rejects at the
+   * end if any file failed.
    */
   private async applyChanges(
     drained: Map<string, PendingChange>,
@@ -295,12 +298,12 @@ export class RealmWatcher extends RealmSyncBase {
       }
     }
 
-    let failure: { error: unknown } | undefined;
-    try {
-      for (const [file, info] of drained) {
-        if (stopSignal.aborted) break;
-        const localPath = path.join(this.options.localDir, file);
+    const failures = new Map<string, unknown>();
+    for (const [file, info] of drained) {
+      if (stopSignal.aborted) break;
+      const localPath = path.join(this.options.localDir, file);
 
+      try {
         if (
           !this.overwriteLocal &&
           (await this.localDivergesFromManifest(
@@ -327,11 +330,10 @@ export class RealmWatcher extends RealmSyncBase {
           pulled.push(file);
           changes.push({ file, status: info.status });
         }
-      }
-    } catch (error) {
-      // A download cut short by a stop is not a failure to report.
-      if (!stopSignal.aborted || error !== stopSignal.reason) {
-        failure = { error };
+      } catch (error) {
+        // A download cut short by a stop is not a failure to report.
+        if (stopSignal.aborted && error === stopSignal.reason) break;
+        failures.set(file, error);
       }
     }
 
@@ -358,7 +360,12 @@ export class RealmWatcher extends RealmSyncBase {
       );
     }
 
-    if (failure) throw failure.error;
+    if (failures.size > 0) {
+      throw new AggregateError(
+        failures.values(),
+        `Could not apply ${[...failures.keys()].join(', ')}`,
+      );
+    }
     return { pulled, deleted, skipped, checkpoint };
   }
 
@@ -636,6 +643,8 @@ export async function watchRealms(
             });
           }
         } catch (err) {
+          // A stop cancels the poll in progress.
+          if (stopped) return;
           console.error(
             `${FG_RED}[${w.name}] poll error:${RESET}`,
             err instanceof Error ? err.message : err,

@@ -129,13 +129,20 @@ describe('realm watch → a poll during a flush', () => {
 });
 
 describe('realm watch → a flush that fails partway', () => {
-  it('records what it applied and retries the rest', async () => {
-    const realm = new FakeRealm(ROOT, { 'a.txt': 'one', 'b.txt': 'one' });
+  it('applies and records the other files, and retries the one that failed', async () => {
+    const realm = new FakeRealm(ROOT, {
+      'a.txt': 'one',
+      'b.txt': 'one',
+      'c.txt': 'one',
+    });
     realm.unreadable.add('b.txt');
     const watcher = watcherFor(realm.authenticator());
     await watcher.initialize();
     await watcher.poll();
-    await expect(watcher.flushPending()).rejects.toThrow('Failed to download');
+    await expect(watcher.flushPending()).rejects.toThrow(
+      'Could not apply b.txt',
+    );
+    expect(readLocal('c.txt')).toBe('one');
 
     realm.unreadable.clear();
     await watcher.poll();
@@ -143,6 +150,44 @@ describe('realm watch → a flush that fails partway', () => {
     expect(retried.pulled).toEqual(['b.txt']);
     expect(retried.skipped).toEqual([]);
     await watcher.shutdown();
+  });
+});
+
+describe('realm watch → a stop during a poll', () => {
+  it('cancels the request without reporting an error', async () => {
+    const realm = new FakeRealm(ROOT);
+    const inner = realm.authenticator();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let polls = 0;
+    let started!: () => void;
+    const requested = new Promise<void>((resolve) => (started = resolve));
+    let cancelled = false;
+    const authenticator: RealmAuthenticator = {
+      authedRealmFetch: (input, init) => {
+        // The first request is the watcher's access check.
+        if (++polls === 1) return inner.authedRealmFetch(input, init);
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            cancelled = true;
+            reject(init.signal!.reason);
+          });
+          started();
+        });
+      },
+    };
+    const controller = new AbortController();
+    const run = watchRealms([{ realmUrl: ROOT, localDir }], {
+      authenticator,
+      quiet: true,
+      claudeSkills: false,
+      signal: controller.signal,
+    });
+    await requested;
+    controller.abort();
+    await run;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cancelled).toBe(true);
+    expect(errors).not.toHaveBeenCalled();
   });
 });
 
