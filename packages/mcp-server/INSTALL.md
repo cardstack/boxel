@@ -1,8 +1,10 @@
 # Add Boxel to your AI app
 
-Boxel's connector lets an AI app such as Claude or ChatGPT read and change
-the cards and files in your Boxel workspaces, as you. You add it to your app
-by its URL:
+Boxel's connector lets an AI app such as Claude or ChatGPT work in your Boxel
+workspaces, as you. With read access it sees your cards and files. With write
+access it can also create, change and delete cards and files, upload files,
+create workspaces, and run the actions cards offer. You add it to your app by
+its URL:
 
 ```text
 https://app.boxel.ai/mcp
@@ -13,6 +15,9 @@ Setting it up takes two steps in most apps:
 1. **Add the connector** by its URL, then sign in to Boxel and approve the
    connection. Boxel asks you to approve reading, and writing if the app asks
    for it. The app then works with the workspaces your Boxel account can open.
+   The connection lasts 30 days at most, and 60 minutes if you clear **Keep
+   this connection for 30 days**. After that, the app asks you to sign in to Boxel
+   again.
 2. **Install the `boxel-skills` plugin**, which teaches the model how to build
    cards: card definitions, queries, theming and the rules that keep a card
    working. It comes from the `cardstack-boxel` plugin marketplace, which is
@@ -44,7 +49,8 @@ https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=
 Select **Add**, then **Connect**, and sign in to Boxel in the window that
 opens. To add it by hand instead, go to
 [Customize > Connectors](https://claude.ai/customize/connectors), select
-**+ Add**, then **Add custom connector**, and enter the URL above. On the Free
+**+ Add**, then **Add custom connector**, enter the URL above, and select
+**Continue**. On the Free
 plan, Boxel takes your one custom connector.
 
 On a **Team or Enterprise** plan, an Owner adds the connector for the
@@ -53,8 +59,9 @@ organization first:
 1. Go to [Organization settings > Connectors](https://claude.ai/admin-settings/connectors)
    and select **Add**.
 2. Hover over **Custom** and select **Web**.
-3. Enter `https://app.boxel.ai/mcp`, check that the name reads **Boxel**, and
-   keep the sign-in method Claude detects (OAuth). Select **Add**.
+3. Enter `https://app.boxel.ai/mcp` and select **Continue**. Check that the
+   name reads **Boxel**, keep the sign-in method Claude detects (OAuth), and
+   select **Add**.
 
 Each member then finds Boxel in
 [Customize > Connectors](https://claude.ai/customize/connectors), marked
@@ -70,10 +77,7 @@ Each member then finds Boxel in
 
 On a Team or Enterprise plan, an Owner decides whether members may add a
 marketplace themselves. If **Add marketplace** isn't there, ask an Owner to
-add `cardstack/boxel` in
-[Organization settings > Plugins & skills](https://claude.ai/admin-settings/skills)
-(**Marketplaces**, then **Sync from GitHub**) and make `boxel-skills`
-available.
+let members add marketplaces, then follow the steps above.
 
 The connector and the plugin are saved to your Claude account, so Claude
 Desktop has them too, and Claude Code loads both the next time you sign in
@@ -124,8 +128,8 @@ On a personal plan, ChatGPT reads the skills through the connector's
 ## Claude Code
 
 **Add the connector.** If you added Boxel on claude.ai, Claude Code already
-has it when you're signed in with that account: skip this step, or Boxel's
-tools show up twice. Otherwise, in a terminal:
+has it when you're signed in with that account: skip this step, or you'll
+have to sign in to Boxel again. Otherwise, in a terminal:
 
 ```sh
 claude mcp add --scope user --transport http boxel https://app.boxel.ai/mcp
@@ -158,14 +162,22 @@ codex mcp add boxel --url https://app.boxel.ai/mcp
 ```
 
 It opens your browser to sign in to Boxel, asking to read and write. If no
-browser opens, or you want read-only access, sign in yourself and name what
-to ask for:
+browser opens, sign in yourself:
 
 ```sh
-codex mcp login boxel --scopes boxel:read
+codex mcp login boxel --scopes boxel:read,boxel:write
 ```
 
-Use `--scopes boxel:read,boxel:write` to read and write.
+For read-only access, don't run `codex mcp add`, which asks for write access
+first. Add Boxel to `~/.codex/config.toml` instead:
+
+```toml
+[mcp_servers.boxel]
+url = "https://app.boxel.ai/mcp"
+scopes = ["boxel:read"]
+```
+
+Then run `codex mcp login boxel`, which asks only to read.
 
 The ChatGPT desktop app and the Codex IDE extension share this setup.
 
@@ -190,5 +202,6 @@ card, such as a recipe card with a title and ingredients, in one of your
 workspaces.
 
 To disconnect, remove Boxel from your app's connector settings. Then, in
-Boxel, open your account menu, choose **Connected apps**, and remove the app,
-so its sign-in stops working too.
+Boxel, open your account menu, choose **Connected apps**, and select
+**Disconnect** on each of the app's connections, so its sign-in stops
+working too.
