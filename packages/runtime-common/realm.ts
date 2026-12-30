@@ -15497,8 +15497,9 @@ export class Realm {
   // the only public reference — MediaCache hashes surface solely as ETags —
   // so a re-capture changes what the URL serves, never the URL itself.
   //
-  // Beyond realm read (enforced by Clear before dispatch), the
-  // captured instance or file must be live: this gives per-instance ACLs a
+  // Beyond realm read (enforced by Clear before dispatch, except for a caller
+  // the realm ACL declines whose read the realm's policy may decide, served
+  // only as described below), the captured instance or file must be live: this gives per-instance ACLs a
   // place to land, and captures of a deleted source stop serving the moment
   // its index tombstone appears, ahead of GC reclaiming their artifacts. The
   // gate is a narrow index read that returns the live row's generation for
@@ -15559,10 +15560,19 @@ export class Realm {
     // signed in, which that render draws only where a grant opens the card
     // to them: never a capture asked for by its parameters, which is drawn as
     // the realm, nor a file's, which no grant here judges, and nothing to a
-    // signed-in caller.
+    // signed-in caller. The picture isn't put to the grants that admitted
+    // this caller, so an address that one grant's blocklist refuses still
+    // sees the picture of a card that grant opens, when another grant lets
+    // that address in.
+    // What they are answered depends on the credential, so it varies on it,
+    // misses included: a reader whose browser first asked without one must
+    // not be answered from that.
     let declined = this.#coarseDeclined(requestContext) === 'all';
     if (declined && (name === null || requestContext.authenticatedUser)) {
-      return mediaCacheMissResponse({ requestContext });
+      return mediaCacheMissResponse({
+        requestContext,
+        varyOn: ['Authorization'],
+      });
     }
     if (name !== null) {
       let extraParams = [...new Set(searchParams.keys())].filter(
@@ -15617,7 +15627,7 @@ export class Realm {
       }
       let variesByReader =
         Boolean(requestContext.authenticatedUser) || visitorEpoch !== undefined;
-      let varyOn = variesByReader ? ['Authorization'] : undefined;
+      let varyOn = variesByReader || declined ? ['Authorization'] : undefined;
       let readInstance = async () => {
         if (declined && visitorEpoch === undefined) {
           return undefined;
@@ -15701,6 +15711,9 @@ export class Realm {
         contentType: entry.contentType as CaptureContentType,
       };
       let serveStart = Date.now();
+      // A caller who isn't signed in is counted for the picture once it is
+      // served, a revalidation included.
+      servedAnonymous(requestContext);
       let response = await serveMediaCacheEntry({
         request,
         requestContext,

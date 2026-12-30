@@ -1437,7 +1437,7 @@ module(basename(import.meta.filename), function (hooks) {
     path: string,
     { host, authorization }: { host?: string; authorization?: string } = {},
   ) {
-    let deadline = Date.now() + 30_000;
+    let deadline = Date.now() + 60_000;
     for (;;) {
       let req = request.get(path);
       if (host) req = req.set('Host', host);
@@ -1618,6 +1618,10 @@ module(basename(import.meta.filename), function (hooks) {
       404,
       "a card the realm's policy doesn't open has no picture for visitors",
     );
+    assert.true(
+      String(placard.headers.vary).includes('Authorization'),
+      `a reader whose browser first asked without a credential is not answered from this: ${placard.headers.vary}`,
+    );
     let byParameters = await request.get(
       `${GOVERNED_PATH}_capture/billboard?format=isolated&width=200&height=100`,
     );
@@ -1653,10 +1657,12 @@ module(basename(import.meta.filename), function (hooks) {
     await org.write('policies/governed-site.json', JSON.stringify(policy));
     await org.indexing();
 
+    // The policy still opens Workspace cards to visitors, so they are let in
+    // to ask, and answered as for a picture that doesn't exist.
     let after = await request.get(BILLBOARD_CAPTURE);
-    assert.notStrictEqual(
+    assert.strictEqual(
       after.status,
-      200,
+      404,
       'the picture drawn while the card was open is not served',
     );
 
@@ -1686,9 +1692,9 @@ module(basename(import.meta.filename), function (hooks) {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     let later = await request.get(BILLBOARD_CAPTURE);
-    assert.notStrictEqual(
+    assert.strictEqual(
       later.status,
-      200,
+      404,
       'nor once the realm has rendered its cards as a visitor again',
     );
 

@@ -125,9 +125,11 @@ export const READ_SCOPED_CSS: RealmDescriptor = {
 // nothing.
 //
 // The capture serve consumes the ACL's outcome, so a caller who isn't signed
-// in reaches it wherever the realm's policy opens `read` to such callers. It
-// serves anyone the ACL declined only a card's capture drawn as such a
-// visitor, which exists only for a card a grant opens to them (see
+// in reaches it wherever the realm's policy opens `read` to such callers, and
+// a signed-in caller the ACL refuses reaches it wherever the realm names a
+// policy. It serves anyone the ACL declined only a card's capture drawn as a
+// visitor who isn't signed in, which exists only for a card a grant opens to
+// such visitors, and nothing to a signed-in caller (see
 // `Realm.serveCapture`).
 export const CAPTURE_SERVE: RealmDescriptor = {
   name: 'capture.serve',
