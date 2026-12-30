@@ -178,6 +178,24 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
+  test('a failure to turn recording on still creates the realm, with no event', async function (assert) {
+    journal.recordNewRealms = true;
+    journal.failRecordNext = true;
+
+    let realmURL = await createRealm(`@user-${uuidv4()}:localhost`);
+
+    assert.ok(await registryId(realmURL), 'the realm is registered');
+    assert.strictEqual(
+      await recording(realmURL),
+      undefined,
+      'its recording is off, with no state row',
+    );
+    assert.deepEqual(await events(realmURL), []);
+    assert.deepEqual(reports(), [
+      { realm: realmURL, outcome: 'skipped', paths: 0, partial: false },
+    ]);
+  });
+
   test('a new realm whose registration fails to commit after the append reports no written event', async function (assert) {
     journal.recordNewRealms = true;
     journal.failCommitNext = true;

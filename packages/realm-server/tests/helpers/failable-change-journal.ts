@@ -37,14 +37,23 @@ export class FailableChangeJournal implements ChangeJournal {
   // holds until it is set again or the journal is reset.
   recordNewRealms = false;
 
+  // Turning recording on for a new realm fails, inside Postgres like the
+  // append's failures, so the caller's transaction is aborted.
+  failRecordNext = false;
+
   reset(): void {
     this.failNext = false;
     this.failCommitNext = false;
     this.failRollbackNext = false;
     this.recordNewRealms = false;
+    this.failRecordNext = false;
   }
 
   async recordNewRealm(querier: Querier, realmURL: string): Promise<boolean> {
+    if (this.failRecordNext) {
+      this.failRecordNext = false;
+      await querier(UNAVAILABLE);
+    }
     return new PostgresChangeJournal({
       recordNewRealms: this.recordNewRealms,
     }).recordNewRealm(querier, realmURL);

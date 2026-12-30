@@ -274,7 +274,23 @@ export async function createRealm(
         },
         txQuerier,
       );
-      await changeJournal?.recordNewRealm(txQuerier, url);
+      // Like the append, turning recording on runs under a savepoint, so a
+      // journal failure costs the realm only its history, never its creation.
+      // It has a savepoint of its own: a failed append must not undo it, or
+      // the realm would never be backfilled either.
+      if (changeJournal) {
+        await txQuerier(['SAVEPOINT record_new_realm']);
+        try {
+          await changeJournal.recordNewRealm(txQuerier, url);
+          await txQuerier(['RELEASE SAVEPOINT record_new_realm']);
+        } catch (err) {
+          await txQuerier(['ROLLBACK TO SAVEPOINT record_new_realm']);
+          log.error(
+            `could not turn realm-history recording on for the new realm ${url}, so it records nothing until it is turned on with realm-historian's scripts/enable.ts: ${err}`,
+          );
+          Sentry.captureException(err);
+        }
+      }
       await appendChangeEvent(txQuerier);
     }),
   );
