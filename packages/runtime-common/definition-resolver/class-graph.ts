@@ -16,7 +16,7 @@ import {
 import {
   baseRealmAliasURL,
   baseRealmRRI,
-  PREFIX_REALM_PREFIXES,
+  namesRealmModule,
 } from '../realm-prefixes.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import type {
@@ -114,16 +114,6 @@ function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
 }
 
 const RELATIVE = /^\.{0,2}\//;
-
-// Whether a module specifier may name a module a realm serves, rather than a
-// package or a host module.
-export function namesRealmModule(specifier: string): boolean {
-  return (
-    RELATIVE.test(specifier) ||
-    /^https?:\/\//.test(specifier) ||
-    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
-  );
-}
 
 export function isCardAPISpecifier(specifier: string): boolean {
   return canonical(specifier) === CARD_API;
@@ -388,6 +378,11 @@ export class ClassGraph {
       this.#built.set(key, cls);
     }
     return { kind: 'class' as const, ir, cls };
+  }
+
+  // Whether `#local` made the class for an export a function builds.
+  isBuilt(cls: ClassIR): boolean {
+    return [...this.#built.values()].includes(cls);
   }
 
   // Whether the function a call names is one its module records as building

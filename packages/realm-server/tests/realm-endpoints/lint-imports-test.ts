@@ -67,7 +67,7 @@ export class Order extends CardDef {
 const FAULTS = `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import { bxl, jq } from '@cardstack/bxl';
-import { Address, Fancy, addressOf } from '../parts';
+import { Address, Built, Fancy, addressOf } from '../parts';
 import { broken, pair, since, loop, sum } from '../helpers';
 import { Far, farOf } from '../ring-a';
 import { Round } from '../round-a';
@@ -79,6 +79,7 @@ export class Order extends CardDef {
   @field address = contains(Address);
   @field fancy = contains(Fancy);
   @field made = contains(addressOf);
+  @field built = contains(Built);
   @field asAddress = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Address }) });
   @field asFancy = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Fancy }) });
   @field broken = contains(NumberField, { computeVia: bxl.with({ broken })\`broken(Price)\` });
@@ -124,6 +125,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             export class Address extends FieldDef {}
             export class Fancy extends Button {}
             export const addressOf = () => Address;
+            export const statusOf = () => class extends FieldDef {};
+            export const Built = statusOf();
           `,
           'helpers.gts': `
             import { jq } from '@cardstack/bxl';
@@ -322,6 +325,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   const READABLE_FAULTS = {
     fancy: ['non-realm-definition'],
     made: ['class-factory'],
+    built: ['class-factory'],
     asFancy: ['bxl-options'],
     broken: ['bxl-syntax'],
     pair: ['helper-not-one-def'],

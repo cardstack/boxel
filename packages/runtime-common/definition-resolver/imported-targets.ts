@@ -1,10 +1,9 @@
 import type { HelperIR, ModuleIR, Ref } from '../module-ir/types.ts';
-import { baseRealmRRI } from '../realm-prefixes.ts';
+import { baseRealmRRI, namesRealmModule } from '../realm-prefixes.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import {
   canonical,
   ClassGraph,
-  namesRealmModule,
   ResolutionFailure,
   type Lineage,
   type Target,
@@ -92,6 +91,11 @@ async function describe(
   graph: ClassGraph,
 ): Promise<ImportedTarget | undefined> {
   if (target.kind === 'class') {
+    if (graph.isBuilt(target.cls)) {
+      // A call builds it, so the module that uses it reports the
+      // `class-factory`: the declaring module has no marker (ADR 066 §1.10).
+      return { kind: 'other' };
+    }
     let lineage = await graph.lineage(target);
     return {
       kind: 'class',
