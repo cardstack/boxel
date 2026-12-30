@@ -524,13 +524,59 @@ function absoluteModule(module: string, base: string | undefined): string {
 // How a card or compound value gives its own `getFields`, without card-api.
 const GET_FIELDS = Symbol.for('cardstack.getFields');
 
+// The fields of the compound values that CSS variables are written from, in the
+// order their classes declare them, which is the order the browser writes them
+// in. A stored definition doesn't keep it: Postgres orders the keys of a
+// `jsonb` object itself.
+const declaredOrder = [
+  // `ThemeTypographyField`
+  'heading',
+  'sectionHeading',
+  'subheading',
+  'body',
+  'caption',
+  'label',
+  'eyebrow',
+  // `TypographyField`
+  'fontFamily',
+  'fontSize',
+  'fontWeight',
+  'lineHeight',
+  'letterSpacing',
+  'sampleText',
+  // `BrandFunctionalPalette`
+  'primary',
+  'secondary',
+  'accent',
+  'light',
+  'dark',
+  // `BrandLogo`
+  'primaryMarkClearanceRatio',
+  'primaryMarkMinHeight',
+  'primaryMark1',
+  'primaryMark2',
+  'primaryMarkGreyscale1',
+  'primaryMarkGreyscale2',
+  'secondaryMarkClearanceRatio',
+  'secondaryMarkMinHeight',
+  'secondaryMark1',
+  'secondaryMark2',
+  'secondaryMarkGreyscale1',
+  'secondaryMarkGreyscale2',
+  'socialMediaProfileIcon',
+];
+
 // The fields of a compound value that aren't computed, with their values, as
-// card-api's `getFields` names them. Empty for a value that isn't compound.
+// card-api's `getFields` names them. Those a subclass adds come last, as they
+// do there. Empty for a value that isn't compound.
 function storedEntries(value: any): [string, any][] {
-  return Object.keys(value?.[GET_FIELDS]?.(value) ?? {}).map((name) => [
-    name,
-    value[name],
-  ]);
+  let rank = (name: string) => {
+    let index = declaredOrder.indexOf(name);
+    return index === -1 ? declaredOrder.length : index;
+  };
+  return Object.keys(value?.[GET_FIELDS]?.(value) ?? {})
+    .sort((a, b) => rank(a) - rank(b))
+    .map((name) => [name, value[name]]);
 }
 
 // `ThemeVarField.cssRuleMap` in `packages/base/structured-theme-variables.gts`.
