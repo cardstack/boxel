@@ -566,6 +566,7 @@ export class NodeDefinitions {
             )
           : new Map();
       },
+      serves: (moduleURL) => this.isServed(moduleURL),
     };
   }
 

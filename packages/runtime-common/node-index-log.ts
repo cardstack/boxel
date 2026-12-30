@@ -122,11 +122,13 @@ export interface DefinitionVerdictEvent {
 
 // Why a lookup with the Node option answered for a definition with the tab's
 // entry: the Node definition isn't trusted (`UntrustedReason`), or
-// `unserved-realm`  no realm on this server holds the module, and the Node
-//                   builder reads only those;
+// `unserved-realm`  no realm on this server holds the module, or its owner is
+//                   on another homeserver, and the Node builder reads neither;
 // `not-built`       the Node entry holds an error or lacks the export, as when
 //                   the Node build failed;
-// `node-failed`     reading or building the Node entry, or its trust, threw.
+// `node-failed`     reading or building the Node entry, or its trust, threw or
+//                   took longer than the lookup waits; a build that threw
+//                   isn't tried again for 30 s.
 export type DefinitionAnswerReason =
   | UntrustedReason
   | 'unserved-realm'

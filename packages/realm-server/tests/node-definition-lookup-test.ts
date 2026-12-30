@@ -430,22 +430,37 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
-  test('a failed Node build is answered with the tab’s', async function (assert) {
-    await matchAll();
-    await dbAdapter.execute(`DELETE FROM modules`);
-    let lookup = makeLookup({
+  // The Node option with a builder that does `build` in place of Node's.
+  function promotionBuilding(build: () => Promise<DefinitionBuildResult>) {
+    let attempts = 0;
+    return {
+      get attempts() {
+        return attempts;
+      },
       node: {
         ...nodeDefinitions.promotion,
         builder: {
-          name: 'node',
+          name: 'node' as const,
           version: VERSION,
           async build() {
-            throw new Error('the Node build failed');
+            attempts++;
+            return await build();
           },
         },
       },
+    };
+  }
+
+  test('a failed Node build is answered with the tab’s, and not tried again for a while', async function (assert) {
+    await matchAll();
+    await dbAdapter.execute(`DELETE FROM modules`);
+    let failing = promotionBuilding(async () => {
+      throw new Error('the Node build failed');
     });
+    let lookup = makeLookup({ node: failing.node });
     assert.deepEqual(await answeredBy(lookup), { card: 'tab', field: 'tab' });
+    assert.deepEqual(await answeredBy(lookup), { card: 'tab', field: 'tab' });
+    assert.strictEqual(failing.attempts, 1, 'one build for the module');
 
     files['target.gts'] = 'export class TargetCard extends {';
     await lookup.invalidate(`${REALM}target.gts`);
@@ -454,6 +469,37 @@ module(basename(import.meta.filename), function (hooks) {
       'tab TargetCard',
       'so is a module the Node builder stores an error for',
     );
+  });
+
+  test('a Node build that takes too long is answered with the tab’s', async function (assert) {
+    await matchAll();
+    await dbAdapter.execute(`DELETE FROM modules`);
+    let hanging = promotionBuilding(() => new Promise(() => {}));
+    let startedAt = Date.now();
+    assert.strictEqual(
+      (await makeLookup({ node: hanging.node }).lookupDefinition(targetCard))
+        .displayName,
+      'tab TargetCard',
+    );
+    assert.ok(
+      Date.now() - startedAt < 10_000,
+      'well within the deadline a request gives a definition',
+    );
+  });
+
+  test('a realm whose owner is on another homeserver is answered with the tab’s, and no Node build is tried', async function (assert) {
+    await dbAdapter.execute(`DELETE FROM realm_user_permissions`);
+    await setUp({
+      '*': ['read'],
+      '@owner:elsewhere.test': ['read', 'write', 'realm-owner'],
+    });
+    let counting = promotionBuilding(async () => {
+      throw new Error('no build should be tried');
+    });
+    let lookup = makeLookup({ node: counting.node });
+    assert.deepEqual(await answeredBy(lookup), { card: 'tab', field: 'tab' });
+    assert.strictEqual(counting.attempts, 0);
+    assert.deepEqual(await nodeRows(), []);
   });
 
   test('a definition that becomes trusted or stops being trusted moves the generation in each lookup with the option', async function (assert) {

@@ -98,6 +98,14 @@ const MAX_REMEMBERED_ANSWERS = 10_000;
 // it sooner through `DEFINITION_TRUST_CHANGED_CHANNEL`; this bounds how long
 // a lost notification keeps a definition on the answer it had.
 const TRUST_TTL_MS = 30_000;
+// How long a lookup waits for the Node entry before answering with its own
+// builder's, well under the deadline a request gives a definition
+// (REQUEST_DEFINITION_DEADLINE_MS). A build left running stores its entry for
+// a later lookup.
+const NODE_ANSWER_WAIT_MS = 5_000;
+// How long a Node build that threw keeps later lookups from trying again, as
+// an error entry would. A build that throws stores nothing.
+const NODE_FAILURE_TTL_MS = 30_000;
 // Cached module errors expire after this interval. When a stale error entry
 // is encountered, the prerenderer is called again to get a fresh result.
 // This prevents transient prerender failures from being permanently cached.
@@ -277,6 +285,33 @@ function remember<V>(map: Map<string, V>, key: string, value: V): void {
   map.set(key, value);
   if (map.size > MAX_REMEMBERED_ANSWERS) {
     map.delete(map.keys().next().value!);
+  }
+}
+
+class NodeWaitExceeded extends Error {}
+
+// What `promise` resolves to, unless it takes longer than NODE_ANSWER_WAIT_MS.
+async function withinNodeWait<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new NodeWaitExceeded(
+                `the Node entry took longer than ${NODE_ANSWER_WAIT_MS}ms`,
+              ),
+            ),
+          NODE_ANSWER_WAIT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    // A build left running settles later; its rejection needs a sink.
+    promise.catch(() => {});
   }
 }
 
@@ -543,6 +578,9 @@ export interface NodeDefinitionPromotion {
     moduleURL: string,
     entry: DefinitionCacheEntry,
   ): Promise<Map<string, DefinitionTrust>>;
+  // Whether the Node builder reads the module: a realm on this server holds
+  // it, and its owner is on this server's homeserver.
+  serves(moduleURL: string): Promise<boolean>;
 }
 
 export interface CachingDefinitionLookupOptions {
@@ -839,6 +877,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // The answer last logged for each definition, so that a line is written
   // only when it changes.
   #answered = new Map<string, string>();
+  // Modules whose Node build threw, with when later lookups may try again.
+  #nodeFailedUntil = new Map<string, number>();
 
   // A lookup reads and writes only the entries of its own builder: the
   // prerender tab's, unless it is given another. Invalidation removes every
@@ -1022,12 +1062,24 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     let answer: { entry: ModuleDefinitionResult; due: boolean } | undefined;
     let reason: DefinitionAnswerReason | undefined;
     let error: unknown;
-    if (!context.isLocal) {
-      // The Node builder reads only the modules of realms on this server.
+    let failureKey = `${context.resolvedRealmURL}|${canonicalModuleURL}|${context.cacheScope}|${context.cacheUserId}`;
+    let failedUntil = this.#nodeFailedUntil.get(failureKey);
+    if (failedUntil !== undefined && failedUntil <= Date.now()) {
+      this.#nodeFailedUntil.delete(failureKey);
+      failedUntil = undefined;
+    }
+    if (failedUntil !== undefined) {
+      reason = 'node-failed';
+    } else if (
+      !context.isLocal ||
+      !(await this.#node!.serves(canonicalModuleURL))
+    ) {
+      // The Node builder reads only the modules of realms on this server
+      // whose owners are on its homeserver.
       reason = 'unserved-realm';
     } else {
       try {
-        let moduleEntry = await readNodeEntry();
+        let moduleEntry = await withinNodeWait(readNodeEntry());
         let found =
           moduleEntry &&
           !moduleEntry.error &&
@@ -1051,6 +1103,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       } catch (e) {
         error = e;
         reason = 'node-failed';
+        if (!(e instanceof NodeWaitExceeded)) {
+          remember(
+            this.#nodeFailedUntil,
+            failureKey,
+            Date.now() + NODE_FAILURE_TTL_MS,
+          );
+        }
       }
     }
     if (
