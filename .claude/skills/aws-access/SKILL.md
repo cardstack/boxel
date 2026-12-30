@@ -411,8 +411,24 @@ The realm-server's persistent storage lives on EFS, mounted into the realm-serve
 **Three layers of read-only enforcement** so a write is genuinely impossible:
 
 1. ECS task definition mounts the volume with `readOnly: true` — kernel-level RO mount.
-2. The fs-explorer task's IAM role has `elasticfilesystem:ClientMount` only — **not** `ClientWrite` or `ClientRootAccess`.
+2. The fs-explorer task's IAM role has `elasticfilesystem:ClientMount` and `ClientRootAccess`, which reading as root needs, but **not** `ClientWrite`. The file system's own policy (`aws_efs_file_system_policy.storage` in infra's `boxel-realm-server` config) grants the realm server alone, so EFS holds every other client to its role.
 3. Caddy `file-server` has no write endpoints.
+
+To see what EFS lets each client do, read the permissions it recorded for each connection. `NewClientConnection` is a client connecting, and `UpdateClientConnection` is a connected client whose permissions changed. Only `boxel-realm-server` and `boxel-realm-historian` should have `ClientWrite`. A client that connects without a role shows as `ANONYMOUS_PRINCIPAL`, and should have `AccessDenied`.
+
+```sh
+for EVENT in NewClientConnection UpdateClientConnection; do
+  aws --profile $PROFILE cloudtrail lookup-events --max-items 200 \
+    --lookup-attributes AttributeKey=EventName,AttributeValue=$EVENT \
+    --query 'Events[].CloudTrailEvent' --output json \
+    | jq -r '.[] | fromjson | [.eventTime, .eventName,
+        (.userIdentity.sessionContext.sessionIssuer.userName // .userIdentity.accountId),
+        ([.resources[]?.ARN | select(contains(":file-system/")) | split("/")[1]] | join(",")),
+        (.serviceEventDetails.permissions | tojson), (.errorCode // "")] | @tsv'
+done
+```
+
+Loki's and Synapse's file systems show up too, under the `loki-` and `matrix-` roles.
 
 ### Filesystem layout
 
