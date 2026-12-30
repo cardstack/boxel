@@ -1555,15 +1555,16 @@ export default class StoreService extends Service implements StoreInterface {
     if (!instance || !isCardInstance(instance)) {
       return;
     }
-    if (opts?.doNotPersist) {
-      await this.stopAutoSaving(instance);
-    }
     // Resolve any linked-card relationships first. This can require a
     // network fetch, and a sibling task elsewhere may mutate other fields on
     // this same live instance while we wait. Snapshotting the instance below
     // (for the merge + write-back further down) only after this resolves
     // keeps that snapshot from going stale and reverting the sibling's write.
-    let linkedCards = await this.loadPatchedInstances(patch, instance.id);
+    // It throws when a linked card can't be loaded, before anything changes.
+    let linkedCards = await this.loadPatchedInstances(patch, instance);
+    if (opts?.doNotPersist) {
+      await this.stopAutoSaving(instance);
+    }
     for (let [field, value] of Object.entries(linkedCards)) {
       if (field.includes('.')) {
         let parts = field.split('.');
@@ -5812,7 +5813,7 @@ export default class StoreService extends Service implements StoreInterface {
 
   private async loadPatchedInstances(
     patchData: PatchData,
-    relativeTo: RealmResourceIdentifier | URL | undefined,
+    instance: CardDef,
   ): Promise<{
     [fieldName: string]: CardDef | CardDef[];
   }> {
@@ -5820,42 +5821,104 @@ export default class StoreService extends Service implements StoreInterface {
       return {};
     }
     let result: { [fieldName: string]: CardDef | CardDef[] } = {};
+    let failures: {
+      fieldName: string;
+      url: string;
+      error: CardErrorJSONAPI;
+    }[] = [];
+    let load = async (fieldName: string, rel: Relationship) => {
+      if (!rel.links?.self) {
+        return undefined;
+      }
+      let url = this.network.virtualNetwork.resolveURL(
+        rel.links.self,
+        instance.id,
+      ).href;
+      let loaded = await this.loadRelationshipInstance(url);
+      if (!isCardInstance(loaded) && !isFileDefInstance(loaded)) {
+        failures.push({ fieldName, url, error: loaded });
+        return undefined;
+      }
+      return isCardInstance(loaded) ? loaded : undefined;
+    };
     await Promise.all(
       Object.entries(patchData.relationships).map(async ([fieldName, rel]) => {
         if (Array.isArray(rel)) {
           let instances: CardDef[] = [];
           await Promise.all(
             rel.map(async (r) => {
-              let instance = await this.loadRelationshipInstance(r, relativeTo);
-              if (instance) {
-                instances.push(instance);
+              let loaded = await load(fieldName, r);
+              if (loaded) {
+                instances.push(loaded);
               }
             }),
           );
           result[fieldName] = instances;
         } else {
-          let instance = await this.loadRelationshipInstance(rel, relativeTo);
-          if (instance) {
-            result[fieldName] = instance;
+          let loaded = await load(fieldName, rel);
+          if (loaded) {
+            result[fieldName] = loaded;
           }
         }
       }),
     );
+    if (failures.length > 0) {
+      // The card keeps a link it already stores even when its target can't
+      // be loaded. Any other link whose target can't be loaded would be
+      // dropped from the patch: the field keeps what it held before, so a
+      // link stored as null is saved as null, and the caller is told nothing.
+      let stored = await this.storedLinks(instance);
+      let lost = failures.filter(
+        ({ fieldName, url }) =>
+          ![...stored].some(
+            ([key, storedURL]) =>
+              storedURL === url &&
+              (key === fieldName ||
+                (key.startsWith(`${fieldName}.`) &&
+                  /^\d+$/.test(key.slice(fieldName.length + 1)))),
+          ),
+      );
+      if (lost.length > 0) {
+        throw new Error(
+          `Cannot patch ${instance.id ?? instance[localIdSymbol]}: could not load the linked card for ${lost
+            .map(
+              ({ fieldName, url, error }) =>
+                `${fieldName} -> ${url}: ${error.status} ${error.message}`,
+            )
+            .join('; ')}`,
+        );
+      }
+    }
     return result;
   }
 
-  private async loadRelationshipInstance(
-    rel: Relationship,
-    relativeTo: RealmResourceIdentifier | URL | undefined,
-  ) {
-    if (!rel.links?.self) {
-      return;
-    }
-    let id = rel.links.self;
-    let instance = await this.getCardInstance({
-      idOrDoc: this.network.virtualNetwork.resolveURL(id, relativeTo).href,
+  // The links the card stores now, keyed by relationship name and resolved
+  // to URLs.
+  private async storedLinks(instance: CardDef) {
+    let doc = await this.cardService.serializeCard(instance, {
+      omitQueryFields: true,
     });
-    return isCardInstance(instance) ? instance : undefined;
+    let links = new Map<string, string>();
+    for (let [key, rel] of Object.entries(doc.data.relationships ?? {})) {
+      let self = Array.isArray(rel) ? undefined : rel.links?.self;
+      if (self) {
+        links.set(
+          key,
+          this.network.virtualNetwork.resolveURL(self, instance.id).href,
+        );
+      }
+    }
+    return links;
+  }
+
+  private async loadRelationshipInstance(url: string) {
+    // An earlier failed read of the target, such as a 404 from before it
+    // was written, says nothing about it now, so ask the realm again.
+    let cached = this.peek(url);
+    return await this.getCardInstance({
+      idOrDoc: url,
+      opts: cached && !isCardInstance(cached) ? { noCache: true } : undefined,
+    });
   }
 
   // `label` names the individual store operation the token stands for. Every

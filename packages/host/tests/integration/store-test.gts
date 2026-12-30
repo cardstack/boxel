@@ -2770,6 +2770,114 @@ module('Integration | Store', function (hooks) {
     );
   });
 
+  test('a patch whose linked card cannot be loaded fails without saving a null link', async function (assert) {
+    await testRealm.write(
+      'Person/hassan.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Hassan' },
+          relationships: {
+            bestFriend: { links: { self: null } },
+            'friends.0': { links: { self: `${testRealmURL}Person/germaine` } },
+          },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+    let id = `${testRealmURL}Person/hassan`;
+    let newFriend = `${testRealmURL}Person/new-friend`;
+
+    await assert.rejects(
+      storeService.patch(id, {
+        attributes: { name: 'Hassan Updated' },
+        relationships: { bestFriend: { links: { self: newFriend } } },
+      }) as Promise<unknown>,
+      new RegExp(
+        `could not load the linked card for bestFriend -> ${newFriend}`,
+      ),
+      'the patch fails, naming the link it could not load',
+    );
+    let instance = storeService.peek(id) as any;
+    assert.strictEqual(instance.name, 'Hassan', 'the instance is not changed');
+    let file = await testRealmAdapter.openFile('Person/hassan.json');
+    assert.deepEqual(
+      JSON.parse(file!.content as string).data,
+      {
+        attributes: { name: 'Hassan' },
+        relationships: {
+          bestFriend: { links: { self: null } },
+          'friends.0': { links: { self: `${testRealmURL}Person/germaine` } },
+        },
+        meta: { adoptsFrom: { module: testRRI('person'), name: 'Person' } },
+      },
+      'nothing is saved',
+    );
+
+    await testRealm.write(
+      'Person/new-friend.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'New Friend' },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+    instance = await storeService.patch(id, {
+      relationships: { bestFriend: { links: { self: newFriend } } },
+    });
+    assert.strictEqual(
+      instance.bestFriend?.name,
+      'New Friend',
+      'once the card exists, a second patch links it',
+    );
+    file = await testRealmAdapter.openFile('Person/hassan.json');
+    assert.deepEqual(
+      JSON.parse(file!.content as string).data.relationships.bestFriend,
+      { links: { self: './new-friend' } },
+      'the saved file stores the link',
+    );
+  });
+
+  test('a patch that resends a broken link the card already stores keeps it', async function (assert) {
+    let missing = `${testRealmURL}Person/missing`;
+    await testRealm.write(
+      'Person/hassan.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Hassan' },
+          relationships: {
+            bestFriend: { links: { self: missing } },
+            'friends.0': { links: { self: missing } },
+          },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+
+    let instance = (await storeService.patch(`${testRealmURL}Person/hassan`, {
+      attributes: { name: 'Hassan Updated' },
+      relationships: {
+        bestFriend: { links: { self: missing } },
+        friends: [{ links: { self: missing } }],
+      },
+    })) as any;
+
+    assert.strictEqual(instance.name, 'Hassan Updated', 'the patch applies');
+    let file = await testRealmAdapter.openFile('Person/hassan.json');
+    let { relationships } = JSON.parse(file!.content as string).data;
+    assert.deepEqual(
+      [relationships.bestFriend, relationships['friends.0']],
+      [{ links: { self: './missing' } }, { links: { self: './missing' } }],
+      'the saved file keeps the broken links',
+    );
+  });
+
   test('a patch that gives a primitive field an object replaces its value', async function (assert) {
     // A JSON-valued primitive is one value: a key the patch leaves out is a
     // key the field no longer has, while a compound field beside it still
