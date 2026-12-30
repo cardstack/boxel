@@ -809,6 +809,13 @@ module(
                   );
                 },
               );
+              assert.strictEqual(
+                (await target.operationCore.readFileAsText(
+                  'policies/realm.json',
+                )) === undefined,
+                ['owner, boxel:write', 'writer, boxel:write'].includes(label),
+                `${kind} | ${label} | ${call} removes the policy only where the user may`,
+              );
             }
           }
         }
