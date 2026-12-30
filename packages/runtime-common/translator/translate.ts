@@ -4,6 +4,7 @@ import { isEqual, sortBy, uniqWith } from 'lodash-es';
 
 import { MAX_FORMULA_NESTING, nestsDeeperThan } from '../syntax-nesting.ts';
 import { getBabelOptions } from '../babel-options.ts';
+import type { PlatformName } from '../module-ir/platform-names.ts';
 import type { FieldIR, Ref, Span } from '../module-ir/types.ts';
 import {
   inherits,
@@ -44,7 +45,8 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // or computed key, `js_length` for `.length`, `js_join` for `join`, `js_sort`
 // for `sort`, `js_spread` for a spread and the list a `for…of` goes through,
 // and the builtins in `VALUE_METHODS` for the other methods. The type name,
-// `this.constructor.displayName`, is `cardDisplayName`.
+// `this.constructor.displayName`, is `cardDisplayName`, and the realm's name,
+// `this[realmInfo]?.name`, is `realmName`.
 //
 // A body whose result is a compound value it builds, `new Money({ … })` or an
 // object literal, becomes a jq object, and `as` names the class that
@@ -171,6 +173,9 @@ export interface EnclosingModule {
   findHelper(callee: t.Node): HelperFunction | undefined;
   // The class or import an expression names, as the module IR records it.
   refOf(callee: t.Node): Ref | undefined;
+  // The export of a platform module an expression names, such as card-api's
+  // `realmInfo`.
+  platformName(node: t.Node): PlatformName | undefined;
   // The value of the constant an expression names, or undefined when it isn't
   // one, or may change. With `helper`, the name is one in the helper's module.
   findConstant(
@@ -263,6 +268,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
   let alone: EnclosingModule = {
     findHelper: () => undefined,
     refOf: () => undefined,
+    platformName: () => undefined,
     findConstant: () => undefined,
     changesTo: () => undefined,
     returnedBy: () => ({}),
@@ -1423,14 +1429,52 @@ class Translator {
     );
   }
 
-  // The display name of the card's type. The builtin reads the card from `.`.
-  // Every definition has one, since it inherits its parent's.
+  // Whether `node` is `this[realmInfo]`, with the symbol card-api exports under
+  // any name the module gives it.
+  private isRealmInfo(node: t.Node, scope: Scope): boolean {
+    if (
+      !this.thisIsCard ||
+      (node.type !== 'MemberExpression' &&
+        node.type !== 'OptionalMemberExpression') ||
+      !node.computed ||
+      unwrap(node.object).type !== 'ThisExpression'
+    ) {
+      return false;
+    }
+    let symbol = unwrap(node.property);
+    let name = symbol.type === 'MemberExpression' ? symbol.object : symbol;
+    if (name.type !== 'Identifier' || !isModuleName(name.name, scope)) {
+      return false;
+    }
+    let named = this.module.platformName(symbol);
+    return named?.module === 'card-api' && named.name === 'realmInfo';
+  }
+
+  // The display name of the card's type. Every definition has one, since it
+  // inherits its parent's.
   private typeName(): Out {
+    return text(this.ofCard('cardDisplayName'));
+  }
+
+  // The name of the card's realm. A card that was never in one has none.
+  private realmName(): Out {
+    return {
+      code: this.ofCard('realmName'),
+      kind: 'value',
+      cheap: true,
+      primitive: true,
+      omitted: true,
+      unset: true,
+    };
+  }
+
+  // A call to a builtin that reads the card from `.`.
+  private ofCard(builtin: string): string {
     if (!this.card) {
-      return text('cardDisplayName');
+      return builtin;
     }
     this.card.variable ??= this.variable('card');
-    return text(`(${this.card.variable.code} | cardDisplayName)`);
+    return `(${this.card.variable.code} | ${builtin})`;
   }
 
   translateFunction(
@@ -3179,6 +3223,9 @@ class Translator {
   ): Out {
     let object = unwrap(node.object);
     let key = this.key(node, scope);
+    if (key === 'name' && this.isRealmInfo(object, scope)) {
+      return this.realmName();
+    }
     let constant = this.constant(node, scope);
     if (constant !== undefined) {
       return this.constantOut(constant, typeof key === 'string' ? key : 'item');
@@ -3340,11 +3387,10 @@ class Translator {
   // reads, or undefined for any other expression.
   private constant(node: t.Node, scope: Scope): ConstantValue | undefined {
     node = unwrap(node);
-    let isModuleName = (name: t.Node) =>
-      name.type === 'Identifier' &&
-      (!scope.has(name.name) || scope.get(name.name) === MODULE_BINDING);
     if (node.type === 'Identifier') {
-      return isModuleName(node) ? this.module.findConstant(node) : undefined;
+      return isModuleName(node.name, scope)
+        ? this.module.findConstant(node)
+        : undefined;
     }
     if (
       node.type !== 'MemberExpression' &&
@@ -3352,7 +3398,10 @@ class Translator {
     ) {
       return undefined;
     }
-    if (isModuleName(node.object)) {
+    if (
+      node.object.type === 'Identifier' &&
+      isModuleName(node.object.name, scope)
+    ) {
       // One a namespace import holds.
       let member = this.module.findConstant(node);
       if (member !== undefined) {
@@ -5053,6 +5102,11 @@ function unwrap(node: t.Node): t.Node {
   return node;
 }
 
+// Whether `name` is the module's own there, not a variable of the function's.
+function isModuleName(name: string, scope: Scope): boolean {
+  return !scope.has(name) || scope.get(name) === MODULE_BINDING;
+}
+
 // The key a member expression reads: a name, an array index, or undefined
 // when it is computed from anything but a literal.
 function propertyKey(
@@ -5925,11 +5979,11 @@ function literalText(code: string): string | undefined {
 }
 
 // A value the formula can repeat anywhere, since it reads nothing: not a path,
-// a variable or the card's type name.
+// a variable, the card's type name or its realm's.
 function isConstant(out: Out): boolean {
   return (
     out.code === '[]' ||
-    (out.cheap && !/^(?:[.$]|\(\$|cardDisplayName)/.test(out.code))
+    (out.cheap && !/^(?:[.$]|\(\$|cardDisplayName|realmName)/.test(out.code))
   );
 }
 

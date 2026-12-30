@@ -105,6 +105,20 @@ export class Badge extends CardDef {
   });
 }
 `,
+  // Reads the names of its own realm and of a linked card's.
+  'branch.gts': `
+import { CardDef, StringField, field, contains, linksTo, realmInfo } from '@cardstack/base/card-api';
+import { bxl } from '@cardstack/bxl';
+export class Branch extends CardDef {
+  static displayName = 'Branch';
+  @field partner = linksTo(() => Branch);
+  @field office = contains(StringField, { computeVia: bxl\`realmName() & " office"\` });
+  @field partnerOffice = contains(StringField, { computeVia: bxl\`Partner | realmName()\` });
+  @field written = contains(StringField, {
+    computeVia: function (this: Branch) { return this[realmInfo]?.name; },
+  });
+}
+`,
   'poster.gts': `
 import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
 export class Poster extends CardDef {
@@ -228,11 +242,22 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     price: { amount: 3 },
   }),
   'badges/nameless.json': card('../badge', 'Badge'),
+  'branches/east.json': card(
+    '../branch',
+    'Branch',
+    {},
+    { partner: '../branches/west' },
+  ),
+  'branches/west.json': card('../branch', 'Branch'),
   'posters/show.json': card('../poster', 'Poster', { headline: 'Tonight' }),
   'plain.json': card('@cardstack/base/card-api', 'CardDef', {
     cardInfo: { name: 'Plain' },
   }),
 };
+
+const REALM_CONFIG = card('@cardstack/base/realm-config', 'RealmConfig', {
+  cardInfo: { name: 'Harbor' },
+});
 
 const BROKEN_CARDS: Record<string, { data: LooseCardResource }> = {
   'broken/unparsable.json': card('../unparsable', 'Unparsable'),
@@ -367,6 +392,7 @@ module(basename(import.meta.filename), function (hooks) {
       ...MODULES,
       ...FILES,
       ...(CARDS as Record<string, any>),
+      'realm.json': REALM_CONFIG as any,
       ...(BROKEN_CARDS as Record<string, any>),
       ...(UNCOMPARED_CARDS as Record<string, any>),
     },
@@ -742,6 +768,35 @@ module(basename(import.meta.filename), function (hooks) {
         next.card?.serialized?.data.attributes?.sellerNick,
         'Bob',
       );
+    });
+  });
+
+  test('a card that reads its realm’s name depends on the realm’s config', async function (assert) {
+    await visits.withLinks(async (links) => {
+      let producer = visits.nodeProducer();
+      let { card } = await visits.visitInNode(
+        producer,
+        'branches/east.json',
+        links,
+      );
+      let { office, partnerOffice, written } =
+        card!.serialized!.data.attributes!;
+      assert.deepEqual(
+        { office, partnerOffice, written },
+        {
+          office: 'Harbor office',
+          partnerOffice: 'Harbor',
+          written: 'Harbor',
+        },
+      );
+      assert.true(card!.deps!.includes(`${REALM}realm.json`));
+
+      let other = await visits.visitInNode(
+        producer,
+        'badges/named.json',
+        links,
+      );
+      assert.false(other.card!.deps!.includes(`${REALM}realm.json`));
     });
   });
 

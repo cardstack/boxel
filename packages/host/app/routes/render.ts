@@ -1024,6 +1024,7 @@ export default class RenderRoute extends Route<Model> {
       return;
     }
     this.store.resetCache();
+    this.realm.forgetRenderRealmMeta();
     this.lastStoreResetKey = resetKey;
   }
 
@@ -1039,7 +1040,7 @@ export default class RenderRoute extends Route<Model> {
   // without one. The error doc then reads as a resolution fault on its own.
   async #ensureVisitRealmMeta(realmURL: string): Promise<void> {
     try {
-      await this.realm.ensureRealmMeta(realmURL);
+      await this.realm.ensureRealmMetaForRender(realmURL);
     } catch (err) {
       let resolved = this.realm.url(realmURL);
       let vn = this.network.virtualNetwork;

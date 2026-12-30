@@ -76,7 +76,8 @@ export interface NodeIndexVisitOptions extends Pick<
   // The running build's `indexer_version`.
   version: string;
   definitions: VisitDefinitions;
-  // What the realm's cards have as their `realmInfo`.
+  // What the realm says of itself. Its name is what a card reads when the
+  // realm's `realm.json` can't be read.
   realmInfo: Record<string, unknown>;
   // A URL in the prefix form of the realm it is in, when that realm has one.
   unresolveURL(url: string): string;
@@ -264,7 +265,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         `the visit of ${url.href} was given no linked-card reader`,
       );
     }
-    let { realmInfo, resolveURL, unresolveURL } = this.#options;
+    let { resolveURL, unresolveURL } = this.#options;
     let card: CardSource = {
       id: rri(unresolveURL(url.href.replace(/\.json$/, ''))),
       resource,
@@ -277,7 +278,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         ...card,
         realmURL,
         resolveURL,
-        meta: { lastModified: fileRead.lastModified, realmInfo },
+        meta: { lastModified: fileRead.lastModified },
         pass,
       });
     } catch (error) {
@@ -490,6 +491,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     return {
       read: (id) => load(() => links.read(id)),
       readFile: (id) => load(() => links.readFile(id)),
+      realmOf: (id) => this.#read('links', () => links.realmOf(id)),
       linkStatuses: (targets) =>
         this.#read('links', () => links.linkStatuses(targets)),
       get offSnapshotReads() {

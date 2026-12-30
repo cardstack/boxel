@@ -2347,13 +2347,13 @@ export function prioritizeWrittenURLs(
 //      index row first so any /_info query that lands AFTER the
 //      pass commits (`batch.done()` swaps boxel_index_pending into
 //      boxel_index) sees the RealmConfig overlay and resolves the realm's
-//      display name. parseRealmInfo's overlay path queries the live
+//      background and icon. parseRealmInfo's overlay path queries the live
 //      `boxel_index` table, which holds no staged rows, so it cannot
 //      see realm.json mid-pass; this ordering only guarantees a correct
 //      answer at and after the pass-end commit (and on subsequent
-//      passes). Host-side prerender caching of stale realmInfo (see
-//      RealmResource.fetchInfo's `dropTask` short-circuit) is a separate
-//      concern not addressed here.
+//      passes). The realm's name doesn't wait for the commit:
+//      parseRealmInfo takes it from the file, and a prerender tab reads
+//      realm info again when its render scope moves.
 //   1. Non-.json files (modules, source) — file entries must exist before
 //      the cards that depend on them are rendered.
 //   2. Other .json files.

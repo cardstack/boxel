@@ -116,6 +116,10 @@ export interface LinkedCardReader {
   // card's is, and the document itself is fetched over HTTP, as the browser's
   // index visit reads it. `id` is the file's URL or prefix-form identifier.
   readFile(id: string): Promise<LinkedFileRead>;
+  // The realm that holds a card the reader has read, or the indexed card
+  // itself. Undefined when that can't be told: for a card on another server
+  // whose answer didn't say.
+  realmOf(id: string): Promise<CardRealm | undefined>;
   // Whether links to cards and files are broken, in the order given, for links
   // whose targets the row takes no value from. It reads the targets' committed
   // rows, those of one realm together, and not their files, except for a target
@@ -163,6 +167,12 @@ export type LinkedFileRead =
   | { status: 'found'; fileURL: string; content: string }
   | { status: 'not-found' }
   | Extract<LinkedCardSnapshotRead, { status: 'error' }>;
+
+export interface CardRealm {
+  // As the realm is registered, with its trailing slash.
+  url: string;
+  isIndexingRealm: boolean;
+}
 
 export interface LinkTarget {
   // The target's URL or prefix-form identifier.
@@ -341,7 +351,13 @@ interface FileRequest {
 }
 
 type FetchedSource =
-  | { status: 'found'; content: string; contentHash: string }
+  | {
+      status: 'found';
+      content: string;
+      contentHash: string;
+      // The realm the answer says it is from.
+      realmURL: string | null;
+    }
   | { status: 'not-found' }
   | { status: 'unreadable' }
   // `answered` says whether the server sent any response.
@@ -457,6 +473,8 @@ class IndexLinkedCardReader implements LinkedCardReader {
   // A snapshot, which holds a connection meanwhile, never tries one again.
   #silentOrigins = new Map<string, number>();
   #realms = new Map<string, Promise<TargetRealm>>();
+  // The realms of the cards read from other servers, by the card's URL.
+  #realmsElsewhere = new Map<string, string>();
   #offServerFetches = 0;
   // The fetches from other servers that wait for one of those to end.
   #waitingFetches: (() => void)[] = [];
@@ -513,6 +531,23 @@ class IndexLinkedCardReader implements LinkedCardReader {
       keepAnswer(this.#reads, cardURL, read, this.#stands);
     }
     return read;
+  }
+
+  async realmOf(id: string): Promise<CardRealm | undefined> {
+    let cardURL = this.#registeredURL(id)?.replace(/\.json$/, '');
+    if (cardURL === undefined) {
+      return undefined;
+    }
+    let realm = await this.#targetRealm(cardURL);
+    let url =
+      realm.kind === 'same-server'
+        ? realm.url
+        : realm.kind === 'other-server'
+          ? this.#realmsElsewhere.get(cardURL)
+          : undefined;
+    return url === undefined
+      ? undefined
+      : { url, isIndexingRealm: url === this.#realmURL.href };
   }
 
   readFile(id: string): Promise<LinkedFileRead> {
@@ -923,6 +958,9 @@ class IndexLinkedCardReader implements LinkedCardReader {
     let fileURL = `${cardURL}.json`;
     let file = await this.#fetchElsewhere(fileURL);
     if (file.status === 'found') {
+      if (file.realmURL) {
+        this.#realmsElsewhere.set(cardURL, file.realmURL);
+      }
       return {
         status: 'found',
         fileURL,
@@ -1169,6 +1207,7 @@ class IndexLinkedCardReader implements LinkedCardReader {
         status: 'found',
         content: new TextDecoder().decode(bytes),
         contentHash: computeContentHash(bytes),
+        realmURL: response.headers.get('x-boxel-realm-url'),
       };
     }
     await response.body?.cancel().catch(() => undefined);
