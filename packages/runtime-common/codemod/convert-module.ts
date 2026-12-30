@@ -3,6 +3,7 @@ import type * as t from '@babel/types';
 import { analyzeBxlFormula } from '@cardstack/bxl';
 import { isEqual, uniqBy } from 'lodash-es';
 
+import type { MemberReads } from '../definition-resolver/member-read.ts';
 import { parseModuleIR, parseProgram } from '../module-ir/parse.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
 import type {
@@ -22,7 +23,6 @@ import type {
   UndefinedWhen,
   ValueDifference,
 } from '../translator/translate.ts';
-import type { MemberReads } from './member-read.ts';
 
 export interface ComputedFieldAt {
   // The class's name in the module, `ClassIR.local`.

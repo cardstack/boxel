@@ -2465,6 +2465,33 @@ export class Picker extends Component { @tracked has = contains([1], 1); }
       assert.strictEqual(ir.classes[0].unreadMembers, undefined);
     },
 
+  'names the getters, methods and plain properties of a class': async (
+    assert,
+  ) => {
+    let source = `import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+export class Result extends CardDef {
+  static kinds = ['a'];
+  static of() {}
+  @field name = contains(StringField);
+  color = 'red';
+  'quoted' = 1;
+  declare declared: string;
+  constructor() { super(); }
+  get label() { return 'Result'; }
+  set label(value) {}
+  set tint(value) {}
+  shout() {}
+  [computed]() {}
+}
+export class Plain extends CardDef { @field name = contains(StringField); }
+`;
+    let ir = await parseModuleIR('https://realm/result.gts', source);
+    assert.deepEqual(
+      ir.classes.map(({ otherMembers }) => otherMembers),
+      [['color', 'quoted', 'label', 'shout'], undefined],
+    );
+  },
+
   'reads a local extends only when it names a class in the module': async (
     assert,
   ) => {

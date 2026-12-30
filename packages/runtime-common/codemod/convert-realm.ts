@@ -6,6 +6,7 @@ import {
   definitionProblems,
   type FormulaProblem,
 } from '../definition-resolver/definition-markers.ts';
+import { MemberReads } from '../definition-resolver/member-read.ts';
 import {
   cardDefRef,
   ClassGraph,
@@ -33,7 +34,6 @@ import {
   type ModuleConversion,
 } from './convert-module.ts';
 import { emptiedField } from './emptied-field.ts';
-import { MemberReads } from './member-read.ts';
 import type { ReasonCode } from './reason-messages.ts';
 import {
   byKey,
