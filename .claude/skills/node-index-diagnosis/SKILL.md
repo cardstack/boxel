@@ -414,9 +414,10 @@ A visit reads its file once, and the extract uses the same bytes. A shadow-index
 - the volume isn't mounted, or the realm has no `realm_registry` row or directory there;
 - the realm is archived;
 - the disk has no such file. NFS can remember "no such file" for up to a minute after another host wrote it, so only the realm server's answer counts as missing;
-- the disk didn't answer in 10 seconds, as on a stalled mount. The rest of that batch of up to 50 files then goes over HTTP too. It is logged on the `worker` channel as `the disk did not answer for <path>`;
-- the file was replaced on each of five tries, or the read failed. A failure is logged on the `worker` channel as `could not read <path> from disk`;
+- the file was replaced on each of five tries;
 - it is a card's or a module's file that isn't valid UTF-8.
+
+A disk that doesn't work never sends a read to HTTP, since the realm server reads the same disk. When it doesn't answer in 10 seconds, the job fails with `the disk did not answer for <path>`; the chunks it had recorded stay, and its other files wait for their next index pass. When a read fails another way, that file is logged as `could not check <url>` with the error, and gets no row.
 
 Linked cards and modules are always read over HTTP, and their time is in `linksMs` and `definitionsMs`.
 

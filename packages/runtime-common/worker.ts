@@ -179,11 +179,18 @@ export interface ReadFileTimings {
 
 // Gives the reader of a realm's files for a process that has the volume they
 // sit on: one that reads them there, and asks `overHTTP` for what it doesn't
-// find. For a realm whose files aren't on the volume it gives `overHTTP`.
+// find. For a realm whose files aren't on the volume it gives `overHTTP`. Both
+// reject with a `DiskTimeoutError` when the volume doesn't answer.
 export type ReadFromDisk = (
   realmURL: string,
   overHTTP: Reader,
 ) => Promise<Reader>;
+
+// The volume the realms' files sit on has stalled. The realm server reads the
+// same volume, so asking it instead would only move the wait there.
+export class DiskTimeoutError extends Error {
+  name = 'DiskTimeoutError';
+}
 
 export interface Reader {
   readFile: (

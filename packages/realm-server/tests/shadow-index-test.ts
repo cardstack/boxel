@@ -5,6 +5,7 @@ import { basename, join } from 'path';
 
 import {
   baseRealm,
+  DiskTimeoutError,
   IndexWriter,
   insertPermissions,
   logger,
@@ -489,6 +490,7 @@ module(basename(import.meta.filename), function (hooks) {
       displayNameInTab = undefined;
       realmsRootPath = undefined;
       onDiskReader = undefined;
+      onDiskRead = undefined;
       // A deployed realm server's database lists the base realm. The test
       // stack's base realm is in another database.
       await insertPermissions(dbAdapter, new URL(baseRealm.url), {
@@ -560,6 +562,8 @@ module(basename(import.meta.filename), function (hooks) {
     let realmsRootPath: string | undefined;
     // Called each time a job has made a reader of that volume.
     let onDiskReader: (() => Promise<void>) | undefined;
+    // Called before each read such a reader makes.
+    let onDiskRead: (() => Promise<void>) | undefined;
 
     async function checkRowsOf(...urls: string[]): Promise<RowCheckRow[]> {
       await publisher.publish<unknown>({
@@ -587,7 +591,13 @@ module(basename(import.meta.filename), function (hooks) {
                 realmsRootPath: realmsRootPath!,
               })(realmURL, overHTTP);
               await onDiskReader?.();
-              return reader;
+              return {
+                ...reader,
+                readFile: async (url, opts) => {
+                  await onDiskRead?.();
+                  return await reader.readFile(url, opts);
+                },
+              };
             }
           : undefined,
         createNodeDefinitions: ({ getAuthedFetch }) =>
@@ -762,6 +772,22 @@ module(basename(import.meta.filename), function (hooks) {
         await checkRowsOf(...missing, mango);
       });
       assert.true(requests > 0, 'the realm server is asked for the card');
+    });
+
+    test('a job fails when the realms’ volume doesn’t answer', async function (assert) {
+      await giveWorkerTheVolume();
+      let reads = 0;
+      onDiskRead = async () => {
+        reads++;
+        throw new DiskTimeoutError('the disk did not answer');
+      };
+      let requests = await requestsFor(mango, async () => {
+        assert.deepEqual(await checkRowsOf(mango, pair), []);
+      });
+      let [{ status }] = await shadowJobs();
+      assert.strictEqual(status, 'rejected');
+      assert.strictEqual(reads, 1, 'no other file waits for the volume');
+      assert.strictEqual(requests, 0, 'the realm server isn’t asked');
     });
 
     test('a worker with the realms’ volume reads the files it visits there', async function (assert) {

@@ -13,6 +13,7 @@ import { constants as osConstants } from 'node:os';
 import { basename, join } from 'path';
 import {
   Deferred,
+  DiskTimeoutError,
   param,
   query,
   type Reader,
@@ -223,9 +224,8 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(file?.content, 'served');
   });
 
-  test('a file the disk doesn’t answer for is read over HTTP, and so are the reader’s other files', async function (assert) {
+  test('a disk that doesn’t answer is an error, and the realm server isn’t asked', async function (assert) {
     writeFileSync(join(directory, 'note.md'), 'on disk');
-    served.set(`${REALM}note.md`, 'served');
     let note = new URL(`${REALM}note.md`);
     let disk = await reader();
     // As calls on a stalled volume do, these hold every turn.
@@ -235,19 +235,30 @@ module(basename(import.meta.filename), function (hooks) {
     );
     let clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      let reading = disk.readFile(note);
+      let refused = assert.rejects(
+        disk.readFile(note),
+        (error: unknown) => error instanceof DiskTimeoutError,
+      );
       await clock.tickAsync(60_000);
-      assert.strictEqual((await reading)?.content, 'served');
+      await refused;
     } finally {
       clock.restore();
       stall.fulfill();
       await Promise.all(stalledCalls);
     }
-    assert.strictEqual((await disk.readFile(note))?.content, 'served');
-    assert.strictEqual(
-      (await (await reader()).readFile(note))?.content,
-      'on disk',
-      'a reader made once the volume answers reads there again',
+    assert.strictEqual((await disk.readFile(note))?.content, 'on disk');
+    assert.deepEqual(asked, []);
+  });
+
+  test('a read that fails is an error, and the realm server isn’t asked', async function (assert) {
+    writeFileSync(join(directory, 'note.md'), 'on disk');
+    await onFirstRead(() => {
+      throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+    });
+    await assert.rejects(
+      (await reader()).readFile(new URL(`${REALM}note.md`)),
+      /EIO/,
     );
+    assert.deepEqual(asked, []);
   });
 });

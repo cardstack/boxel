@@ -5,14 +5,16 @@
 // such file" for a path another host just wrote, so a miss says nothing, and
 // it goes to the realm server like everything else the disk doesn't settle: a
 // realm that isn't on the volume, a card's id that has no file of its own, a
-// file replaced each time it was read, a volume that isn't mounted or doesn't
-// answer.
+// file replaced each time it was read, a volume that isn't mounted.
+//
+// A volume that is mounted and doesn't work is an error. The realm server reads
+// the same volume, so asking it instead would only move the problem there.
 
 import { isUtf8 } from 'node:buffer';
 import {
+  DiskTimeoutError,
   hasExecutableExtension,
   isRealmArchived,
-  logger,
   param,
   query,
   RealmPaths,
@@ -28,8 +30,6 @@ import {
 import { limitFileOperation, open, stat } from './limited-fs.ts';
 import { realmDiskPath, safeJoinUnderRoot } from './realm-disk-path.ts';
 import type { RealmRegistryRow } from './realm-registry-reconciler.ts';
-
-const log = logger('worker');
 
 // A call on a network volume that has stalled waits for as long as the stall
 // lasts, and holds its turn in `limited-fs.ts` meanwhile. So this covers the
@@ -68,24 +68,33 @@ async function realmDirectory(
   if (!directory || (await isRealmArchived(dbAdapter, new URL(realmURL)))) {
     return undefined;
   }
-  let isThere = await withinTimeout(
-    stat(directory).then(
-      (stats) => stats.isDirectory(),
-      () => false,
-    ),
-  );
-  if (isThere === 'timeout') {
-    warnOfStall(directory);
-    return undefined;
+  try {
+    let stats = await withinTimeout(directory, stat(directory));
+    return stats.isDirectory() ? directory : undefined;
+  } catch (error) {
+    if (isMiss(error)) {
+      return undefined;
+    }
+    throw error;
   }
-  return isThere ? directory : undefined;
 }
 
-// The work keeps running after a timeout, so it must not reject.
-async function withinTimeout<T>(work: Promise<T>): Promise<T | 'timeout'> {
+function isMiss(error: any): boolean {
+  return ['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error?.code);
+}
+
+async function withinTimeout<T>(path: string, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let timeout = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(() => resolve('timeout'), DISK_TIMEOUT_MS);
+  let timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new DiskTimeoutError(
+            `the disk did not answer for ${path} in ${DISK_TIMEOUT_MS} ms`,
+          ),
+        ),
+      DISK_TIMEOUT_MS,
+    );
   });
   try {
     return await Promise.race([work, timeout]);
@@ -94,36 +103,21 @@ async function withinTimeout<T>(work: Promise<T>): Promise<T | 'timeout'> {
   }
 }
 
-function warnOfStall(path: string) {
-  log.warn(
-    `the disk did not answer for ${path} in ${DISK_TIMEOUT_MS} ms; reading over HTTP`,
-  );
-}
-
 function diskReader(
   realmURL: string,
   directory: string,
   overHTTP: Reader,
 ): Reader {
   let paths = new RealmPaths(new URL(realmURL));
-  // Set once a read times out, so that the reader's other files don't each
-  // wait for the same stalled volume.
-  let stalled = false;
   return {
     ...overHTTP,
     async readFile(url, opts) {
       let path = paths.local(url);
       let file = safeJoinUnderRoot(directory, path);
       let startedAt = performance.now();
-      let read =
-        file && !stalled
-          ? await withinTimeout(readFromVolume(file))
-          : undefined;
-      if (read === 'timeout') {
-        stalled = true;
-        warnOfStall(path);
-        read = undefined;
-      }
+      let read = file
+        ? await withinTimeout(file, readFromVolume(file))
+        : undefined;
       // The realm server sends a card's or a module's file as text, which
       // changes one that isn't valid UTF-8.
       let isSentAsText = path.endsWith('.json') || hasExecutableExtension(path);
@@ -163,13 +157,10 @@ async function readFromVolume(file: string): Promise<VolumeRead | undefined> {
       if (isStale(error)) {
         continue;
       }
-      if (!['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error?.code)) {
-        log.warn(
-          `could not read ${file} from disk; reading it over HTTP`,
-          error,
-        );
+      if (isMiss(error)) {
+        return undefined;
       }
-      return undefined;
+      throw error;
     }
   }
   return undefined;

@@ -37,13 +37,17 @@ realm through the realm server.
 
 ### 1.3. The disk only ever says that a file is there
 
-A file that the disk doesn't have, or that can't be read there, MUST be asked
-of the realm server, whose answer decides. A worker without the volume MUST
-work as one that has it, only slower. A read from disk MUST time out, counting
-the wait for its turn (ADR 071 §1.1), and the file is then asked of the realm
-server too.
+A file that the disk doesn't have, or that is replaced each time it is read
+there, MUST be asked of the realm server, whose answer decides. A worker without
+the volume MUST work as one that has it, only slower.
 
-### 1.4. The same answer either way
+### 1.4. A disk that doesn't work is an error
+
+A read from disk MUST time out, counting the wait for its turn (ADR 071 §1.1).
+A read that times out or fails MUST NOT be asked of the realm server instead. A
+job whose read times out MUST fail rather than wait again for its next file.
+
+### 1.5. The same answer either way
 
 A file read from disk MUST give the bytes, text and modified time the realm
 server would send for it. The bytes and the time MUST come from one open file.
@@ -63,8 +67,9 @@ another host may have written the file since. Taking that for a removal would
 drop a card that was just written.
 
 A call on a network filesystem that has stalled doesn't fail; it waits until
-the filesystem answers. Without a timeout, a stalled mount on one worker would
-hold up work the realm server could still answer for.
+the filesystem answers, so only a timeout tells a worker that it has. The realm
+server reads the same filesystem. Asking it instead would move the wait there,
+add load while it stalls too, and hide the stall.
 
 A worker runs no JavaScript that a card or a script supplies; that stays in
 the prerender service, which has no mount. A card's formulas are BXL, which has
