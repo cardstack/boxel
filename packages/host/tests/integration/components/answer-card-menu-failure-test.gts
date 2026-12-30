@@ -5,8 +5,6 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
-
 import { baseRealm, getMenuItems } from '@cardstack/runtime-common';
 import type { Loader } from '@cardstack/runtime-common/loader';
 
@@ -22,7 +20,7 @@ import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { renderComponent } from '../../helpers/render-component';
 import { setupRenderingTest } from '../../helpers/setup';
 
-import type { CardDef } from '@cardstack/base/card-api';
+import type { CardDef, MenuItemOptions } from '@cardstack/base/card-api';
 
 module('Integration | ai-assistant card menu failure', function (hooks) {
   setupRenderingTest(hooks);

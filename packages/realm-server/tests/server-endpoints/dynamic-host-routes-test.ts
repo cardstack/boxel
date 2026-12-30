@@ -75,6 +75,7 @@ function makeSiteFixture(): Record<string, string | LooseSingleCardDocument> {
     'site.gts': `
       import { CardDef, Component, field, contains, linksTo, linksToMany } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
+      import { bxl, jq } from "@cardstack/bxl";
       ${labelled('Person')}
       ${labelled('Post', '@field status = contains(StringField);')}
       ${labelled('Page')}
@@ -93,9 +94,7 @@ function makeSiteFixture(): Record<string, string | LooseSingleCardDocument> {
         'Item',
         `@field bin = linksTo(() => Bin);
       @field aisle = linksTo(() => Aisle, {
-        computeVia: function (this: Item) {
-          return this.bin?.aisle;
-        },
+        computeVia: bxl(jq\`.bin.aisle\`),
       });`,
       )}
     `,

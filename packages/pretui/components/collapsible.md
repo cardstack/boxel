@@ -67,4 +67,4 @@ The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides 
 | `unmountOnExit` / `forceMount`           | not offered; the region is always mounted     |
 | `data-state`, `data-disabled`            | both present, both `'true'`/`'false'` strings |
 
-**Accordion** is N of these behind boxel-ui's engine; **Disclosure** is the React Aria name for this component.
+**Accordion** is N of these, with the open state left to the caller; **Disclosure** is the React Aria name for this component.

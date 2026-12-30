@@ -2378,6 +2378,7 @@ export async function runTestRealmServerWithRealms({
   googleSignIn,
   oauthProvider,
   matrixModuleSecret,
+  rewriteRealmFiles,
 }: {
   realmsRootPath: string;
   realms: {
@@ -2427,6 +2428,10 @@ export async function runTestRealmServerWithRealms({
   // and the module endpoints, such as `/_invite-check`, answer that they
   // aren't configured.
   matrixModuleSecret?: string;
+  // How the worker's jobs rewrite a realm's files. Omit and they can't.
+  rewriteRealmFiles?: ConstructorParameters<
+    typeof Worker
+  >[0]['rewriteRealmFiles'];
 }) {
   stripTlsEnvVars();
   ensureDirSync(realmsRootPath);
@@ -2456,6 +2461,7 @@ export async function runTestRealmServerWithRealms({
     automationAdmissionChecks: testAutomationAdmissionChecks,
     mediaCacheAdapter,
     meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+    ...(rewriteRealmFiles ? { rewriteRealmFiles } : {}),
   });
   await worker.run();
 

@@ -10,6 +10,8 @@ import {
   prerenderedHtmlRowFor,
   settlePrerenderHtmlJobs,
 } from './helpers/indexing.ts';
+import { testRowParity } from './helpers/row-parity.ts';
+import type { PgAdapter } from '@cardstack/postgres';
 
 const testRealm = new URL('http://127.0.0.1:4445/test/');
 
@@ -48,6 +50,7 @@ const testRealm = new URL('http://127.0.0.1:4445/test/');
 const CARDS_GTS = `
       import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
+      import { bxl, jq } from "@cardstack/bxl";
 
       export class Vendor extends CardDef {
         @field name = contains(StringField);
@@ -70,9 +73,7 @@ const CARDS_GTS = `
       export class VendorTag extends CardDef {
         @field vendor = linksTo(Vendor);
         @field vendorName = contains(StringField, {
-          computeVia: function (this: VendorTag) {
-            return this.vendor?.name;
-          },
+          computeVia: bxl(jq\`.vendor.name\`),
         });
       }
 
@@ -137,6 +138,8 @@ module(basename(import.meta.filename), function (hooks) {
       realm = r;
     },
   });
+
+  testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }));
 
   async function writeAndSettle(path: string, doc: string) {
     let baseline = await maxPrerenderHtmlJobId(testDbAdapter, realm.url);

@@ -37,11 +37,16 @@ processes are outside this ADR.
 The realm server MUST NOT transpile or parse a user-provided file on its main
 thread. It MUST do that work on a worker thread instead.
 
-### 1.3. One bounded pool
+### 1.3. Bounded pools
 
-The threads that do this work MUST form a pool with a fixed maximum size,
-shared by every realm the process serves. Work that arrives while every thread
-is busy MUST wait in a queue, and MUST NOT start a thread beyond the maximum.
+The threads that do this work MUST form pools, each with a fixed maximum size
+and shared by every realm the process serves, so that the process's threads
+for this work have a fixed maximum too. Each kind of work MAY have a pool of
+its own, such as compiling modules and building Node definitions from them,
+which load different code. Work that arrives while every thread of its pool is
+busy MUST wait in its pool's queue, and MUST NOT start a thread beyond the
+maximum. Work a thread asks for while it runs, such as a parse a resolve needs,
+MAY run on that thread beside it instead of waiting in the queue.
 Threads SHOULD start on demand, and SHOULD exit once they have been idle for a
 while, since a thread keeps the memory of the largest file it handled. Each
 thread SHOULD have a heap limit of its own. Work waiting for a thread, or
@@ -116,11 +121,17 @@ saves.
   startup and more memory than a thread, for no isolation this work needs.
 - **A thread per request.** It needs no queue, but a burst of compiles starts
   a copy of Babel for each one.
+- **One pool for every kind of work.** It caps the threads with one number,
+  but each thread would load every kind's code, and a burst of compiles would
+  hold up the definition builds a request is waiting on.
 
 ## 4. Sources
 
 - `packages/realm-server/lib/module-compile-pool.ts`, the pool, and
   `Realm#compileModule` in `packages/runtime-common/realm.ts`, added in #8445.
+- `packages/realm-server/lib/node-definition-pool.ts`, the Node definition
+  pool, and `packages/realm-server/lib/thread-pool.ts`, the machinery both
+  pools share, added in #8648.
 
 ## 5. Remediation
 

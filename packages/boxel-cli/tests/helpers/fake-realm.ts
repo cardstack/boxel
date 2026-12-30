@@ -5,7 +5,8 @@ import type { RealmAuthenticator } from '../../src/lib/realm-authenticator.ts';
 // and watch without a realm server. It serves directory listings (raw names),
 // file bodies, `_mtimes` (keyed by encoded hrefs, as a realm sends them),
 // `/_atomic` writes, binary uploads and DELETEs, and records each write
-// request in `writes`. Every write gives the file a newer mtime.
+// request in `writes`. Every write gives the file a newer mtime. `_lint`
+// answers with `lint`, by default as a realm whose definition rule is off.
 // Like a realm, `/_atomic` stores a card instance re-serialized rather than
 // byte for byte as sent.
 export class FakeRealm {
@@ -19,6 +20,17 @@ export class FakeRealm {
   unansweredAtomicWrites = 0;
   // Files whose body the realm answers with a 500.
   readonly unreadable = new Set<string>();
+  // Answers `_lint` for one module, given how its request was made.
+  lint: (
+    relativePath: string,
+    request: { url: URL; source: string; signal?: AbortSignal | null },
+  ) => Response | Promise<Response> = () =>
+    Response.json({
+      fixed: false,
+      output: '',
+      messages: [],
+      stage: 'shadow',
+    });
   // How long a binary upload or a DELETE takes to answer.
   slowWriteMs = 0;
   // Files whose binary upload or DELETE fails with a network error.
@@ -68,6 +80,16 @@ export class FakeRealm {
       return await this.answer(url, init);
     }
     const relativePath = this.relativePathOf(url);
+    if (relativePath === '_lint') {
+      return await this.lint(
+        decodeURIComponent(new Headers(init?.headers).get('X-Filename')!),
+        {
+          url: new URL(url),
+          source: String(init?.body),
+          signal: init?.signal,
+        },
+      );
+    }
     this.writes.push({
       method,
       path: relativePath,

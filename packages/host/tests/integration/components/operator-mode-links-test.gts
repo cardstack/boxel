@@ -118,7 +118,7 @@ module('Integration | operator-mode | links', function (hooks) {
       .dom('[data-test-stack-card-index="1"] [data-test-field="firstName"]')
       .exists();
     await fillIn(
-      '[data-test-stack-card-index="1"] [data-test-field="firstName"] [data-test-boxel-input]',
+      '[data-test-stack-card-index="1"] [data-test-field="firstName"] [data-test-string-input]',
       'Alice',
     );
 
@@ -374,7 +374,7 @@ module('Integration | operator-mode | links', function (hooks) {
 
     await waitFor(`[data-test-stack-card-index="1"]`);
     await fillIn(
-      '[data-test-stack-card-index="1"] [data-test-field="name"] [data-test-boxel-input]',
+      '[data-test-stack-card-index="1"] [data-test-field="name"] [data-test-string-input]',
       'Woodster',
     );
     let petId = [...savedCards].find((k) => k.includes('Pet'))!;
@@ -416,7 +416,7 @@ module('Integration | operator-mode | links', function (hooks) {
 
     await waitFor(`[data-test-stack-card-index="1"]`);
     await fillIn(
-      '[data-test-stack-card-index="1"] [data-test-field="name"] [data-test-boxel-input]',
+      '[data-test-stack-card-index="1"] [data-test-field="name"] [data-test-string-input]',
       'Woodster',
     );
     let petId = [...savedCards].find((k) => k.includes('Pet'))!;

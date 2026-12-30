@@ -62,12 +62,7 @@ export async function convertDirectory(
 ): Promise<DirectoryConversion> {
   directory = await realDirectory(directory);
   let root = await realmRootOf(directory);
-  let known = await Promise.all(
-    realms.map(async ({ address, directory }) => ({
-      address: realmAddress(address),
-      directory: await realDirectory(directory),
-    })),
-  );
+  let known = await locate(realms);
   // Used only when nothing on this machine says where the realm is served. The
   // path keeps `../` from leading back into the realm.
   let placeholder = `https://realm.invalid/${encodeURIComponent(basename(root))}/`;
@@ -75,11 +70,7 @@ export async function convertDirectory(
     address: (await syncedRealm(root)) ?? placeholder,
     directory: root,
   });
-  // The first of a realm's addresses names its modules, whichever one an import
-  // uses.
-  let addressOf = (dir: string) =>
-    known.find((realm) => realm.directory === dir)!.address;
-  let realm = addressOf(root);
+  let realm = addressOf(root, known);
 
   let { paths, otherRealms } = await modulesIn(directory, root);
   if (paths.length === 0) {
@@ -93,6 +84,41 @@ export async function convertDirectory(
     );
   }
 
+  let { lookupModule, read } = localModules(known);
+  let { files, report } = await convertRealm({
+    realm,
+    modules: paths.map((path) => urlOf(realm, root, path)),
+    lookupModule,
+  });
+  return {
+    root,
+    report,
+    changed: files.map(({ moduleURL, source }) => {
+      let { path, source: authored } = read.get(moduleURL)!;
+      return { path, authored, source };
+    }),
+    otherRealms,
+  };
+}
+
+// The realms with their addresses and directories as `localModules` takes them.
+export async function locate(realms: LocalRealm[]): Promise<LocalRealm[]> {
+  return await Promise.all(
+    realms.map(async ({ address, directory }) => ({
+      address: realmAddress(address),
+      directory: await realDirectory(directory),
+    })),
+  );
+}
+
+// The first of a realm's addresses names its modules, whichever one an import
+// uses.
+function addressOf(directory: string, known: LocalRealm[]): string {
+  return known.find((realm) => realm.directory === directory)!.address;
+}
+
+// Reads the modules of realms on this machine.
+export function localModules(known: LocalRealm[]) {
   // Each module by URL, as it was first read, which is the text the codemod
   // converts however often it asks for the module.
   let read = new Map<string, { path: string; source: string }>();
@@ -116,27 +142,13 @@ export async function convertDirectory(
     if (!found) {
       return 'missing';
     }
-    let realm = addressOf(mapped.directory);
+    let realm = addressOf(mapped.directory, known);
     let moduleURL = urlOf(realm, mapped.directory, found.path);
     let first = read.get(moduleURL) ?? found;
     read.set(moduleURL, first);
     return { moduleURL, realm, source: first.source };
   };
-
-  let { files, report } = await convertRealm({
-    realm,
-    modules: paths.map((path) => urlOf(realm, root, path)),
-    lookupModule,
-  });
-  return {
-    root,
-    report,
-    changed: files.map(({ moduleURL, source }) => {
-      let { path, source: authored } = read.get(moduleURL)!;
-      return { path, authored, source };
-    }),
-    otherRealms,
-  };
+  return { lookupModule, read };
 }
 
 // Writes what `convertDirectory` changed: every file or none, since a file can
@@ -460,7 +472,7 @@ async function readModule(
 }
 
 // A module's text, which gives the same bytes when it is written back.
-function decode(bytes: Buffer, path: string): string {
+export function decode(bytes: Uint8Array, path: string): string {
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
       bytes,

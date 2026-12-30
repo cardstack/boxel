@@ -56,14 +56,13 @@ const petGts = `
   import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
   import { Person } from "./person";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Pet extends CardDef {
     @field name = contains(StringField);
     @field owner = linksTo(Person);
     @field ownerName = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.owner?.name;
-      },
+      computeVia: bxl(jq\`.owner.name\`),
     });
   }
 `;

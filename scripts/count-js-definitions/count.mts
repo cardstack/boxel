@@ -36,10 +36,17 @@
 // (`claude_readonly_user|t`), then `COPY … TO STDOUT` rows, then
 // `count:complete`, read by measure-boxel-ui-usage's psql reader.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { readCopyRows as readPsqlRows } from '../measure-boxel-ui-usage/psql.mts';
+import {
+  MAX_FILE_BYTES,
+  RealmFiles,
+  registeredRealm,
+  SOURCE_FILE,
+  withSlash,
+} from '../prod-realm-files.mts';
 import {
   type ModuleRecord,
   moduleRecord,
@@ -50,8 +57,6 @@ import {
   survey,
 } from './survey.mts';
 
-const SOURCE_FILE = /\.(gts|gjs|ts|js)$/;
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const COMPLETE_MARKER = 'count:complete';
 const PREFIXED_REALMS = ['catalog', 'skills', 'openrouter', 'pretui'];
 
@@ -76,116 +81,6 @@ export async function readCopyRows(
   return rows;
 }
 
-class Pool {
-  #active = 0;
-  #queue: (() => void)[] = [];
-  #size: number;
-  constructor(size: number) {
-    this.#size = size;
-  }
-  async run<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.#active >= this.#size) {
-      await new Promise<void>((r) => this.#queue.push(r));
-    }
-    this.#active++;
-    try {
-      return await fn();
-    } finally {
-      this.#active--;
-      this.#queue.shift()?.();
-    }
-  }
-}
-
-const walk = {
-  'missing realm directories': 0,
-  'unlistable directories': 0,
-  'files over 2 MB skipped': 0,
-  'requests failed after retries': 0,
-};
-async function fetchText(url: string, init?: RequestInit) {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    try {
-      let response = await fetch(url, init);
-      if (response.status === 404) {
-        await response.body?.cancel();
-        return undefined;
-      }
-      if (response.ok) {
-        return await response.text();
-      }
-      await response.body?.cancel();
-    } catch {
-      // retried below
-    }
-    await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
-  }
-  walk['requests failed after retries']++;
-  return undefined;
-}
-
-function encodePath(path: string) {
-  return path.split('/').map(encodeURIComponent).join('/');
-}
-
-async function walkRemote(
-  pool: Pool,
-  fsUrl: string,
-  realm: Realm,
-  diskPath: string,
-  out: ModuleRecord[],
-  dir = '',
-): Promise<void> {
-  let listing = await pool.run(() =>
-    fetchText(`${fsUrl}/${encodePath(`${diskPath}${dir}`)}`, {
-      headers: { Accept: 'application/json' },
-    }),
-  );
-  if (listing === undefined) {
-    if (dir === '') {
-      walk['missing realm directories']++;
-    }
-    return;
-  }
-  let entries: { name: string; size: number; is_dir: boolean }[];
-  try {
-    entries = JSON.parse(listing) ?? [];
-  } catch {
-    // a directory with an index.html is served as that page, not a listing
-    walk['unlistable directories']++;
-    return;
-  }
-  let work: Promise<void>[] = [];
-  for (let entry of entries) {
-    let name = entry.name.replace(/\/$/, '');
-    if (name.startsWith('.') || name === 'node_modules') {
-      continue;
-    }
-    let path = `${dir}${name}`;
-    if (entry.is_dir) {
-      work.push(walkRemote(pool, fsUrl, realm, diskPath, out, `${path}/`));
-    } else if (SOURCE_FILE.test(name) && entry.size > MAX_FILE_BYTES) {
-      walk['files over 2 MB skipped']++;
-    } else if (SOURCE_FILE.test(name)) {
-      work.push(
-        pool.run(async () => {
-          let text = await fetchText(
-            `${fsUrl}/${encodePath(`${diskPath}${path}`)}`,
-          );
-          if (text !== undefined) {
-            out.push(moduleRecord(realm.url + path, realm, text));
-          }
-        }),
-      );
-    }
-  }
-  for (let result of await Promise.allSettled(work)) {
-    if (result.status === 'rejected') {
-      throw result.reason;
-    }
-  }
-}
-
 function walkLocal(dir: string, realm: Realm, out: ModuleRecord[], root = dir) {
   for (let name of readdirSync(dir)) {
     if (name.startsWith('.') || name === 'node_modules') {
@@ -202,10 +97,6 @@ function walkLocal(dir: string, realm: Realm, out: ModuleRecord[], root = dir) {
       );
     }
   }
-}
-
-function withSlash(url: string) {
-  return url.endsWith('/') ? url : `${url}/`;
 }
 
 async function main() {
@@ -229,6 +120,7 @@ async function main() {
   }
   let realms: Realm[] = [];
   let modules: ModuleRecord[] = [];
+  let walk: Record<string, number> | undefined;
 
   for (let entry of options.local) {
     let at = entry.indexOf('=');
@@ -253,44 +145,36 @@ async function main() {
     if (!options['fs-url']) {
       throw new Error('--registry needs --fs-url');
     }
-    let fsUrl = options['fs-url'].replace(/\/$/, '');
-    let pool = new Pool(Number(options.concurrency));
+    let files = new RealmFiles(options['fs-url'], Number(options.concurrency));
     let walks: Promise<void>[] = [];
-    for (let [url, kind, diskId] of await readCopyRows(
-      options.registry,
-      'realm registry',
-    )) {
-      if (!url || !kind || !diskId) {
+    for (let row of await readCopyRows(options.registry, 'realm registry')) {
+      let registered = registeredRealm(row);
+      if (!registered) {
         continue;
       }
-      let diskPath: string;
-      let name = basename(diskId);
-      if (kind === 'source') {
-        diskPath = `realms/${diskId}/`;
-      } else if (kind === 'published') {
-        diskPath = `realms/_published/${diskId}/`;
-      } else if (name === 'base') {
-        // platform code, not user JavaScript (ADR 064)
-        continue;
-      } else {
-        diskPath = withSlash(diskId.replace(/^\/persistent\//, ''));
+      let { url, kind, name, diskPath } = registered;
+      if (kind === 'bootstrap') {
+        if (name === 'base') {
+          // platform code, not user JavaScript (ADR 064)
+          continue;
+        }
         if (
           PREFIXED_REALMS.includes(name) &&
           !prefixes.has(`@cardstack/${name}/`)
         ) {
-          prefixes.set(`@cardstack/${name}/`, withSlash(url));
+          prefixes.set(`@cardstack/${name}/`, url);
         }
         if (name === 'catalog' || name === 'legacy-catalog') {
-          catalogUrls.add(withSlash(url));
+          catalogUrls.add(url);
         }
       }
-      let realm = {
-        url: withSlash(url),
-        catalog: false,
-        published: kind === 'published',
-      };
+      let realm = { url, catalog: false, published: kind === 'published' };
       realms.push(realm);
-      walks.push(walkRemote(pool, fsUrl, realm, diskPath, modules));
+      walks.push(
+        files.read(diskPath, (path, text) => {
+          modules.push(moduleRecord(url + path, realm, text));
+        }),
+      );
     }
     for (let realm of realms) {
       realm.catalog = catalogUrls.has(realm.url);
@@ -305,6 +189,7 @@ async function main() {
     );
     await Promise.all(walks.map((w) => w.then(() => done++)));
     clearInterval(ticker);
+    walk = files.gaps;
   }
   for (let catalog of catalogUrls) {
     if (![...prefixes.keys()].includes('@cardstack/catalog/')) {
@@ -323,7 +208,7 @@ async function main() {
     serializers: readSerializerRegistry(),
     rows,
   });
-  if (options.registry) {
+  if (walk) {
     report.walk = walk;
   }
   process.stdout.write(

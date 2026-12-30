@@ -1,3 +1,4 @@
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -85,9 +86,9 @@ module('Integration | tools | search', function (hooks) {
       @field lastName = contains(StringField);
       @field bio = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Author) {
-          return [this.firstName, this.lastName].filter(Boolean).join(' ');
-        },
+        computeVia: bxl(
+          jq`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")`,
+        ),
       });
     }
     await withCachedRealmSetup(async () => {

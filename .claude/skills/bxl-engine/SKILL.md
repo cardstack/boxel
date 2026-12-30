@@ -1158,8 +1158,9 @@ of one realm. It takes the realm's URL, the URLs of its modules and
 serves it. It returns the `files` that change and a `report`. It reads nothing
 but through `lookupModule` and writes nothing, so a command line, a dry run and
 a platform job can all call it. The command line is `mise run codemod:bxl`, in
-`realm-server/lib/codemod-directory.ts`, for a realm's files on this machine;
-the `bxl-codemod` skill says how to use it.
+`realm-server/lib/codemod-directory.ts` for a realm's files on this machine and
+`codemod-served-realm.ts` for a realm a local realm server serves; the
+`bxl-codemod` skill says how to use it.
 
 - **It converts, then comments.** It removes the comments of an earlier run,
   converts until a round converts nothing more (one round can remove the import
@@ -1249,11 +1250,15 @@ JavaScript's when the card's JSON omits something it reads. Each entry has a
 - `date`, `number`, `comparison` and `sort`: the formula makes 1970 or 0 of the
   value, where JavaScript has an invalid date or `NaN`.
 - `text`: the formula says "null" where JavaScript says "undefined".
+- `list`, `compound` and `boolean`: the field itself is `null` where the JavaScript gives
+  `undefined`, for which card-api gives the field its empty value: an empty list
+  for `containsMany` and `linksToMany`, a new instance for a `contains` of a
+  compound type, and `false` for a `BooleanField`. These have no `module`.
 
-The translator finds them (`differences` on its result) as it translates. It
-lists a field only when no guard rules the empty value out and the result can
-differ, because most converted fields read something that could be empty and a
-list of them all would bury the few to fix:
+The translator finds the first two groups (`differences` on its result) as it
+translates. It lists a field only when no guard rules the empty value out and
+the result can differ, because most converted fields read something that could
+be empty and a list of them all would bury the few to fix:
 
 - **It follows guards:** `??`, `||`, `&&`, `?:`, an `if` around the code, and one
   that returns or continues before it. `Translator.present` holds the paths that
@@ -1273,6 +1278,26 @@ list of them all would bury the few to fix:
   past the end.
 - **It doesn't follow a guard that depends on which items a list holds,** such as
   a `filter` on a property before a sum, so a few listed fields need no change.
+
+The last group takes two steps, because the translator doesn't know the types of
+the card's fields:
+
+- **The translator says when the JavaScript gives `undefined`,** as
+  `undefinedWhen` on its result: `true`, or the paths of the fields that decide
+  it, such as `friend` and `friend.pets`. It is absent when a fallback or an
+  early return rules `undefined` out. In a body that builds its values with
+  `new`, a path that returns nothing doesn't count, because there the formula
+  gives the empty value itself.
+- **`codemod/emptied-field.ts` reads the types.** It lists the field when it has
+  an empty value and a path ends in a field that can be empty: a link, a
+  primitive other than a boolean, or a computed field, since a formula can give
+  `null` whatever its type. So `return this.pets` of a stored list isn't listed.
+  A path it can't follow counts as one that can be empty. A `contains` whose type
+  it can't follow isn't listed, and `unreadImports` has the import it couldn't
+  read.
+- **A property of anything but the card isn't followed,** as in
+  `this.prices.find((p) => p.main).amounts`, so a field that is `undefined` only
+  because of one isn't listed.
 
 A stored report without `differsWhenEmpty` was made before the codemod checked
 for it, which doesn't mean there is nothing to list.

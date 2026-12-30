@@ -89,13 +89,12 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
             `,
           'pet.gts': `
               import { CardDef, Component, contains, field, StringField } from '@cardstack/base/card-api';
+              import { bxl, jq } from '@cardstack/bxl';
               export class Pet extends CardDef {
                 static displayName = 'Pet';
                 @field name = contains(StringField);
                 @field cardTitle = contains(StringField, {
-                  computeVia: function () {
-                    return this.name;
-                  },
+                  computeVia: bxl(jq\`.name\`),
                 });
                 static atom = class Atom extends Component<typeof this> {
                   <template>

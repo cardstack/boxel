@@ -202,7 +202,7 @@ module('Integration | mini-card-chooser', function (hooks) {
       .doesNotExist('realm/type filter chips are hidden in the mini variant');
     // The grid/strip view-mode picker is suppressed; the Sort dropdown stays.
     assert
-      .dom('[data-test-search-result-header] .view-options-label')
+      .dom('[data-test-search-result-header] [data-test-pretui-segmented]')
       .doesNotExist('view-mode picker is hidden under the mini variant');
     // The per-section show-only toggle is gated off.
     assert

@@ -58,6 +58,7 @@ import StringField from '@cardstack/base/string';
 import TextAreaField from '@cardstack/base/text-area';
 import UrlField from '@cardstack/base/url';
 import Plane from '@cardstack/boxel-icons/plane';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import format from 'date-fns/format';
 import parseISO from 'date-fns/parseISO';
@@ -65,8 +66,6 @@ import parseISO from 'date-fns/parseISO';
 import { module, test } from 'qunit';
 
 import { BoxelInput } from '@cardstack/boxel-ui/components';
-
-import { dayjsFormat } from '@cardstack/boxel-ui/helpers';
 
 import type { Loader } from '@cardstack/runtime-common';
 import {
@@ -199,9 +198,9 @@ module('Integration | card-basics', function (hooks) {
         @field friend = linksTo(Friend);
         @field friendPetNames = containsMany(StringField);
         @field friendPets = linksToMany(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pets;
-          },
+          computeVia: bxl(
+            jq`if .friend.pets == null then [] else .friend.pets end`,
+          ),
         });
       }
 
@@ -272,9 +271,7 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field friend = linksTo(Friend);
         @field friendFavoritePet = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.favoritePet;
-          },
+          computeVia: bxl(jq`.friend.favoritePet`),
         });
       }
 
@@ -1184,9 +1181,9 @@ module('Integration | card-basics', function (hooks) {
         @field name = contains(EmphasizedString);
         @field additionalGuestCount = contains(StrongNumber);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Guest) {
-            return `${this.name} - ${this.additionalGuestCount}`;
-          },
+          computeVia: bxl(
+            jq`"\(js_string(.name)) - \(js_string(.additionalGuestCount))"`,
+          ),
         });
       }
 
@@ -1195,12 +1192,9 @@ module('Integration | card-basics', function (hooks) {
         @field number = contains(StrongNumber);
         @field guest = contains(Guest);
         @field specialGuest = contains(Guest, {
-          computeVia(this: Person) {
-            return new Guest({
-              name: 'Special',
-              additionalGuestCount: 1,
-            });
-          },
+          computeVia: bxl(jq`{ name: "Special", additionalGuestCount: 1 }`, {
+            as: Guest,
+          }),
         });
 
         static isolated = class Isolated extends Component<typeof this> {
@@ -1249,9 +1243,9 @@ module('Integration | card-basics', function (hooks) {
         @field name = contains(StringField);
         @field additionalGuestCount = contains(NumberField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Guest) {
-            return `${this.name} - ${this.additionalGuestCount}`;
-          },
+          computeVia: bxl(
+            jq`"\(js_string(.name)) - \(js_string(.additionalGuestCount))"`,
+          ),
         });
         static embedded = class Embedded extends Component<typeof this> {
           <template><@fields.name /></template>
@@ -1311,9 +1305,7 @@ module('Integration | card-basics', function (hooks) {
         @field name = contains(StringField);
         @field additionalGuestCount = contains(NumberField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Guest) {
-            return this.name;
-          },
+          computeVia: bxl(jq`.name`),
         });
       }
 
@@ -1382,14 +1374,10 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field image = contains(Base64ImageField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
         @field cardThumbnailURL = contains(MaybeBase64Field, {
-          computeVia: function (this: Person) {
-            return this.image.base64;
-          },
+          computeVia: bxl(jq`.image.base64`),
         });
         @field cardDescription = contains(StringField);
       }
@@ -1440,14 +1428,10 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field image = contains(Base64ImageField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
         @field cardThumbnailURL = contains(MaybeBase64Field, {
-          computeVia: function (this: Person) {
-            return this.image.base64;
-          },
+          computeVia: bxl(jq`.image.base64`),
         });
       }
 
@@ -2656,22 +2640,20 @@ module('Integration | card-basics', function (hooks) {
         @field profilePic = contains(StringField);
         @field team = linksTo(Team);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return [this.firstName, this.lastName].filter(Boolean).join(' ');
-          },
+          computeVia: bxl(
+            jq`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")`,
+          ),
         });
         @field cardTheme: InstanceType<typeof Theme> | null = linksTo(
           () => Theme,
           {
-            computeVia: function (this: Person) {
-              return this.cardInfo.theme ?? this.team?.cardTheme;
-            },
+            computeVia: bxl(
+              jq`if .cardInfo.theme == null then .team.cardTheme else .cardInfo.theme end`,
+            ),
           },
         );
         @field cardThumbnailURL = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.profilePic;
-          },
+          computeVia: bxl(jq`.profilePic`),
         });
       }
       let localTheme = new Theme({
@@ -2757,24 +2739,22 @@ module('Integration | card-basics', function (hooks) {
         @field bookCoverImage = contains(StringField);
         @field collection = linksTo(Collection);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Book) {
-            return this.bookTitle ?? this.cardInfo.name ?? 'Untitled Book';
-          },
+          computeVia: bxl(
+            jq`((if .bookTitle == null then .cardInfo.name else .bookTitle end) as $value | if $value == null then "Untitled Book" else $value end)`,
+          ),
         });
         @field cardDescription = contains(StringField, {
-          computeVia: function (this: Book) {
-            return this.blurb ?? this.cardInfo.summary;
-          },
+          computeVia: bxl(
+            jq`if .blurb == null then .cardInfo.summary else .blurb end`,
+          ),
         });
         @field cardThumbnailURL = contains(StringField, {
-          computeVia: function (this: Book) {
-            return this.bookCoverImage;
-          },
+          computeVia: bxl(jq`.bookCoverImage`),
         });
         @field cardTheme = linksTo(() => Theme, {
-          computeVia: function (this: Book) {
-            return this.cardInfo.theme ?? this.collection?.cardTheme;
-          },
+          computeVia: bxl(
+            jq`if .cardInfo.theme == null then .collection.cardTheme else .cardInfo.theme end`,
+          ),
         });
       }
       let linkedTheme = new Theme({
@@ -2948,36 +2928,26 @@ module('Integration | card-basics', function (hooks) {
         @field travelProfile = linksTo(TravelProfile);
 
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: FlightBooking) {
-            let route;
-            let date;
-            let flightNo;
-            if (this.origin && this.destination) {
-              route = `${this.origin} to ${this.destination}`;
-            }
-            if (this.date) {
-              date = `(${dayjsFormat(this.date, 'MM/DD/YY')})`;
-            }
-            if (this.flightNumber) {
-              flightNo = `Flt. ${this.flightNumber}`;
-            }
-            return [route, date, flightNo].filter(Boolean).join(' ');
-          },
+          computeVia: bxl(
+            jq`[
+              (if js_truthy(.origin) and js_truthy(.destination) then "\(.origin) to \(.destination)" else empty end),
+              (if js_truthy(.date) then js_to_iso_string(.date) | "(\(.[5:7])/\(.[8:10])/\(.[2:4]))" else empty end),
+              (if js_truthy(.flightNumber) then "Flt. \(.flightNumber)" else empty end)
+            ] | join(" ")`,
+          ),
         });
 
         @field cardDescription = contains(StringField, {
-          computeVia: function (this: FlightBooking) {
-            return [this.cardInfo.name, this.cardInfo.summary]
-              .filter(Boolean)
-              .join(' - ');
-          },
+          computeVia: bxl(
+            jq`js_join([[.cardInfo.name, .cardInfo.summary][] as $item | if js_truthy($item) then $item else empty end]; " - ")`,
+          ),
         });
         @field cardTheme: InstanceType<typeof Theme> | null = linksTo(
           () => Theme,
           {
-            computeVia: function (this: FlightBooking) {
-              return this.cardInfo.theme ?? this.travelProfile?.cardTheme;
-            },
+            computeVia: bxl(
+              jq`if .cardInfo.theme == null then .travelProfile.cardTheme else .cardInfo.theme end`,
+            ),
           },
         );
       }
@@ -3091,9 +3061,9 @@ module('Integration | card-basics', function (hooks) {
         @field lastName = contains(StringField);
         @field age = contains(NumberField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return `${this.firstName} ${this.lastName}`;
-          },
+          computeVia: bxl(
+            jq`"\(js_string(.firstName)) \(js_string(.lastName))"`,
+          ),
         });
       }
       tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
@@ -3121,9 +3091,7 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field age = contains(NumberField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
         static atom = class Atom extends Component<typeof this> {
           <template>
@@ -3195,9 +3163,7 @@ module('Integration | card-basics', function (hooks) {
       class Pet extends CardDef {
         @field firstName = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Pet) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       class Person extends CardDef {
@@ -3386,9 +3352,7 @@ module('Integration | card-basics', function (hooks) {
       class Pet extends CardDef {
         @field name = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Pet) {
-            return this.name;
-          },
+          computeVia: bxl(jq`.name`),
         });
       }
       class Person extends CardDef {
@@ -3438,9 +3402,7 @@ module('Integration | card-basics', function (hooks) {
       class Pet extends CardDef {
         @field name = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Pet) {
-            return this.name;
-          },
+          computeVia: bxl(jq`.name`),
         });
       }
       class Person extends CardDef {
@@ -4504,9 +4466,7 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field isCool = contains(BooleanField);
         @field cardTitle = contains(StringField, {
-          computeVia(this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
@@ -4668,9 +4628,7 @@ module('Integration | card-basics', function (hooks) {
       class LakesideAddress extends AddressField {
         @field addressLine2 = contains(TextAreaField);
         @field city = contains(StringField, {
-          computeVia(this: LakesideAddress) {
-            return 'Lakeside';
-          },
+          computeVia: bxl(jq`"Lakeside"`),
         });
       }
       class Person extends CardDef {
@@ -5480,9 +5438,7 @@ module('Integration | card-basics', function (hooks) {
         @field countryName = contains(StringField);
         @field flag = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Country) {
-            return `${this.flag} ${this.countryName}`;
-          },
+          computeVia: bxl(jq`"\(js_string(.flag)) \(js_string(.countryName))"`),
         });
         static embedded = class Embedded extends Component<typeof this> {
           <template><@fields.countryName /></template>

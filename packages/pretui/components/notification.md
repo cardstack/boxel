@@ -24,7 +24,7 @@ It wears the same face as a **Toaster** item: a header row with the tone glyph, 
 Element: HTMLDivElement
 ```
 
-**The tone shows in the glyph.** As in Toaster, a toned notification leads with its tone's glyph (a check, an info mark, a warning triangle, a circled alert), painted in the tone's ink, and the inline action is an outlined **Button** whose label and outline take the same ink. A neutral notification is genuinely neutral, and a list of them does not turn into a wall of color. Unknown tones fall back to neutral.
+**The tone shows in the glyph.** As in Toaster, a toned notification leads with its tone's glyph (a check, an info mark, a warning triangle, a circled alert), painted in the tone's ink, or in `--warning` for the filled triangle, and the inline action is an outlined **Button** whose label and outline take the same ink. A neutral notification is genuinely neutral, and a list of them does not turn into a wall of color. Unknown tones fall back to neutral.
 
 **Announcing is opt-in.** A notification in a list is content, not news, and a center that announces every row it renders is unusable. `@live={{true}}` makes it a live region when it appears: `role="alert"` with `aria-live="assertive"` for warning and danger, and `role="status"` with `aria-live="polite"` otherwise. It uses the same politeness rule as Toaster, from the same function.
 
@@ -54,7 +54,7 @@ No APG pattern. A notification is text, one or two buttons and an optional live 
 
 ## Theming
 
-`--pretui-notification-width` (the maximum width, default 26rem), `--background` and `--foreground`, as on a **Toaster** item (the title and message both take it, the title at weight 600), a 1px `--border` ring and `--shadow-lg`, `--boxel-border-radius`, the body role (`--boxel-body-font-size`, `--boxel-body-line-height`, `--boxel-body-letter-spacing`), `--font-sans`, `--boxel-ui-label-font-size` (the action's label), `--boxel-sp` (padding) and `--boxel-sp-xs` (between rows). The glyph paints `--info-ink`, `--success-ink`, `--warning-ink` or `--destructive-ink`, and `--foreground` on a neutral notification; the action's label and outline take the same ink, through **Button**'s `--pretui-button-fg` and `--pretui-button-edge`. The dismiss button reads **Button**'s tokens (`--foreground`, `--muted-foreground`, `--ring`).
+`--pretui-notification-width` (the maximum width, default 26rem), `--background` and `--foreground`, as on a **Toaster** item (the title and message both take it, the title at weight 600), a 1px `--border` ring and `--shadow-lg`, `--boxel-border-radius`, the body role (`--boxel-body-font-size`, `--boxel-body-line-height`, `--boxel-body-letter-spacing`), `--font-sans`, `--boxel-ui-label-font-size` (the action's label), `--boxel-sp` (padding) and `--boxel-sp-xs` (between rows). The glyph paints `--info-ink`, `--success-ink`, `--warning` or `--destructive-ink`, and `--foreground` on a neutral notification; the action's label and outline take the tone's ink, through **Button**'s `--pretui-button-fg` and `--pretui-button-edge`. The dismiss button reads **Button**'s tokens (`--foreground`, `--muted-foreground`, `--ring`).
 
 These are the tokens a **Toaster** item reads, so a theme that retunes toasts retunes notifications the same way. The 1.25rem glyph, the 1.5rem header row and dismiss button (1.75rem on coarse pointers) and the 1.5rem action are fixed.
 

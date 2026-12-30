@@ -102,13 +102,12 @@ const CLASSROOM_MODULE = `
   import { contains, containsMany, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
   import { operation, params } from "@cardstack/base/operations";
+  import { bxl, jq } from "@cardstack/bxl";
   export class Classroom extends CardDef {
     @field title = contains(StringField);
     @field teacherIds = containsMany(StringField);
     @field headTeacher = contains(StringField, {
-      computeVia: function (this: Classroom) {
-        return this.teacherIds?.[0];
-      },
+      computeVia: bxl(jq\`js_index(.teacherIds; 0)\`),
     });
 
     @operation static rename = {

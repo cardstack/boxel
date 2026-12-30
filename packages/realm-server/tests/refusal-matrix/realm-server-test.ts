@@ -351,6 +351,22 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSON,
   },
   {
+    label: 'POST /_codemod/batches',
+    lands: 'POST /_codemod/batches',
+    method: 'POST',
+    path: '/_codemod/batches',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'PATCH /_codemod/batches/open',
+    lands: 'PATCH /_codemod/batches/open',
+    method: 'PATCH',
+    path: '/_codemod/batches/open',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: `GET ${PLATFORM_SECRETS_PATH}`,
     lands: `GET ${PLATFORM_SECRETS_PATH}`,
     method: 'GET',
@@ -627,6 +643,26 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     method: 'GET',
     path: '/_publish-progress?published_realm_url=<published-encoded>',
     accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The realm's administrators, whom Clear admits at read. None of the
+    // realms has a report, so each of them is answered 404.
+    label: 'GET /_codemod-report (administrators, read)',
+    lands: 'GET /_codemod-report',
+    method: 'GET',
+    path: '/_codemod-report?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The realm is read from the body, and its administrators are admitted at
+    // write.
+    label: 'POST /_codemod-notices/dismiss (administrators, write)',
+    lands: 'POST /_codemod-notices/dismiss',
+    method: 'POST',
+    path: '/_codemod-notices/dismiss',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: (realmURL) => JSON.stringify({ realm: realmURL, version: 'any' }),
   },
   {
     label: 'QUERY /_federated-info',

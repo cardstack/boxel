@@ -7,6 +7,7 @@ A compact row of mutually exclusive options, all visible, with a pill that slide
 ```
 @options?: { value, label, icon?, disabled? }[]   (or @items, the same list)
 @display? 'text' (default) | 'selected-text' | 'icon'   (the last two need each option's icon)
+@appearance? 'filled' (default) | 'plain'   ('plain' drops the rail and the pill)
 @value?, @defaultValue?, @onValueChange?(value: string)   (or @onChange)
 @label?       — the group's accessible name
 @disabled?    — disables every segment
@@ -15,6 +16,8 @@ A compact row of mutually exclusive options, all visible, with a pill that slide
 Hybrid controlled/uncontrolled: `@value ?? @internal`, initialized from `@defaultValue`, else the first option that is not disabled, or the first option when all are. A `@value` or `@defaultValue` that names a disabled option is shown as given: the owner chose it, the reader did not. Unlike RadioGroup there is no empty state — a segmented control always has a selection, which is the semantic difference from a set of toggle buttons.
 
 **The selected segment's face is not painted by the segment.** It is one `<SlidingHighlight @variant='pill' />` that slides between segments, driven by the `slidingHighlight` modifier (`components/sliding-highlight.gts`) on the rail, which reads each label's `data-state='active'`. The measuring code, first-paint suppression and reduced-motion fallback live once in that primitive, for SegmentedControl, Tabs and whatever adopts it next.
+
+**`@appearance='plain'`** draws no rail, border or pill, for a switcher that sits in a toolbar beside other bare icons. The selection shows by ink, plus the bold weight on a visible label: the selected segment takes `--foreground` (or `--pretui-seg-active-ink` when set), an unselected one `--muted-foreground`, or the fainter `--subtle-foreground` when it shows only its icon. Hovering an enabled unselected segment gives it `--foreground`. It has no surface of its own, so place it on `--background` or `--card`, where the unselected icon keeps 3:1 in the default theme. Don't pair it with `@display='icon'` when the selected option can be disabled: the dimmed selection looks like an unselected icon. Icons grow to `1.25rem`, and a segment showing only its icon takes `--boxel-sp-3xs` side padding. Under forced colors the selected segment takes `Highlight`.
 
 ## Prior art
 

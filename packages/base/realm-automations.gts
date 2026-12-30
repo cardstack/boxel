@@ -1,5 +1,6 @@
 import { getComponent, type CardContext, type CreateCardFn } from './card-api';
 import { isLiveRender } from './render-context';
+import { RealmConfigSection } from './components/realm-config-section';
 import { now } from './helpers/clock';
 import {
   AUTOMATION_FILE_LIMIT,
@@ -25,7 +26,6 @@ import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { EmptyState } from '@cardstack/pretui/components/empty-state';
-import { Field } from '@cardstack/pretui/components/field';
 import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
@@ -710,78 +710,6 @@ const SORT_FORMS: LayoutControlForm[] = [
 // How many automations the console lists on a page.
 const AUTOMATION_PAGE_SIZE = 10;
 
-interface AutomationsFrameSignature {
-  Args: { format: 'edit' | 'isolated' | undefined };
-  Blocks: { action: []; default: [] };
-}
-
-// The section as one of the config card's field rows, or as one of its
-// sections, around the same body, with the section's action (New automation)
-// leading the body in a field row and beside the title in a section.
-class AutomationsFrame extends GlimmerComponent<AutomationsFrameSignature> {
-  <template>
-    {{#if (eq @format 'edit')}}
-      {{! The body is a list rather than one control, so the label is a span
-          the body names itself by, and sits level with the body's first
-          line. }}
-      <Field
-        class='field'
-        @label='Automations'
-        @icon={{CalendarClockIcon}}
-        @orientation='horizontal'
-        @labelTag='span'
-        @reserveMessage={{false}}
-        data-test-field='automations'
-      >
-        <:default as |_controlId _messageId labelId|>
-          <div class='field-body' role='group' aria-labelledby={{labelId}}>
-            <div class='field-action'>{{yield to='action'}}</div>
-            {{yield}}
-          </div>
-        </:default>
-      </Field>
-    {{else}}
-      <header class='header'>
-        <h2 class='section-title'>Automations</h2>
-        {{yield to='action'}}
-      </header>
-      {{yield}}
-    {{/if}}
-    <style scoped>
-      /* The row lines up with the config card's other field rows, which
-         the edit scaffold draws: their content starts one outline width past
-         the label column, and their labels set in the body size. */
-      .field {
-        --pretui-field-label-offset: 0;
-        --pretui-field-column-gap: var(--boxel-outline-width);
-        --boxel-ui-label-font-size: var(--boxel-body-font-size);
-        --boxel-ui-label-line-height: 1.1;
-        --boxel-ui-label-letter-spacing: var(--boxel-lsp-xs);
-      }
-      .field-body {
-        display: grid;
-        gap: var(--boxel-sp-xs);
-      }
-      /* Whitespace-only text never counts as empty, so "holds no element"
-         is the test for an action cell with no action in it. */
-      .field-action:not(:has(*)) {
-        display: none;
-      }
-      .header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--boxel-sp-xs);
-      }
-      .section-title {
-        font-weight: 600;
-        font-size: var(--boxel-font-size);
-        margin: 0;
-      }
-    </style>
-  </template>
-}
-
 interface RealmAutomationsSignature {
   Args: {
     // The realm's URL.
@@ -1318,7 +1246,12 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       {{this.takeRevealRequest @revealRequest}}
     >
       {{#if this.visible}}
-        <AutomationsFrame @format={{@format}}>
+        <RealmConfigSection
+          @format={{@format}}
+          @title='Automations'
+          @icon={{CalendarClockIcon}}
+          data-test-field='automations'
+        >
           <:action>
             {{#if @createCard}}
               {{! Styled like the realm config's other section actions, such as
@@ -1609,7 +1542,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               </section>
             {{/unless}}
           </:default>
-        </AutomationsFrame>
+        </RealmConfigSection>
       {{/if}}
     </section>
     <style scoped>

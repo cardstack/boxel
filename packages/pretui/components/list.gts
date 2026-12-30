@@ -28,7 +28,7 @@ import { resolveSize } from '../pretui-primitives';
 //     independently-authored ARTICLES, paged with PageUp/PageDown, with
 //     `aria-posinset`/`aria-setsize` on each. It has no selection, no load
 //     state and no data contract — it takes `@items` and renders them.
-//   • `<Grid>` wraps boxel-ui's tile container: a
+//   • `<Grid>` lays out fitted-format tiles: a
 //     LAYOUT with no selection, no keyboard model and no state.
 //   • `<DataGrid>` is a table.
 //   • `<Masonry>` is a column-major wall.
