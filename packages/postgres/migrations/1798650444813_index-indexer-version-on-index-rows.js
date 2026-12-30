@@ -6,8 +6,13 @@
 // to spell "differs" as two ranges:
 //
 //   realm_url = $1 AND (indexer_version < $2 OR indexer_version > $2)
+//     AND is_deleted IS NOT TRUE
 //
-// Each range is a scan of this index that reads only the rows it returns. With
+// The last condition is a filter on the rows the ranges find. A deleted row
+// keeps its version and is never visited again, so without it the query would
+// return the row for good.
+//
+// Each range is a scan of this index that reads only rows of other versions. With
 // `<>`, every Node row of the realm is read and then filtered, including when
 // none differ, which is the usual answer.
 //

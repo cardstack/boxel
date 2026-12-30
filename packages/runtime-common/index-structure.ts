@@ -22,8 +22,9 @@ export interface BoxelIndexTable {
   host_shell_generation: number | null;
   // Which version of the Node indexer computed this row (see
   // `indexer-version.ts`), so the rows an older version computed can be found
-  // after a deploy. `null` means the browser rendered the row, or no indexer
-  // got to visit the file. A row has at most one of this and
+  // after a deploy. `null` means the browser rendered the row, or it holds an
+  // error recorded without a visit of its file. A deleted row keeps the version
+  // it had, so a search for old rows leaves out `is_deleted`. A row has at most one of this and
   // `host_shell_generation`: no host renders what Node computes.
   //
   // A write stamp. Nothing that decides row liveness may read it.

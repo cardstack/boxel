@@ -820,7 +820,7 @@ async function monitorWorker(workerId: string, worker: ChildProcess) {
       log.info(`marking job ${jobId} as timed-out for worker ${workerId}`);
       let currentState =
         ((worker as any).__boxelIndexState as IndexState | undefined) ?? {};
-      let { url, realm, deps } = currentState;
+      let { url, realm, deps, indexerVersion } = currentState;
       // `markFailedJob` decides whether this job is still ours to fail, and
       // does it in the same statement that writes the outcome. A lapsed lease
       // makes the job claimable, so any check made out here would be a
@@ -838,6 +838,7 @@ async function monitorWorker(workerId: string, worker: ChildProcess) {
           url,
           realm,
           deps,
+          indexerVersion,
           message: `worker time-out encountered while indexing ${url}`,
         });
       }
@@ -855,11 +856,13 @@ async function markFailedIndexEntry({
   realm,
   message,
   deps,
+  indexerVersion,
 }: {
   url: string;
   realm: string;
   message: string;
   deps?: string[];
+  indexerVersion?: string | null;
 }) {
   log.info(`marking index entry ${url} with an error doc`);
   let indexWriter = new IndexWriter(adapter);
@@ -886,6 +889,8 @@ async function markFailedIndexEntry({
         additionalErrors: null,
         deps: file === url ? deps : [url],
       },
+      // The files that depend on `url` got no visit of their own.
+      indexerVersion: file === url ? indexerVersion : null,
     });
   }
   await batch.done();
@@ -1038,7 +1043,7 @@ async function startWorker(
         // Snapshot the render state before any await: a `status|…` message
         // from the child can replace `currentState` mid-flight, and this error
         // belongs to whatever the child was rendering when it died.
-        let { url, realm, deps, jobId } = currentState ?? {};
+        let { url, realm, deps, jobId, indexerVersion } = currentState ?? {};
         (async () => {
           if (url) {
             message = `encountered fatal error indexing ${url}: ${message}`;
@@ -1059,7 +1064,13 @@ async function startWorker(
           // child's own close handler closing the reservation first is a race
           // this path can lose.
           if (outcome !== 'not-ours' && url && realm) {
-            await markFailedIndexEntry({ url, realm, deps, message });
+            await markFailedIndexEntry({
+              url,
+              realm,
+              deps,
+              message,
+              indexerVersion,
+            });
           }
         })().catch((e) => {
           Sentry.captureException(e);
@@ -1124,7 +1135,7 @@ async function startWorker(
           message.startsWith('status|')
         ) {
           let [_, args] = message.split('|');
-          let { jobId, status, realm, url, deps } = JSON.parse(
+          let { jobId, status, realm, url, deps, indexerVersion } = JSON.parse(
             args,
           ) as StatusArgs;
           if (status === 'start') {
@@ -1133,6 +1144,7 @@ async function startWorker(
               url,
               realm,
               deps,
+              indexerVersion,
             };
             (worker as any).__boxelIndexState = currentState;
           } else {
@@ -1199,4 +1211,5 @@ interface IndexState {
   url?: string;
   realm?: string;
   deps?: string[];
+  indexerVersion?: string | null;
 }

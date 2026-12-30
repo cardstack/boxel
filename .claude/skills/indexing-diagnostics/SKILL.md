@@ -69,26 +69,25 @@ SELECT url, type, has_error, indexer_version, host_shell_generation,
 FROM boxel_index
 WHERE realm_url = '<realmURL>' AND url = '<card URL>.json';
 
--- A slow pass's rows, by indexer. Take the id from Mode B, step 1.
-SELECT CASE
-         WHEN indexer_version IS NOT NULL THEN 'node'
-         WHEN host_shell_generation IS NOT NULL THEN 'browser'
-         ELSE 'not recorded'
-       END AS indexer,
-       indexer_version, count(*) AS rows, count(*) FILTER (WHERE has_error) AS errors
+-- A slow pass's rows, by the indexer whose visit their timings describe.
+-- Take the id from Mode B, step 1.
+SELECT CASE WHEN diagnostics ? 'nodeVisit' THEN 'node' ELSE 'browser or none' END AS visited_by,
+       indexer_version AS content_version,
+       count(*) AS rows, count(*) FILTER (WHERE has_error) AS errors
 FROM boxel_index
 WHERE realm_url = '<realmURL>' AND diagnostics->>'invalidationId' = '<uuid>'
+  AND is_deleted IS NOT TRUE
 GROUP BY 1, 2
 ORDER BY rows DESC;
 ```
 
 - **A browser row:** the modes below apply as written.
-- **A Node row:** no tab ran for the index visit, so the modes that split a tab's time (A, J, L, N and R) have nothing to split. The job's own phases ([Mode K](#mode-k--the-index-jobs-between-visit-wall-non-render-overhead)) and its queue wait ([Mode P](#mode-p--a-save-waited-in-the-queue)) are measured whichever indexer ran. Its HTML is still rendered in a tab, so `prerendered_html.diagnostics` reads the same for both.
-- **Not recorded:** the visit reported no host generation, or nothing visited the file: its read failed, the pass failed before its first visit, or its worker crashed. Rows written before the columns existed read this way too.
+- **A Node row:** no tab ran for the index visit, so the modes that split a tab's time (A, J, L, N and the meta step of R) have nothing to split. Its own breakdown is `diagnostics.nodeVisit`: read it with the `node-index-diagnosis` skill, "Where a slow Node row spent its time". [Mode R](#mode-r--inside-the-meta-step-and-the-index-read)'s split of the file read applies too. The job's own phases ([Mode K](#mode-k--the-index-jobs-between-visit-wall-non-render-overhead)) and its queue wait ([Mode P](#mode-p--a-save-waited-in-the-queue)) are measured whichever indexer ran. Its HTML is still rendered in a tab, so `prerendered_html.diagnostics` reads the same for both.
+- **Not recorded:** the visit reported no host generation, or the row holds an error recorded without a visit of its file: its read failed, the pass failed before its first visit, or a worker died on a card this one depends on. A card whose own rows a worker died writing carries its version when Node visited it, and neither stamp when the browser did. Rows written before the columns existed read this way too.
 
 No index pass visits files in Node while the Node indexer only shadows the browser's, so until passes do, every row reads `browser` or `not recorded`. The Node indexer's own runs are then in `shadow_index` (the `node-index-diagnosis` skill).
 
-**The stamp names who made the row's content, not who tried last.** A failure withheld to keep the last good content keeps that content's stamp, while the row's `diagnostics` describe the failed visit. A published error carries the stamp of the visit that failed, even though the rest of the row is carried forward.
+**The stamp names who made the row's content, not who tried last.** A failure withheld to keep the last good content keeps that content's stamp, while the row's `diagnostics` describe the failed visit. So to ask whose timings a row holds, look for `diagnostics.nodeVisit`, which every visit the Node producer returned from has, and not at the stamp. A deleted row also keeps its last stamp. A published error carries the stamp of the visit that failed, even though the rest of the row is carried forward.
 
 ## Two visits, two tables — which timings live where
 
@@ -2445,7 +2444,8 @@ SELECT url, type, indexer_version
 FROM boxel_index
 WHERE realm_url = '<realmURL>'
   AND (indexer_version < '<running indexer_version>'
-    OR indexer_version > '<running indexer_version>');
+    OR indexer_version > '<running indexer_version>')
+  AND is_deleted IS NOT TRUE;
 ```
 
 ### Entries the Node builder wrote (`builder = 'node'`)

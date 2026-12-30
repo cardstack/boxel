@@ -1872,6 +1872,7 @@ export class IndexRunner {
     status: 'start' | 'finish',
     url: string,
     resource: LooseCardResource,
+    indexerVersion: string | null,
   ) {
     // Resolving the card's adoptsFrom module to an RRI is best-effort
     // telemetry for the jobs dashboard. A malformed reference (e.g. a
@@ -1900,6 +1901,7 @@ export class IndexRunner {
         url,
         realm: this.#realmURL.href,
         deps,
+        indexerVersion,
       },
       status,
     );
@@ -1929,7 +1931,7 @@ export class IndexRunner {
     let instanceURL = new URL(
       this.#realmPaths.fileURL(path).href.replace(/\.json$/, ''),
     );
-    this.reportStatus('start', fileURL, resource);
+    this.reportStatus('start', fileURL, resource, indexerVersion);
     let deferred: Deferred<void> | undefined;
     try {
       let indexingInstance = this.#indexingInstances.get(fileURL);
@@ -1957,7 +1959,7 @@ export class IndexRunner {
       });
     } finally {
       deferred?.fulfill();
-      this.reportStatus('finish', fileURL, resource);
+      this.reportStatus('finish', fileURL, resource, indexerVersion);
     }
   }
 

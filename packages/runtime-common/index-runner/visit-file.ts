@@ -119,7 +119,10 @@ export interface IndexVisitRenderResult extends IndexVisitOutput {
   // `instance` row.
   parsedCardResource: LooseCardResource | undefined;
   // The `version` of the producer that made this result, which both of the
-  // visit's rows carry.
+  // visit's rows carry. One value, because one producer makes both halves. A
+  // result that takes its card half and its file half from different producers
+  // needs a version for each, and each half's own `diagnostics`, which hold the
+  // browser's `warmedHostShellGeneration`.
   indexerVersion: string | null;
 }
 

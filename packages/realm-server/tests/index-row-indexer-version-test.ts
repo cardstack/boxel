@@ -38,8 +38,9 @@ type Indexer = { browser: number } | { node: string };
 
 // What a visit comes to. `withheld` is a failure the visit marks as the
 // environment's rather than the file's, so the rows keep what they had.
-// `throws` is a producer that gives no result at all.
-type Outcome = 'indexed' | 'failed' | 'withheld' | 'throws';
+// `throws` is a producer that gives no result at all, and `unusable` one whose
+// result can't be turned into rows.
+type Outcome = 'indexed' | 'failed' | 'withheld' | 'throws' | 'unusable';
 
 type Stamp = {
   host_shell_generation: number | null;
@@ -50,6 +51,7 @@ module(basename(import.meta.filename), function (hooks) {
   let adapter: PgAdapter;
   let files: Map<string, LooseSingleCardDocument>;
   let unreadable: Set<string>;
+  let reported: { status: string; indexerVersion: unknown }[];
   // Job ids for passes with no `jobs` row, well clear of the ids the table
   // hands out, and one per pass so no pass reads another's staged rows as its
   // own earlier attempt.
@@ -60,6 +62,7 @@ module(basename(import.meta.filename), function (hooks) {
     adapter = await createTestPgAdapter();
     files = new Map();
     unreadable = new Set();
+    reported = [];
   });
 
   hooks.afterEach(async function () {
@@ -140,7 +143,13 @@ module(basename(import.meta.filename), function (hooks) {
               displayNames: null,
               deps: [],
               types: null,
-              error: { type: 'instance-error', error: { ...FAILURE } },
+              error: {
+                type: 'instance-error',
+                error:
+                  outcome === 'unusable'
+                    ? (undefined as unknown as SerializedError)
+                    : { ...FAILURE },
+              },
             },
             fileExtract: {
               ...extract,
@@ -223,6 +232,9 @@ module(basename(import.meta.filename), function (hooks) {
       realmOwnerUserId: 'test_realm',
       writtenFileRereadDelaysMs: [],
       createIndexVisitProducer: () => producer(indexer, outcome),
+      reportStatus: (args, status) => {
+        reported.push({ status, indexerVersion: args?.indexerVersion });
+      },
     });
     await IndexRunner.incremental(runner, {
       changes: names.map((name) => ({
@@ -437,6 +449,81 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a visit whose result can’t be turned into rows is recorded under the version that made it', async function (assert) {
+    writeCard('mango.json', 'Mango');
+    await index(['mango.json'], { node: 'v1' });
+    await index(['mango.json'], { node: 'v2' }, 'unusable');
+    assert.deepEqual(
+      (await rowsOf('mango.json')).map(
+        ({ has_error, message, indexer_version }) => ({
+          has_error,
+          message,
+          indexer_version,
+        }),
+      ),
+      ['file', 'instance'].map(() => ({
+        has_error: true,
+        message: 'ErrorEntry missing error payload',
+        indexer_version: 'v2',
+      })),
+    );
+  });
+
+  test('a pass that fails before its first visit records its files under no version', async function (assert) {
+    writeCard('mango.json', 'Mango');
+    writeCard('van-gogh.json', 'Van Gogh');
+    await index(['mango.json', 'van-gogh.json'], { node: 'v1' });
+
+    // The scan that orders a pass's visits, which only this phase runs.
+    let execute = adapter.execute.bind(adapter);
+    adapter.execute = async (sql, opts) => {
+      if (sql.includes('PARTITION BY url, type ORDER BY source_priority')) {
+        throw new Error('the visits could not be ordered');
+      }
+      return await execute(sql, opts);
+    };
+    try {
+      await assert.rejects(
+        index(['mango.json', 'van-gogh.json'], { node: 'v2' }),
+        /the visits could not be ordered/,
+      );
+    } finally {
+      adapter.execute = execute;
+    }
+
+    for (let name of ['mango.json', 'van-gogh.json']) {
+      assert.deepEqual(
+        (await rowsOf(name)).map(({ has_error, message, indexer_version }) => ({
+          has_error,
+          message,
+          indexer_version,
+        })),
+        ['file', 'instance'].map(() => ({
+          has_error: true,
+          message: 'the visits could not be ordered',
+          indexer_version: null,
+        })),
+        name,
+      );
+    }
+  });
+
+  test('a worker reports the version behind the card whose rows it is writing', async function (assert) {
+    writeCard('mango.json', 'Mango');
+    await index(['mango.json'], { node: 'v1' });
+    await index(['mango.json'], { browser: HOST_GENERATION });
+    assert.deepEqual(
+      reported,
+      [
+        { status: 'start', indexerVersion: 'v1' },
+        { status: 'finish', indexerVersion: 'v1' },
+        { status: 'start', indexerVersion: null },
+        { status: 'finish', indexerVersion: null },
+      ],
+      'so an error recorded for a worker that died there can carry it',
+    );
+  });
+
   test('a file that could not be read is recorded under no version, since nothing visited it', async function (assert) {
     writeCard('mango.json', 'Mango');
     await index(['mango.json'], { node: 'v1' });
@@ -486,32 +573,34 @@ module(basename(import.meta.filename), function (hooks) {
       param(version),
       ` OR indexer_version > `,
       param(version),
-      `) ORDER BY url`,
+      `) AND is_deleted IS NOT TRUE ORDER BY url`,
     ];
 
     hooks.beforeEach(async function () {
-      for (let [name, version] of [
-        ['lower', 'aaaa'],
-        ['current', 'bbbb'],
-        ['higher', 'cccc'],
-        ['browser', null],
-      ]) {
+      for (let [name, version, isDeleted] of [
+        ['lower', 'aaaa', false],
+        ['current', 'bbbb', false],
+        ['higher', 'cccc', null],
+        ['deleted', 'aaaa', true],
+        ['browser', null, false],
+      ] as const) {
         await adapter.execute(
-          `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, indexer_version)
-           VALUES ($1, $2, 'instance', 1, $3, $4)`,
+          `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, indexer_version, is_deleted)
+           VALUES ($1, $2, 'instance', 1, $3, $4, $5)`,
           {
             bind: [
               `${testRealm}${name}.json`,
               `${testRealm}${name}`,
               testRealm,
               version,
+              isDeleted,
             ],
           },
         );
       }
     });
 
-    test('returns every Node row of another version, and no browser row', async function (assert) {
+    test('returns every live Node row of another version, and no browser row', async function (assert) {
       let rows = await adapter.withConnection(
         async (query) => await query(staleRows('bbbb')),
       );
