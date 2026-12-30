@@ -1560,8 +1560,12 @@ export default class StoreService extends Service implements StoreInterface {
     // this same live instance while we wait. Snapshotting the instance below
     // (for the merge + write-back further down) only after this resolves
     // keeps that snapshot from going stale and reverting the sibling's write.
-    // It throws when a linked card can't be loaded, before anything changes.
-    let linkedCards = await this.loadPatchedInstances(patch, instance);
+    // A patch that saves the card throws when a linked card can't be loaded,
+    // before anything changes. One that doesn't save leaves saving to its
+    // caller, such as the code editor, which saves the JSON as typed.
+    let linkedCards = await this.loadPatchedInstances(patch, instance, {
+      refuseLostLinks: !opts?.doNotPersist,
+    });
     if (opts?.doNotPersist) {
       await this.stopAutoSaving(instance);
     }
@@ -5814,6 +5818,7 @@ export default class StoreService extends Service implements StoreInterface {
   private async loadPatchedInstances(
     patchData: PatchData,
     instance: CardDef,
+    { refuseLostLinks }: { refuseLostLinks: boolean },
   ): Promise<{
     [fieldName: string]: CardDef | CardDef[];
   }> {
@@ -5862,7 +5867,7 @@ export default class StoreService extends Service implements StoreInterface {
         }
       }),
     );
-    if (failures.length > 0) {
+    if (refuseLostLinks && failures.length > 0) {
       // The card keeps a link it already stores even when its target can't
       // be loaded. Any other link whose target can't be loaded would be
       // dropped from the patch: the field keeps what it held before, so a
