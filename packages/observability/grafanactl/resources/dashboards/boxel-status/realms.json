@@ -643,7 +643,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT username FROM realm_user_permissions WHERE realm_url = ${realm_url:sqlstring} AND realm_owner = false AND username LIKE '@%:%' ORDER BY username;",
+            "rawSql": "SELECT username FROM realm_user_permissions WHERE realm_url = ${realm_url:sqlstring} AND realm_owner = false AND username NOT IN ('*', 'users') ORDER BY username;",
             "refId": "B"
           }
         ],

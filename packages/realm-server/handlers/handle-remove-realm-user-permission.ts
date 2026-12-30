@@ -2,6 +2,7 @@ import type Koa from 'koa';
 import {
   fetchRealmPermissions,
   insertPermissions,
+  isMatrixUserId,
   logger,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
@@ -24,16 +25,14 @@ import { withWorkspaceListLock } from '../lib/workspace-list.ts';
 
 const log = logger('realm-server');
 
-function isMatrixUserId(user: string): boolean {
-  return user.startsWith('@') && user.includes(':');
-}
-
 // Takes one user's `read` / `write` row off a realm. The `*` and `users` rows
 // are refused: those grants are realm-wide, and deleting one changes the
-// realm's visibility for everyone rather than one user's access. The realm
-// owner's row is refused: a row delete can't keep the owner's `read` and
-// `realm-owner`, which every permission endpoint must preserve (ADR 006
-// §1.2).
+// realm's visibility for everyone rather than one user's access. A row under
+// any other name is removed, even one that is no Matrix id, such as a bare
+// `mary`: removing it names no one new, and it is how such a row, which
+// grants nothing, gets cleaned up. The realm owner's row is refused: a row
+// delete can't keep the owner's `read` and `realm-owner`, which every
+// permission endpoint must preserve (ADR 006 §1.2).
 //
 // No session is revoked here. A per-realm session token names the permission
 // set it was minted with, and the realm compares that set against the user's
@@ -58,10 +57,10 @@ export default function handleRemoveRealmUserPermission({
       await sendResponseForBadRequest(ctxt, `user param must be specified`);
       return;
     }
-    if (!isMatrixUserId(user)) {
+    if (user === '*' || user === 'users') {
       await sendResponseForBadRequest(
         ctxt,
-        `user param must be a fully-qualified matrix user id (got "${user}"); the "*" and "users" grants are realm-wide and are changed through the realm's permissions endpoint`,
+        `the "${user}" grant is realm-wide and is changed through the realm's permissions endpoint`,
       );
       return;
     }
@@ -128,7 +127,9 @@ export default function handleRemoveRealmUserPermission({
     // both sides.
     let matrixAccountDataWarning: string | undefined;
     let removedFromAccountData = false;
-    {
+    if (!isMatrixUserId(user)) {
+      matrixAccountDataWarning = `account_data sync skipped: "${user}" is not a fully-qualified matrix user-id`;
+    } else {
       let creds = resolveAdminCreds(
         matrixClient.matrixURL,
         matrixAdminUsername,

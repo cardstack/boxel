@@ -4,6 +4,7 @@ import {
   PUBLISHED_DIRECTORY_NAME,
   ensureTrailingSlash,
   insertPermissions,
+  isPermissionSubject,
   logger,
   param,
   query,
@@ -237,6 +238,14 @@ async function seedEnvironmentPermissionParity(
     for (let row of sourceRows) {
       if (row.realm_url === realmURL.href) {
         continue; // skip rows already at the env URL
+      }
+      // A row under a name that is not `*`, `users` or a Matrix id grants
+      // nothing, so it is not copied.
+      if (!isPermissionSubject(row.username)) {
+        log.warn(
+          `skipped env-mode permission parity for ${JSON.stringify(row.username)} on ${realmURL.href}: not *, users or a Matrix id`,
+        );
+        continue;
       }
       let existing = coalesced.get(row.username) ?? {
         read: false,

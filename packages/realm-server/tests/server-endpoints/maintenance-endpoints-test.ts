@@ -1953,6 +1953,54 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(response.status, 400, 'HTTP 400 status');
       });
 
+      test('refuses a name that is not *, users or a full Matrix id', async function (assert) {
+        let refused = [
+          'mary',
+          'mary@example.com',
+          '@mango',
+          '@padded:localhost ',
+        ];
+        for (let name of refused) {
+          let response = await context.request
+            .post(
+              `/_grafana-upsert-realm-user-permission` +
+                `?realm=${encodeURIComponent(testRealmURL.href)}` +
+                `&user=${encodeURIComponent(name)}` +
+                `&read=true&write=true`,
+            )
+            .set('Authorization', `Bearer ${grafanaSecret}`)
+            .set('Content-Type', 'application/json');
+          assert.strictEqual(response.status, 400, `HTTP 400 for "${name}"`);
+        }
+        let perms = await fetchRealmPermissions(
+          context.dbAdapter,
+          testRealmURL,
+        );
+        assert.deepEqual(
+          Object.keys(perms).filter((name) => refused.includes(name)),
+          [],
+          'no row is stored under a refused name',
+        );
+
+        let users = await context.request
+          .post(
+            `/_grafana-upsert-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=users` +
+              `&read=true&write=false`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`)
+          .set('Content-Type', 'application/json');
+        assert.strictEqual(users.status, 200, 'the users grant is accepted');
+        assert.deepEqual(
+          (await fetchRealmPermissions(context.dbAdapter, testRealmURL))[
+            'users'
+          ],
+          ['read'],
+          'the users row is stored',
+        );
+      });
+
       test('rejects non-boolean read/write flags', async function (assert) {
         let response = await context.request
           .post(
@@ -2523,6 +2571,30 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           ['read'],
           'the users row is untouched',
         );
+      });
+
+      test('remove-realm-user-permission removes a row stored under a name that is no Matrix id', async function (assert) {
+        await insertPermissions(context.dbAdapter, testRealmURL, {
+          mary: ['read', 'write'],
+        });
+        let response = await context.request
+          .post(
+            `/_grafana-remove-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=mary`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`)
+          .set('Content-Type', 'application/json');
+        assert.strictEqual(response.status, 200, 'HTTP 200 status');
+        assert.true(
+          response.body.removedPermission,
+          'response signals the row was removed',
+        );
+        let perms = await fetchRealmPermissions(
+          context.dbAdapter,
+          testRealmURL,
+        );
+        assert.strictEqual(perms['mary'], undefined, 'the row is gone');
       });
 
       // A stored event room the realm server isn't in shows that a removal
