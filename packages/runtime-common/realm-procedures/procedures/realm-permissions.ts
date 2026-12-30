@@ -9,6 +9,7 @@
 // decides that; the work judges only what a change asks for.
 
 import type { RealmPermissions } from '../../index.ts';
+import { matrixServerNameOf } from '../../matrix-server-name.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
 import type {
@@ -169,6 +170,18 @@ function assertRealmPermissions(
       throw new Error(`permissions must be an array or null`);
     }
     if (permissions && permissions.length > 0) {
+      // A row grants to everyone (`*`), to every signed-in user (`users`),
+      // or to one user by their full Matrix id. Removing a row names no one
+      // new, so a row stored under any other name can still be removed.
+      if (
+        user !== '*' &&
+        user !== 'users' &&
+        matrixServerNameOf(user) === undefined
+      ) {
+        throw new Error(
+          `${JSON.stringify(user)} is not a user: name a user by their full Matrix id, such as @someone:example.com, or use * or users`,
+        );
+      }
       for (let permission of permissions) {
         if (!['read', 'write', 'realm-owner'].includes(permission)) {
           throw new Error(`'${permission}' is not a valid permission`);

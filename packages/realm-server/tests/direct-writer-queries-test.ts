@@ -121,6 +121,36 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a write row under a name that is no Matrix id makes no one a direct writer', async function (assert) {
+      await insertPermissions(dbAdapter, realmURL, {
+        '@owner:localhost': ['read', 'write', 'realm-owner'],
+        mary: ['read', 'write'],
+        '0': ['read', 'write'],
+        '@mango': ['read', 'write'],
+      });
+
+      for (let name of ['mary', '0', '@mango']) {
+        assert.false(
+          await isDirectWriter(dbAdapter, realmURL, name, 'localhost'),
+          name,
+        );
+        assert.false(
+          isRealmAdministrator(
+            { [name]: ['read', 'write'] },
+            name,
+            'localhost',
+            realmURL,
+            new URL('http://127.0.0.1:4444/'),
+          ),
+          `${name} administers nothing`,
+        );
+      }
+      assert.deepEqual(
+        await fetchDirectWriters(dbAdapter, realmURL, 'localhost'),
+        ['@owner:localhost'],
+      );
+    });
+
     test('a bot account with a write row is not a direct writer', async function (assert) {
       await insertPermissions(dbAdapter, realmURL, {
         '@owner:localhost': ['read', 'write', 'realm-owner'],

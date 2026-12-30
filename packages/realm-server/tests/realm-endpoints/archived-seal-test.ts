@@ -31,7 +31,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     setupPermissionedRealmCached(hooks, {
       fixture: 'blank',
       permissions: {
-        owner: ['read', 'write', 'realm-owner'],
+        '@owner:localhost': ['read', 'write', 'realm-owner'],
         member: ['read'],
         '*': ['read'],
       },
@@ -49,7 +49,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     function ownerJWT() {
-      return `Bearer ${createJWT(testRealm, 'owner', [
+      return `Bearer ${createJWT(testRealm, '@owner:localhost', [
         'read',
         'write',
         'realm-owner',
@@ -397,8 +397,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         // A private realm: no `*` permission.
         realmURL: testRealmURLFor('private-archived/'),
         permissions: {
-          owner: ['read', 'write', 'realm-owner'],
-          reader: ['read'],
+          '@owner:localhost': ['read', 'write', 'realm-owner'],
+          '@reader:localhost': ['read'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
         onRealmSetup(args: {
@@ -548,10 +548,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
 
       test('a HEAD from a caller who may read the realm meets the seal', async function (assert) {
         let callers: [string, string | undefined][] = [
-          ['reader', `Bearer ${createJWT(testRealm, 'reader', ['read'])}`],
+          [
+            'reader',
+            `Bearer ${createJWT(testRealm, '@reader:localhost', ['read'])}`,
+          ],
           [
             'owner',
-            `Bearer ${createJWT(testRealm, 'owner', [
+            `Bearer ${createJWT(testRealm, '@owner:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -623,7 +626,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'owner', [
+            `Bearer ${createJWT(testRealm, '@owner:localhost', [
               'read',
               'write',
               'realm-owner',
