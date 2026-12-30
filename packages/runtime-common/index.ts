@@ -2208,6 +2208,7 @@ export * from './query-canonicalization.ts';
 export * from './searchable-routes.ts';
 export * from './catalog.ts';
 export * from './commands.ts';
+export * from './not-available-in-widget.ts';
 export * from './realm-identifiers.ts';
 export * from './realm-prefixes.ts';
 export * from './bfm-card-references.ts';

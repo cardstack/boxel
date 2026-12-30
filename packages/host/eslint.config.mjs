@@ -149,10 +149,10 @@ export default defineConfig([
   },
   {
     // Truth and math helpers come from Pret UI (ADR 009 §1.3), and so do the
-    // replacements for deprecated boxel-ui components. externals.ts keeps
+    // replacements for deprecated boxel-ui components. card-externals.ts keeps
     // shimming all of boxel-ui for card code.
     files: ['app/**/*.{js,ts,gts,gjs}'],
-    ignores: ['app/lib/externals.ts'],
+    ignores: ['app/lib/card-externals.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
