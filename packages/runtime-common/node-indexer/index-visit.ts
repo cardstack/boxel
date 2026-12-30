@@ -172,7 +172,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   }
 
   async #visit(input: IndexVisitInput): Promise<NodeIndexVisitOutput> {
-    let { fileRead } = input;
+    let { fileRead, claimedAt } = input;
     let startedAt = performance.now();
     this.#clock.take();
     this.#lookups.clear();
@@ -210,8 +210,10 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       (stats?.[key] ?? 0) - (statsBefore?.[key] ?? 0);
     let built = [...this.#lookups.values()].filter(Boolean).length;
     let readMs = fileRead.endedAt - fileRead.startedAt;
+    let readWaitMs = Math.max(0, fileRead.endedAt - claimedAt);
     let nodeVisit: NodeIndexVisitTimings = {
-      totalMs: round(readMs + endedAt - startedAt),
+      totalMs: round(readWaitMs + endedAt - startedAt),
+      readWaitMs: round(readWaitMs),
       fileReadMs: round(readMs),
       ...(fileRead.readSteps.disk !== undefined
         ? { diskReadMs: round(fileRead.readSteps.disk) }

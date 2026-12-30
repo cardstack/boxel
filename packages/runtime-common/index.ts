@@ -1199,15 +1199,18 @@ export interface IndexVisitClientTimings {
 // Where the Node indexer spent its time on one file, and how much of the work
 // was already done. The phases don't overlap: `linksMs` leaves out the
 // definitions of the linked cards, and `evaluationMs` the links and definitions
-// a formula waited for. What `totalMs` has beyond them is reading the card's
-// stored fields, serializing it, its search doc and its dependencies.
+// a formula waited for. `fileReadMs` isn't one of them; `readWaitMs` is. What
+// `totalMs` has beyond them is reading the card's stored fields, serializing it, its search doc and its dependencies.
 export interface NodeIndexVisitTimings {
-  // From the start of the file's read to the row being ready: the Node
-  // indexer's per-card cost. The time the read then waited for its visit isn't
-  // in it.
+  // From the visit being ready for its file to the row being ready: the Node
+  // indexer's per-card cost. A read made ahead, while earlier files were
+  // visited, is in it only for as long as the visit then waited for it.
   totalMs: number;
-  // The whole read stage: the file's bytes, its created-at time and recorded
-  // hash from the database, and parsing its JSON.
+  // How long the visit waited for its file, in whole milliseconds: 0 when the
+  // read had already ended.
+  readWaitMs: number;
+  // The whole read stage, waited for or not: the file's bytes and parsing its
+  // JSON. It can be more than `totalMs`.
   fileReadMs: number;
   // The part of `fileReadMs` that read the file from the volume its realm's
   // files sit on: opening it, its stats and its bytes. Absent when the file

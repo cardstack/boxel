@@ -4,7 +4,7 @@ import { computeContentHash } from '../content-hash.ts';
 import type { DBAdapter } from '../db.ts';
 import { isCardError } from '../error.ts';
 import { dbAdapterQuerier } from '../expression.ts';
-import { getContentMeta } from '../file-meta.ts';
+import { getFileMetaForPaths } from '../file-meta.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
 import {
   DiskTimeoutError,
@@ -34,6 +34,7 @@ import {
 import {
   produceIndexVisit,
   readFileForIndexing,
+  type IndexVisitFileRead,
   type IndexVisitRenderResult,
 } from '../index-runner/visit-file.ts';
 import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
@@ -148,6 +149,30 @@ export interface RowsChecked {
 type Outcome = Pick<RowCheck, 'verdict'> &
   Partial<Pick<RowCheck, 'reason' | 'differences' | 'nodeRows'>>;
 
+// How many files are read, or held for their visits, ahead of the one being
+// visited. A read from a network volume takes several visits' time, so visits
+// that each waited for their own would mostly wait. A read has one file
+// operation under way at a time, and a worker runs 12 at once
+// (`fileOperationLimit` in the realm server's `limited-fs.ts`).
+const READ_AHEAD = 12;
+
+// No read starts while those files hold this many bytes, so that large files
+// don't fill the memory. A read under way counts the size the realm recorded
+// for its file, or nothing without one.
+const READ_AHEAD_BYTES = 32 * 1024 * 1024;
+
+interface FileToVisit {
+  url: URL;
+  committed: CommittedRows;
+}
+
+// A failed read is a value, since nothing may be waiting for a read made ahead.
+type VisitRead =
+  | { fileRead: IndexVisitFileRead }
+  // The check ended without a visit.
+  | { outcome: Outcome }
+  | { error: unknown };
+
 interface Visited {
   url: URL;
   committed: CommittedRows;
@@ -164,6 +189,9 @@ interface Visited {
 // The files are all visited before any is compared: comparing reads linked
 // cards and definitions too, which a later visit would find already read, and
 // its timings would leave them out.
+//
+// Each file is read ahead of its visit. One that changes in between is visited
+// as it was read, as one that changes after its visit is.
 export async function checkRows(
   urls: readonly string[],
   context: RowCheckContext,
@@ -213,16 +241,22 @@ export async function checkRows(
         }
       };
       let visits: Visited[] = [];
-      for (let url of urls) {
+      let files = urls.flatMap((url): FileToVisit[] => {
         let rows = committed.get(url);
-        if (!rows) {
-          continue;
-        }
+        return rows ? [{ url: new URL(url), committed: rows }] : [];
+      });
+      let claimRead = await visitor.readAhead(files);
+      for (let file of files) {
         if (!context.beforeEach()) {
           return;
         }
-        let visited = await attempt(url, () =>
-          visitor.visit(new URL(url), rows),
+        // A read takes several turns of the event loop, and a visit that finds
+        // all it needs in memory gives it none.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        let claimedAt = Date.now();
+        let read = await claimRead();
+        let visited = await attempt(file.url.href, () =>
+          visitor.visit(file, read, claimedAt),
         );
         if (visited) {
           visits.push(visited);
@@ -332,21 +366,58 @@ class RowVisitor {
     });
   }
 
-  async visit(url: URL, committed: CommittedRows): Promise<Visited> {
-    let { dbAdapter, realmURL, reader, jobInfo, nodeDefinitions } =
-      this.#context;
-    let { instance, file } = committed;
+  // Starts reading the files, and gives what claims their reads, in order.
+  async readAhead(
+    files: readonly FileToVisit[],
+  ): Promise<() => Promise<VisitRead>> {
+    let { dbAdapter, realmURL } = this.#context;
+    let recorded = await getFileMetaForPaths(
+      dbAdapter,
+      realmURL,
+      files.map(({ url }) => this.#realmPaths.local(url)),
+    );
+    let reads: { read: Promise<VisitRead>; bytes: number }[] = [];
+    let next = 0;
+    let fill = () => {
+      while (
+        next < files.length &&
+        reads.length < READ_AHEAD &&
+        reads.reduce((sum, { bytes }) => sum + bytes, 0) < READ_AHEAD_BYTES
+      ) {
+        let file = files[next++];
+        let meta = recorded.get(this.#realmPaths.local(file.url));
+        let entry = {
+          read: this.#read(file, meta),
+          bytes: meta?.contentSize ?? 0,
+        };
+        reads.push(entry);
+        void entry.read.then((read) => {
+          entry.bytes =
+            'fileRead' in read ? read.fileRead.bytes!.byteLength : 0;
+        });
+      }
+    };
+    fill();
+    return async () => {
+      let { read } = reads.shift()!;
+      fill();
+      return await read;
+    };
+  }
+
+  async #read(
+    { url, committed: { instance, file } }: FileToVisit,
+    recorded: { contentHash?: string; contentSize?: number } | undefined,
+  ): Promise<VisitRead> {
     if (
       verdictCoversRow(instance?.diagnostics ?? undefined, 'instance') ||
       verdictCoversRow(file?.diagnostics ?? undefined, 'file')
     ) {
-      return { url, committed, outcome: superseded('older-row-kept') };
+      return { outcome: superseded('older-row-kept') };
     }
-    let claimedAt = Date.now();
-    let quiet = { logDebug() {}, logInfo() {}, logWarn() {} };
-    let fileRead: Awaited<ReturnType<typeof readFileForIndexing>>;
+    let { realmURL, reader, jobInfo } = this.#context;
     try {
-      fileRead = await readFileForIndexing({
+      let fileRead = await readFileForIndexing({
         url,
         realmURL: new URL(realmURL),
         ignoreMap: new Map(),
@@ -357,29 +428,48 @@ class RowVisitor {
           // and a check writes nothing.
           ensureFileCreatedAt: async () =>
             (file?.resource_created_at ?? instance?.resource_created_at) || 0,
-          getContentMeta: (path) => getContentMeta(dbAdapter, realmURL, path),
+          getContentMeta: async () => ({
+            contentHash: recorded?.contentHash,
+            contentSize: recorded?.contentSize,
+          }),
           recordedCreatedAt: async () => undefined,
         },
         jobInfo,
         keepBytes: true,
-        ...quiet,
+        logDebug() {},
+        logInfo() {},
+        logWarn() {},
       });
-    } catch (error) {
-      if (isCardError(error) && error.status === 404) {
-        return { url, committed, outcome: superseded('file-moved') };
+      if (!fileRead || 'resumeRereads' in fileRead) {
+        throw new Error('it is not a file of the realm');
       }
-      throw error;
-    }
-    if (!fileRead || 'resumeRereads' in fileRead) {
-      throw new Error('it is not a file of the realm');
-    }
-    if (
-      [instance, file].some(
-        (row) => row && !isBuiltFrom(row, fileRead.lastModified),
+      let { lastModified } = fileRead;
+      return [instance, file].some(
+        (row) => row && !isBuiltFrom(row, lastModified),
       )
-    ) {
-      return { url, committed, outcome: superseded('file-moved') };
+        ? { outcome: superseded('file-moved') }
+        : { fileRead };
+    } catch (error) {
+      return isCardError(error) && error.status === 404
+        ? { outcome: superseded('file-moved') }
+        : { error };
     }
+  }
+
+  // `claimedAt` is when the visit began to wait for its read.
+  async visit(
+    { url, committed }: FileToVisit,
+    read: VisitRead,
+    claimedAt: number,
+  ): Promise<Visited> {
+    if ('error' in read) {
+      throw read.error;
+    }
+    if ('outcome' in read) {
+      return { url, committed, outcome: read.outcome };
+    }
+    let { fileRead } = read;
+    let { realmURL, jobInfo, nodeDefinitions } = this.#context;
     let result = (await produceIndexVisit({
       producer: this.#producer,
       url,

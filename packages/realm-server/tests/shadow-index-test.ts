@@ -790,9 +790,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a job fails when the realms’ volume doesn’t answer', async function (assert) {
       await giveWorkerTheVolume();
-      let reads = 0;
       onDiskRead = async () => {
-        reads++;
         throw new DiskTimeoutError('the disk did not answer');
       };
       let requests = await requestsFor(mango, async () => {
@@ -800,7 +798,6 @@ module(basename(import.meta.filename), function (hooks) {
       });
       let [{ status }] = await shadowJobs();
       assert.strictEqual(status, 'rejected');
-      assert.strictEqual(reads, 1, 'no other file waits for the volume');
       assert.strictEqual(requests, 0, 'the realm server isn’t asked');
     });
 
@@ -812,6 +809,44 @@ module(basename(import.meta.filename), function (hooks) {
         assert.true(row.node_visit!.diskReadMs! >= 0);
       });
       assert.strictEqual(requests, 0);
+    });
+
+    test('files are read ahead of their visits, whose cost has only the wait', async function (assert) {
+      await giveWorkerTheVolume();
+      let readMs = 200;
+      let reading = 0;
+      let mostReading = 0;
+      onDiskRead = async () => {
+        mostReading = Math.max(mostReading, ++reading);
+        await new Promise((resolve) => setTimeout(resolve, readMs));
+        reading--;
+      };
+      let files = (await dbAdapter.execute(
+        `select url from boxel_index
+          where realm_url = $1 and type = 'file' order by url`,
+        { bind: [realm.url] },
+      )) as { url: string }[];
+      let rows = await checkRowsOf(...files.map(({ url }) => url));
+      assert.deepEqual(
+        rows.map(({ url }) => url).sort(),
+        files.map(({ url }) => url).sort(),
+        'every file is checked',
+      );
+      assert.true(mostReading > 1, 'several at once');
+      assert.true(mostReading <= 12, `at most 12, not ${mostReading}`);
+      let visits = rows.flatMap(({ node_visit }) => node_visit ?? []);
+      let sum = (key: 'fileReadMs' | 'readWaitMs') =>
+        visits.reduce((sum, visit) => sum + visit[key], 0);
+      // A timer can end a millisecond early.
+      assert.true(sum('fileReadMs') >= visits.length * (readMs - 1));
+      assert.true(sum('readWaitMs') >= readMs - 1, 'the first has to wait');
+      assert.true(
+        sum('readWaitMs') < sum('fileReadMs') / 2,
+        `${sum('readWaitMs')} of ${sum('fileReadMs')} ms was waited for`,
+      );
+      for (let visit of visits) {
+        assert.true(visit.totalMs >= visit.readWaitMs);
+      }
     });
 
     test('a card both indexers fail on is a match, whatever the cards it links to are made of', async function (assert) {

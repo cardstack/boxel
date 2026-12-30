@@ -200,6 +200,8 @@ async function readOnce(
       lastModified: unixTime(before.mtimeMs),
     };
   } finally {
-    await handle.close().catch(() => undefined);
+    // Nothing here depends on the close, which on a network volume can take a
+    // round trip.
+    void limitFileOperation(() => handle.close()).catch(() => undefined);
   }
 }
