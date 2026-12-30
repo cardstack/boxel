@@ -1430,16 +1430,25 @@ export class Card extends CardDef {
   static displayName = 'Card';
 }
 export class Ticket extends CardDef {}
+class Invoice extends CardDef {}
+export { Invoice as CardDef };
+`,
+      'own-card-def.gts': `
+import { CardDef as Base } from '@cardstack/base/card-api';
+class CardDef extends Base {}
+export { CardDef as Renamed };
 `,
     };
-    let cardType = async (type: string) =>
+    let cardType = async (type: string, module = './types') =>
       (
         await computeCardRow(
-          inputFor('a.json', card('./types', type, {}), modules),
+          inputFor('a.json', card(module, type, {}), modules),
         )
       ).searchDoc._cardType;
     assert.strictEqual(await cardType('Card'), 'Card');
     assert.strictEqual(await cardType('Ticket'), 'Ticket');
+    assert.strictEqual(await cardType('CardDef'), 'Invoice');
+    assert.strictEqual(await cardType('Renamed', './own-card-def'), 'CardDef');
     let { searchDoc } = await computeCardRow(
       inputFor('a.json', card('@cardstack/base/card-api', 'CardDef', {}), {}),
     );
@@ -1492,6 +1501,25 @@ export class Report extends CardDef {}
       module: rri('..'),
       name: 'Report',
     });
+  });
+
+  test('finds a module that another imports as its own folder', async function (assert) {
+    let { types } = await computeCardRow(
+      inputFor('a.json', card('./report/Report/annual', 'Annual'), {
+        'report.gts': `
+import { CardDef } from '@cardstack/base/card-api';
+export class Report extends CardDef {}
+`,
+        'report/Report/annual.gts': `
+import { Report } from '..';
+export class Annual extends Report {}
+`,
+      }),
+    );
+    assert.deepEqual(types.slice(0, 2), [
+      `${REALM}report/Report/annual/Annual`,
+      `${REALM}report/Report`,
+    ]);
   });
 
   // The file's spelling, which is what the browser stores for a link it didn't

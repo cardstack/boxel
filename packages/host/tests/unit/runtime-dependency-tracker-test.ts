@@ -322,6 +322,26 @@ module('Unit | runtime dependency tracker', function (hooks) {
     ]);
   });
 
+  test('records a module named as a folder by the identifier it has under any other name', async function (assert) {
+    beginRuntimeDependencyTrackingSession({
+      sessionKey: 'module-named-as-a-folder',
+      rootURL: 'https://example.com/trip/Trip/a.json',
+      rootKind: 'instance',
+    });
+
+    await withRuntimeDependencyTrackingContext(
+      { mode: 'non-query', source: 'test:module-named-as-a-folder' },
+      async () => {
+        trackRuntimeModuleDependency('https://example.com/trip/');
+        trackRuntimeModuleDependency('https://example.com/trip.gts');
+      },
+    );
+
+    assert.deepEqual(snapshotRuntimeDependencies().deps, [
+      'https://example.com/trip',
+    ]);
+  });
+
   test('explicit dependency contexts remain isolated across overlapping async work', async function (assert) {
     beginRuntimeDependencyTrackingSession({
       sessionKey: 'explicit-overlap-contexts',

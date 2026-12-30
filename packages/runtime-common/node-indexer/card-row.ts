@@ -151,9 +151,11 @@ function cardTypeName({
   if (typeName !== null && typeName !== 'Card') {
     return typeName;
   }
-  // `displayNames` has the class name of every class that goes by `Card` but
-  // `CardDef`, whose own name is `Card` there. A class can be named `Card` too.
-  return 'name' in codeRef && codeRef.name === 'CardDef'
+  // `displayNames` has the class name of every class that goes by `Card` but one
+  // named `CardDef`, which is `Card` there. A class can be named `Card` too, and
+  // is told apart by the name it is exported under.
+  return displayNames[0] === 'Card' &&
+    !('name' in codeRef && codeRef.name === 'Card')
     ? 'CardDef'
     : displayNames[0];
 }

@@ -80,7 +80,9 @@ function normalizeModuleURL(url: string): string | undefined {
       return canonical.slice(0, -ext.length);
     }
   }
-  return canonical;
+  // A card in `trip/Trip/` can name `trip.gts` beside that folder as `..`, which
+  // resolves to `trip/`. An edit to the module looks for it without the slash.
+  return canonical.endsWith('/') ? canonical.slice(0, -1) : canonical;
 }
 
 // An instance dependency is recorded in the form the index carries it: the
