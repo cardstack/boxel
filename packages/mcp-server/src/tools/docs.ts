@@ -143,10 +143,14 @@ function readTopic(
   if (path === undefined || text === undefined) {
     let appOnly = appOnlySkillOf(docs, topic);
     if (appOnly !== undefined) {
+      let skill = `\`${appOnly}\` is a skill for the Boxel app's own assistant, which this connector does not serve.`;
       return refusedResult(
         {
           refused: 'not-found',
-          message: `Topic \`${topic}\` is in \`${appOnly}\`, a skill for the Boxel app's own assistant, which this connector does not serve.`,
+          message:
+            topic.trim() === appOnly
+              ? skill
+              : `Topic \`${topic}\` is in \`${appOnly}\`. ${skill}`,
           next: `Read topic \`${OWN_SKILL_NAME}\` for how to do the same job with the connector's tools.`,
         },
         report,

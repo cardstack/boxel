@@ -223,13 +223,19 @@ test('refuses a topic it does not serve: unknown, app-only, binary or outside th
     'boxel-environment',
     'boxel-environment/SKILL.md',
     'catalog-reuse/../boxel-environment/references/x.md',
+    '../../boxel-environment/SKILL.md',
   ]) {
     let { result, value, report } = await call(docs, { topic });
     assert.equal(result.isError, true, topic);
     assert.equal(value.refused, 'not-found', topic);
     assert.match(
       value.message,
-      /`boxel-environment`, a skill for the Boxel app/,
+      /`boxel-environment` is a skill for the Boxel app/,
+    );
+    assert.equal(
+      value.message.includes('is in `boxel-environment`'),
+      topic !== 'boxel-environment',
+      topic,
     );
     assert.match(value.next, /`boxel-mcp`/);
     assert.equal(report.refused, 'not-found');

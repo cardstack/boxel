@@ -338,12 +338,15 @@ export function topicPath(docs: Docs, topic: string): string | undefined {
 }
 
 // The app-only skill a topic names or lies in, such as `source-code-editing`
-// for `source-code-editing/SKILL.md` or `boxel/../source-code-editing`, or
+// for `source-code-editing/SKILL.md`, `boxel/../source-code-editing`, or a
+// link as another skill writes it, `../source-code-editing/SKILL.md`; or
 // undefined when it names none.
 export function appOnlySkillOf(docs: Docs, topic: string): string | undefined {
   let path = posix.normalize(topic.trim().replace(/^\/+|\/+$/g, ''));
-  let skill = path.split('/')[0];
-  return docs.appOnlySkills.has(skill) ? skill : undefined;
+  let skill = path.split('/').find((part) => part !== '..' && part !== '.');
+  return skill !== undefined && docs.appOnlySkills.has(skill)
+    ? skill
+    : undefined;
 }
 
 // A file's text cut into pages, each at most `budget` bytes once written as
