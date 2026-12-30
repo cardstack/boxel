@@ -7800,16 +7800,21 @@ export class Realm {
     await notifyRealmIndexUpdated(this.#dbAdapter, this.url);
   }
 
-  // Invalidate the in-memory byte caches for a single path. Called by the
+  // Invalidate what this instance holds in memory from a single path's bytes.
+  // Call it once the file has changed on disk. For `realm.json` that includes
+  // the realm's info, settings and policy pointer, which would otherwise keep
+  // their old values until the file's index pass lands. Called by this
+  // instance's own writes and removals, by the file watcher, and by the
   // realm_file_changes LISTEN handler on peer instances after a write lands
-  // somewhere else in the fleet. The shape matches the file-watcher receiver
-  // below — invalidate source always, invalidate module only for executable
-  // extensions. Public so the realm-server process can wire a NOTIFY listener
-  // without reaching into private state.
+  // somewhere else in the fleet. Public so the realm-server process can wire a
+  // NOTIFY listener without reaching into private state.
   invalidateCache(path: LocalPath): void {
     this.#dropSourceCacheEntry(path);
     if (hasExecutableExtension(path)) {
       this.#dropTranspiledModuleEntry(path);
+    }
+    if (path === 'realm.json') {
+      this.invalidateCachedRealmInfo();
     }
   }
 
@@ -9589,19 +9594,6 @@ export class Realm {
       throw err;
     }
 
-    if (
-      addedFiles.length > 0 ||
-      updatedFiles.length > 0 ||
-      removedFiles.length > 0
-    ) {
-      if (
-        [...addedFiles, ...updatedFiles, ...removedFiles].some(
-          (f) => f === 'realm.json',
-        )
-      ) {
-        this.invalidateCachedRealmInfo();
-      }
-    }
     if (
       broadcastRealmEvents &&
       (addedFiles.length > 0 ||
@@ -12070,8 +12062,9 @@ export class Realm {
       let url = this.paths.fileURL(path);
       urls.push(url);
       trackPromises.push(this.trackOwnWrite(path, { isDelete: true }));
-      removePromises.push(this.#adapter.remove(path));
-      this.invalidateCache(path);
+      removePromises.push(
+        this.#adapter.remove(path).then(() => this.invalidateCache(path)),
+      );
     }
 
     await Promise.all(trackPromises);

@@ -6300,6 +6300,21 @@ module(basename(import.meta.filename), function () {
         );
       });
 
+      test('a realm.json changed outside the realm is read again once its caches are invalidated', async function (assert) {
+        // As the file watcher and a peer instance's notification do, before any
+        // index pass.
+        let nameAfterChange = async (name: string) => {
+          await adapter.write(
+            'realm.json',
+            JSON.stringify({ data: { attributes: { cardInfo: { name } } } }),
+          );
+          realm.invalidateCache('realm.json');
+          return (await realm.getRealmInfo()).name;
+        };
+        assert.strictEqual(await nameAfterChange('Harbor'), 'Harbor');
+        assert.strictEqual(await nameAfterChange('Airport'), 'Airport');
+      });
+
       test('can incrementally index deleted instance', async function (assert) {
         await realm.delete('mango.json');
 
