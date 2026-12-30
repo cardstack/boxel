@@ -1,8 +1,10 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
+import { BoxelIcon } from '@cardstack/boxel-ui/icons';
+
 // Step 1 of the Host URLs wizard: a drawing of a workspace that Boxel serves
-// to the internet, and what that means for the owner. The three columns of
-// text stand under the three parts of the drawing.
+// to visitors across the internet, and what that means for the owner. The three
+// columns of text stand under the three parts of the drawing.
 
 interface Signature {
   Args: {
@@ -15,50 +17,120 @@ interface Signature {
 const HowItWorks: TemplateOnlyComponent<Signature> = <template>
   <div class='how-it-works' data-test-host-url-how-it-works>
     <div class='graphic' aria-hidden='true'>
-      <svg viewBox='0 0 600 170'>
-        {{! The connections, with dots of light that travel along them. }}
-        <path class='wire' d='M154 84 H236' />
-        <path class='wire' d='M364 84 H446' />
-        <path class='signal' d='M154 84 H236' />
-        <path class='signal' d='M364 84 H446' />
+      <svg viewBox='0 0 600 200'>
+        <defs>
+          <linearGradient
+            id='host-url-graphic-edge'
+            x1='0'
+            y1='0'
+            x2='1'
+            y2='1'
+          >
+            <stop class='highlight-stop' offset='0' />
+            <stop class='highlight-stop' offset='1' stop-opacity='0.25' />
+          </linearGradient>
+          <linearGradient
+            id='host-url-graphic-line'
+            x1='0'
+            y1='0'
+            x2='1'
+            y2='1'
+          >
+            <stop class='ink-stop' offset='0' stop-opacity='0.7' />
+            <stop class='far-stop' offset='1' stop-opacity='0.55' />
+          </linearGradient>
+          <radialGradient
+            id='host-url-graphic-ball'
+            cx='0.32'
+            cy='0.28'
+            r='0.85'
+          >
+            <stop class='far-stop' offset='0' stop-opacity='0.5' />
+            <stop class='far-stop' offset='1' stop-opacity='0.06' />
+          </radialGradient>
+        </defs>
 
-        {{! The workspace: a window of cards. }}
-        <g transform='translate(40 36)'>
-          <rect class='window' width='114' height='96' rx='10' />
-          <rect class='highlight' x='10' y='10' width='94' height='13' rx='3' />
-          <rect class='tile' x='10' y='31' width='43' height='24' rx='4' />
-          <rect class='tile' x='61' y='31' width='43' height='24' rx='4' />
-          <rect class='tile' x='10' y='62' width='43' height='24' rx='4' />
-          <rect class='tile' x='61' y='62' width='43' height='24' rx='4' />
-        </g>
-
-        {{! Boxel: a server. }}
-        <g transform='translate(236 28)'>
-          <circle class='glow' cx='64' cy='56' r='82' />
-          <rect class='highlight' width='128' height='112' rx='16' />
-          <g class='rack'>
-            <rect x='16' y='18' width='96' height='20' rx='5' />
-            <rect x='16' y='46' width='96' height='20' rx='5' />
-            <rect x='16' y='74' width='96' height='20' rx='5' />
+        {{! The workspace: a window of cards, with the home page lit. }}
+        <g transform='translate(34 45)'>
+          <rect class='window' width='132' height='110' rx='12' />
+          <g class='dim'>
+            <circle cx='14' cy='13' r='2.5' />
+            <circle cx='23' cy='13' r='2.5' />
+            <circle cx='32' cy='13' r='2.5' />
           </g>
-          <g class='light'>
-            <circle cx='28' cy='28' r='3.5' />
-            <circle cx='28' cy='56' r='3.5' />
-            <circle cx='28' cy='84' r='3.5' />
-          </g>
+          <rect class='home' x='11' y='26' width='110' height='34' rx='6' />
+          <rect
+            class='highlight'
+            x='20'
+            y='35'
+            width='42'
+            height='5'
+            rx='2.5'
+          />
+          <rect class='dim' x='20' y='46' width='70' height='4' rx='2' />
+          <rect class='card' x='11' y='67' width='51' height='32' rx='6' />
+          <rect class='card' x='70' y='67' width='51' height='32' rx='6' />
         </g>
 
-        {{! The internet: a globe, with visitors around it. }}
-        <g class='globe' transform='translate(500 84)'>
-          <circle r='46' />
-          <ellipse rx='20' ry='46' />
-          <path d='M-46 0 H46 M-40 -22 H40 M-40 22 H40' />
+        {{! The internet: a globe. }}
+        <g stroke='url(#host-url-graphic-line)'>
+          <circle cx='488' cy='100' r='66' fill='url(#host-url-graphic-ball)' />
+          <ellipse cx='488' cy='100' rx='24' ry='66' />
+          <ellipse cx='488' cy='100' rx='50' ry='66' />
+          <path d='M422 100H554M431 67H545M431 133H545' />
         </g>
-        <g class='visitor'>
-          <circle cx='452' cy='36' r='6' />
-          <circle cx='552' cy='40' r='6' />
-          <circle cx='566' cy='96' r='6' />
-          <circle cx='534' cy='140' r='6' />
+
+        {{! The connections, and the light that travels along them: from the
+            workspace to Boxel, then from Boxel to the visitors. }}
+        <g class='rings'>
+          <circle cx='300' cy='100' r='62' stroke-opacity='0.28' />
+          <circle cx='300' cy='100' r='84' stroke-opacity='0.12' />
+        </g>
+        <g class='wires'>
+          <path d='M166 100H262' />
+          <path d='M338 100C392 100 402 58 452 56' />
+          <path d='M338 100C400 100 450 96 532 88' />
+          <path d='M338 100C392 100 410 146 470 150' />
+        </g>
+        <g class='signals'>
+          <path class='arriving' pathLength='100' d='M166 100H262' />
+          <path pathLength='100' d='M338 100C392 100 402 58 452 56' />
+          <path pathLength='100' d='M338 100C400 100 450 96 532 88' />
+          <path pathLength='100' d='M338 100C392 100 410 146 470 150' />
+        </g>
+
+        {{! Boxel. }}
+        <rect
+          class='boxel'
+          x='262'
+          y='62'
+          width='76'
+          height='76'
+          rx='22'
+          stroke='url(#host-url-graphic-edge)'
+        />
+        <BoxelIcon class='mark' x='280' y='80' width='40' height='40' />
+
+        {{! The visitors. }}
+        <g class='visitors'>
+          <g transform='translate(452 56)'>
+            <circle r='12' />
+            <path
+              d='M0-6a3 3 0 1 1 0 6a3 3 0 0 1 0-6M-5.5 6.5a5.5 4.6 0 0 1 11 0z'
+            />
+          </g>
+          <g transform='translate(532 88)'>
+            <circle r='12' />
+            <path
+              d='M0-6a3 3 0 1 1 0 6a3 3 0 0 1 0-6M-5.5 6.5a5.5 4.6 0 0 1 11 0z'
+            />
+          </g>
+          <g transform='translate(470 150)'>
+            <circle r='12' />
+            <path
+              d='M0-6a3 3 0 1 1 0 6a3 3 0 0 1 0-6M-5.5 6.5a5.5 4.6 0 0 1 11 0z'
+            />
+          </g>
         </g>
       </svg>
       {{#if @address}}
@@ -88,76 +160,148 @@ const HowItWorks: TemplateOnlyComponent<Signature> = <template>
       display: flex;
       flex-direction: column;
       gap: var(--boxel-sp);
+      min-width: 0;
     }
     /* A picture on a fixed dark ground, so its colors don't follow a theme. */
     .graphic {
-      --graphic-ground: var(--boxel-700);
+      --graphic-ground: color-mix(
+        in oklab,
+        var(--boxel-700) 70%,
+        var(--boxel-dark)
+      );
       --graphic-ink: var(--boxel-light);
-      --graphic-line: var(--boxel-400);
       --graphic-highlight: var(--boxel-highlight);
+      --graphic-near: var(--boxel-blue);
+      --graphic-far: var(--boxel-lilac);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: var(--boxel-sp-xs);
       padding: var(--boxel-sp-sm);
       border-radius: var(--boxel-border-radius);
-      background: var(--graphic-ground);
+      background:
+        radial-gradient(
+          circle at 50% 42%,
+          color-mix(in oklab, var(--graphic-highlight) 20%, transparent),
+          transparent 38%
+        ),
+        radial-gradient(
+          circle at 92% 10%,
+          color-mix(in oklab, var(--graphic-far) 45%, transparent),
+          transparent 48%
+        ),
+        radial-gradient(
+          circle at 4% 100%,
+          color-mix(in oklab, var(--graphic-near) 32%, transparent),
+          transparent 46%
+        ),
+        var(--graphic-ground);
       color: var(--graphic-ink);
     }
     svg {
       display: block;
+      fill: none;
+    }
+    .graphic > svg {
       width: 100%;
       height: auto;
     }
+    .highlight-stop {
+      stop-color: var(--graphic-highlight);
+    }
+    .far-stop {
+      stop-color: var(--graphic-far);
+    }
+    .ink-stop {
+      stop-color: var(--graphic-ink);
+    }
     .window {
       fill: var(--graphic-ink);
+      fill-opacity: 0.08;
+      stroke: var(--graphic-ink);
+      stroke-opacity: 0.25;
     }
-    .tile {
-      fill: var(--boxel-200);
+    .card,
+    .dim {
+      fill: var(--graphic-ink);
+      fill-opacity: 0.16;
+    }
+    .dim {
+      fill-opacity: 0.35;
+    }
+    .home {
+      fill: var(--graphic-highlight);
+      fill-opacity: 0.16;
+      stroke: var(--graphic-highlight);
     }
     .highlight {
       fill: var(--graphic-highlight);
     }
-    .glow {
-      fill: var(--graphic-highlight);
-      opacity: 0.12;
-    }
-    .rack {
-      fill: var(--graphic-ground);
-      opacity: 0.85;
-    }
-    .light {
-      fill: var(--graphic-highlight);
-    }
-    .wire,
-    .signal,
-    .globe {
-      fill: none;
-      stroke: var(--graphic-line);
-      stroke-width: 2.5;
-    }
-    .signal {
+    .rings,
+    .wires,
+    .signals {
       stroke: var(--graphic-highlight);
-      stroke-width: 5;
-      stroke-linecap: round;
-      stroke-dasharray: 0.1 20.4;
-      /* Three passes, under five seconds: motion that goes on for longer needs
-         a control to pause it. */
-      animation: travel 1.6s linear 3;
     }
-    .visitor {
+    .wires {
+      stroke-width: 1.5;
+      stroke-opacity: 0.55;
+    }
+    .boxel,
+    .visitors circle {
+      fill: var(--graphic-ground);
+      stroke-width: 1.5;
+    }
+    .mark {
+      --icon-color: var(--graphic-highlight);
+    }
+    .visitors circle {
+      stroke: var(--graphic-highlight);
+    }
+    .visitors path {
       fill: var(--graphic-highlight);
     }
-    @keyframes travel {
+    /* Each path is 100 long, whatever its length in the drawing. At rest the
+       dash is past the end of its path, out of sight. */
+    .signals {
+      stroke-width: 3;
+      stroke-linecap: round;
+      stroke-dasharray: 10 110;
+      stroke-dashoffset: -104;
+    }
+    /* Three passes, under five seconds: motion that goes on for longer needs a
+       control to pause it. */
+    @media (prefers-reduced-motion: no-preference) {
+      .signals path {
+        animation: leave 1.6s linear 3;
+      }
+      .signals .arriving {
+        animation-name: arrive;
+      }
+    }
+    @keyframes arrive {
       from {
-        stroke-dashoffset: 20.5;
+        stroke-dashoffset: 14;
+      }
+      45%,
+      to {
+        stroke-dashoffset: -104;
+      }
+    }
+    @keyframes leave {
+      from,
+      45% {
+        stroke-dashoffset: 14;
       }
       to {
-        stroke-dashoffset: 0;
-      }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .signal {
-        animation: none;
+        stroke-dashoffset: -104;
       }
     }
     .address {
+      max-width: 100%;
+      padding: var(--boxel-sp-4xs) var(--boxel-sp-sm);
+      border: 1px solid color-mix(in oklab, var(--graphic-ink) 25%, transparent);
+      border-radius: var(--boxel-border-radius-xl);
+      background: color-mix(in oklab, var(--graphic-ink) 8%, transparent);
       font-size: var(--boxel-font-size-xs);
       line-height: var(--boxel-line-height-xs);
       text-align: center;

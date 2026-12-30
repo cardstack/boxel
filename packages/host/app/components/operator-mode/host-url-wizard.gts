@@ -395,6 +395,8 @@ export default class HostURLWizard extends Component<Signature> {
                     <:default>{{this.loadError}}</:default>
                     <:action>
                       <Button
+                        class='alert-button'
+                        @tone='neutral'
                         @appearance='outlined'
                         @size='sm'
                         {{on 'click' (perform this.loadTask)}}
@@ -414,6 +416,8 @@ export default class HostURLWizard extends Component<Signature> {
                     {{#if this.policyCard}}
                       <div class='policy-action'>
                         <Button
+                          class='alert-button'
+                          @tone='neutral'
                           @appearance='outlined'
                           @size='sm'
                           {{on 'click' this.openPolicyCard}}
@@ -510,6 +514,10 @@ export default class HostURLWizard extends Component<Signature> {
       }
       .policy-action {
         margin-top: var(--boxel-sp-2xs);
+      }
+      /* Stands out from the alert's tint. */
+      .alert-button {
+        --pretui-button-secondary-bg: var(--background);
       }
       .error {
         color: var(--destructive-ink);
