@@ -26,17 +26,6 @@ export function matrixServerNameOf(userId: string): string | undefined {
   return userId.slice(colon + 1);
 }
 
-// Whether `text` is a full Matrix user id: `@localpart:server`, with a
-// localpart free of whitespace and a server that is a Matrix server name.
-export function isMatrixUserId(text: string): boolean {
-  let serverName = matrixServerNameOf(text);
-  return (
-    serverName !== undefined &&
-    isMatrixServerName(serverName) &&
-    !/\s/.test(text.slice(1, text.indexOf(':')))
-  );
-}
-
 // Whether `userId` is a user of the server named `serverName`.
 export function isUserOfMatrixServer(
   userId: string,

@@ -12,8 +12,8 @@ import {
   upsert,
 } from '../expression.ts';
 import { aiBotUsername, submissionBotUsername } from '../constants.ts';
-import { getMatrixUsername } from '../matrix-client.ts';
-import { isMatrixUserId, isUserOfMatrixServer } from '../matrix-server-name.ts';
+import { getMatrixUsername, isMatrixUserId } from '../matrix-client.ts';
+import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import {
   accountCheck,
   effectiveRealmPermissions,

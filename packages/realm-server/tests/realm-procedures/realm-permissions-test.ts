@@ -251,6 +251,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           '@mary:example.test ',
           '@ma ry:example.test',
           '@mary:/example.test',
+          '@Mary:example.test',
         ].map((name): [string, string] => [
           body({ [name]: ['read', 'write'] }),
           `The request body does not specify realm permissions correctly: ${JSON.stringify(name)} is not a user: name a user by their full Matrix id, such as @someone:example.com, or use * or users`,

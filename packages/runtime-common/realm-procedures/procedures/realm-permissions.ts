@@ -9,7 +9,7 @@
 // decides that; the work judges only what a change asks for.
 
 import type { RealmPermissions } from '../../index.ts';
-import { isMatrixUserId } from '../../matrix-server-name.ts';
+import { isMatrixUserId } from '../../matrix-client.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
 import type {
