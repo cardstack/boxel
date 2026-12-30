@@ -1437,6 +1437,16 @@ export default class Room extends Component<Signature> {
   }
 
   private maybeRetryAction = (messageIndex: number, message: Message) => {
+    // A message of the reader's that failed to send blocks the composer
+    // wherever it sits, so it offers Retry wherever it sits: a reply that
+    // arrived while it was sending can put it above the last message.
+    if (
+      message.status === 'not_sent' &&
+      message.author.userId === this.matrixService.userId &&
+      message.isRetryable
+    ) {
+      return () => this.resendMessage(message);
+    }
     if (this.isLastMessage(messageIndex) && message.isRetryable) {
       return this.resendLastMessage;
     }
@@ -1760,6 +1770,18 @@ export default class Room extends Component<Signature> {
   }
 
   @action private resendLastMessage() {
+    let myMessages = this.messages.filter(
+      (message) => message.author.userId === this.matrixService.userId,
+    );
+    if (myMessages.length === 0) {
+      throw new Error(
+        'Bug: should not be able to resend a message that does not exist.',
+      );
+    }
+    this.resendMessage(myMessages[myMessages.length - 1]!);
+  }
+
+  private resendMessage(message: Message) {
     // A second click must not send twice.
     if (this.sendingRoomIds.has(this.args.roomId)) {
       return;
@@ -1769,26 +1791,15 @@ export default class Room extends Component<Signature> {
         'Bug: should not be able to resend a message without a room.',
       );
     }
-
-    let myMessages = this.messages.filter(
-      (message) => message.author.userId === this.matrixService.userId,
-    );
-    if (myMessages.length === 0) {
-      throw new Error(
-        'Bug: should not be able to resend a message that does not exist.',
-      );
-    }
-    let myLastMessage = myMessages[myMessages.length - 1];
-
     this.sendToOpenRoom.perform(
-      myLastMessage.body,
-      myLastMessage!.attachedCardIds || [],
-      myLastMessage.attachedFiles,
-      myLastMessage.clientGeneratedId,
+      message.body,
+      message.attachedCardIds || [],
+      message.attachedFiles,
+      message.clientGeneratedId,
       true,
       // A retry resends the message as it was: one the app composed stays
       // unmarked.
-      myLastMessage.typedByUser === true,
+      message.typedByUser === true,
     );
   }
 

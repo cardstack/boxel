@@ -961,7 +961,7 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
     );
   });
 
-  test('a send a reload interrupted sorts after replies that arrived during it and can be retried', async function (assert) {
+  test('a send a reload interrupted offers Retry even above a reply that arrived during it', async function (assert) {
     window.localStorage.removeItem(AiAssistantPendingSends);
 
     setCardInOperatorModeState(`${testRealmURL}Person/fadhlan`);
@@ -1008,18 +1008,18 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
     ).hydratedPendingSendRooms.delete(roomId);
     matrixService.ensurePendingSendsHydrated(roomId);
 
-    // The failed message is the last one, where its Retry shows, not above
-    // the reply where nothing says why the composer is blocked.
-    await waitFor('[data-test-message-idx="1"] [data-test-user-message]');
+    // The failed message keeps its place above the reply, and still offers
+    // Retry there: it blocks the composer, so it must say so.
+    await waitFor('[data-test-message-idx="1"]');
     assert
       .dom('[data-test-message-idx="0"]')
-      .containsText('Reply that landed during the send');
-    assert
-      .dom('[data-test-message-idx="1"]')
       .containsText('Sent just before the reload');
     assert
+      .dom('[data-test-message-idx="1"]')
+      .containsText('Reply that landed during the send');
+    assert
       .dom(
-        '[data-test-message-idx="1"] [data-test-alert-action-button="Retry"]',
+        '[data-test-message-idx="0"] [data-test-alert-action-button="Retry"]',
       )
       .exists('the failed message offers Retry');
 
@@ -1027,7 +1027,7 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
     assert.dom('[data-test-send-message-btn]').isDisabled();
 
     await click(
-      '[data-test-message-idx="1"] [data-test-alert-action-button="Retry"]',
+      '[data-test-message-idx="0"] [data-test-alert-action-button="Retry"]',
     );
     await waitFor('[data-test-user-message]:not(.is-pending)');
     await settled();

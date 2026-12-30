@@ -88,24 +88,14 @@ import type { Skill } from '@cardstack/base/skill';
 import type { TaskInstance } from 'ember-concurrency';
 import type { IRoomEvent } from 'matrix-js-sdk';
 
-// Statuses of a send that failed: the server never got it, so nothing it
-// holds answers it. It goes after every confirmed item, where its Retry
-// shows; above a later reply, it would block the composer with nothing on
-// screen to say why.
-const FAILED_SEND_STATUSES: ReadonlySet<string> = new Set([
-  'not_sent',
-  'cancelled',
-]);
-
-// Statuses of an event the server hasn't confirmed: one this client is still
-// sending, whose origin_server_ts is this client's clock, not the server's,
-// and one that failed to send.
-const UNCONFIRMED_EVENT_STATUSES: ReadonlySet<string> = new Set([
+// Statuses of an event this client is still sending. Until the server's copy
+// arrives, its origin_server_ts is this client's clock, not the server's. A
+// send that failed ('not_sent', 'cancelled') keeps the time it was made.
+const IN_FLIGHT_EVENT_STATUSES: ReadonlySet<string> = new Set([
   'encrypting',
   'queued',
   'sending',
   'sent',
-  ...FAILED_SEND_STATUSES,
 ]);
 
 // Statuses of a message the transcript shows as still sending. 'sent' is not
@@ -119,15 +109,8 @@ export function isPendingMessage(message: Pick<Message, 'status'>): boolean {
   return message.status != null && PENDING_MESSAGE_STATUSES.has(message.status);
 }
 
-function isUnconfirmedMessage(message: Pick<Message, 'status'>): boolean {
-  return (
-    isPendingMessage(message) ||
-    (message.status != null && FAILED_SEND_STATUSES.has(message.status))
-  );
-}
-
-// Sorts items the server hasn't confirmed after every confirmed item, in the
-// order they were sent, and confirmed items by time.
+// Sorts items still being sent after every confirmed item, in the order they
+// were sent, and confirmed items by time.
 function inFlightLast<T>(
   isInFlight: (item: T) => boolean,
   time: (item: T) => number,
@@ -389,15 +372,14 @@ export class RoomResource extends Resource<Args> {
     if (this.roomId == undefined) {
       return [];
     }
-    // A message the server hasn't confirmed, still sending or failed, comes
-    // after every message it has, as in `events`: until its server copy
-    // arrives its time is provisional, and a confirmed message can arrive
-    // with a later one.
+    // A message this client is still sending comes after every message the
+    // server has confirmed, as in `events`: until its server copy arrives its
+    // time is provisional, and a confirmed message can arrive with a later one.
     return [...this._messageCache.values()]
       .filter((m) => m.roomId === this.roomId)
       .filter((m) => !m.continuationOf)
       .sort(
-        inFlightLast<Message>(isUnconfirmedMessage, (m) => m.created.getTime()),
+        inFlightLast<Message>(isPendingMessage, (m) => m.created.getTime()),
       );
   }
 
@@ -508,15 +490,15 @@ export class RoomResource extends Resource<Args> {
   }
 
   // The room's events in timeline order: by origin_server_ts, except that an
-  // event the server hasn't confirmed, still sending or failed, comes after
-  // every event it has. It is newer than all of them, whatever this client's
-  // clock says. A copy, so the room's own list keeps its order.
+  // event this client is still sending comes after every event the server has
+  // confirmed. It is newer than all of them, whatever this client's clock
+  // says. A copy, so the room's own list keeps its order.
   @cached
   get events(): DiscreteMatrixEvent[] {
     return [...this.rawEvents].sort(
       inFlightLast(
         (event) =>
-          event.status != null && UNCONFIRMED_EVENT_STATUSES.has(event.status),
+          event.status != null && IN_FLIGHT_EVENT_STATUSES.has(event.status),
         (event) => event.origin_server_ts,
       ),
     );
