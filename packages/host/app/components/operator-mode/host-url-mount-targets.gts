@@ -232,7 +232,7 @@ export default class HostURLMountTargets extends Component<Signature> {
                         data-take-over
                         {{on 'click' (fn this.askToTakeOver site)}}
                         data-test-take-over
-                      >Unpublish and use this address</Button>
+                      >Unpublish old published workspace and use this address</Button>
                     {{else}}
                       <Button
                         class='download'

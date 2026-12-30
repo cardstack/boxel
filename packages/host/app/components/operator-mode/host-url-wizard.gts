@@ -422,7 +422,7 @@ export default class HostURLWizard extends Component<Signature> {
                           @size='sm'
                           {{on 'click' this.openPolicyCard}}
                           data-test-visitor-access-open-policy
-                        >Change in policy card</Button>
+                        >Adjust card visibility policies in the policy card</Button>
                       </div>
                     {{/if}}
                   </Alert>
@@ -515,9 +515,11 @@ export default class HostURLWizard extends Component<Signature> {
       .policy-action {
         margin-top: var(--boxel-sp-2xs);
       }
-      /* Stands out from the alert's tint. */
+      /* Stands out from the alert's tint. The policy card's label is longer
+         than a narrow dialog is wide. */
       .alert-button {
         --pretui-button-secondary-bg: var(--background);
+        white-space: normal;
       }
       .error {
         color: var(--destructive-ink);
