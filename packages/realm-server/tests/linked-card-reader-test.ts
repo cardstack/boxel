@@ -2,12 +2,23 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
-import { computeContentHash, VirtualNetwork } from '@cardstack/runtime-common';
 import {
+  computeContentHash,
+  IndexWriter,
+  rri,
+  VirtualNetwork,
+  type Batch,
+  type JobInfo,
+} from '@cardstack/runtime-common';
+import {
+  linkedCardsForPass,
   withLinkedCardSnapshot,
   type LinkCheck,
+  type LinkedCardReader,
   type LinkedCardSnapshot,
+  type LivePass,
 } from '@cardstack/runtime-common/index-runner/linked-card-reader';
+import { WrittenFileRereads } from '@cardstack/runtime-common/index-runner/written-file-rereads';
 import { setupDB } from './helpers/index.ts';
 
 const REALM = 'http://127.0.0.1:4444/indexing/';
@@ -38,132 +49,132 @@ function cardFile(name: string) {
   });
 }
 
-module(basename(import.meta.filename), function () {
-  module('withLinkedCardSnapshot', function (hooks) {
-    let dbAdapter: PgAdapter;
-    // What each file URL serves, as a realm server would answer a
-    // card+source GET from the indexing realm.
-    // `hang` never answers, until the request is aborted.
-    let files: Map<string, { status: number; body?: string; hang?: true }>;
-    let fetched: string[];
+module(basename(import.meta.filename), function (hooks) {
+  let dbAdapter: PgAdapter;
+  // What each file URL serves, as a realm server would answer a
+  // card+source GET from the indexing realm.
+  // `hang` never answers, until the request is aborted.
+  let files: Map<string, { status: number; body?: string; hang?: true }>;
+  let fetched: string[];
 
-    let fetch: typeof globalThis.fetch = (async (
-      input: RequestInfo | URL,
-      init?: RequestInit,
-    ) => {
-      let url = String(input);
-      fetched.push(url);
-      let file = files.get(url) ?? { status: 404 };
-      if (file.hang) {
-        return await new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () =>
-            reject(init.signal?.reason),
-          );
-        });
-      }
-      return new Response(file.body ?? null, { status: file.status });
-    }) as typeof globalThis.fetch;
-
-    async function grant(realmURL: string, username: string, read: boolean) {
-      await dbAdapter.execute(
-        `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner) VALUES ($1, $2, $3, false, false)`,
-        { bind: [realmURL, username, read] },
-      );
+  let fetch: typeof globalThis.fetch = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
+    let url = String(input);
+    fetched.push(url);
+    let file = files.get(url) ?? { status: 404 };
+    if (file.hang) {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () =>
+          reject(init.signal?.reason),
+        );
+      });
     }
+    return new Response(file.body ?? null, { status: file.status });
+  }) as typeof globalThis.fetch;
 
-    // A committed instance row for the card at `cardURL`, built from
-    // `content`, and the file serving those bytes.
-    async function indexCard(
-      realmURL: string,
-      cardURL: string,
-      content: string,
-      opts: {
-        error?: boolean;
-        generation?: number;
-        indexedAt?: number;
-        deleted?: boolean;
-      } = {},
-    ) {
-      await dbAdapter.execute(
-        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, types, source_content_hash, has_error, error_doc, indexed_at, is_deleted)
+  async function grant(realmURL: string, username: string, read: boolean) {
+    await dbAdapter.execute(
+      `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner) VALUES ($1, $2, $3, false, false)`,
+      { bind: [realmURL, username, read] },
+    );
+  }
+
+  // A committed instance row for the card at `cardURL`, built from
+  // `content`, and the file serving those bytes.
+  async function indexCard(
+    realmURL: string,
+    cardURL: string,
+    content: string,
+    opts: {
+      error?: boolean;
+      generation?: number;
+      indexedAt?: number;
+      deleted?: boolean;
+    } = {},
+  ) {
+    await dbAdapter.execute(
+      `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, types, source_content_hash, has_error, error_doc, indexed_at, is_deleted)
          VALUES ($1, $2, 'instance', $8, $3, $4::jsonb, $5, $6, $7::jsonb, $9, $10)`,
-        {
-          bind: [
-            `${cardURL}.json`,
-            cardURL,
-            realmURL,
-            JSON.stringify([PERSON_TYPE]),
-            computeContentHash(content),
-            Boolean(opts.error),
-            opts.error ? JSON.stringify(BROKEN) : null,
-            opts.generation ?? 1,
-            opts.indexedAt ?? null,
-            Boolean(opts.deleted),
-          ],
-        },
-      );
-      files.set(`${cardURL}.json`, { status: 200, body: content });
-    }
-
-    // The ledger row of the commit that took `generation` in `realmURL`.
-    async function recordCommit(
-      realmURL: string,
-      generation: number,
-      committedAt: number,
-    ) {
-      await dbAdapter.execute(
-        `INSERT INTO realm_index_commits (realm_url, generation, base_generation, pass_id, committed_at) VALUES ($1, $2, $3, 'pass', $4)`,
-        { bind: [realmURL, generation, generation - 1, committedAt] },
-      );
-    }
-
-    function snapshot<T>(
-      fn: (snapshot: LinkedCardSnapshot) => Promise<T>,
-      opts: { fetchTimeoutMs?: number } = {},
-    ) {
-      let virtualNetwork = new VirtualNetwork();
-      virtualNetwork.addURLMapping(
-        new URL(ALIASED_REALM),
-        new URL(ALIASED_SERVED),
-      );
-      virtualNetwork.addRealmMapping('@cardstack/base/', ALIASED_SERVED);
-      return withLinkedCardSnapshot(
-        {
-          dbAdapter,
-          virtualNetwork,
-          realmURL: new URL(REALM),
-          realmUserId: REALM_USER,
-          fetch,
-          ...opts,
-        },
-        fn,
-      );
-    }
-
-    setupDB(hooks, {
-      beforeEach: async (adapter) => {
-        dbAdapter = adapter;
-        files = new Map();
-        fetched = [];
-        await grant(REALM, REALM_USER, true);
-        await grant(PUBLIC_REALM, '*', true);
-        await grant(SHARED_REALM, REALM_USER, true);
-        await grant(PRIVATE_REALM, '@someone:localhost', true);
-        await grant(ARCHIVED_REALM, '*', true);
-        await grant(NESTED_REALM, '@someone:localhost', true);
-        await grant(USERS_REALM, 'users', true);
-        await grant(POLICY_REALM, '@someone:localhost', true);
-        await grant(PRIVATE_ARCHIVED_REALM, '@someone:localhost', true);
-        // The migrations grant `*` read on the base realm, keyed by its alias.
-        for (let url of [ARCHIVED_REALM, PRIVATE_ARCHIVED_REALM]) {
-          await dbAdapter.execute(
-            `INSERT INTO realm_metadata (url, archived_at) VALUES ($1, NOW())`,
-            { bind: [url] },
-          );
-        }
+      {
+        bind: [
+          `${cardURL}.json`,
+          cardURL,
+          realmURL,
+          JSON.stringify([PERSON_TYPE]),
+          computeContentHash(content),
+          Boolean(opts.error),
+          opts.error ? JSON.stringify(BROKEN) : null,
+          opts.generation ?? 1,
+          opts.indexedAt ?? null,
+          Boolean(opts.deleted),
+        ],
       },
-    });
+    );
+    files.set(`${cardURL}.json`, { status: 200, body: content });
+  }
 
+  // The ledger row of the commit that took `generation` in `realmURL`.
+  async function recordCommit(
+    realmURL: string,
+    generation: number,
+    committedAt: number,
+  ) {
+    await dbAdapter.execute(
+      `INSERT INTO realm_index_commits (realm_url, generation, base_generation, pass_id, committed_at) VALUES ($1, $2, $3, 'pass', $4)`,
+      { bind: [realmURL, generation, generation - 1, committedAt] },
+    );
+  }
+
+  function readerOptions() {
+    let virtualNetwork = new VirtualNetwork();
+    virtualNetwork.addURLMapping(
+      new URL(ALIASED_REALM),
+      new URL(ALIASED_SERVED),
+    );
+    virtualNetwork.addRealmMapping('@cardstack/base/', ALIASED_SERVED);
+    return {
+      dbAdapter,
+      virtualNetwork,
+      realmURL: new URL(REALM),
+      realmUserId: REALM_USER,
+      fetch,
+    };
+  }
+
+  function snapshot<T>(
+    fn: (snapshot: LinkedCardSnapshot) => Promise<T>,
+    opts: { fetchTimeoutMs?: number } = {},
+  ) {
+    return withLinkedCardSnapshot({ ...readerOptions(), ...opts }, fn);
+  }
+
+  setupDB(hooks, {
+    beforeEach: async (adapter) => {
+      dbAdapter = adapter;
+      files = new Map();
+      fetched = [];
+      await grant(REALM, REALM_USER, true);
+      await grant(PUBLIC_REALM, '*', true);
+      await grant(SHARED_REALM, REALM_USER, true);
+      await grant(PRIVATE_REALM, '@someone:localhost', true);
+      await grant(ARCHIVED_REALM, '*', true);
+      await grant(NESTED_REALM, '@someone:localhost', true);
+      await grant(USERS_REALM, 'users', true);
+      await grant(POLICY_REALM, '@someone:localhost', true);
+      await grant(PRIVATE_ARCHIVED_REALM, '@someone:localhost', true);
+      // The migrations grant `*` read on the base realm, keyed by its alias.
+      for (let url of [ARCHIVED_REALM, PRIVATE_ARCHIVED_REALM]) {
+        await dbAdapter.execute(
+          `INSERT INTO realm_metadata (url, archived_at) VALUES ($1, NOW())`,
+          { bind: [url] },
+        );
+      }
+    },
+  });
+
+  module('withLinkedCardSnapshot', function () {
     test('reads a target as its committed row and file describe it, in a read-only transaction', async function (assert) {
       let content = cardFile('Mango');
       await indexCard(REALM, `${REALM}Person/mango`, content);
@@ -865,6 +876,460 @@ module(basename(import.meta.filename), function () {
         },
         { fetchTimeoutMs: 200 },
       );
+    });
+  });
+
+  module('linkedCardsForPass', function () {
+    const MANGO = `${REALM}Person/mango`;
+    const VAN_GOGH = `${REALM}Person/van-gogh`;
+
+    let jobId = 0;
+
+    // The batch of a pass of its own, which stages its rows as an index job's
+    // does.
+    async function startPass(): Promise<Batch> {
+      let jobInfo: JobInfo = {
+        jobId: ++jobId,
+        reservationId: 1,
+        priority: 0,
+        queueWaitMs: null,
+        concurrencyGroup: null,
+        laneFamily: null,
+      };
+      return await new IndexWriter(dbAdapter).createBatch(
+        new URL(REALM),
+        new VirtualNetwork(),
+        jobInfo,
+      );
+    }
+
+    // A reader for a round of `batch`'s pass that visits the cards at `visits`.
+    function linksOf(
+      batch: Batch,
+      visits: string[] = [],
+      pass: Partial<LivePass> = {},
+    ): LinkedCardReader {
+      return linkedCardsForPass({
+        ...readerOptions(),
+        pass: {
+          stagingId: batch.stagingId,
+          visits: new Set(visits.map((id) => `${id}.json`)),
+          whenStaged: (urls) => batch.flushRowsOf(urls),
+          ...pass,
+        },
+      });
+    }
+
+    // What the visit of a card gives the batch, which holds it in its buffer.
+    async function visit(batch: Batch, cardURL: string, broken = false) {
+      let url = new URL(`${cardURL}.json`);
+      await batch.bufferEntry(
+        url,
+        broken
+          ? {
+              type: 'instance-error',
+              error: { message: 'boom', status: 500, additionalErrors: null },
+            }
+          : {
+              type: 'instance',
+              resource: {
+                id: rri(cardURL),
+                type: 'card',
+                attributes: { name: 'as staged' },
+                meta: {
+                  adoptsFrom: { module: rri(`${REALM}person`), name: 'Person' },
+                },
+              },
+              lastModified: 1,
+              resourceCreatedAt: 1,
+              searchData: {},
+              deps: new Set<string>(),
+              displayNames: ['Person'],
+              types: [PERSON_TYPE],
+            },
+      );
+    }
+
+    function found(cardURL: string, content: string) {
+      return {
+        status: 'found' as const,
+        fileURL: `${cardURL}.json`,
+        content,
+        sourceContentHash: null,
+        types: null,
+        offSnapshot: false,
+      };
+    }
+
+    // The status a read of the card gives, once a check of a link to it has
+    // given the same.
+    async function statusOf(
+      assert: Assert,
+      links: LinkedCardReader,
+      cardURL: string,
+    ) {
+      let read = await links.read(cardURL);
+      let [check] = await links.linkStatuses([{ id: cardURL, kind: 'card' }]);
+      assert.strictEqual(
+        check.status,
+        read.status,
+        `a check of a link to ${cardURL} agrees with a read of it`,
+      );
+      return read.status;
+    }
+
+    test('reads a target visited earlier in the pass from its staged row and its file', async function (assert) {
+      let content = cardFile('Mango');
+      files.set(`${MANGO}.json`, { status: 200, body: content });
+      await indexCard(REALM, VAN_GOGH, cardFile('Van Gogh'));
+      let batch = await startPass();
+      await visit(batch, MANGO);
+      await visit(batch, VAN_GOGH, true);
+
+      let links = linksOf(batch, [MANGO, VAN_GOGH]);
+      assert.deepEqual(
+        await links.read(MANGO),
+        found(MANGO, content),
+        "a new card's fields come from its file, not from its row",
+      );
+      let failed = await links.read(VAN_GOGH);
+      assert.strictEqual(
+        'reason' in failed ? failed.reason : failed.status,
+        'error-row',
+        'a target that failed is broken, whatever its committed row says',
+      );
+      assert.strictEqual(await statusOf(assert, links, MANGO), 'found');
+      assert.strictEqual(await statusOf(assert, links, VAN_GOGH), 'error');
+    });
+
+    test('a target the pass has yet to visit is what its file says, whether or not the pass has staged its deletion', async function (assert) {
+      let gone = `${REALM}Person/gone`;
+      let notCard = `${REALM}Person/not-a-card`;
+      let notJSON = `${REALM}Person/not-json`;
+      let visits = [MANGO, gone, notCard, notJSON];
+      for (let id of visits) {
+        await indexCard(REALM, id, cardFile('Before'), { error: id === MANGO });
+      }
+      files.delete(`${gone}.json`);
+      files.set(`${notCard}.json`, { status: 200, body: '{"data":[]}' });
+      files.set(`${notJSON}.json`, { status: 200, body: '{' });
+
+      let fromScratch = await startPass();
+      let incremental = await startPass();
+      await incremental.invalidate(visits.map((id) => new URL(`${id}.json`)));
+      for (let batch of [fromScratch, incremental]) {
+        let links = linksOf(batch, visits);
+        assert.deepEqual(
+          await links.read(MANGO),
+          found(MANGO, cardFile('Before')),
+          'the error on its committed row is from an earlier pass',
+        );
+        for (let [id, status] of [
+          [MANGO, 'found'],
+          [gone, 'not-found'],
+          [notCard, 'not-found'],
+          [notJSON, 'not-found'],
+        ]) {
+          assert.strictEqual(await statusOf(assert, links, id), status, id);
+        }
+      }
+    });
+
+    test('two new cards that link to each other both read as found, in either order', async function (assert) {
+      files.set(`${MANGO}.json`, { status: 200, body: cardFile('Mango') });
+      files.set(`${VAN_GOGH}.json`, { status: 200, body: cardFile('Vincent') });
+      let batch = await startPass();
+      let links = linksOf(batch, [MANGO, VAN_GOGH]);
+
+      let ahead = await links.read(VAN_GOGH);
+      assert.deepEqual(ahead, found(VAN_GOGH, cardFile('Vincent')));
+      await visit(batch, MANGO);
+      assert.deepEqual(
+        await links.read(MANGO),
+        found(MANGO, cardFile('Mango')),
+      );
+      await visit(batch, VAN_GOGH);
+      assert.deepEqual(
+        await links.read(VAN_GOGH),
+        ahead,
+        'a target reads the same before its visit and after it',
+      );
+    });
+
+    test('a target read before its visit is broken once the visit fails', async function (assert) {
+      files.set(`${MANGO}.json`, { status: 200, body: cardFile('Mango') });
+      let batch = await startPass();
+      let links = linksOf(batch, [MANGO]);
+      assert.strictEqual(await statusOf(assert, links, MANGO), 'found');
+      await visit(batch, MANGO, true);
+      assert.strictEqual(await statusOf(assert, links, MANGO), 'error');
+    });
+
+    test('waits for the rows of a visit that has ended', async function (assert) {
+      files.set(`${MANGO}.json`, { status: 200, body: cardFile('Mango') });
+      let batch = await startPass();
+      let endVisit!: () => void;
+      let visitEnds = new Promise<void>((resolve) => (endVisit = resolve));
+      let links = linksOf(batch, [MANGO], {
+        whenStaged: async (urls) => {
+          await visitEnds;
+          await batch.flushRowsOf(urls);
+        },
+      });
+      let read = links.read(MANGO);
+      await visit(batch, MANGO, true);
+      endVisit();
+      assert.strictEqual((await read).status, 'error');
+    });
+
+    test('a target the pass deleted is missing, even while its file is still served', async function (assert) {
+      await indexCard(REALM, MANGO, cardFile('Mango'));
+      let batch = await startPass();
+      await batch.invalidate([new URL(`${MANGO}.json`)]);
+      assert.strictEqual(
+        await statusOf(assert, linksOf(batch), MANGO),
+        'not-found',
+      );
+    });
+
+    test("never reads another pass's staged rows", async function (assert) {
+      await indexCard(REALM, MANGO, cardFile('Mango'));
+      files.set(`${VAN_GOGH}.json`, { status: 200, body: cardFile('Vincent') });
+      let peer = await startPass();
+      await visit(peer, MANGO, true);
+      await visit(peer, VAN_GOGH);
+      await peer.flushWriteBuffer();
+
+      let links = linksOf(await startPass());
+      assert.strictEqual(await statusOf(assert, links, MANGO), 'found');
+      assert.strictEqual(
+        await statusOf(assert, links, VAN_GOGH),
+        'not-found',
+        'a card only the peer has indexed',
+      );
+    });
+
+    test('reads a file that is ahead of its row, or gone, as it is', async function (assert) {
+      let shared = `${SHARED_REALM}Person/1`;
+      let gone = `${REALM}Person/gone`;
+      await indexCard(REALM, MANGO, cardFile('Before'));
+      await indexCard(SHARED_REALM, shared, cardFile('Before'));
+      await indexCard(REALM, gone, cardFile('Gone'));
+      let edited = cardFile('After');
+      files.set(`${MANGO}.json`, { status: 200, body: edited });
+      files.set(`${shared}.json`, { status: 200, body: edited });
+      files.delete(`${gone}.json`);
+
+      let links = linksOf(await startPass());
+      assert.deepEqual(await links.read(MANGO), found(MANGO, edited));
+      assert.deepEqual(await links.read(shared), found(shared, edited));
+      assert.deepEqual(await links.read(gone), { status: 'not-found' });
+    });
+
+    test("keeps the snapshot's rules for other realms and other servers", async function (assert) {
+      await dbAdapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
+         VALUES ($1, $2, 'instance', 1, $3, $4::jsonb)`,
+        {
+          bind: [
+            `${POLICY_REALM}realm.json`,
+            `${POLICY_REALM}realm`,
+            POLICY_REALM,
+            JSON.stringify({ attributes: { policy: 'Policy/main' } }),
+          ],
+        },
+      );
+      for (let realm of [
+        PUBLIC_REALM,
+        SHARED_REALM,
+        PRIVATE_REALM,
+        NESTED_REALM,
+        ARCHIVED_REALM,
+        POLICY_REALM,
+      ]) {
+        await indexCard(realm, `${realm}Person/1`, cardFile('One'));
+      }
+      await indexCard(PUBLIC_REALM, `${PUBLIC_REALM}Person/bad`, 'x', {
+        error: true,
+      });
+      files.set(`${PUBLIC_REALM}Person/new.json`, {
+        status: 200,
+        body: cardFile('New'),
+      });
+      files.set(`${OTHER_SERVER}Person/1.json`, {
+        status: 200,
+        body: cardFile('Far'),
+      });
+
+      let links = linksOf(await startPass());
+      let outcome = async (id: string) => {
+        await statusOf(assert, links, id);
+        let read = await links.read(id);
+        return read.status === 'error' ? read.reason : read.status;
+      };
+      for (let [id, expected] of [
+        [`${PUBLIC_REALM}Person/1`, 'found'],
+        [`${SHARED_REALM}Person/1`, 'found'],
+        [`${PUBLIC_REALM}Person/bad`, 'error-row'],
+        // Its realm has yet to index it.
+        [`${PUBLIC_REALM}Person/new`, 'not-found'],
+        [`${PRIVATE_REALM}Person/1`, 'unreadable'],
+        [`${NESTED_REALM}Person/1`, 'unreadable'],
+        [`${POLICY_REALM}Person/1`, 'unreadable-under-policy'],
+        [`${ARCHIVED_REALM}Person/1`, 'archived'],
+        [`${OTHER_SERVER}Person/1`, 'found'],
+        [`${OTHER_SERVER}Person/none`, 'not-found'],
+      ]) {
+        assert.strictEqual(await outcome(id), expected, id);
+      }
+      assert.deepEqual(links.offSnapshotReads, [
+        `${OTHER_SERVER}Person/1`,
+        `${OTHER_SERVER}Person/none`,
+      ]);
+    });
+
+    test('reads what a peer commits between two reads, and a new reader reads all of it', async function (assert) {
+      await indexCard(REALM, MANGO, cardFile('Mango'));
+      await indexCard(REALM, VAN_GOGH, cardFile('Van Gogh'));
+      let batch = await startPass();
+      let links = linksOf(batch);
+      assert.strictEqual(await statusOf(assert, links, MANGO), 'found');
+
+      let peer = await startPass();
+      await peer.invalidate(
+        [MANGO, VAN_GOGH].map((id) => new URL(`${id}.json`)),
+      );
+      await peer.done();
+      files.delete(`${MANGO}.json`);
+      files.delete(`${VAN_GOGH}.json`);
+
+      assert.strictEqual(await statusOf(assert, links, VAN_GOGH), 'not-found');
+      assert.strictEqual(
+        await statusOf(assert, links, MANGO),
+        'found',
+        'a reader keeps the answers it gave',
+      );
+      assert.strictEqual(
+        await statusOf(assert, linksOf(batch), MANGO),
+        'not-found',
+        "the next round's reader starts afresh",
+      );
+    });
+
+    test('holds no connection while it fetches a file or between reads', async function (assert) {
+      let batch = await startPass();
+      let ids = [MANGO, `${PUBLIC_REALM}Person/1`, `${OTHER_SERVER}Person/1`];
+      await indexCard(PUBLIC_REALM, ids[1], cardFile('P'));
+      files.set(`${MANGO}.json`, { status: 200, body: cardFile('Mango') });
+      files.set(`${ids[2]}.json`, { status: 200, body: cardFile('Far') });
+      let inUse: number[] = [];
+      let answer = fetch;
+      fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        inUse.push(dbAdapter.connectionStats.inUse);
+        return await answer(input, init);
+      }) as typeof globalThis.fetch;
+      try {
+        let links = linksOf(batch, [MANGO]);
+        for (let id of ids) {
+          assert.strictEqual((await links.read(id)).status, 'found');
+          inUse.push(dbAdapter.connectionStats.inUse);
+        }
+      } finally {
+        fetch = answer;
+      }
+      assert.deepEqual(inUse, [0, 0, 0, 0, 0, 0]);
+    });
+
+    test("reads a linked file's metadata once the pass's view says the file is there", async function (assert) {
+      let names = ['new', 'staged', 'failed', 'gone', 'deleted'];
+      let urlOf = (name: string) => `${REALM}images/${name}.svg`;
+      for (let name of names) {
+        files.set(urlOf(name), { status: 200, body: `{"data":"${name}"}` });
+      }
+      files.delete(urlOf('gone'));
+      await dbAdapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url)
+         VALUES ($1, $1, 'file', 1, $2)`,
+        { bind: [urlOf('deleted'), REALM] },
+      );
+      let batch = await startPass();
+      await batch.invalidate([new URL(urlOf('deleted'))]);
+      await batch.bufferEntry(new URL(urlOf('staged')), {
+        type: 'file',
+        lastModified: 1,
+        resourceCreatedAt: 1,
+        deps: new Set<string>(),
+        searchData: {},
+      });
+      await batch.bufferEntry(new URL(urlOf('failed')), {
+        type: 'file-error',
+        error: { message: 'boom', status: 500, additionalErrors: null },
+      });
+      let links = linksOf(batch, [], {
+        visits: new Set(['new', 'staged', 'failed', 'gone'].map(urlOf)),
+      });
+
+      let reads = await Promise.all(
+        names.map((name) => links.readFile(urlOf(name))),
+      );
+      let expected = ['found', 'found', 'error', 'not-found', 'not-found'];
+      assert.deepEqual(
+        reads.map(({ status }) => status),
+        expected,
+      );
+      assert.deepEqual(reads[0], {
+        status: 'found',
+        fileURL: urlOf('new'),
+        content: '{"data":"new"}',
+      });
+      let checks = await links.linkStatuses(
+        names.map((name) => ({ id: urlOf(name), kind: 'file' })),
+      );
+      assert.deepEqual(
+        checks.map(({ status }) => status),
+        expected,
+      );
+    });
+
+    test('reads again a file the realm just created that reads as missing', async function (assert) {
+      let batch = await startPass();
+      let recorded = new Map([[`${MANGO}.json`, 1_000]]);
+      let links = linksOf(batch, [MANGO, VAN_GOGH], {
+        rereads: {
+          budget: new WrittenFileRereads({
+            delaysMs: [1, 1],
+            sleep: async () => {
+              files.set(`${MANGO}.json`, {
+                status: 200,
+                body: cardFile('Mango'),
+              });
+            },
+            now: () => 1_000_000,
+          }),
+          recordedCreatedAt: async (url) => recorded.get(url),
+        },
+      });
+      assert.strictEqual((await links.read(VAN_GOGH)).status, 'not-found');
+      assert.deepEqual(
+        fetched,
+        [`${VAN_GOGH}.json`],
+        'a file the realm has no record of is missing at once',
+      );
+      assert.strictEqual((await links.read(MANGO)).status, 'found');
+    });
+
+    test('a row buffered while a read lands the rows before it is kept', async function (assert) {
+      let batch = await startPass();
+      await visit(batch, MANGO, true);
+      let landing = batch.flushRowsOf([`${MANGO}.json`]);
+      // Lets the flush take the buffer's rows and start writing them.
+      await new Promise((resolve) => setImmediate(resolve));
+      await visit(batch, VAN_GOGH, true);
+      await landing;
+
+      let links = linksOf(batch, [MANGO, VAN_GOGH]);
+      assert.strictEqual((await links.read(MANGO)).status, 'error');
+      assert.strictEqual((await links.read(VAN_GOGH)).status, 'error');
     });
   });
 });
