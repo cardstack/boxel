@@ -1,10 +1,12 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'fs';
@@ -172,6 +174,19 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
     assert.strictEqual(asked.length, 4, 'the realm server decides each');
+  });
+
+  test('a link or a FIFO is no file on the volume', async function (assert) {
+    let outside = join(realmsRootPath, 'outside.md');
+    writeFileSync(outside, 'outside the realm');
+    symlinkSync(outside, join(directory, 'link.md'));
+    execFileSync('mkfifo', [join(directory, 'fifo.md')]);
+    let disk = await reader();
+    for (let name of ['link.md', 'fifo.md']) {
+      served.set(REALM + name, 'served');
+      let file = await disk.readFile(new URL(REALM + name));
+      assert.strictEqual(file?.content, 'served', name);
+    }
   });
 
   test('a card whose bytes aren’t UTF-8 is read as the realm server sends it', async function (assert) {

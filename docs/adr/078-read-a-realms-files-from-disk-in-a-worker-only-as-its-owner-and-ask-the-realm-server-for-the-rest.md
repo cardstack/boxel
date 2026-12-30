@@ -68,8 +68,11 @@ drop a card that was just written.
 
 A call on a network filesystem that has stalled doesn't fail; it waits until
 the filesystem answers, so only a timeout tells a worker that it has. The realm
-server reads the same filesystem. Asking it instead would move the wait there,
-add load while it stalls too, and hide the stall.
+server reads the same filesystem. When the filesystem itself has stalled,
+asking the realm server instead would move the wait there, add load while it
+stalls too, and hide the stall. When only the worker's own mount has stalled or
+fails, the realm server could still answer. The job fails then too: the worker
+can't tell the two apart, and answering over HTTP would hide a broken mount.
 
 A worker runs no JavaScript that a card or a script supplies; that stays in
 the prerender service, which has no mount. A card's formulas are BXL, which has

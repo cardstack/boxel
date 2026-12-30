@@ -11,6 +11,7 @@
 // the same volume, so asking it instead would only move the problem there.
 
 import { isUtf8 } from 'node:buffer';
+import { constants } from 'node:fs';
 import {
   DiskTimeoutError,
   hasExecutableExtension,
@@ -80,7 +81,7 @@ async function realmDirectory(
 }
 
 function isMiss(error: any): boolean {
-  return ['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error?.code);
+  return ['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP'].includes(error?.code);
 }
 
 async function withinTimeout<T>(path: string, work: Promise<T>): Promise<T> {
@@ -172,7 +173,12 @@ async function readFromVolume(file: string): Promise<VolumeRead | undefined> {
 async function readOnce(
   file: string,
 ): Promise<VolumeRead | 'changed' | undefined> {
-  let handle = await open(file, 'r');
+  // A symlink isn't followed, since it can lead out of the realm. Opening a
+  // FIFO doesn't wait for a writer.
+  let handle = await open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
   try {
     let before = await limitFileOperation(() => handle.stat());
     if (!before.isFile()) {
