@@ -1646,7 +1646,8 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
       // source was not resident, and one over a broken target arrive here alike
       // and are all spelled the same way in the row: no entry. Nor does the
       // `brokenLinks` diagnostic recover the distinction — `getBrokenLinks` skips
-      // `computeVia` fields, so a broken computed link is invisible there too.
+      // `computeVia` fields, so a broken computed link is invisible there too. An
+      // `ownRealm` link is the exception: `getBrokenLinks` reports a broken one.
       // In practice the render route's settle loop drains the store before this
       // runs, so a resolvable source is resident; the residual ambiguity is a
       // genuinely broken target, which indexes clean and silent.

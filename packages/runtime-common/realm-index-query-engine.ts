@@ -146,7 +146,8 @@ interface QueryFieldPlanEntry {
 type QueryFieldPlanCache = Map<string, Promise<QueryFieldPlanEntry[]>>;
 
 // Whether a type's field is an `ownRealm` link, by type and field path.
-type OwnRealmFieldCache = Map<string, boolean>;
+// Undefined where the type or the field couldn't be looked up.
+type OwnRealmFieldCache = Map<string, boolean | undefined>;
 
 // A single assembly pass's memo of `queryTargetsFileMeta` answers, keyed by
 // the type refs a query field's filter names. Whether the realm holds file
@@ -901,6 +902,11 @@ export class RealmIndexQueryEngine {
   ): Promise<EntryCollectionDocument> {
     let { htmlResources, cssById, iconById, itemResources, fullItemRoots } =
       resources;
+    // The assembly pass below does this for the cards it adds, and doesn't run
+    // for a sparse item or a prerender's search.
+    if (opts?.withholdOwnRealmConfig) {
+      await this.withoutOwnRealmLinks(itemResources, this.realmURL, opts);
+    }
     let included: EntryIncludedResource[] = [
       ...htmlResources,
       ...cssById.values(),
@@ -1105,6 +1111,8 @@ export class RealmIndexQueryEngine {
       if (truncated) {
         doc.meta = { ...doc.meta, linkClosureTruncated: true };
       }
+    } else if (opts?.withholdOwnRealmConfig) {
+      await this.withoutOwnRealmLinks([doc.data], this.realmURL, opts);
     }
     relativizeDocument(doc, this.realmURL, this.#realm.virtualNetwork);
     await this.attachRealmInfo(doc);
@@ -1380,17 +1388,57 @@ export class RealmIndexQueryEngine {
     }
   }
 
+  // Leaves the `ownRealm` links out of resources sent to a caller who may not
+  // read the realm's config (ADR 077 §1.6). A link to the config whose field
+  // can't be looked up may be one, so it is left out too.
+  private async withoutOwnRealmLinks(
+    resources: (LooseCardResource | FileMetaResource)[],
+    realmURL: URL,
+    opts: Options | undefined,
+    cache: OwnRealmFieldCache = new Map(),
+  ): Promise<void> {
+    let vn = this.#realm.virtualNetwork;
+    let realmPath = new RealmPaths(realmURL, vn);
+    for (let resource of resources) {
+      for (let { relationship, key, fieldName } of relationshipEntries(
+        resource.relationships,
+      )) {
+        if (!relationship.links?.self) {
+          continue;
+        }
+        let linkURL = vn.resolveURL(
+          relationship.links.self,
+          resource.id ? vn.toURL(resource.id) : realmURL,
+        );
+        if (
+          linkURL.pathname.endsWith('/realm') &&
+          realmPath.inRealm(linkURL) &&
+          (await this.isOwnRealmField(
+            resource,
+            fieldName,
+            realmURL,
+            opts,
+            cache,
+          )) !== false
+        ) {
+          delete resource.relationships![key];
+        }
+      }
+    }
+  }
+
   // Whether a resource's relationship is an `ownRealm` link, which its type's
-  // definition says. A field inside a list has the item's position in its path.
+  // definition says, or undefined where the definition can't be read or has no
+  // such field. A field inside a list has the item's position in its path.
   private async isOwnRealmField(
     resource: LooseCardResource | FileMetaResource,
     fieldName: string,
     realmURL: URL,
     opts: Options | undefined,
     cache: OwnRealmFieldCache,
-  ): Promise<boolean> {
+  ): Promise<boolean | undefined> {
     if (!resource.meta?.adoptsFrom) {
-      return false;
+      return undefined;
     }
     let codeRef = codeRefWithAbsoluteIdentifier(
       resource.meta.adoptsFrom,
@@ -1399,31 +1447,31 @@ export class RealmIndexQueryEngine {
       this.#realm.virtualNetwork,
     );
     if (!isResolvedCodeRef(codeRef)) {
-      return false;
+      return undefined;
     }
     let path = fieldName
       .split('.')
       .filter((segment) => !/^\d+$/.test(segment))
       .join('.');
     let key = `${internalKeyFor(codeRef, undefined, this.#realm.virtualNetwork)}#${path}`;
-    let isOwnRealm = cache.get(key);
-    if (isOwnRealm === undefined) {
+    if (!cache.has(key)) {
       let lookup = async (ref: CodeRef) =>
         isResolvedCodeRef(ref)
           ? await this.lookupDefinitionForOpts(ref, opts)
           : undefined;
+      let isOwnRealm: boolean | undefined;
       try {
         let definition = await lookup(codeRef);
         let field = definition && (await getFieldDef(definition, path, lookup));
-        isOwnRealm = field?.ownRealm === true;
+        isOwnRealm = field && field.ownRealm === true;
       } catch {
         // A linked card whose type can't be read is still part of the
-        // response, and its links are followed like any other's.
-        isOwnRealm = false;
+        // response.
+        isOwnRealm = undefined;
       }
       cache.set(key, isOwnRealm);
     }
-    return isOwnRealm;
+    return cache.get(key);
   }
 
   private async lookupDefinitionForOpts(
@@ -2399,32 +2447,12 @@ export class RealmIndexQueryEngine {
       // Step 1c: leave out the `ownRealm` links of a caller who may not read
       // the realm's config, before anything names or fetches their target.
       if (opts?.withholdOwnRealmConfig) {
-        for (let { resource } of layer) {
-          for (let { relationship, key, fieldName } of relationshipEntries(
-            resource.relationships,
-          )) {
-            if (!relationship.links?.self) {
-              continue;
-            }
-            let linkURL = vnForIdentity.resolveURL(
-              relationship.links.self,
-              resource.id ? vnForIdentity.toURL(resource.id) : realmURL,
-            );
-            if (
-              linkURL.pathname.endsWith('/realm') &&
-              realmPath.inRealm(linkURL) &&
-              (await this.isOwnRealmField(
-                resource,
-                fieldName,
-                realmURL,
-                opts,
-                ownRealmFields,
-              ))
-            ) {
-              delete resource.relationships![key];
-            }
-          }
-        }
+        await this.withoutOwnRealmLinks(
+          layer.map(({ resource }) => resource),
+          realmURL,
+          opts,
+          ownRealmFields,
+        );
       }
 
       // A caller that wants the links resolved but not side-loaded stops
@@ -2622,7 +2650,7 @@ export class RealmIndexQueryEngine {
                 realmURL,
                 opts,
                 ownRealmFields,
-              )),
+              )) === true,
           });
         }
       }

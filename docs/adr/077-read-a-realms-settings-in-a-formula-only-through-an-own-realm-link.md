@@ -70,9 +70,11 @@ to `realm.json` is followed like any other.
 
 A caller a realm admits only through its policy, signed in or not, MUST NOT be
 sent `realm.json` on account of an `ownRealm` link. The link MUST be left out of
-what they are sent, in card reads and search rows, for a linked card as for the
-card itself, so the field reads as empty. This narrows, for this link only, the
-link closure that ADR 024 §1.5 serves with a granted card.
+every card they are sent, whether by a read, a search or a write's answer, and
+for a linked card as for the card itself, so the field reads as empty. A link to
+`realm.json` whose field can't be looked up MUST be left out too, since it may
+be an `ownRealm` link. This narrows, for this link only, the link closure that
+ADR 024 §1.5 serves with a granted card.
 
 ## 2. Rationale
 

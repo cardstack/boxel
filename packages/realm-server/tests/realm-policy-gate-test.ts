@@ -6,6 +6,8 @@ import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
   archiveRealm,
+  DURING_PRERENDER_HEADER,
+  insertPermissions,
   rri,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
@@ -1410,141 +1412,249 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('an ownRealm link sends a caller only the policy admits nothing of the realm’s config', async function (assert) {
+    module('an ownRealm link', function () {
       const DESK_TYPE = { module: `${EDUCATION}desk`, name: 'Desk' };
       const FRONT = `${EDUCATION}desks/front`;
       const BACK = `${EDUCATION}desks/back`;
+      const LAMP = `${EDUCATION}lamps/reading`;
       const CONFIG = `${EDUCATION}realm`;
-      await education.write(
-        'desk.gts',
-        `
+
+      let deskModule = (name: string) => `
         import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
         import { RealmConfig } from "@cardstack/base/realm-config";
-        export class Desk extends CardDef {
+        export class ${name} extends CardDef {
           @field place = contains(StringField);
-          @field next = linksTo(() => Desk);
+          @field next = linksTo(() => CardDef);
           @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
         }
-      `,
-      );
-      let desk = (place: string, relationships = {}) => {
-        let doc = JSON.parse(
-          card({ module: '../desk', name: 'Desk' }, { place }),
-        );
-        doc.data.relationships = relationships;
-        return JSON.stringify(doc);
-      };
-      await education.write('desks/back.json', desk('Back'));
-      await education.write(
-        'desks/front.json',
-        desk('Front', { next: { links: { self: './back' } } }),
-      );
-      await org.write(
-        'policies/desks.json',
-        policyCard([
-          {
-            targetType: DESK_TYPE,
-            grants: ['read', 'query'].map((operation) => ({
-              operation,
-              where: '.place == "Front"',
-            })),
-          },
-        ]),
-      );
-      await org.indexing();
-      await education.write(
-        'realm.json',
-        realmConfigCardJSON({
-          name: 'Education',
-          policy: `${ORG}policies/desks`,
-          config: { approver: 'a-private-setting' },
-        }),
-      );
-      await education.indexing();
+      `;
 
-      let query = {
-        filter: { 'item.on': DESK_TYPE, eq: { 'item.place': 'Front' } },
-        fields: { entry: ['item'] },
-        realms: [EDUCATION],
-      };
-      let search = (url: string, auth: string) =>
-        request
+      // The front desk, which the policy lets a teacher read and edit, links
+      // to the back desk, which it doesn't. That one links to a lamp whose
+      // type the Org realm defines.
+      async function writeDesks() {
+        await insertPermissions(db, new URL(ORG), { [ADMIN]: ['read'] });
+        await org.write('lamp.gts', deskModule('Lamp'));
+        await org.write(
+          'policies/desks.json',
+          policyCard([
+            {
+              targetType: DESK_TYPE,
+              grants: ['read', 'query', 'update'].map((operation) => ({
+                operation,
+                where: '.place == "Front"',
+              })),
+            },
+          ]),
+        );
+        await org.indexing();
+
+        let place = (
+          type: { module: string; name: string },
+          at: string,
+          next?: string,
+        ) => {
+          let doc = JSON.parse(card(type, { place: at }));
+          doc.data.relationships = next
+            ? { next: { links: { self: next } } }
+            : {};
+          return JSON.stringify(doc);
+        };
+        let desk = { module: '../desk', name: 'Desk' };
+        await education.write('desk.gts', deskModule('Desk'));
+        await education.write(
+          'lamps/reading.json',
+          place({ module: `${ORG}lamp`, name: 'Lamp' }, 'Lamp'),
+        );
+        await education.write(
+          'desks/back.json',
+          place(desk, 'Back', '../lamps/reading'),
+        );
+        await education.write(
+          'desks/front.json',
+          place(desk, 'Front', './back'),
+        );
+        await education.write(
+          'realm.json',
+          realmConfigCardJSON({
+            name: 'Education',
+            policy: `${ORG}policies/desks`,
+            config: { approver: 'a-private-setting' },
+          }),
+        );
+        await education.indexing();
+      }
+
+      type Who = 'admin' | 'teacher';
+
+      function search(
+        url: string,
+        auth: string,
+        { item = 'item', prerender = false } = {},
+      ) {
+        let req = request
           .post(url)
           .set('Accept', SupportedMimeType.CardJson)
           .set('Content-Type', 'application/json')
           .set('X-HTTP-Method-Override', 'QUERY')
-          .set('Authorization', auth)
-          .send(query);
-      let serverSession = (user: string) =>
-        `Bearer ${createRealmServerJWT(
-          { user, sessionRoom: `session-room-${user}` },
-          realmSecretSeed,
-        )}`;
-      let routes: [string, (who: 'admin' | 'teacher') => Promise<Response>][] =
+          .set('Authorization', auth);
+        if (prerender) {
+          req = req.set(DURING_PRERENDER_HEADER, '1');
+        }
+        return req.send({
+          filter: { 'item.on': DESK_TYPE, eq: { 'item.place': 'Front' } },
+          fields: { entry: [item] },
+          realms: [EDUCATION],
+        });
+      }
+
+      // The routes that send the cards a card links to along with it.
+      const ROUTES_WITH_LINKS: [string, (who: Who) => Promise<Response>][] = [
+        ['card read', async (who) => await getCard(FRONT, AUTH[who]())],
         [
-          ['card read', async (who) => await getCard(FRONT, AUTH[who]())],
+          'operations read',
+          async (who) =>
+            await operations(
+              EDUCATION,
+              AUTH[who](),
+              invoke('read', { href: FRONT }),
+            ),
+        ],
+        [
+          'realm search',
+          async (who) => await search(`${path(EDUCATION)}_search`, AUTH[who]()),
+        ],
+        [
+          'federated search',
+          async (who) => {
+            let user = who === 'admin' ? ADMIN : TEACHER;
+            return await search(
+              '/_federated-search',
+              `Bearer ${createRealmServerJWT(
+                { user, sessionRoom: `session-room-${user}` },
+                realmSecretSeed,
+              )}`,
+            );
+          },
+        ],
+      ];
+
+      async function assertConfigWithheld(assert: Assert) {
+        for (let [label, send] of ROUTES_WITH_LINKS) {
+          // The admin's first, so a response kept for them could reach the
+          // teacher.
+          let admin = await send('admin');
+          assert.strictEqual(
+            admin.status,
+            200,
+            `${label}: the admin is served`,
+          );
+          assert.true(
+            admin.text.includes('a-private-setting'),
+            `${label}: the admin is sent the config the link leads to`,
+          );
+          let teacher = await send('teacher');
+          assert.strictEqual(
+            teacher.status,
+            200,
+            `${label}: the teacher is served`,
+          );
+          for (let linked of ['Back', 'Lamp']) {
+            assert.true(
+              teacher.text.includes(`"${linked}"`),
+              `${label}: the teacher is sent the linked card ${linked}`,
+            );
+          }
+          assert.false(
+            teacher.text.includes('a-private-setting'),
+            `${label}: and none of the config`,
+          );
+          assert.false(
+            /"realmConfig"\s*:/.test(teacher.text),
+            `${label}: nor a link to it, on any card`,
+          );
+        }
+      }
+
+      test('sends a caller only the policy admits nothing of the realm’s config', async function (assert) {
+        await writeDesks();
+        await assertConfigWithheld(assert);
+        for (let url of [BACK, LAMP, CONFIG]) {
+          assert.strictEqual(
+            (await getCard(url, AUTH.teacher())).status,
+            404,
+            `no grant admits a read of ${url}`,
+          );
+        }
+      });
+
+      test('is withheld from a card whose type can no longer be looked up', async function (assert) {
+        await writeDesks();
+        await org.delete('lamp.gts');
+        await org.indexing();
+        await assertConfigWithheld(assert);
+      });
+
+      test('is left out of answers that send no linked cards', async function (assert) {
+        await writeDesks();
+        let searchURL = `${path(EDUCATION)}_search`;
+        let routes: [string, (who: Who) => Promise<Response>][] = [
           [
-            'operations read',
+            'a prerender’s search',
             async (who) =>
-              await operations(
-                EDUCATION,
-                AUTH[who](),
-                invoke('read', { href: FRONT }),
-              ),
+              await search(searchURL, AUTH[who](), { prerender: true }),
           ],
           [
-            'realm search',
+            'a search for the field',
             async (who) =>
-              await search(`${path(EDUCATION)}_search`, AUTH[who]()),
+              await search(searchURL, AUTH[who](), {
+                item: 'item.realmConfig',
+              }),
           ],
           [
-            'federated search',
+            'a patch',
             async (who) =>
-              await search(
-                '/_federated-search',
-                serverSession(who === 'admin' ? ADMIN : TEACHER),
-              ),
+              await request
+                .patch(path(FRONT))
+                .set('Accept', SupportedMimeType.CardJson)
+                .set('Authorization', AUTH[who]())
+                .send({
+                  data: {
+                    type: 'card',
+                    attributes: { cardInfo: { summary: `Seen by the ${who}` } },
+                    meta: { adoptsFrom: adoptsFrom(DESK_TYPE) },
+                  },
+                }),
           ],
         ];
-      for (let [label, send] of routes) {
-        // The admin's first, so a response kept for them could reach the
-        // teacher.
-        let admin = await send('admin');
-        assert.strictEqual(admin.status, 200, `${label}: the admin is served`);
-        assert.true(
-          admin.text.includes('a-private-setting'),
-          `${label}: the admin is sent the config the link leads to`,
-        );
-        let teacher = await send('teacher');
-        assert.strictEqual(
-          teacher.status,
-          200,
-          `${label}: the teacher is served`,
-        );
-        assert.true(
-          teacher.text.includes('"Back"'),
-          `${label}: the teacher is sent the desk it links to`,
-        );
-        assert.false(
-          teacher.text.includes('a-private-setting'),
-          `${label}: and none of the config`,
-        );
-        assert.false(
-          /"realmConfig"/.test(teacher.text),
-          `${label}: nor a link to it, on either desk`,
-        );
-      }
-      assert.strictEqual(
-        (await getCard(BACK, AUTH.teacher())).status,
-        404,
-        'the linked desk is one no grant admits',
-      );
-      assert.strictEqual(
-        (await getCard(CONFIG, AUTH.teacher())).status,
-        404,
-        'as is the config',
-      );
+        for (let [label, send] of routes) {
+          let admin = await send('admin');
+          assert.strictEqual(
+            admin.status,
+            200,
+            `${label}: the admin is served`,
+          );
+          assert.true(
+            /"realmConfig"\s*:/.test(admin.text),
+            `${label}: the admin is sent the link`,
+          );
+          let teacher = await send('teacher');
+          assert.strictEqual(
+            teacher.status,
+            200,
+            `${label}: the teacher is served`,
+          );
+          assert.true(
+            teacher.text.includes(FRONT),
+            `${label}: the teacher is sent the desk`,
+          );
+          assert.false(
+            /"realmConfig"\s*:/.test(teacher.text),
+            `${label}: without the link`,
+          );
+        }
+      });
     });
   });
 
