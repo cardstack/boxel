@@ -80,7 +80,6 @@ export default class AnswerCard extends Component<Signature> {
       <:actions>
         {{#if this.menuItems.length}}
           <Menu
-            class='answer-card-menu'
             @items={{this.menuItems}}
             @align='end'
             @label='Options'
@@ -88,7 +87,6 @@ export default class AnswerCard extends Component<Signature> {
           >
             <:trigger as |_open toggle|>
               <IconButton
-                class='answer-card-options'
                 @label='Options'
                 @icon={{Ellipsis}}
                 @appearance='plain'
@@ -118,15 +116,6 @@ export default class AnswerCard extends Component<Signature> {
       .answer-card :deep(.pretui-embed-hat) {
         background-color: var(--boxel-100);
         box-shadow: 0 1px 0 var(--boxel-200);
-      }
-      /* the menu is light like the card, and the light theme's teal ring is
-         too faint on white */
-      .answer-card-menu {
-        --ring: var(--boxel-dark);
-      }
-      /* the menu's trigger fits the hat's line */
-      .answer-card-options {
-        color: var(--boxel-500);
       }
     </style>
   </template>

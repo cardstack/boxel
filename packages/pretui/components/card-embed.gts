@@ -388,7 +388,13 @@ export class CardEmbed extends Component<CardEmbedSignature> {
         }
         .pretui-embed-hat-open:focus-visible {
           outline: 2px solid var(--ring);
-          outline-offset: 1px;
+        }
+        /* the frame clips at the hat's edge, so every button in the hat, the
+           caller's too, draws its focus ring inside itself. The host app's
+           button focus rule reads its offset from --host-outline-offset */
+        .pretui-embed-hat-actions :deep(:is(button, a):focus-visible) {
+          --host-outline-offset: -2px;
+          outline-offset: -2px;
         }
         /* the iframe's top level: the whole width, no cap, no edge */
         .pretui-embed[data-fill] {
