@@ -9,6 +9,7 @@ import {
   contentTagPreprocessor,
   loadContentTag,
 } from '../content-tag-loader.ts';
+import { namesRealmModule } from '../realm-prefixes.ts';
 import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { liftIcon, readIcon } from './icons.ts';
 import { readLoads } from './loads.ts';
@@ -115,6 +116,8 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
       loads: [],
       classes: [],
       helpers: [],
+      built: [],
+      factories: [],
       icons: {},
       unread: [],
       parseError,
@@ -137,6 +140,8 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
     }),
     classes: reader.classes,
     helpers: reader.helpers,
+    built: reader.built,
+    factories: reader.factories,
     icons: reader.icons,
     unread: reader.unread.sort(
       (a, b) => a.span.start - b.span.start || a.span.end - b.span.end,
@@ -297,8 +302,11 @@ class ModuleReader {
   exports: ExportEntry[] = [];
   classes: ClassIR[] = [];
   helpers: HelperIR[] = [];
+  built: ModuleIR['built'] = [];
+  factories: string[] = [];
   icons: Record<string, string> = {};
   unread: Unread[] = [];
+  #topLevel: Set<string>;
   #importsByLocal = new Map<string, ImportBinding>();
   // Local name → the name its own declaration exports it under.
   #declaredExports = new Map<string, string>();
@@ -329,10 +337,11 @@ class ModuleReader {
         this.#readImport(statement);
       }
     }
+    this.#topLevel = topLevelNames(program);
     this.#platform = new PlatformNames(
       this.imports,
       baseModuleURL,
-      topLevelNames(program),
+      this.#topLevel,
     );
     // Class declarations are hoisted and a class may extend a binding
     // declared below it, so every class-bound name is known before any
@@ -372,6 +381,18 @@ class ModuleReader {
         ...rest,
       };
     });
+    let exported = new Set(
+      this.exports.flatMap((e) => ('local' in e ? [e.local] : [])),
+    );
+    this.built = this.built.filter(({ local }) => exported.has(local));
+    this.factories = factoriesOf(programPath, (node) =>
+      this.#isEnumField(node)
+        ? 'enumField'
+        : node.type === 'CallExpression' &&
+            this.#platform.is(node.callee, 'mark-definition', 'markDefinition')
+          ? 'markDefinition'
+          : undefined,
+    );
     this.#readHelpers();
     this.#liftIcons(programPath);
     // A use inside a form that already has a marker isn't reported again:
@@ -684,8 +705,9 @@ class ModuleReader {
   // can depend on and still be read. A class expression gets the same marker,
   // but is read as a declaration is: its parent says whether it is a
   // definition at all, since a component may be written as one too. Any other
-  // call is ordinary code and passed over quietly, since the compiler
-  // requires `markDefinition` around every export built by a call.
+  // call is recorded in `built` when the module exports it, without a marker:
+  // only the function it calls, which may be in another module, says whether
+  // it built a class.
   #readBuilt(expression: t.Node, local: string, span: Span) {
     if (expression.type === 'ClassExpression') {
       // A class with no `extends` is never a definition (see #readClass).
@@ -704,15 +726,35 @@ class ModuleReader {
       let inner = expression.arguments[0];
       let unwrapped = inner ? unwrap(inner) : undefined;
       if (unwrapped && this.#isEnumField(unwrapped)) {
-        this.#readEnumField(unwrapped as t.CallExpression, local, span, true);
+        this.#readEnumField(unwrapped as t.CallExpression, local, span);
       } else {
         this.#pushFactory(local, inner ?? expression, span);
       }
       return;
     }
     if (this.#isEnumField(expression)) {
-      this.#readEnumField(expression, local, span, false);
+      this.#readEnumField(expression, local, span);
+      return;
     }
+    let callee = this.#calleeOf(expression.callee);
+    if (callee) {
+      this.built.push({ local, callee, span });
+    }
+  }
+
+  // The function a call names: an import, a member of a namespace import, or
+  // a module-level binding.
+  #calleeOf(node: t.Node): Ref | undefined {
+    let callee = unwrap(node);
+    if (
+      callee.type === 'Identifier' &&
+      !this.#importsByLocal.has(callee.name)
+    ) {
+      return this.#topLevel.has(callee.name)
+        ? { kind: 'local', name: callee.name }
+        : undefined;
+    }
+    return this.#refOf(callee);
   }
 
   // `contains(enumField(Base, { … }))`, with or without `markDefinition(…)`
@@ -730,7 +772,7 @@ class ModuleReader {
       return undefined;
     }
     this.classes = this.classes.filter((c) => c.local !== local);
-    this.#readEnumField(call as t.CallExpression, local, spanOf(node), marked);
+    this.#readEnumField(call as t.CallExpression, local, spanOf(node));
     return { kind: 'local', name: local };
   }
 
@@ -759,12 +801,7 @@ class ModuleReader {
   // `enumField(Base, config)` is a subclass of `Base` whose `displayName` and
   // `icon` come from the literal config or are inherited. `options` is
   // configuration, and not recorded.
-  #readEnumField(
-    call: t.CallExpression,
-    local: string,
-    span: Span,
-    marked: boolean,
-  ) {
+  #readEnumField(call: t.CallExpression, local: string, span: Span) {
     let [base, configArg] = call.arguments;
     let parent = base ? unwrap(base) : undefined;
     let config = configArg ? unwrap(configArg) : undefined;
@@ -795,7 +832,6 @@ class ModuleReader {
       extends:
         (parent && this.#refOf(parent)) ??
         this.#marker('non-literal-extends', base ?? call),
-      ...(marked ? { marked: true as const } : {}),
       ...(displayName !== undefined ? { displayName } : {}),
       ...(icon ? { icon } : {}),
       fields: [],
@@ -842,6 +878,7 @@ class ModuleReader {
       captures,
       fields,
       operations,
+      unreadMembers,
       primitive,
       serializerName,
       overrides,
@@ -855,6 +892,7 @@ class ModuleReader {
       ...(captures ? { captures } : {}),
       fields,
       operations,
+      ...(unreadMembers ? { unreadMembers } : {}),
       ...(primitive ? { primitive } : {}),
       ...(serializerName !== undefined ? { serializerName } : {}),
       overrides,
@@ -985,6 +1023,146 @@ function exportedLocalNames(program: t.Program): Set<string> {
     }
   }
   return names;
+}
+
+// The module-level functions, declared or bound to a function expression,
+// that return a class or an `enumField` call. A class built on a package's,
+// such as a Glimmer component, or on a global, such as `Error`, isn't one.
+function factoriesOf(
+  program: NodePath<t.Program>,
+  platformCall: PlatformCall,
+): string[] {
+  let factories: string[] = [];
+  let consider = (name: string, fn: NodePath<t.Function>) => {
+    if (returnedValues(fn).some((value) => builds(value, fn, platformCall))) {
+      factories.push(name);
+    }
+  };
+  for (let statement of program.get('body')) {
+    let declaration: NodePath =
+      statement.isExportNamedDeclaration() ||
+      statement.isExportDefaultDeclaration()
+        ? (statement.get('declaration') as NodePath)
+        : statement;
+    if (declaration.isFunctionDeclaration() && declaration.node.id) {
+      consider(declaration.node.id.name, declaration);
+    } else if (declaration.isVariableDeclaration()) {
+      for (let declarator of declaration.get('declarations')) {
+        let id = declarator.node.id;
+        let init = declarator.get('init');
+        if (
+          id.type === 'Identifier' &&
+          (init.isArrowFunctionExpression() || init.isFunctionExpression())
+        ) {
+          consider(id.name, init);
+        }
+      }
+    }
+  }
+  return factories;
+}
+
+// A function's expression body, or what each `return` in its own body returns.
+function returnedValues(fn: NodePath<t.Function>): NodePath[] {
+  let body = fn.get('body') as NodePath;
+  if (!body.isBlockStatement()) {
+    return [body];
+  }
+  let values: NodePath[] = [];
+  body.traverse({
+    Function(path) {
+      path.skip();
+    },
+    ReturnStatement(path) {
+      let argument = path.get('argument');
+      if (argument.node) {
+        values.push(argument as NodePath);
+      }
+    },
+  });
+  return values;
+}
+
+// Which platform call, if either, a call to a function that builds a class
+// may be.
+type PlatformCall = (
+  node: t.Node,
+) => 'enumField' | 'markDefinition' | undefined;
+
+// Whether a value `fn` returns is an `enumField` call, or a class `fn`
+// declares on a parent that a realm may serve: directly, through a binding
+// `fn` declares, in either branch of a conditional, or wrapped in
+// `markDefinition`. `seen` stops bindings that refer to each other.
+function builds(
+  value: NodePath,
+  fn: NodePath<t.Function>,
+  platformCall: PlatformCall,
+  seen = new Set<t.Node>(),
+): boolean {
+  while (
+    value.isParenthesizedExpression() ||
+    value.isTSAsExpression() ||
+    value.isTSSatisfiesExpression() ||
+    value.isTSNonNullExpression()
+  ) {
+    value = value.get('expression') as NodePath;
+  }
+  if (seen.has(value.node)) {
+    return false;
+  }
+  seen.add(value.node);
+  let again = (next: NodePath) => builds(next, fn, platformCall, seen);
+  let call = platformCall(value.node);
+  if (call === 'enumField') {
+    return true;
+  }
+  if (call === 'markDefinition') {
+    let [argument] = value.get('arguments') as NodePath[];
+    return argument ? again(argument) : false;
+  }
+  if (value.isConditionalExpression()) {
+    return (
+      again(value.get('consequent') as NodePath) ||
+      again(value.get('alternate') as NodePath)
+    );
+  }
+  if (value.isIdentifier()) {
+    let declared = value.scope.getBinding(value.node.name)?.path;
+    if (!declared?.isDescendant(fn)) {
+      return false;
+    }
+    if (declared.isVariableDeclarator()) {
+      let init = declared.get('init') as NodePath;
+      return init.node ? again(init) : false;
+    }
+    value = declared;
+  }
+  if (!value.isClass()) {
+    return false;
+  }
+  let parent = value.get('superClass') as NodePath;
+  return parent.node ? !outsideRealms(parent) : false;
+}
+
+// Whether a class's parent is a global or comes from a package, so it can't
+// be a definition. One the parser can't follow, such as a call, may be.
+function outsideRealms(parent: NodePath): boolean {
+  let name = parent.isIdentifier()
+    ? parent.node.name
+    : parent.isMemberExpression() && parent.node.object.type === 'Identifier'
+      ? parent.node.object.name
+      : undefined;
+  if (name === undefined) {
+    return false;
+  }
+  let binding = parent.scope.getBinding(name);
+  if (!binding) {
+    return true;
+  }
+  let declaration = binding.path.parentPath;
+  return binding.kind === 'module' && declaration?.isImportDeclaration()
+    ? !namesRealmModule(declaration.node.source.value)
+    : false;
 }
 
 // The names the module declares at its top level, exported or not.

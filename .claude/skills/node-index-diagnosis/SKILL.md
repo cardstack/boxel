@@ -660,6 +660,25 @@ SELECT diff->>'code' AS code, regexp_replace(diff->>'path', '^fields\.[^.\[]+', 
  GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;
 ```
 
+#### Expected definition mismatches
+
+Some mismatches need no fix. Recognize them, and leave them out of the count of mismatches that need work:
+
+- **`browser-error`:** the browser can't load the module, and Node, which never runs it, builds the definition from its source. The cards are already broken in the browser: a helper used in a template without an import (`eq`, `or`, `gt`, `concat`, `format-date` and others), a class used before it is defined, a name that doesn't exist, old compiled code that no longer runs, or an error in a module it imports. The tab entry's `error_doc` (`indexing-diagnostics`, Mode T) has the browser's error. Those cards stay in the browser, with the error they already have.
+
+The mismatches that need work, without those:
+
+```sql
+SELECT reason, count(*) AS definitions, count(DISTINCT realm_url) AS realms
+  FROM shadow_definitions, jsonb_array_elements_text(reasons) AS reason
+ WHERE verdict = 'mismatch' AND NOT reasons ? 'browser-error'
+ GROUP BY 1 ORDER BY 2 DESC;
+```
+
+A field declared with a `field` or field call that doesn't come straight from `@cardstack/base/card-api`, such as one a realm module re-exports, isn't a mismatch: the definition is rejected with `platform-name-not-imported`, and its differences show the field as `missing-field`. So is a module stored as compiled output, whose fields are `static { dt7948.g(this.prototype, "name", [field], …) }` blocks: it is rejected with `compiled-decorator`. An export a factory function builds, as `export const Status = statusField(…)` where `statusField` declares a class or calls `enumField`, is rejected with `class-factory`; its only difference is `code-ref`, since the tab has no export name for it.
+
+A boxel-icons module that doesn't exist is the 404 icon on both sides, as the host's loader serves `error-404` in its place, so it is neither a `node-error` nor a mismatch.
+
 ### Why was a definition rejected?
 
 ```sql

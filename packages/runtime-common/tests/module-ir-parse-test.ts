@@ -43,7 +43,7 @@ type Members = Partial<
 // unless given.
 function cls(
   head: Pick<ClassIR, 'local' | 'form' | 'extends'> &
-    Partial<Pick<ClassIR, 'exportedAs' | 'marked' | 'displayName'>>,
+    Partial<Pick<ClassIR, 'exportedAs' | 'displayName'>>,
   span: Span,
   members: Members = {},
 ): ClassIR {
@@ -101,6 +101,8 @@ function moduleIR(
     ],
     classes: rest.classes ?? [],
     helpers: rest.helpers ?? [],
+    built: rest.built ?? [],
+    factories: rest.factories ?? [],
     icons: rest.icons ?? {},
     unread: rest.unread ?? [],
     ...(rest.parseError ? { parseError: rest.parseError } : {}),
@@ -273,6 +275,16 @@ const UNREAD_FIXTURES: Record<
     source: 'const has = contains;',
     at: 'contains',
     after: 'const has',
+  },
+  'platform-name-not-imported': {
+    source:
+      "import { field as f } from './shared';\nexport class A extends CardDef { @f name = contains(StringField); }",
+    at: '@f',
+  },
+  'compiled-decorator': {
+    source:
+      'export class A extends CardDef { static { dt7948.g(this.prototype, "name", [field], function () { return contains(StringField); }); } }',
+    at: 'dt7948.g(this.prototype, "name", [field], function () { return contains(StringField); })',
   },
   'bxl-options': {
     source:
@@ -489,7 +501,6 @@ export const total = jq\`${blank}.price\`;`;
                 specifier: '@cardstack/base/string',
                 imported: 'default',
               },
-              marked: true,
             },
             at(
               TICKET,
@@ -562,15 +573,9 @@ export const Plain = makeEnum(StringField, { options: [] });
       imported: 'CardDef',
     });
     assert.deepEqual(
-      ir.classes.map((c) => [
-        c.local,
-        c.form,
-        c.extends,
-        c.marked,
-        c.displayName,
-      ]),
+      ir.classes.map((c) => [c.local, c.form, c.extends, c.displayName]),
       [
-        ['Note', 'class', CARD_DEF, undefined, undefined],
+        ['Note', 'class', CARD_DEF, undefined],
         [
           'Tone',
           'enumField',
@@ -579,7 +584,6 @@ export const Plain = makeEnum(StringField, { options: [] });
             specifier: `${BASE_URL}string`,
             imported: 'default',
           },
-          true,
           'Tone',
         ],
         [
@@ -590,7 +594,6 @@ export const Plain = makeEnum(StringField, { options: [] });
             specifier: `${BASE_URL}string`,
             imported: 'default',
           },
-          undefined,
           undefined,
         ],
       ],
@@ -610,8 +613,8 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
       // Under the URL spelling markDefinition is an ordinary call, so the
       // export it wraps is not read; the bare enumField still is.
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.marked]),
-        [['Bare', 'enumField', undefined]],
+        ir.classes.map((c) => [c.local, c.form]),
+        [['Bare', 'enumField']],
       );
       assert.deepEqual(ir.unread, []);
 
@@ -627,6 +630,119 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
       );
       assert.deepEqual(ir.classes, []);
     },
+
+  'records exported calls and the functions that build a class': async (
+    assert,
+  ) => {
+    let source = `import { FieldDef } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+import { statusField } from './status';
+import * as fields from './fields';
+import GlimmerComponent from '@glimmer/component';
+import { markDefinition } from '@cardstack/base/mark-definition';
+
+export function tierField(options: string[]) {
+  return class TierField extends FieldDef {
+    static options = options;
+  };
+}
+const kindField = (options: string[]) =>
+  enumField(StringField, { options });
+function plain() {
+  class Inner {}
+  return new Inner();
+}
+function namedField() {
+  class Named extends FieldDef {}
+  return Named;
+}
+function createStore() {
+  class NotFound extends Error {}
+  return { NotFound };
+}
+const makeModal = () => class Modal extends GlimmerComponent {};
+const makeError = () => class extends Error {};
+function boundEnum() {
+  const E = enumField(StringField, { options: [] });
+  return E;
+}
+function castClass() {
+  const S = class extends FieldDef {} as typeof FieldDef;
+  return S;
+}
+function either(x: boolean) {
+  return x ? class A extends FieldDef {} : class B extends FieldDef {};
+}
+function marked() {
+  return markDefinition(class S extends FieldDef {});
+}
+function looped() {
+  const a: any = b;
+  const b: any = a;
+  return a;
+}
+export const Tier = tierField(['gold']);
+export const Kind = (kindField(['a']) as typeof FieldDef);
+export const Status = statusField({ options: [] });
+const Size = fields.sizeField();
+export { Size };
+export default plain();
+const Private = tierField(['hidden']);
+export const value = globalThis.compute();
+`;
+    let ir = await parseModuleIR('https://realm/factories.gts', source);
+    assert.deepEqual(
+      ir.factories,
+      [
+        'tierField',
+        'kindField',
+        'namedField',
+        'boundEnum',
+        'castClass',
+        'either',
+        'marked',
+      ],
+      "a class a function only declares, or builds on a package's or a global, isn't one",
+    );
+    assert.deepEqual(
+      ir.built.map(({ local, callee, span }) => [
+        local,
+        callee,
+        source.slice(span.start, span.end),
+      ]),
+      [
+        [
+          'Tier',
+          { kind: 'local', name: 'tierField' },
+          "Tier = tierField(['gold'])",
+        ],
+        [
+          'Kind',
+          { kind: 'local', name: 'kindField' },
+          "Kind = (kindField(['a']) as typeof FieldDef)",
+        ],
+        [
+          'Status',
+          { kind: 'import', specifier: './status', imported: 'statusField' },
+          'Status = statusField({ options: [] })',
+        ],
+        [
+          'Size',
+          { kind: 'namespace', specifier: './fields', member: 'sizeField' },
+          'Size = fields.sizeField()',
+        ],
+        ['default', { kind: 'local', name: 'plain' }, 'plain()'],
+      ],
+      'a binding no export holds, and a call to a global, are left out',
+    );
+    assert.deepEqual(ir.classes, [], 'none is read as a class');
+    assert.deepEqual(
+      ir.unread.map(({ reason }) => reason),
+      ['platform-name-not-static', 'platform-name-not-static'],
+      'none has a marker but the enumField calls in two functions',
+    );
+  },
 
   'reads extends through a namespace import': async (assert) => {
     let source = `import * as api from '${BASE_URL}card-api';
@@ -802,13 +918,12 @@ export class Ticket extends CardDef {
       // The owner first, then each inline class in source order; none is
       // exported.
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.extends, c.marked, c.span]),
+        ir.classes.map((c) => [c.local, c.form, c.extends, c.span]),
         [
           [
             'Ticket',
             'class',
             CARD_DEF,
-            undefined,
             {
               start: source.indexOf('class Ticket'),
               end: source.lastIndexOf('}') + 1,
@@ -818,7 +933,6 @@ export class Ticket extends CardDef {
             'Ticket.kind',
             'enumField',
             stringField,
-            undefined,
             at(
               source,
               "enumField(StringField, { displayName: 'Kind', icon: Dot, options: ['a'] })",
@@ -828,7 +942,6 @@ export class Ticket extends CardDef {
             'Ticket.tone',
             'enumField',
             stringField,
-            true,
             at(
               source,
               "markDefinition(enumField(StringField, { options: ['b'] }))",
@@ -1112,8 +1225,8 @@ export const Status = markDefinition(enumField(StringField, { displayName: 'Stat
 `;
       let ir = await parseModuleIR('https://realm/template-only.gts', source);
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.marked, c.displayName]),
-        [['Status', 'enumField', true, 'Status']],
+        ir.classes.map((c) => [c.local, c.form, c.displayName]),
+        [['Status', 'enumField', 'Status']],
       );
       assert.deepEqual(ir.exports, [
         { exported: 'Status', local: 'Status' },
@@ -2339,6 +2452,18 @@ export class Doc extends CardDef {
       );
     }
   },
+
+  'marks a member only by its decorator, not by a call spelled like a field call':
+    async (assert) => {
+      let source = `import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+import { contains } from './array-utils';
+export class Picker extends Component { @tracked has = contains([1], 1); }
+`;
+      let ir = await parseModuleIR('https://realm/picker.gts', source);
+      assert.deepEqual(ir.unread, []);
+      assert.strictEqual(ir.classes[0].unreadMembers, undefined);
+    },
 
   'reads a local extends only when it names a class in the module': async (
     assert,

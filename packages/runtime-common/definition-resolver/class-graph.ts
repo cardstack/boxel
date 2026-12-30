@@ -16,7 +16,7 @@ import {
 import {
   baseRealmAliasURL,
   baseRealmRRI,
-  PREFIX_REALM_PREFIXES,
+  namesRealmModule,
 } from '../realm-prefixes.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import type {
@@ -115,16 +115,6 @@ function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
 
 const RELATIVE = /^(\.{0,2}\/|\.{1,2}$)/;
 
-// Whether a module specifier may name a module a realm serves, rather than a
-// package or a host module.
-export function namesRealmModule(specifier: string): boolean {
-  return (
-    RELATIVE.test(specifier) ||
-    /^https?:\/\//.test(specifier) ||
-    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
-  );
-}
-
 export function isCardAPISpecifier(specifier: string): boolean {
   return canonical(specifier) === CARD_API;
 }
@@ -139,6 +129,11 @@ const PLATFORM_ICON_MODULE =
 // through their index.
 const IMPORTABLE_ICON_MODULE =
   /^@cardstack\/(boxel-icons\/[\w-]+|boxel-ui\/icons)$/;
+
+// What the host loads in place of a boxel-icons module that doesn't exist, so
+// a card module that imports one still loads, with the 404 icon as the
+// module's default export (`makeInstance` in the host's loader service).
+const MISSING_BOXEL_ICON = '@cardstack/boxel-icons/error-404';
 
 function isPlatformIcon(module: string): module is PlatformIconSpecifier {
   return PLATFORM_ICON_MODULE.test(module);
@@ -183,6 +178,9 @@ type ModuleLookups = Pick<
 export class ClassGraph {
   #context: ModuleLookups;
   #modules = new Map<string, Promise<ModuleIR | 'missing' | 'non-realm'>>();
+  // The classes `#local` makes for exports a function builds, by module and
+  // name, so each is one class however it is reached.
+  #built = new Map<string, ClassIR>();
   // The authored source of each realm module read.
   #sources = new Map<string, string>();
   #lineages = new Map<ClassIR, Promise<Lineage>>();
@@ -242,7 +240,7 @@ export class ClassGraph {
     let pending = this.#modules.get(identifier);
     if (!pending) {
       pending = isPlatformIcon(identifier)
-        ? this.#context.lookupIconModuleIR(identifier)
+        ? this.#readIconModule(identifier)
         : this.#readModule(identifier);
       this.#modules.set(identifier, pending);
     }
@@ -260,6 +258,20 @@ export class ClassGraph {
     return ir;
   }
 
+  async #readIconModule(
+    identifier: PlatformIconSpecifier,
+  ): Promise<ModuleIR | 'missing'> {
+    let ir = await this.#context.lookupIconModuleIR(identifier);
+    if (
+      ir === 'missing' &&
+      identifier.startsWith('@cardstack/boxel-icons/') &&
+      identifier !== MISSING_BOXEL_ICON
+    ) {
+      return await this.#context.lookupIconModuleIR(MISSING_BOXEL_ICON);
+    }
+    return ir;
+  }
+
   async #readModule(
     identifier: RealmResourceIdentifier,
   ): Promise<ModuleIR | 'missing' | 'non-realm'> {
@@ -274,7 +286,7 @@ export class ClassGraph {
   // What a reference written in `from` names.
   async resolve(ref: Ref, from: ModuleIR): Promise<Target> {
     if (ref.kind === 'local') {
-      return localTarget(ref.name, from);
+      return await this.#local(ref.name, from);
     }
     let ir = await this.#import(ref.specifier, from, false);
     if (!ir) {
@@ -303,9 +315,10 @@ export class ClassGraph {
     let name = exportNamedBy(icon);
     let found = await this.#findDeclaration(source, name, true);
     let module = moduleOf(source);
-    if (!found && isPlatformIcon(module)) {
-      // The host's packages throw for a name they don't export. A realm's
-      // module gives undefined.
+    if (!found && module.startsWith('@cardstack/boxel-ui/')) {
+      // The host shims boxel-ui's icons, and its strict namespace throws for
+      // a name the index doesn't export. A boxel-icons module and a realm's
+      // module are loaded as any module is, and give undefined.
       throw new ResolutionFailure(module, `${module} does not export ${name}`);
     }
     return found?.kind === 'declared' ? found.ir.icons[found.local] : undefined;
@@ -338,8 +351,65 @@ export class ClassGraph {
   async findExport(ir: ModuleIR, name: string): Promise<Target | undefined> {
     let found = await this.#findDeclaration(ir, name, false);
     return found?.kind === 'declared'
-      ? localTarget(found.local, found.ir, found.exported)
+      ? await this.#local(found.local, found.ir, found.exported)
       : found;
+  }
+
+  // As `localTarget`, but an export that a call to a function builds is a
+  // class when that function builds a class: one whose `extends` is a
+  // `class-factory` marker, so whatever reaches it is rejected rather than
+  // left out (ADR 066 §1.5).
+  async #local(local: string, ir: ModuleIR, exported?: string) {
+    let target = localTarget(local, ir, exported);
+    if (target.kind !== 'other' || target.helper) {
+      return target;
+    }
+    let built = ir.built.find((b) => b.local === local);
+    if (!built || !(await this.#isFactory(built.callee, ir))) {
+      return target;
+    }
+    let key = `${moduleOf(ir)} ${local}`;
+    let cls = this.#built.get(key);
+    if (!cls) {
+      cls = {
+        local,
+        form: 'class',
+        extends: { kind: 'unread', reason: 'class-factory', span: built.span },
+        fields: [],
+        operations: [],
+        overrides: [],
+        span: built.span,
+      };
+      this.#built.set(key, cls);
+    }
+    return { kind: 'class' as const, ir, cls };
+  }
+
+  // Whether `#local` made the class for an export a function builds.
+  isBuilt(cls: ClassIR): boolean {
+    return [...this.#built.values()].includes(cls);
+  }
+
+  // Whether the function a call names is one its module records as building
+  // a class. One the resolver can't find, such as a package's, isn't.
+  async #isFactory(callee: Ref, from: ModuleIR): Promise<boolean> {
+    if (callee.kind === 'local') {
+      return from.factories.includes(callee.name);
+    }
+    try {
+      let source = await this.#import(callee.specifier, from, false);
+      let found =
+        source &&
+        (await this.#findDeclaration(source, exportNamedBy(callee), false));
+      return (
+        found?.kind === 'declared' && found.ir.factories.includes(found.local)
+      );
+    } catch (error) {
+      if (error instanceof ResolutionFailure) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async #findDeclaration(
@@ -548,13 +618,9 @@ function localHelper(local: string, ir: ModuleIR, exported?: string) {
 
 // The name the compiler tags a class with, which is the name its code ref
 // carries, or undefined for a class with no identity of its own: one the
-// module doesn't export, or an `enumField` without `markDefinition`. The name
-// its own declaration exports it under comes first, then the first in source
-// order.
+// module doesn't export. The name its own declaration exports it under comes
+// first, then the first in source order.
 export function exportedNameOf({ ir, cls }: ClassNode): string | undefined {
-  if (cls.form === 'enumField' && !cls.marked) {
-    return undefined;
-  }
   return (
     cls.exportedAs ??
     ir.exports.find((e) => 'local' in e && e.local === cls.local)?.exported

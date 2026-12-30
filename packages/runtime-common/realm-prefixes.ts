@@ -106,3 +106,13 @@ export const PREFIX_REALMS: readonly PrefixRealm[] = Object.freeze([
 export const PREFIX_REALM_PREFIXES: readonly string[] = Object.freeze(
   PREFIX_REALMS.map((realm) => realm.prefix),
 );
+
+// Whether a module specifier may name a module a realm serves, rather than a
+// package or a host module.
+export function namesRealmModule(specifier: string): boolean {
+  return (
+    /^\.{0,2}\//.test(specifier) ||
+    /^https?:\/\//.test(specifier) ||
+    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
+  );
+}
