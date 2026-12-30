@@ -1,6 +1,6 @@
 ---
 name: software-factory-bootstrap
-description: Use when processing a bootstrap issue — covers how to create Project, IssueTracker, KnowledgeArticle, and implementation Issue cards from a brief.
+description: Use when processing a bootstrap issue — covers how to enrich the seeded Project and create KnowledgeArticle and implementation Issue cards from a brief.
 ---
 
 # Software Factory Bootstrap
@@ -13,8 +13,8 @@ the implementation phase.
 
 The bootstrap issue's description tells you which mode you're in:
 
-- **Greenfield** (no source card) — build new cards from scratch. Create
-  Project / IssueTracker / Knowledge Articles, then one `feature` Issue per
+- **Greenfield** (no source card) — build new cards from scratch. Enrich
+  the Project, create the Knowledge Articles, then one `feature` Issue per
   entry-point card. This is the default; the rest of this skill describes it.
 - **Adjust** (the brief carries a `sourceCardUrl`, surfaced in the bootstrap
   issue as **"Source card to adjust:"**) — seed the target realm with a
@@ -29,7 +29,7 @@ sub-phase below and that adjust emits `adjustment` Issues instead of
 
 ## Adjust flow (when a source card is present)
 
-Do this **in addition to** the standard Project / IssueTracker / Knowledge
+Do this **in addition to** the standard Project / Knowledge
 Article artifacts (steps still apply), and **instead of** creating `feature`
 Issues per entry-point card.
 
@@ -97,13 +97,12 @@ the workspace. Use the native `Write` tool with the exact JSON:API
 document shape documented below for each card type.
 
 **The system prompt names the live tracker module URL** (the value you
-should put in `data.meta.adoptsFrom.module` for Project / Board / Issue /
+should put in `data.meta.adoptsFrom.module` for Project / Issue /
 KnowledgeArticle cards). Use that URL verbatim — do not try to derive it.
 
 | File                               | adoptsFrom.name    |
 | ---------------------------------- | ------------------ |
 | `Projects/<slug>.json`             | `Project`          |
-| `Boards/<slug>.json`               | `IssueTracker`     |
 | `Knowledge Articles/<slug>-*.json` | `KnowledgeArticle` |
 | `Issues/<slug>-<card-slug>.json`   | `Issue`            |
 
@@ -173,7 +172,9 @@ in those fields and how to organize the bootstrap output.
 **Path:** `Projects/<slug>.json`
 **adoptsFrom.name:** `Project`
 
-Fetch the schema, then populate the attributes from the brief:
+The orchestrator creates this card before your turn. Enrich it in place; do
+not create another Project. Fetch the schema, then fill in from the brief
+whatever the card leaves out:
 
 - The project-name attribute → the brief's title (e.g. `"Sticky Note"`).
 - The project-code attribute → 2–4 uppercase initials from the title (e.g. `"SN"`).
@@ -184,25 +185,12 @@ Fetch the schema, then populate the attributes from the brief:
 project to its knowledge articles. Populate one entry per article you
 create (paths like `../Knowledge Articles/<slug>-<article-slug>`).
 
-- `board` → `{ links: { self: "../Boards/<slug>" } }`
 - `knowledgeBase.0` → `{ links: { self: "../Knowledge Articles/<slug>-<article-slug>" } }` (one entry per article)
 
 ### IssueTracker Card
 
-**Path:** `Boards/<slug>.json`
-**adoptsFrom:** `{ module: "<darkfactoryModuleUrl>", name: "IssueTracker" }`
-
-Create one board per bootstrapped project. It is the canonical board for that
-project's issues and should be linked both ways with the Project card.
-
-| Field              | Type    | Example           |
-| ------------------ | ------- | ----------------- |
-| `boardTitle`       | String  | `"<title> Board"` |
-| `hideEmptyColumns` | Boolean | `false`           |
-
-**Relationships:**
-
-- `project` → `{ links: { self: "../Projects/<slug>" } }`
+The orchestrator creates the board at `Boards/<slug>.json`, linked to the
+Project, before your turn. Do not create another one.
 
 ### KnowledgeArticle Card
 

@@ -25,13 +25,12 @@ import SquareStack from '@cardstack/boxel-icons/square-stack';
 
 import { Overview } from './overview.gts';
 import { EmptyState } from './empty-state.gts';
-import { Issue, IssueTracker, Project } from './issue-tracker.gts';
-
-const TABS = [
-  { label: 'Overview', value: 'overview' },
-  { label: 'Board', value: 'board' },
-  { label: 'Artifacts', value: 'artifacts' },
-];
+import {
+  Issue,
+  IssueTracker,
+  openBlockers,
+  Project,
+} from './issue-tracker.gts';
 
 interface TabEmptyStateSignature {
   Element: HTMLDivElement;
@@ -85,6 +84,24 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
 
   panelId = `${guidFor(this)}-panel`;
 
+  // The run tabs appear once the run's cards exist. A dashboard that doesn't
+  // link them has the other three tabs.
+  get tabs() {
+    let { runLog, runTelemetry } = this.args.model;
+    return [
+      { label: 'Overview', value: 'overview' },
+      { label: 'Board', value: 'board' },
+      ...(runLog ? [{ label: 'Run Log', value: 'run-log' }] : []),
+      ...(runTelemetry ? [{ label: 'Telemetry', value: 'telemetry' }] : []),
+      { label: 'Artifacts', value: 'artifacts' },
+    ];
+  }
+
+  // On these tabs the run card scrolls, so it takes the panel's tab stop.
+  get panelIsTabStop(): boolean {
+    return !['run-log', 'telemetry'].includes(this.activeTabId);
+  }
+
   setActiveTab = (tabId: string): void => {
     this.activeTabId = tabId;
   };
@@ -106,11 +123,12 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
         </div>
         <Tabs
           class='factory-index-tabs'
-          @options={{TABS}}
+          @options={{this.tabs}}
           @value={{this.activeTabId}}
           @onValueChange={{this.setActiveTab}}
           @label='Realm dashboard'
           @panelId={{this.panelId}}
+          @overflow='scroll'
         />
       </header>
       <div
@@ -118,7 +136,8 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
         role='tabpanel'
         id={{this.panelId}}
         aria-labelledby={{tabIdFor this.panelId this.activeTabId}}
-        tabindex='0'
+        tabindex={{if this.panelIsTabStop '0'}}
+        data-test-dashboard-panel
       >
         {{#if (eq this.activeTabId 'overview')}}
           <Overview
@@ -138,6 +157,30 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
                 data-test-board-empty
               />
             {{/if}}
+          </div>
+        {{else if (eq this.activeTabId 'run-log')}}
+          <div class='content-panel'>
+            <@fields.runLog
+              class='run-card'
+              role='region'
+              aria-label='Run Log'
+              tabindex='0'
+              @format='isolated'
+              @displayContainer={{false}}
+              data-test-dashboard-run-card
+            />
+          </div>
+        {{else if (eq this.activeTabId 'telemetry')}}
+          <div class='content-panel'>
+            <@fields.runTelemetry
+              class='run-card'
+              role='region'
+              aria-label='Telemetry'
+              tabindex='0'
+              @format='isolated'
+              @displayContainer={{false}}
+              data-test-dashboard-run-card
+            />
           </div>
         {{else}}
           <div class='content-panel catalog-panel'>
@@ -206,10 +249,12 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
       }
       /* drawn over the panel, whose layout would cover its own outline; inset,
          so the card's edge doesn't clip it */
-      .tab-panel:focus-visible {
+      .tab-panel:focus-visible,
+      .run-card:focus-visible {
         outline: none;
       }
-      .tab-panel:focus-visible::after {
+      .tab-panel:focus-visible::after,
+      .tab-panel:has(.run-card:focus-visible)::after {
         content: '';
         position: absolute;
         inset: 0;
@@ -221,6 +266,10 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
       .content-panel {
         height: 100%;
         overflow: hidden;
+      }
+      /* these cards don't scroll themselves, and their container clips */
+      .run-card {
+        overflow: auto;
       }
       .content-panel > :deep(.boxel-card-container.isolated-format) {
         border-radius: 0;
@@ -244,6 +293,10 @@ export class RealmDashboard extends CardDef {
   });
   @field cardsGrid = linksTo(() => CardsGrid);
   @field board = linksTo(() => IssueTracker);
+  // RunLog and RunTelemetry are defined in modules the factory writes into the
+  // realm it runs in, so there is no type here to link to.
+  @field runLog = linksTo(() => CardDef);
+  @field runTelemetry = linksTo(() => CardDef);
 
   // The board's project, surfaced as a direct computed link so the Overview can
   // render it as a clickable card atom via `<@fields.project>`. The nested
@@ -265,7 +318,8 @@ export class RealmDashboard extends CardDef {
       let issues = this.board?.project?.issues ?? [];
       return issues.filter(
         (issue) =>
-          issue?.status === 'blocked' || (issue?.blockedBy?.length ?? 0) > 0,
+          issue?.status === 'blocked' ||
+          (issue?.status !== 'done' && openBlockers(issue).length > 0),
       );
     },
   });

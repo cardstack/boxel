@@ -6,6 +6,7 @@ import { restartableTask } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 import { TrackedArray } from 'tracked-built-ins';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { AddButton, Tooltip } from '@cardstack/boxel-ui/components';
 import { HighlightIcon } from '@cardstack/boxel-ui/icons';
 
@@ -543,14 +544,10 @@ export class CardsGrid extends CardDef {
   // How many cards one page of the grid shows.
   static gridPageSize = GRID_PAGE_SIZE;
   @field realmName = contains(StringField, {
-    computeVia: function (this: CardsGrid) {
-      return this[realmInfo]?.name;
-    },
+    computeVia: bxl(jq`realmName`),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: CardsGrid) {
-      return this.realmName;
-    },
+    computeVia: bxl(jq`.realmName`),
   });
 
   static getDisplayName(instance: BaseDef) {
