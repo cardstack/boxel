@@ -3,8 +3,8 @@
  *
  * Writes a single "bootstrap" issue to the local factory workspace that
  * the agent picks up as its first task once the orchestrator syncs the
- * workspace into the target realm. The agent reads the brief, creates
- * Project, IssueTracker, KnowledgeArticle, and implementation Issue
+ * workspace into the target realm. The agent reads the brief, fills in the
+ * seeded Project, creates the KnowledgeArticle and implementation Issue
  * cards, then marks the seed issue as done.
  */
 
@@ -665,12 +665,11 @@ function greenfieldSeedInstructions(): {
   let instructions = [
     `## Instructions`,
     ``,
-    `Read the brief above and create the following project artifacts in the workspace:`,
+    `Read the brief above and produce the following project artifacts in the workspace:`,
     ``,
-    `1. **Project card** — \`Projects/<slug>.json\` with fields populated from the brief`,
-    `2. **Issue Tracker Board** — \`Boards/<slug>.json\`, linked both ways with the Project card`,
-    `3. **Knowledge Articles** — \`Knowledge Articles/<slug>-brief-context.json\` and \`Knowledge Articles/<slug>-agent-onboarding.json\`, plus more as the brief warrants`,
-    `4. **Implementation Issues** — one per entry-point card at \`Issues/<slug>-<card-name-slug>.json\`, each covering:`,
+    `1. **Project card** — already at \`Projects/<slug>.json\`, with its IssueTracker board at \`Boards/<slug>.json\`. Enrich the Project in place from the brief; do not create another Project or board`,
+    `2. **Knowledge Articles** — \`Knowledge Articles/<slug>-brief-context.json\` and \`Knowledge Articles/<slug>-agent-onboarding.json\`, plus more as the brief warrants`,
+    `3. **Implementation Issues** — one per entry-point card at \`Issues/<slug>-<card-name-slug>.json\`, each covering:`,
     `   - Card definition (.gts) and any interior/support cards`,
     `   - QUnit tests (.test.gts) for entry-point and support cards`,
     `   - Catalog Spec (\`Spec/<card>.json\`) with example instances`,
@@ -684,8 +683,7 @@ function greenfieldSeedInstructions(): {
   ];
 
   let acceptanceCriteria = [
-    '- [ ] Project card created with objective, scope, and success criteria from the brief',
-    '- [ ] IssueTracker card created and linked to the Project card',
+    '- [ ] The seeded Project card has an objective, scope, and success criteria from the brief',
     '- [ ] Knowledge Article for brief context created',
     '- [ ] Knowledge Article for agent onboarding created',
     '- [ ] Additional knowledge articles if the brief warrants them',
@@ -714,8 +712,10 @@ function adjustSeedInstructions(brief: FactoryBrief): {
     `card rather than building one from scratch. Follow the "Adjust flow"`,
     `section of the \`software-factory-bootstrap\` skill. The steps:`,
     ``,
-    `1. **Project artifacts** — create the \`Project\`, \`IssueTracker\`, and`,
-    `   \`Knowledge Articles\` exactly as in greenfield, from the brief above.`,
+    `1. **Project artifacts** — enrich the \`Project\` already in the workspace`,
+    `   and create the \`Knowledge Articles\`, exactly as in greenfield, from the`,
+    `   brief above. The \`IssueTracker\` board is there too; do not create`,
+    `   another Project or board.`,
     `2. **Seed the source card** — \`${brief.sourceCardUrl}\` — and its`,
     `   same-realm dependency graph into the workspace with one command (run`,
     `   from inside the workspace dir; read-only from the source realm):`,
@@ -774,8 +774,7 @@ function adjustSeedInstructions(brief: FactoryBrief): {
   ];
 
   let acceptanceCriteria = [
-    '- [ ] Project card created with objective, scope, and success criteria from the brief',
-    '- [ ] IssueTracker card created and linked to the Project card',
+    '- [ ] The seeded Project card has an objective, scope, and success criteria from the brief',
     '- [ ] Knowledge Articles for brief context and agent onboarding created',
     '- [ ] Source card + its same-realm dependency graph copied into the workspace (module, imported modules, instances, Spec)',
     '- [ ] Tests present on the seeded copy — the source card’s co-located tests, or characterization tests written here if it had none',
