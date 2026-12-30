@@ -28508,7 +28508,11 @@ export class Realm {
       instanceTypesUnder: (codeRef) =>
         this.#realmIndexQueryEngine.instanceTypesUnder(codeRef),
       instanceTypeKeys: async () =>
-        (await this.#realmIndexQueryEngine.fetchCardTypeSummary()).instances
+        (
+          await this.#realmIndexQueryEngine.fetchCardTypeSummary({
+            withStoredIcons: false,
+          })
+        ).instances
           .map((summary) => summary.code_ref)
           .sort(),
       realmSettings: () => this.getRealmConfig(),

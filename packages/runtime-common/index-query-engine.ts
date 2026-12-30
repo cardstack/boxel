@@ -1779,8 +1779,12 @@ export class IndexQueryEngine {
 
   // Each type is shown with the icon stored for it, where one is stored that
   // this read may show. The rest keep the icon the summary took from the
-  // type's rows.
-  async fetchCardTypeSummary(realmURL: URL): Promise<RealmMetaValue> {
+  // type's rows. A caller that shows no icons passes `withStoredIcons: false`,
+  // which spares it the read.
+  async fetchCardTypeSummary(
+    realmURL: URL,
+    { withStoredIcons = true }: { withStoredIcons?: boolean } = {},
+  ): Promise<RealmMetaValue> {
     // JOIN against realm_generations.current_generation so we always pick the
     // realm_meta row that matches the realm's authoritative current
     // generation. Naive `SELECT … WHERE realm_url=…` returns an arbitrary
@@ -1803,6 +1807,9 @@ export class IndexQueryEngine {
     ] as Expression)) as { value: unknown }[];
 
     let summary = normalizeRealmMetaValue(results[0]?.value);
+    if (!withStoredIcons) {
+      return summary;
+    }
     let icons = await fetchDefinitionIcons(
       this.#dbAdapter,
       realmURL.href,

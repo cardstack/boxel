@@ -29,6 +29,13 @@ exports.up = (pgm) => {
   pgm.addConstraint('definition_icons', 'definition_icons_pkey', {
     primaryKey: ['type_key'],
   });
+  // `realm_url` decides who may be shown the icon, so a row can't name a realm
+  // its module is outside of.
+  pgm.addConstraint(
+    'definition_icons',
+    'definition_icons_module_in_realm_check',
+    { check: 'starts_with(module_url, realm_url)' },
+  );
   pgm.createIndex('definition_icons', ['realm_url', 'rendered_at']);
 };
 

@@ -84,7 +84,10 @@ module(basename(import.meta.filename), function () {
       iconHtml: string,
       {
         realm = realmURL.href,
-        moduleURL = `${typeKey.slice(0, typeKey.lastIndexOf('/'))}.gts`,
+        moduleURL = `${typeKey.slice(0, typeKey.lastIndexOf('/'))}.gts`.replace(
+          realmURL.href,
+          realm,
+        ),
       }: { realm?: string; moduleURL?: string } = {},
     ) {
       await query(dbAdapter, [
@@ -99,7 +102,7 @@ module(basename(import.meta.filename), function () {
         `, 'source-hash',`,
         param(clock++),
         `) ON CONFLICT ON CONSTRAINT definition_icons_pkey DO UPDATE SET
-             realm_url = EXCLUDED.realm_url, icon_html = EXCLUDED.icon_html, rendered_at = EXCLUDED.rendered_at`,
+             realm_url = EXCLUDED.realm_url, module_url = EXCLUDED.module_url, icon_html = EXCLUDED.icon_html, rendered_at = EXCLUDED.rendered_at`,
       ] as Expression);
     }
 
@@ -183,7 +186,9 @@ module(basename(import.meta.filename), function () {
     test('with an icon on both, every reader serves the stored one', async function (assert) {
       let fileKey = await fileTypeKey();
       await storeIcon(personKey, STORED_ICON);
-      await storeIcon(fileKey, STORED_ICON, { moduleURL: 'markdown.gts' });
+      await storeIcon(fileKey, STORED_ICON, {
+        moduleURL: `${realmURL.href}markdown.gts`,
+      });
       for (let typeKey of [personKey, fileKey]) {
         assert.strictEqual(await searchedIcon(typeKey), STORED_ICON);
         assert.strictEqual(await summaryIcon(typeKey), STORED_ICON);

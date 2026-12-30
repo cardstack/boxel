@@ -44,7 +44,8 @@ several realms are merged, the stored icon MUST win over a row's.
 A read of a realm MUST show a stored icon only when the definition's module is
 in that realm or in a realm everyone may read. An archived realm is readable by
 no one. Every reader MUST take stored icons through `definition-icons.ts`,
-which applies this rule.
+which applies this rule. A write MUST set `realm_url` to the realm that serves
+the module, and never to the realm whose cards led to it.
 
 ### 1.4. Cached responses notice a new icon
 

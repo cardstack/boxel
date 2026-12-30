@@ -1007,9 +1007,10 @@ export class RealmIndexQueryEngine {
     );
   }
 
-  async fetchCardTypeSummary() {
+  async fetchCardTypeSummary(opts?: { withStoredIcons?: boolean }) {
     let results = await this.#indexQueryEngine.fetchCardTypeSummary(
       new URL(this.#realm.url),
+      opts,
     );
 
     return results;
