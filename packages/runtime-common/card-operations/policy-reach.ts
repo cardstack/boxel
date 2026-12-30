@@ -38,7 +38,8 @@ import type { LinkStrategy } from '@cardstack/base/operations';
 //   ad-hoc `query` has no declaration to narrow what it serves, so it is always
 //   `full`. Under `full`, a card's query-backed fields are answered only for
 //   the card the document is about: a side-loaded card's are left for its
-//   consumer to ask about on its own.
+//   consumer to ask about on its own. An `ownRealm` link is left out of what a
+//   grant's caller is served, so it isn't walked.
 // - The rendering. A search row carries its prerendered HTML, and a render
 //   draws the card's links whatever strategy the document is served under,
 //   and answers a query-backed field wherever a template reads one. So a
@@ -283,6 +284,7 @@ class ClosureWalker {
       let current = queue.shift()!;
       let links = await this.#linksOf(current.definition, {
         queryFields: lane === 'rendering' || current.isRoot,
+        ownRealmLinks: lane === 'rendering',
       });
       for (let link of links) {
         let key = keyOf(link.codeRef, this.#env);
@@ -320,7 +322,7 @@ class ClosureWalker {
   // compound fields it contains, each with the fields that lead to it.
   async #linksOf(
     definition: Definition,
-    opts: { queryFields: boolean },
+    opts: { queryFields: boolean; ownRealmLinks: boolean },
     prefix: string[] = [],
     containing: Set<string> = new Set(),
   ): Promise<{ codeRef: ResolvedCodeRef; via: string[] }[]> {
@@ -340,6 +342,9 @@ class ClosureWalker {
       let via = [...prefix, name];
       if (field.type === 'linksTo' || field.type === 'linksToMany') {
         if (field.query && !opts.queryFields) {
+          continue;
+        }
+        if (field.ownRealm && !opts.ownRealmLinks) {
           continue;
         }
         links.push({ codeRef: field.fieldOrCard, via });

@@ -31,11 +31,13 @@ import {
   createVirtualNetwork,
   matrixURL,
   realmConfigCardJSON,
+  realmSecretSeed,
   runTestRealmServerWithRealms,
   setupDB,
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { policyWarningsDuring } from './helpers/policy-log.ts';
 
 // The worked example's topology. The Education realm holds the cards a policy
@@ -1405,6 +1407,143 @@ module(basename(import.meta.filename), function (hooks) {
         assert,
         await getCard(`${EDUCATION}students/ben`, AUTH.teacher()),
         'though no rule admits a read of the student itself',
+      );
+    });
+
+    test('an ownRealm link sends a caller only the policy admits nothing of the realm’s config', async function (assert) {
+      const DESK_TYPE = { module: `${EDUCATION}desk`, name: 'Desk' };
+      const FRONT = `${EDUCATION}desks/front`;
+      const BACK = `${EDUCATION}desks/back`;
+      const CONFIG = `${EDUCATION}realm`;
+      await education.write(
+        'desk.gts',
+        `
+        import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        import { RealmConfig } from "@cardstack/base/realm-config";
+        export class Desk extends CardDef {
+          @field place = contains(StringField);
+          @field next = linksTo(() => Desk);
+          @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+        }
+      `,
+      );
+      let desk = (place: string, relationships = {}) => {
+        let doc = JSON.parse(
+          card({ module: '../desk', name: 'Desk' }, { place }),
+        );
+        doc.data.relationships = relationships;
+        return JSON.stringify(doc);
+      };
+      await education.write('desks/back.json', desk('Back'));
+      await education.write(
+        'desks/front.json',
+        desk('Front', { next: { links: { self: './back' } } }),
+      );
+      await org.write(
+        'policies/desks.json',
+        policyCard([
+          {
+            targetType: DESK_TYPE,
+            grants: ['read', 'query'].map((operation) => ({
+              operation,
+              where: '.place == "Front"',
+            })),
+          },
+        ]),
+      );
+      await org.indexing();
+      await education.write(
+        'realm.json',
+        realmConfigCardJSON({
+          name: 'Education',
+          policy: `${ORG}policies/desks`,
+          config: { approver: 'a-private-setting' },
+        }),
+      );
+      await education.indexing();
+
+      let query = {
+        filter: { 'item.on': DESK_TYPE, eq: { 'item.place': 'Front' } },
+        fields: { entry: ['item'] },
+        realms: [EDUCATION],
+      };
+      let search = (url: string, auth: string) =>
+        request
+          .post(url)
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Authorization', auth)
+          .send(query);
+      let serverSession = (user: string) =>
+        `Bearer ${createRealmServerJWT(
+          { user, sessionRoom: `session-room-${user}` },
+          realmSecretSeed,
+        )}`;
+      let routes: [string, (who: 'admin' | 'teacher') => Promise<Response>][] =
+        [
+          ['card read', async (who) => await getCard(FRONT, AUTH[who]())],
+          [
+            'operations read',
+            async (who) =>
+              await operations(
+                EDUCATION,
+                AUTH[who](),
+                invoke('read', { href: FRONT }),
+              ),
+          ],
+          [
+            'realm search',
+            async (who) =>
+              await search(`${path(EDUCATION)}_search`, AUTH[who]()),
+          ],
+          [
+            'federated search',
+            async (who) =>
+              await search(
+                '/_federated-search',
+                serverSession(who === 'admin' ? ADMIN : TEACHER),
+              ),
+          ],
+        ];
+      for (let [label, send] of routes) {
+        // The admin's first, so a response kept for them could reach the
+        // teacher.
+        let admin = await send('admin');
+        assert.strictEqual(admin.status, 200, `${label}: the admin is served`);
+        assert.true(
+          admin.text.includes('a-private-setting'),
+          `${label}: the admin is sent the config the link leads to`,
+        );
+        let teacher = await send('teacher');
+        assert.strictEqual(
+          teacher.status,
+          200,
+          `${label}: the teacher is served`,
+        );
+        assert.true(
+          teacher.text.includes('"Back"'),
+          `${label}: the teacher is sent the desk it links to`,
+        );
+        assert.false(
+          teacher.text.includes('a-private-setting'),
+          `${label}: and none of the config`,
+        );
+        assert.false(
+          /"realmConfig"/.test(teacher.text),
+          `${label}: nor a link to it, on either desk`,
+        );
+      }
+      assert.strictEqual(
+        (await getCard(BACK, AUTH.teacher())).status,
+        404,
+        'the linked desk is one no grant admits',
+      );
+      assert.strictEqual(
+        (await getCard(CONFIG, AUTH.teacher())).status,
+        404,
+        'as is the config',
       );
     });
   });

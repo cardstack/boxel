@@ -7,12 +7,16 @@ scope:
   - packages/bxl/src/bxl/bridge/card-input-native.ts
   - packages/host/app/routes/render.ts
   - packages/host/app/services/realm.ts
+  - packages/realm-server/realm-procedures/procedures/search-entries.ts
+  - packages/runtime-common/card-operations/policy-reach.ts
+  - packages/runtime-common/card-operations/read.ts
   - packages/runtime-common/definitions.ts
   - packages/runtime-common/definition-resolver/resolve.ts
   - packages/runtime-common/module-ir/members.ts
   - packages/runtime-common/realm-index-query-engine.ts
   - packages/runtime-common/realm.ts
   - packages/runtime-common/realm-name.ts
+  - packages/runtime-common/realm-procedures/procedures/search.ts
   - packages/runtime-common/node-indexer/computed-fields.ts
   - packages/runtime-common/node-indexer/stored-fields.ts
 ---
@@ -62,6 +66,14 @@ A card's response MUST include the `realm.json` an `ownRealm` link leads to, and
 MUST NOT follow the config's own links on that link's account. An ordinary link
 to `realm.json` is followed like any other.
 
+### 1.6. The link grants no access to the config
+
+A caller a realm admits only through its policy, signed in or not, MUST NOT be
+sent `realm.json` on account of an `ownRealm` link. The link MUST be left out of
+what they are sent, in card reads and search rows, for a linked card as for the
+card itself, so the field reads as empty. This narrows, for this link only, the
+link closure that ADR 024 §1.5 serves with a granted card.
+
 ## 2. Rationale
 
 A rename writes `realm.json`, and the pass that write starts indexes the cards
@@ -78,6 +90,11 @@ A config links to the realm's home page, theme and policy. Index cards read the
 realm's name, and following those links would add them to every index card's
 response.
 
+`realm.json` holds the realm's operation settings and names its policy, and no
+grant admits a read of it (ADR 024 §1.5). An author who shares an index card
+through a policy sees no link to it in the card's file, so sending it along
+would hand it over unnoticed.
+
 ## 3. Considered options
 
 - **A link whose target the realm decides (chosen).** It uses the dependency
@@ -90,6 +107,9 @@ response.
   file would have to carry it, and one could name another target.
 - **`realmInfo` in `cardMeta`.** It would let a formula store settings that
   change without a write to `realm.json`, so nothing would index the card again.
+- **A cut-down config for a caller who may not read it.** It would keep the
+  realm's name for them, but one link would lead to different contents depending
+  on who asks, and every route would have to cut the file down.
 - **The link on `CardDef`.** A change to a realm's icon would index the whole
   realm.
 
@@ -102,6 +122,11 @@ Any change to `realm.json` indexes every card that reads a setting, whichever
 one changed. Such a change doesn't index the cards in other realms that read it
 through a linked card, as with any change to a card in another realm. They get
 the new value when they are next indexed.
+
+A formula computed in the browser of a caller only the policy admits finds no
+settings, so an index card shows them its default name. The value stored in the
+index, which the realm computed, still has the realm's name. A template can show
+them the name from `[realmInfo]`.
 
 ## 5. Remediation
 

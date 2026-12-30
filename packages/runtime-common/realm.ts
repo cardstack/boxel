@@ -25061,6 +25061,7 @@ export class Realm {
       ...(read.anonymousVisitor
         ? { anonymousVisitor: read.anonymousVisitor }
         : {}),
+      ...(read.withholdOwnRealmConfig ? { withholdOwnRealmConfig: true } : {}),
       ...(read.signal ? { signal: read.signal } : {}),
       // What a caller in this process asked of the search (see
       // `InProcessRequestOptions`).
@@ -27200,6 +27201,7 @@ export class Realm {
       ...(opts?.onCrossRealmRead
         ? { onCrossRealmRead: opts.onCrossRealmRead }
         : {}),
+      ...(opts?.withholdOwnRealmConfig ? { withholdOwnRealmConfig: true } : {}),
       ...(readsAsNobody
         ? {
             onCrossRealmLinkWithheld: (url: string) => {

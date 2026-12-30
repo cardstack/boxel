@@ -606,7 +606,7 @@ export class Office extends CardDef {
 }
 ```
 
-The realm decides the target, so the link is a computed one: nobody sets it, and the card's file doesn't hold it. The card depends on `realm.json`, so a change to any setting there indexes the card again. A realm with no `realm.json`, or whose config gives no name, reads as `null`, and the formula says what to show then. Through a link to a card in another realm, `.customer.realmConfig` is that realm's config, and a change to it doesn't index this card again, as no change in another realm does.
+The realm decides the target, so the link is a computed one: nobody sets it, and the card's file doesn't hold it. The card depends on `realm.json`, so a change to any setting there indexes the card again. A realm with no `realm.json`, or whose config gives no name, reads as `null`, and the formula says what to show then. A person who can see the card only through the realm's policy isn't sent `realm.json`, so a formula computed in their browser reads `null` too. Through a link to a card in another realm, `.customer.realmConfig` is that realm's config, and a change to it doesn't index this card again, as no change in another realm does.
 
 ### `non-literal-option`
 

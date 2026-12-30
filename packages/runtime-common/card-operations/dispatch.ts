@@ -321,6 +321,7 @@ export interface OperationIndexQueryEngine {
       crossRealmReader?: CrossRealmReader;
       onCrossRealmRead?: () => void;
       onCrossRealmLinkWithheld?: (url: string) => void;
+      withholdOwnRealmConfig?: boolean;
       scopeQueryField?: (query: Query) => Promise<Query | undefined>;
     },
   ): Promise<SearchResult | undefined>;

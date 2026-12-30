@@ -292,6 +292,11 @@ type Options = {
   // Fires for each linked card in another realm that realm would not give
   // `crossRealmReader`. The link is left naming it, without `data`.
   onCrossRealmLinkWithheld?: (url: string) => void;
+  // The caller reaches this realm only through its policy, which admits nobody
+  // to the realm's config, so each `ownRealm` link of a card in this realm is
+  // left out and its field reads as empty (ADR 077 §1.6). An ordinary link to
+  // the config is served like any other.
+  withholdOwnRealmConfig?: boolean;
   // The query a query field runs in this realm for the reader this document
   // is served to, or undefined where it admits none of their rows. Absent, the
   // field's query runs as it is declared, as the realm's owner. A query field
@@ -2386,6 +2391,37 @@ export class RealmIndexQueryEngine {
               if (key !== fieldName && key.startsWith(`${fieldName}.`)) {
                 delete resource.relationships[key];
               }
+            }
+          }
+        }
+      }
+
+      // Step 1c: leave out the `ownRealm` links of a caller who may not read
+      // the realm's config, before anything names or fetches their target.
+      if (opts?.withholdOwnRealmConfig) {
+        for (let { resource } of layer) {
+          for (let { relationship, key, fieldName } of relationshipEntries(
+            resource.relationships,
+          )) {
+            if (!relationship.links?.self) {
+              continue;
+            }
+            let linkURL = vnForIdentity.resolveURL(
+              relationship.links.self,
+              resource.id ? vnForIdentity.toURL(resource.id) : realmURL,
+            );
+            if (
+              linkURL.pathname.endsWith('/realm') &&
+              realmPath.inRealm(linkURL) &&
+              (await this.isOwnRealmField(
+                resource,
+                fieldName,
+                realmURL,
+                opts,
+                ownRealmFields,
+              ))
+            ) {
+              delete resource.relationships![key];
             }
           }
         }
