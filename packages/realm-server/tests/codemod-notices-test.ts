@@ -253,7 +253,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function markApplied(
     applied: (AppliedCodemod & {
-      files?: { path: string; from: string; to: string }[];
+      files?: { path: string; from: string; to: string; putBack?: true }[];
     })[],
   ) {
     await dbAdapter.execute(
@@ -657,12 +657,13 @@ module(basename(import.meta.filename), function (hooks) {
       'nothing of the conversion is left to undo',
     );
 
-    let putBack = {
-      ...CONVERSION,
-      files: [{ path: 'plant.gts', from: 'before', to: 'after' }],
-    };
     await markApplied([
-      putBack,
+      {
+        ...CONVERSION,
+        files: [
+          { path: 'plant.gts', from: 'before', to: 'after', putBack: true },
+        ],
+      },
       {
         at: CONVERSION.at,
         revision: 'later',
@@ -680,6 +681,60 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(
       report.definitions.flatMap(({ converts }) => converts),
       [],
+    );
+  });
+
+  test('a file converted again after somebody put it back counts only from then on', async function (assert) {
+    await reportAndRelease();
+    let changed = (path: string) => ({ path, from: 'before', to: 'after' });
+    let rewrote = (module: string, field: string) => ({
+      module,
+      definition: 'Plant',
+      field,
+      differsWhenEmpty: [],
+    });
+    let again = {
+      at: CONVERSION.at + 1,
+      revision: 'r9',
+      previousRevision: 'r8',
+      files: [changed('plant.gts')],
+      fields: [rewrote('plant.gts', 'title')],
+    };
+    let first = {
+      at: CONVERSION.at,
+      revision: 'r2',
+      previousRevision: 'r1',
+      files: [{ ...changed('plant.gts'), putBack: true as const }],
+      fields: [rewrote('plant.gts', 'title'), rewrote('plant.gts', 'label')],
+    };
+    let conversion = async () => {
+      let { revertTo, files, fields } = (await reportFor(OWNER)).conversion!;
+      return { revertTo, files, fields: fields.map(({ field }) => field) };
+    };
+
+    await markApplied([first, again]);
+    assert.deepEqual(await conversion(), {
+      revertTo: 'r8',
+      files: ['plant.gts'],
+      fields: ['title'],
+    });
+
+    await markApplied([
+      {
+        ...first,
+        files: [...first.files, changed('label.gts')],
+        fields: [...first.fields, rewrote('label.gts', 'text')],
+      },
+      again,
+    ]);
+    assert.deepEqual(
+      await conversion(),
+      {
+        revertTo: 'r1',
+        files: ['label.gts', 'plant.gts'],
+        fields: ['text', 'title'],
+      },
+      'the first conversion still has a file in place',
     );
   });
 
