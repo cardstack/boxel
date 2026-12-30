@@ -140,6 +140,11 @@ const PLATFORM_ICON_MODULE =
 const IMPORTABLE_ICON_MODULE =
   /^@cardstack\/(boxel-icons\/[\w-]+|boxel-ui\/icons)$/;
 
+// What the host loads in place of a boxel-icons module that doesn't exist, so
+// a card module that imports one still loads, with the 404 icon as the
+// module's default export (`makeInstance` in the host's loader service).
+const MISSING_BOXEL_ICON = '@cardstack/boxel-icons/error-404';
+
 function isPlatformIcon(module: string): module is PlatformIconSpecifier {
   return PLATFORM_ICON_MODULE.test(module);
 }
@@ -237,7 +242,7 @@ export class ClassGraph {
     let pending = this.#modules.get(identifier);
     if (!pending) {
       pending = isPlatformIcon(identifier)
-        ? this.#context.lookupIconModuleIR(identifier)
+        ? this.#readIconModule(identifier)
         : this.#readModule(identifier);
       this.#modules.set(identifier, pending);
     }
@@ -252,6 +257,20 @@ export class ClassGraph {
       );
     }
     assertParsed(ir);
+    return ir;
+  }
+
+  async #readIconModule(
+    identifier: PlatformIconSpecifier,
+  ): Promise<ModuleIR | 'missing'> {
+    let ir = await this.#context.lookupIconModuleIR(identifier);
+    if (
+      ir === 'missing' &&
+      identifier.startsWith('@cardstack/boxel-icons/') &&
+      identifier !== MISSING_BOXEL_ICON
+    ) {
+      return await this.#context.lookupIconModuleIR(MISSING_BOXEL_ICON);
+    }
     return ir;
   }
 

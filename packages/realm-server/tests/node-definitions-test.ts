@@ -451,7 +451,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a definition holds its icon, and one the platform does not have is an error', async function (assert) {
+  test('a definition holds its icon, and one the platform does not have is the 404 icon, as it is in a tab', async function (assert) {
     let source = (icon: string) => `
       import { CardDef } from "@cardstack/base/card-api";
       import Icon from "@cardstack/boxel-icons/${icon}";
@@ -470,7 +470,7 @@ module(basename(import.meta.filename), function (hooks) {
           })
         : undefined;
     let built = await nodeDefinitions.build(Object.keys(sources));
-    assert.strictEqual(built.errors, 1, 'one error');
+    assert.strictEqual(built.errors, 0, 'no errors');
     assert.strictEqual(built.failed, 0, 'no failures');
 
     let iconic = await nodeRow(`${clinic}iconic.gts`);
@@ -486,16 +486,12 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     let iconless = await nodeRow(`${clinic}iconless.gts`);
-    assert.strictEqual(
-      iconless?.error_doc?.error.status,
-      500,
-      'it does not read as the module itself being missing',
-    );
+    let missing = definitionIn(iconless, 'Iconic')!
+      .definition as ResolvedDefinition;
+    let missingSvg = missing.icon?.kind === 'literal' ? missing.icon.svg : '';
     assert.true(
-      iconless?.error_doc?.error.message.includes(
-        '@cardstack/boxel-icons/no-such-icon',
-      ),
-      'the error names the icon',
+      missingSvg.includes('icon-tabler-error-404'),
+      'the 404 icon’s markup',
     );
   });
 
@@ -1948,6 +1944,29 @@ module(basename(import.meta.filename), function (hooks) {
       let caption = (await verdicts(clinic)).find((v) => v.name === 'Caption');
       assert.strictEqual(caption?.verdict, 'match');
       assert.deepEqual(caption?.differences, []);
+    });
+
+    test('an icon module that does not exist is the 404 icon, as it is in a tab, and the definition matches', async function (assert) {
+      await edit(
+        'lost-icon.gts',
+        `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import LostIcon from "@cardstack/boxel-icons/no-such-icon";
+          export class LostIconCard extends CardDef {
+            static displayName = "Lost Icon";
+            static icon = LostIcon;
+            @field text = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}lost-icon.gts`);
+
+      let lost = (await verdicts(clinic)).find(
+        (v) => v.name === 'LostIconCard',
+      );
+      assert.strictEqual(lost?.verdict, 'match');
+      assert.deepEqual(lost?.differences, []);
     });
 
     test('a tab entry that is missing is built at the shadow’s priority', async function (assert) {

@@ -2251,7 +2251,7 @@ export class NoIcon extends BaseDef {}
       );
     });
 
-    test("gives an error for an icon a tab can't load", async function (assert) {
+    test("gives an error for an icon a tab can't load, and the 404 icon for a boxel-icons module that doesn't exist", async function (assert) {
       let definitions = await resolveAll(
         {
           'cards.gts': `
@@ -2259,12 +2259,16 @@ ${CARD_API}
 import Gone from './gone';
 import NoSuchIcon from '@cardstack/boxel-icons/no-such-icon';
 import LongIcon from '@cardstack/boxel-icons/${'a'.repeat(300)}';
+import { Named } from '@cardstack/boxel-icons/no-such-icon';
 import { Misspelled } from '@cardstack/boxel-ui/icons';
+import NotFound from '@cardstack/boxel-icons/error-404';
 export class A extends CardDef { static icon = Gone; }
 export class B extends CardDef { static icon = NoSuchIcon; }
 export class C extends CardDef { static icon = LongIcon; }
 export class D extends CardDef { static icon = Misspelled; }
 export class E extends CardDef {}
+export class F extends CardDef { static icon = Named; }
+export class G extends CardDef { static icon = NotFound; }
 `,
         },
         'cards.gts',
@@ -2273,17 +2277,35 @@ export class E extends CardDef {}
         let entry = definitions[name];
         return 'error' in entry ? entry.error.module : undefined;
       };
+      let svg = (name: string) => {
+        let entry = definitions[name];
+        let icon = 'definition' in entry ? entry.definition.icon : undefined;
+        return icon?.kind === 'literal' ? icon.svg : undefined;
+      };
       assert.strictEqual(errorModule('A'), `${REALM}gone`);
-      assert.strictEqual(
-        errorModule('B'),
-        '@cardstack/boxel-icons/no-such-icon',
-      );
-      assert.strictEqual(
-        errorModule('C'),
-        `@cardstack/boxel-icons/${'a'.repeat(300)}`,
-      );
       assert.strictEqual(errorModule('D'), '@cardstack/boxel-ui/icons');
       assert.strictEqual(errorModule('E'), undefined);
+      let notFound = svg('G');
+      assert.true(
+        notFound?.includes('icon-tabler-error-404'),
+        'the 404 icon reads as itself',
+      );
+      assert.strictEqual(
+        svg('B'),
+        notFound,
+        'a missing module is the 404 icon',
+      );
+      assert.strictEqual(
+        svg('C'),
+        notFound,
+        'so is one whose name is too long for a file',
+      );
+      let named = definitions['F'];
+      assert.strictEqual(
+        'definition' in named ? named.definition.icon?.kind : 'error',
+        'pending',
+        'a name it lacks is no error, and left to a render, since the 404 module exports only its default',
+      );
     });
 
     test('rejects a member whose field decorator a realm module re-exports, unless a nearer class declares it', async function (assert) {
