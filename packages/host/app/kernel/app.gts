@@ -34,6 +34,8 @@ import RealmServerService from '@cardstack/host/services/realm-server';
 import SessionService from '@cardstack/host/services/session';
 
 import KernelRoot from './kernel-root';
+import KernelStack from './services/kernel-stack';
+import KernelStore from './services/kernel-store';
 import {
   HostModeServiceStandIn,
   MatrixServiceStandIn,
@@ -63,6 +65,9 @@ const modules: Record<string, { default: unknown }> = {
   [`${prefix}/services/policy-audit-confirmation`]: {
     default: PolicyAuditConfirmationService,
   },
+  // The kernel's own services.
+  [`${prefix}/services/store`]: { default: KernelStore },
+  [`${prefix}/services/kernel-stack`]: { default: KernelStack },
   // Inert stand-ins for what the kernel has no use for.
   [`${prefix}/services/matrix-service`]: { default: MatrixServiceStandIn },
   [`${prefix}/services/tool-service`]: { default: ToolServiceStandIn },

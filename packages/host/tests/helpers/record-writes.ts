@@ -6,7 +6,7 @@ import { getService } from '@universal-ember/test-support';
 export function recordWrites() {
   let { virtualNetwork } = getService('network');
   let send = virtualNetwork.fetch;
-  let writes: { url: string; headers: Headers }[] = [];
+  let writes: { url: string; method: string; headers: Headers }[] = [];
   virtualNetwork.fetch = async (input, init) => {
     let url =
       input instanceof Request
@@ -20,6 +20,7 @@ export function recordWrites() {
     if (method !== 'GET') {
       writes.push({
         url,
+        method,
         headers: new Headers(
           init?.headers ??
             (input instanceof Request ? input.headers : undefined),
