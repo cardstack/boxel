@@ -3,6 +3,7 @@ import {
   fetchRealmPermissions,
   insertPermissions,
   logger,
+  notifyRealmIndexUpdated,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
 import { REALMS_LIST_UPDATED_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
@@ -13,7 +14,10 @@ import {
 import type { CreateRoutesArgs } from '../routes.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { realmEventDispatcher } from '../realm-event-dispatcher.ts';
-import { retireRealmEventRoom } from '../realm-event-rooms.ts';
+import {
+  retireRealmEventRoom,
+  syncRealmEventRoom,
+} from '../realm-event-rooms.ts';
 import {
   impersonateAsMatrixAdmin,
   logoutMatrixAccessToken,
@@ -21,6 +25,7 @@ import {
   resolveAdminCreds,
 } from '../synapse.ts';
 import { withWorkspaceListLock } from '../lib/workspace-list.ts';
+import { resetCatalogRealms } from './handle-fetch-catalog-realms.ts';
 
 const log = logger('realm-server');
 
@@ -28,12 +33,12 @@ function isMatrixUserId(user: string): boolean {
   return user.startsWith('@') && user.includes(':');
 }
 
-// Takes one user's `read` / `write` row off a realm. The `*` and `users` rows
-// are refused: those grants are realm-wide, and deleting one changes the
-// realm's visibility for everyone rather than one user's access. The realm
-// owner's row is refused: a row delete can't keep the owner's `read` and
-// `realm-owner`, which every permission endpoint must preserve (ADR 006
-// §1.2).
+// Takes one `read` / `write` row off a realm: a user's, or the `*` row that
+// grants everyone. Removing the `*` row leaves the access that other rows and
+// the realm's policy grant. The `users` row is refused; it is changed through
+// the realm's permissions endpoint. The realm owner's row is refused: a row
+// delete can't keep the owner's `read` and `realm-owner`, which every
+// permission endpoint must preserve (ADR 006 §1.2).
 //
 // No session is revoked here. A per-realm session token names the permission
 // set it was minted with, and the realm compares that set against the user's
@@ -46,6 +51,7 @@ export default function handleRemoveRealmUserPermission({
   matrixAdminUsername,
   matrixAdminPassword,
   sendEvent,
+  reconciler,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let realm = ctxt.URL.searchParams.get('realm');
@@ -58,10 +64,11 @@ export default function handleRemoveRealmUserPermission({
       await sendResponseForBadRequest(ctxt, `user param must be specified`);
       return;
     }
-    if (!isMatrixUserId(user)) {
+    let isEveryone = user === '*';
+    if (!isEveryone && !isMatrixUserId(user)) {
       await sendResponseForBadRequest(
         ctxt,
-        `user param must be a fully-qualified matrix user id (got "${user}"); the "*" and "users" grants are realm-wide and are changed through the realm's permissions endpoint`,
+        `user param must be "*" or a fully-qualified matrix user id (got "${user}"); the "users" grant is changed through the realm's permissions endpoint`,
       );
       return;
     }
@@ -89,18 +96,36 @@ export default function handleRemoveRealmUserPermission({
     }
     let hadPermissionRow = currentPermissions[user] != null;
 
-    // An empty permission list deletes the user's row for the realm.
+    // An empty permission list deletes the row.
     await insertPermissions(dbAdapter, new URL(normalizedRealmHref), {
       [user]: [],
     });
 
-    // The realm's event room holds exactly the users its grants name, so a
-    // revoked grant retires the room before this answers: the realm's events
+    // The realm's cached `_info` carries its visibility, and the catalog lists
+    // public realms only, so both are dropped when the `*` row goes. Peer
+    // instances drop their `_info` too; their catalog lists expire on their
+    // own.
+    if (isEveryone) {
+      reconciler.mounted.get(normalizedRealmHref)?.clearRealmIndexCaches();
+      await notifyRealmIndexUpdated(dbAdapter, normalizedRealmHref);
+      resetCatalogRealms();
+    }
+
+    // The realm's event room holds exactly the users its grants name. The `*`
+    // row names no one, so removing it leaves the room's members as they are.
+    // A revoked grant retires the room before this answers: the realm's events
     // stop going to the room at once, in every process, the room is emptied
     // in the background, and the remaining grantees are told to ask for a
     // new one. Through the realm server's own matrix client, the one every
     // realm it serves sends its events with.
-    if (hadPermissionRow) {
+    if (isEveryone) {
+      void syncRealmEventRoom({
+        realmURL: normalizedRealmHref,
+        matrixClient,
+        dbAdapter,
+        dispatcher: realmEventDispatcher(),
+      });
+    } else if (hadPermissionRow) {
       await retireRealmEventRoom({
         realmURL: normalizedRealmHref,
         matrixClient,
@@ -111,24 +136,32 @@ export default function handleRemoveRealmUserPermission({
 
     // A running session re-derives its realm list from `_realm-auth` on this
     // signal, so the realm leaves the workspace chooser without a reload.
-    // Best-effort: a delivery failure must not fail the removal, and
-    // `sendEvent` is a no-op when the user has no session room.
-    try {
-      await sendEvent(user, REALMS_LIST_UPDATED_EVENT_TYPE);
-    } catch (e: any) {
-      log.warn(
-        `[grafana-remove-realm-user-permission] failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} to ${user}: ${e?.message ?? String(e)}`,
-      );
+    // Removing the `*` row moves the realm's events from session rooms into
+    // its event room, so every user the realm still names is told to ask again
+    // which room to listen in. Best-effort: a delivery failure must not fail
+    // the removal, and `sendEvent` is a no-op when the user has no session
+    // room.
+    let usersToNotify = isEveryone
+      ? Object.keys(currentPermissions).filter(isMatrixUserId)
+      : [user];
+    for (let userToNotify of usersToNotify) {
+      try {
+        await sendEvent(userToNotify, REALMS_LIST_UPDATED_EVENT_TYPE);
+      } catch (e: any) {
+        log.warn(
+          `[grafana-remove-realm-user-permission] failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} to ${userToNotify}: ${e?.message ?? String(e)}`,
+        );
+      }
     }
 
     // A legacy session lists its workspaces from the user's matrix
     // `app.boxel.realms` account_data, so the realm is taken out of that list
     // too. Best-effort: a matrix failure logs a warning and returns 200, the
     // DB row stays deleted, and re-running this endpoint is idempotent on
-    // both sides.
+    // both sides. The `*` row belongs to no account, so it has no list to edit.
     let matrixAccountDataWarning: string | undefined;
     let removedFromAccountData = false;
-    {
+    if (!isEveryone) {
       let creds = resolveAdminCreds(
         matrixClient.matrixURL,
         matrixAdminUsername,
@@ -188,10 +221,11 @@ export default function handleRemoveRealmUserPermission({
       }
     }
 
+    let grantee = isEveryone ? 'everyone ("*")' : `user "${user}"`;
     let responseBody: Record<string, unknown> = {
       message: hadPermissionRow
-        ? `Removed access to ${normalizedRealmHref} for user "${user}"`
-        : `User "${user}" holds no permission on ${normalizedRealmHref}; nothing to remove`,
+        ? `Removed access to ${normalizedRealmHref} for ${grantee}`
+        : `${normalizedRealmHref} has no permission row for ${grantee}; nothing to remove`,
       removedPermission: hadPermissionRow,
       removedFromAccountData,
     };

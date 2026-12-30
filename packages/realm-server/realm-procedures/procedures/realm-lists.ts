@@ -73,8 +73,10 @@ export const listCatalogRealms: ServerProcedure<
     await currentCatalogRealms(dbAdapter, virtualNetwork),
 );
 
-// The catalog list changes only when an operator opts a realm in or out
-// (`/_grafana-set-realm-catalog`), which resets this instance's cache at once.
+// The catalog list changes when an operator opts a realm in or out
+// (`/_grafana-set-realm-catalog`) or removes a realm's `*` grant
+// (`/_grafana-remove-realm-user-permission`). Both reset this instance's cache
+// at once.
 // Peer instances pick the change up when their copy expires.
 const CATALOG_REALMS_TTL_MS = 60_000;
 let catalogRealms: { realms: CatalogRealm[]; fetchedAt: number } | null = null;
