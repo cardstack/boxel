@@ -71,7 +71,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (waiting for its file to having the row ready; a file read ahead during earlier visits counts only for the wait), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (waiting for its file to having the row ready; of a file read ahead during earlier visits, only the wait and the parsing count, and the parsing can be in another card's cost), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -243,7 +243,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (waiting for its file to having the row ready; a file read ahead during earlier visits counts only for the wait), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The lowest median ratio comes first; `cards` says how much it rests on.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (waiting for its file to having the row ready; of a file read ahead during earlier visits, only the wait and the parsing count, and the parsing can be in another card's cost), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The lowest median ratio comes first; `cards` says how much it rests on.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -410,7 +410,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (waiting for its file to having the row ready; a file read ahead during earlier visits counts only for the wait), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The definition is the card's own type, the first entry of `boxel_index.types`. The lowest median ratio comes first; `cards` says how much it rests on.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (waiting for its file to having the row ready; of a file read ahead during earlier visits, only the wait and the parsing count, and the parsing can be in another card's cost), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The definition is the card's own type, the first entry of `boxel_index.types`. The lowest median ratio comes first; `cards` says how much it rests on.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {

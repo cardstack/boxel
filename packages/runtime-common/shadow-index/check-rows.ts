@@ -149,8 +149,8 @@ export interface RowsChecked {
 type Outcome = Pick<RowCheck, 'verdict'> &
   Partial<Pick<RowCheck, 'reason' | 'differences' | 'nodeRows'>>;
 
-// How many files are read, or held for their visits, ahead of the one being
-// visited. A read from a network volume takes several visits' time, so visits
+// How many files are being read or are held for their visits, the one a visit
+// is waiting for included. A read from a network volume takes several visits' time, so visits
 // that each waited for their own would mostly wait. A read has one file
 // operation under way at a time, and a worker runs 12 at once
 // (`fileOperationLimit` in the realm server's `limited-fs.ts`).
@@ -158,7 +158,7 @@ const READ_AHEAD = 12;
 
 // No read starts while those files hold this many bytes, so that large files
 // don't fill the memory. A read under way counts the size the realm recorded
-// for its file, or nothing without one.
+// for its file, or else the one in the file's row, or nothing without either.
 const READ_AHEAD_BYTES = 32 * 1024 * 1024;
 
 interface FileToVisit {
@@ -250,10 +250,12 @@ export async function checkRows(
         if (!context.beforeEach()) {
           return;
         }
+        // Taken first, so that a row's cost has the work done for reads while
+        // the loop yields and waits.
+        let claimedAt = Date.now();
         // A read takes several turns of the event loop, and a visit that finds
         // all it needs in memory gives it none.
         await new Promise<void>((resolve) => setImmediate(resolve));
-        let claimedAt = Date.now();
         let read = await claimRead();
         let visited = await attempt(file.url.href, () =>
           visitor.visit(file, read, claimedAt),
@@ -378,8 +380,10 @@ class RowVisitor {
     );
     let reads: { read: Promise<VisitRead>; bytes: number }[] = [];
     let next = 0;
+    let isStalled = false;
     let fill = () => {
       while (
+        !isStalled &&
         next < files.length &&
         reads.length < READ_AHEAD &&
         reads.reduce((sum, { bytes }) => sum + bytes, 0) < READ_AHEAD_BYTES
@@ -388,10 +392,12 @@ class RowVisitor {
         let meta = recorded.get(this.#realmPaths.local(file.url));
         let entry = {
           read: this.#read(file, meta),
-          bytes: meta?.contentSize ?? 0,
+          bytes: meta?.contentSize ?? contentSizeOf(file.committed.file) ?? 0,
         };
         reads.push(entry);
         void entry.read.then((read) => {
+          isStalled ||=
+            'error' in read && read.error instanceof DiskTimeoutError;
           entry.bytes =
             'fileRead' in read ? read.fileRead.bytes!.byteLength : 0;
         });
@@ -399,9 +405,10 @@ class RowVisitor {
     };
     fill();
     return async () => {
-      let { read } = reads.shift()!;
+      let read = await reads[0].read;
+      reads.shift();
       fill();
-      return await read;
+      return read;
     };
   }
 
@@ -520,6 +527,12 @@ function contentHashOf(
 ): unknown {
   let searchDoc = row?.search_doc as { contentHash?: string } | null;
   return row?.has_error ? undefined : searchDoc?.contentHash;
+}
+
+// The size of the file a row was built from, when its extract has one.
+function contentSizeOf(row: CommittedIndexRow | undefined): number | undefined {
+  return (row?.search_doc as { contentSize?: number } | null | undefined)
+    ?.contentSize;
 }
 
 class RowComparer {

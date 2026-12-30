@@ -1206,8 +1206,10 @@ export interface NodeIndexVisitTimings {
   // indexer's per-card cost. A read made ahead, while earlier files were
   // visited, is in it only for as long as the visit then waited for it.
   totalMs: number;
-  // How long the visit waited for its file, in whole milliseconds: 0 when the
-  // read had already ended.
+  // From the pass turning to the file to the visit starting, in whole
+  // milliseconds: the wait for the file's read, and what this process did for
+  // other files' reads meanwhile, such as parsing them. So over a pass, the
+  // work of reading is counted, though it can be in another file's row.
   readWaitMs: number;
   // The whole read stage, waited for or not: the file's bytes and parsing its
   // JSON. It can be more than `totalMs`.

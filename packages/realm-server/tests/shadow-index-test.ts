@@ -1,6 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { utimesSync } from 'fs';
+import { copyFileSync, statSync, utimesSync } from 'fs';
 import { basename, join } from 'path';
 
 import {
@@ -811,6 +811,45 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(requests, 0);
     });
 
+    // Makes copies of a card, with its rows, and gives their URLs.
+    async function copyMango(count: number): Promise<string[]> {
+      let source = join(realmPath, 'mango.json');
+      let { mtime } = statSync(source);
+      let urls: string[] = [];
+      for (let i = 0; i < count; i++) {
+        let copy = join(realmPath, `mango-${i}.json`);
+        copyFileSync(source, copy);
+        utimesSync(copy, mtime, mtime);
+        urls.push(`${testRealm}mango-${i}.json`);
+      }
+      await dbAdapter.execute(
+        `insert into boxel_index
+         select (jsonb_populate_record(b, jsonb_build_object('url', copy))).*
+           from boxel_index b, unnest($2::text[]) as copy
+          where b.url = $1`,
+        { bind: [mango, urls] },
+      );
+      return urls;
+    }
+
+    test('no file is read once the realms’ volume has stalled', async function (assert) {
+      await giveWorkerTheVolume();
+      let started = 0;
+      onDiskRead = async () => {
+        let read = ++started;
+        // The first visit waits until the stall is known.
+        if (read === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        } else if (read === 6) {
+          throw new DiskTimeoutError('the disk did not answer');
+        }
+      };
+      assert.deepEqual(await checkRowsOf(...(await copyMango(20))), []);
+      let [{ status }] = await shadowJobs();
+      assert.strictEqual(status, 'rejected');
+      assert.strictEqual(started, 12, 'only those already under way');
+    });
+
     test('files are read ahead of their visits, whose cost has only the wait', async function (assert) {
       await giveWorkerTheVolume();
       let readMs = 200;
@@ -821,19 +860,14 @@ module(basename(import.meta.filename), function (hooks) {
         await new Promise((resolve) => setTimeout(resolve, readMs));
         reading--;
       };
-      let files = (await dbAdapter.execute(
-        `select url from boxel_index
-          where realm_url = $1 and type = 'file' order by url`,
-        { bind: [realm.url] },
-      )) as { url: string }[];
-      let rows = await checkRowsOf(...files.map(({ url }) => url));
+      let files = await copyMango(20);
+      let rows = await checkRowsOf(...files);
       assert.deepEqual(
         rows.map(({ url }) => url).sort(),
-        files.map(({ url }) => url).sort(),
+        [...files].sort(),
         'every file is checked',
       );
-      assert.true(mostReading > 1, 'several at once');
-      assert.true(mostReading <= 12, `at most 12, not ${mostReading}`);
+      assert.strictEqual(mostReading, 12);
       let visits = rows.flatMap(({ node_visit }) => node_visit ?? []);
       let sum = (key: 'fileReadMs' | 'readWaitMs') =>
         visits.reduce((sum, visit) => sum + visit[key], 0);

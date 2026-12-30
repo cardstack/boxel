@@ -35,7 +35,11 @@ import type { RealmRegistryRow } from './realm-registry-reconciler.ts';
 // A call on a network volume that has stalled waits for as long as the stall
 // lasts, and holds its turn in `limited-fs.ts` meanwhile. So this covers the
 // wait for a turn as well as the call.
-const DISK_TIMEOUT_MS = 10_000;
+//
+// It is counted in seconds that each leave the event loop a turn. Index visits
+// can hold the thread for longer than the timeout while a read is under way,
+// and what the disk answered then waits to be seen.
+const DISK_TIMEOUT_SECONDS = 10;
 
 // The reads skip the realm server's permission check, so they are for a caller
 // that reads the realm as its owner. Whether the realm is archived is checked
@@ -85,22 +89,23 @@ function isMiss(error: any): boolean {
 }
 
 async function withinTimeout<T>(path: string, work: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let seconds = 0;
   let timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () =>
+    timer = setInterval(() => {
+      if (++seconds === DISK_TIMEOUT_SECONDS) {
         reject(
           new DiskTimeoutError(
-            `the disk did not answer for ${path} in ${DISK_TIMEOUT_MS} ms`,
+            `the disk did not answer for ${path} in ${DISK_TIMEOUT_SECONDS} seconds`,
           ),
-        ),
-      DISK_TIMEOUT_MS,
-    );
+        );
+      }
+    }, 1000);
   });
   try {
     return await Promise.race([work, timeout]);
   } finally {
-    clearTimeout(timer);
+    clearInterval(timer);
   }
 }
 
