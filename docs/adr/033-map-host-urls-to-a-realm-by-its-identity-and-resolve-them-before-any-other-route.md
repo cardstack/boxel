@@ -216,7 +216,7 @@ that copy. Publishing the source again replaces what was edited in the copy,
 so a client that publishes on a user's behalf MUST ask the realm server to
 refuse that until the user agrees to it.
 
-### 1.11. Going on the web makes the home page public, and nothing it links to
+### 1.11. Going on the web gives visitors the home page, and no card it links to
 
 When the app helps an administrator put a realm on the web, it MUST make public
 only the home card, the realm's code that card loads, and the images it links
