@@ -457,6 +457,9 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
       .dom('[data-test-codemod-verdict=warning]')
       .containsText('1 place in the code needs a change from you');
     assert.deepEqual(placesIn('[data-test-codemod-to-change]'), ['Plant.age']);
+    assert
+      .dom('[data-test-codemod-to-change]')
+      .containsText('A comment starting with @boxel-codemod');
     assert.deepEqual(placesIn('[data-test-codemod-rewritten]'), [
       'Plant.title',
     ]);
@@ -464,6 +467,26 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     assert
       .dom('[data-test-codemod-undo-command]')
       .containsText(`boxel realm revert aaaa1111 --realm ${testRealmURL}`);
+  });
+
+  test('after the conversion, with only files Boxel can’t read left, the section promises no comment', async function (assert) {
+    await visitConfig(
+      reportOf({
+        conversion: CONVERSION,
+        unread: [
+          {
+            module: `${testRealmURL}broken.gts`,
+            why: 'parse-error',
+            line: 3,
+          },
+        ],
+      }),
+    );
+
+    assert.deepEqual(placesIn('[data-test-codemod-to-change]'), ['broken.gts']);
+    assert
+      .dom('[data-test-codemod-to-change]')
+      .doesNotContainText('@boxel-codemod');
   });
 
   test('after the conversion, with nothing left', async function (assert) {

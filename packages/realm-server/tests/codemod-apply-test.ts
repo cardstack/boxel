@@ -739,6 +739,102 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual((await inPlace(GARDEN)).fields, ['Plant.title']);
   });
 
+  test('restoring what a conversion wrote brings that conversion back', async function (assert) {
+    let advance = async () => {
+      await enqueueCodemodBatchAdvance(publisher);
+      await jobsDone('codemod-batch-advance');
+    };
+    await runBatch({ realmURLs: [GARDEN] });
+    let first = await onDisk(GARDEN, 'pot.gts');
+    await editGarden('pot.gts', POT);
+    await advance();
+    assert.deepEqual((await row(GARDEN)).reverted, ['pot.gts']);
+    await editGarden('pot.gts', first);
+    await advance();
+    assert.deepEqual((await row(GARDEN)).reverted, []);
+
+    let edited = first.replace(
+      /}\n$/,
+      `  @field again = contains(StringField, { computeVia() { return this.name; } });\n}\n`,
+    );
+    await editGarden('pot.gts', edited);
+    await runBatch({ realmURLs: [GARDEN] });
+    let { applied } = await row(GARDEN);
+    assert.strictEqual(applied.length, 2);
+    let bothStand = {
+      revertTo: applied[0].previousRevision,
+      files: ['plant.gts', 'pot.gts', 'text.ts'],
+      fields: ['Plant.title', 'Pot.again', 'Pot.copy'],
+    };
+    assert.deepEqual(await inPlace(GARDEN), bothStand);
+
+    let second = await onDisk(GARDEN, 'pot.gts');
+    await editGarden('pot.gts', POT);
+    await editGarden('pot.gts', first);
+    await advance();
+    assert.deepEqual((await row(GARDEN)).reverted, ['pot.gts']);
+    assert.deepEqual(await inPlace(GARDEN), {
+      ...bothStand,
+      fields: ['Plant.title', 'Pot.copy'],
+    });
+    await editGarden('pot.gts', second);
+    await advance();
+    assert.deepEqual((await row(GARDEN)).reverted, []);
+    assert.deepEqual(await inPlace(GARDEN), bothStand);
+  });
+
+  test('a conversion made after an undo stands alone again once restored', async function (assert) {
+    let advance = async () => {
+      await enqueueCodemodBatchAdvance(publisher);
+      await jobsDone('codemod-batch-advance');
+    };
+    await runBatch({ realmURLs: [GARDEN] });
+    let first = await onDisk(GARDEN, 'pot.gts');
+    await editGarden('pot.gts', POT);
+    await editGarden('pot.gts', `// mine\n${POT}`);
+    await runBatch({ realmURLs: [GARDEN], includeReverted: true });
+    let second = await onDisk(GARDEN, 'pot.gts');
+    let potPutBack = async () =>
+      (await row(GARDEN)).applied.map(
+        ({ files }) =>
+          files.find(({ path }) => path === 'pot.gts')!.putBack ?? false,
+      );
+    assert.deepEqual(await potPutBack(), [true, false]);
+
+    await editGarden('pot.gts', first);
+    await advance();
+    assert.deepEqual(await potPutBack(), [false, true]);
+
+    await editGarden('pot.gts', second);
+    await advance();
+    assert.deepEqual(await potPutBack(), [true, false]);
+  });
+
+  test('a restore the journal has no write for counts, and an older write does not undo it', async function (assert) {
+    await runBatch({ realmURLs: [GARDEN] });
+    let converted = await onDisk(GARDEN, 'pot.gts');
+    await editGarden('pot.gts', POT);
+    await enqueueCodemodBatchAdvance(publisher);
+    await jobsDone('codemod-batch-advance');
+    assert.deepEqual((await row(GARDEN)).reverted, ['pot.gts']);
+
+    let [{ max }] = (await query(dbAdapter, [
+      'SELECT MAX(seq) AS max FROM realm_change_events',
+    ])) as { max: number }[];
+    await editGarden('pot.gts', converted);
+    await recorded(GARDEN);
+    for (let table of ['realm_change_event_paths', 'realm_change_events']) {
+      await query(dbAdapter, [`DELETE FROM ${table} WHERE seq >`, param(max)]);
+    }
+    await enqueueCodemodDryRuns(publisher, [GARDEN]);
+    await jobsDone('codemod-dry-run');
+    assert.deepEqual((await row(GARDEN)).reverted, []);
+
+    await enqueueCodemodBatchAdvance(publisher);
+    await jobsDone('codemod-batch-advance');
+    assert.deepEqual((await row(GARDEN)).reverted, []);
+  });
+
   test("files converted again by a job that died are the codemod's once more", async function (assert) {
     await runBatch({ realmURLs: [GARDEN] });
     await revertTo(GARDEN, (await row(GARDEN)).applied[0].previousRevision!);

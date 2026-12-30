@@ -599,8 +599,8 @@ One row per realm that has had a dry run. Deleting the realm deletes it.
 | `translator_version` | The version of the codemod that ran: the worker's `indexer_version`, which covers the translator, then a hash of `runtime-common/codemod`. A row with another value than the newest rows have came from other code                                                |
 | `job_id`             | The job that ran it                                                                                                                                                                                                                                               |
 | `dry_run_at`         | When it began to read the realm, epoch ms. An older reading never replaces a newer one                                                                                                                                                                            |
-| `applied`            | One entry per commit the codemod made to the realm (see "Applying the codemod"). A dry run never changes it                                                                                                                                                       |
-| `reverted`           | Paths of the files whose owner put back what the codemod had converted. They are read but never changed again, unless a batch is started with `--include-reverted`                                                                                                |
+| `applied`            | One entry per commit the codemod made to the realm (see "Applying the codemod"). A dry run adds no entry, but can set or clear `putBack` and `lastWrite` on an entry's files (see "Undo one realm")                                                               |
+| `reverted`           | Paths of the files whose owner put back what the codemod had converted. They are read but never changed again, unless a batch is started with `--include-reverted` or what it wrote is restored                                                                   |
 | `applying`           | A commit that is being made; null otherwise. One left by a job that died is settled by the next advance, which records what landed                                                                                                                                |
 | `report_released_at` | When an operator first let the realm's administrators see its report, epoch ms. Null until then. A dry run never changes it                                                                                                                                       |
 | `notice_released_at` | When an operator told them the realm will be converted, epoch ms, which the notice period counts from. Null while there has been nothing to convert, even if the report is out. A dry run that finds nothing to convert clears it, unless the realm was converted |
@@ -776,7 +776,7 @@ Refusals: `repo-backed` and `archived` (as for a dry run), `no-local-owner`, `pu
 
 ### Undo one realm
 
-Each entry of `applied` has the commit's `revision` and `previousRevision`, the `files` it changed with their hashes before and after, and the `fields` it converted, each with what can differ when an input is unset (`differsWhenEmpty`). A file has `putBack` once somebody has put it back to what it held before that commit or an earlier one, so the commit no longer stands for that file.
+Each entry of `applied` has the commit's `revision` and `previousRevision`, the `files` it changed with their hashes before and after, and the `fields` it converted, each with what can differ when an input is unset (`differsWhenEmpty`). A file has `putBack` while what it holds comes from before that commit, because somebody put it back, so the commit doesn't stand for that file. Restoring what the commit wrote clears it. `lastWrite` on a file is what `putBack` is worked out from: the last write, between that commit and the codemod's next to the file, that left what one of the commits changed it from or to, with its `seq` in `realm_change_events`.
 
 ```sql
 SELECT e->>'id' AS id, to_timestamp((e->>'at')::bigint / 1000) AS at, e->>'revision' AS revision,
@@ -795,7 +795,7 @@ boxel realm revert <previous_revision> --realm <realmURL>
 
 It restores every file to that revision, so it also undoes what was written since. When the preview lists files the commit didn't change, revert the commit's files one at a time by adding each path after the revision. It needs write access to the realm, so the owner runs it, or someone they gave access to.
 
-A file its owner puts back is listed in `reverted`, within a minute or by the next dry run or conversion, and stays there whatever is written to it afterwards. Only the exact content from before a commit counts: a file whose owner put the JavaScript back by hand, with other changes in the same save, is converted again. A commit with `for_realm` added helpers for that realm's fields. Undo the realm that uses them first, or its fields import what is gone.
+A file its owner puts back is listed in `reverted`, within a minute or by the next dry run or conversion, and stays there whatever is written to it afterwards, unless that is exactly what the codemod's last commit to it wrote. Only the exact content from before a commit counts: a file whose owner put the JavaScript back by hand, with other changes in the same save, is converted again. A commit with `for_realm` added helpers for that realm's fields. Undo the realm that uses them first, or its fields import what is gone.
 
 ## Is the realm server's definition pool saturated?
 

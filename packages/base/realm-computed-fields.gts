@@ -292,6 +292,12 @@ class ReportView {
     return this.isConverted && !this.isUndone;
   }
 
+  // Whether the files hold comments the codemod wrote. It writes none in a file
+  // it can't read.
+  get hasCommentsInCode(): boolean {
+    return this.isInPlace && this.report.commentCount > 0;
+  }
+
   // Whether the conversion has anything to do before code elsewhere changes.
   get hasSomethingToWrite(): boolean {
     return this.toRewriteCount + this.report.commentCount > 0;
@@ -783,7 +789,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                   Boxel can’t rewrite the code below. Change the code as each
                   note says, or paste the note into a chat with the AI
                   assistant.
-                  {{#if summary.isInPlace}}
+                  {{#if summary.hasCommentsInCode}}
                     A comment starting with
                     <Code>@boxel-codemod</Code>
                     marks the code to change, in the file each row opens.

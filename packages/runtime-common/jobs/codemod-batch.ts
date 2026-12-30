@@ -13,7 +13,7 @@ import {
 // been converted and indexed. A `codemod-apply` job enqueues an advance as it
 // ends, and a cron enqueues one every minute while a batch is open, for the
 // indexing that has landed since, while a commit's revision is missing, or when
-// an owner has put back a file the codemod converted.
+// an owner has put back a file the codemod converted, or undone that.
 
 export const CODEMOD_APPLY_JOB_TYPE = 'codemod-apply';
 // Every conversion is in one group, so no two ever write at once: converting a
@@ -40,38 +40,40 @@ export const COMMITS_WITHOUT_REVISION = `
    WHERE entry->>'revision' IS NULL
      AND to_timestamp((entry->>'at')::bigint / 1000) > now() - interval '7 days'`;
 
-// The files whose owner has put back what a commit of the codemod's converted
-// them from, with the hash of what they put back, while the entry in `applied`
-// of that commit, or of a later one to the file, doesn't say so
-// (`recordPutBacks`). The change journal has the hash each write left, so a file
-// counts whatever was written to it since. Only writes after the codemod's last
+// The last write to each file the codemod changed that left what one of its
+// commits changed the file from or to, while `applied` doesn't have that write
+// (`recordPutBacks`). The first undoes that commit, and the second brings it
+// back. The change journal has the hash each write left, so a write counts
+// whatever was written to the file since. Only writes after the codemod's last
 // one to the file do. The journal is kept for days, so what it says has to be
 // recorded before then.
 export const PUT_BACKS_NOT_RECORDED = `
-  SELECT DISTINCT c.realm_url, p.path, file->>'from' AS content_hash
+  SELECT DISTINCT ON (c.realm_url, p.path)
+         c.realm_url, p.path, left_at.hash AS content_hash, p.seq
     FROM realm_codemods c
     JOIN realm_registry r ON r.url = c.realm_url
-   CROSS JOIN LATERAL jsonb_array_elements(c.applied)
-         WITH ORDINALITY AS a(entry, position)
-   CROSS JOIN LATERAL jsonb_array_elements(a.entry->'files') AS file
+   CROSS JOIN LATERAL jsonb_array_elements(c.applied) AS entry
+   CROSS JOIN LATERAL jsonb_array_elements(entry->'files') AS file
+   CROSS JOIN LATERAL (VALUES (file->>'from'), (file->>'to')) AS left_at(hash)
     JOIN realm_change_event_paths p
       ON p.realm_id = r.id AND p.path = file->>'path'
     JOIN realm_change_events e ON e.seq = p.seq
-   WHERE EXISTS (
-           SELECT 1 FROM jsonb_array_elements(c.applied)
-                    WITH ORDINALITY AS s(entry, position),
-                  jsonb_array_elements(s.entry->'files') AS changed
-            WHERE s.position >= a.position AND changed->>'path' = p.path
-              AND changed->>'putBack' IS NULL)
-     AND e.changes @> jsonb_build_array(
-           jsonb_build_object('path', p.path, 'contentHash', file->>'from'))
+   WHERE e.changes @> jsonb_build_array(
+           jsonb_build_object('path', p.path, 'contentHash', left_at.hash))
+     AND (e.correlation_id = c.applying->'entry'->>'id') IS NOT TRUE
+     AND NOT EXISTS (
+           SELECT 1 FROM jsonb_array_elements(c.applied) AS other,
+                  jsonb_array_elements(other->'files') AS changed
+            WHERE changed->>'path' = p.path
+              AND (changed->'lastWrite'->>'seq')::bigint >= p.seq)
      AND NOT EXISTS (
            SELECT 1 FROM realm_change_event_paths later
              JOIN realm_change_events own ON own.seq = later.seq
             WHERE later.realm_id = p.realm_id AND later.path = p.path
               AND later.seq >= p.seq
               AND c.applied @> jsonb_build_array(
-                    jsonb_build_object('id', own.correlation_id)))`;
+                    jsonb_build_object('id', own.correlation_id)))
+   ORDER BY c.realm_url, p.path, p.seq DESC`;
 
 // At the system tier, behind people's work and in arrival order with the rest
 // of the platform's.

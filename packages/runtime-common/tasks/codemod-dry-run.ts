@@ -1,4 +1,5 @@
 import type * as JSONTypes from 'json-typescript';
+import { findLast } from 'lodash-es';
 
 import type { ConvertedFile } from '../codemod/convert-realm.ts';
 import { mayBeConverted } from '../codemod-notices.ts';
@@ -144,6 +145,19 @@ interface Outcome {
   reverted: string[];
 }
 
+interface ChangedFile {
+  path: string;
+  from: string;
+  to: string;
+  // Set while what the file holds comes from before this commit, because
+  // somebody put it back.
+  putBack?: true;
+  // The last write to the file, after this commit and before the codemod's next
+  // one to it, that left what a commit changed the file from or to. `seq` is the
+  // write's place in the change journal.
+  lastWrite?: { contentHash: string; seq: number };
+}
+
 // One commit the codemod made to a realm: an entry of the realm's `applied`.
 export interface AppliedCodemod {
   // The correlation id of the commit's revision.
@@ -158,10 +172,7 @@ export interface AppliedCodemod {
   revision: string | null;
   previousRevision: string | null;
   // The files it changed, with the content hashes it changed them from and to.
-  // `putBack` is set once somebody has put a file back to what it held before
-  // this commit, or before an earlier one. It stays set whatever is written to
-  // the file later.
-  files: { path: string; from: string; to: string; putBack?: true }[];
+  files: ChangedFile[];
   // The fields it converted. `module` is a path.
   fields: {
     module: string;
@@ -206,80 +217,142 @@ export async function codemodHistory(
   return row ?? { applied: [], reverted: [] };
 }
 
-// Records which of the codemod's commits to a realm somebody has undone, file by
-// file, and answers every file the codemod leaves alone for it, by path. A
-// commit that converts one of them again hides from the journal that it was put
-// back, so this has to come before that commit.
+// Records which of the codemod's commits to a realm somebody has undone, or
+// brought back, file by file, and answers every file the codemod leaves alone
+// for it, by path. A commit that converts one of them again hides from the
+// journal what was written before it, so this has to come before that commit.
 //
 // A file can be put back without a write the journal has, such as while its
 // realm's history was turned off. `read` holds files as they were read, when
-// the realm had `commits` entries in `applied`.
+// the realm had `commits` entries in `applied`, each with the `seq` of the last
+// write the journal had for it by then.
 export async function recordPutBacks(
   dbAdapter: DBAdapter,
   realmURL: string,
   read: {
-    files: { path: string; contentHash: string }[];
+    files: { path: string; contentHash: string; seq: number }[];
     commits: number;
   } = { files: [], commits: 0 },
 ): Promise<string[]> {
   return await dbAdapter.withTransaction(async (txQuery) => {
     // No commit is recorded while the row is locked.
     let [row] = (await txQuery([
-      'SELECT applied, reverted FROM realm_codemods WHERE realm_url =',
+      `SELECT applied, applying->'entry' AS applying, reverted
+         FROM realm_codemods WHERE realm_url =`,
       param(realmURL),
       'FOR UPDATE',
-    ])) as unknown as { applied: AppliedCodemod[]; reverted: string[] }[];
+    ])) as unknown as {
+      applied: AppliedCodemod[];
+      applying: AppliedCodemod | null;
+      reverted: string[];
+    }[];
     if (!row) {
       return [];
     }
-    let { applied, reverted } = row;
+    let { applied, applying } = row;
     let journaled = (await txQuery([
-      `SELECT path, content_hash FROM (${PUT_BACKS_NOT_RECORDED}) AS found
+      `SELECT path, content_hash, seq FROM (${PUT_BACKS_NOT_RECORDED}) AS found
         WHERE realm_url =`,
       param(realmURL),
-    ])) as { path: string; content_hash: string }[];
-    let changedSince = new Set(
-      applied
-        .slice(read.commits)
-        .flatMap(({ files }) => files.map(({ path }) => path)),
-    );
-    let found = [
-      ...journaled.map(({ path, content_hash }) => ({
-        path,
-        contentHash: content_hash,
-      })),
-      ...read.files.filter(({ path }) => !changedSince.has(path)),
-    ];
-    let putBack = new Set<string>();
-    for (let { path, contentHash } of found) {
-      let changes = applied.flatMap(({ files }) =>
+    ])) as { path: string; content_hash: string; seq: number | string }[];
+    let changesTo = (path: string) =>
+      applied.flatMap(({ files }) =>
         files.filter((file) => file.path === path),
       );
-      let undone = changes.findIndex(({ from }) => from === contentHash);
-      if (undone === -1) {
+    let written = new Set<string>();
+    for (let { path, content_hash, seq } of journaled) {
+      changesTo(path).at(-1)!.lastWrite = {
+        contentHash: content_hash,
+        seq: Number(seq),
+      };
+      written.add(path);
+    }
+    // What the codemod wrote to these since they were read may not be in
+    // `applied` yet.
+    let changedSince = new Set(
+      [...applied.slice(read.commits), ...(applying ? [applying] : [])]
+        .flatMap(({ files }) => files)
+        .map(({ path }) => path),
+    );
+    for (let { path, contentHash, seq } of read.files) {
+      let changes = changesTo(path);
+      let last = changes.at(-1);
+      if (
+        !last ||
+        changedSince.has(path) ||
+        contentHash === (last.lastWrite?.contentHash ?? last.to) ||
+        !changes.some(({ from, to }) => [from, to].includes(contentHash))
+      ) {
         continue;
       }
-      for (let change of changes.slice(undone)) {
-        if (!change.putBack) {
+      let recorded = last.lastWrite?.seq ?? 0;
+      if (written.has(path) && recorded > seq) {
+        continue;
+      }
+      last.lastWrite = { contentHash, seq: Math.max(recorded, seq) };
+      written.add(path);
+    }
+    if (written.size === 0) {
+      return row.reverted;
+    }
+    let reverted = new Set(row.reverted);
+    for (let path of written) {
+      let changes = changesTo(path);
+      let standing = standingChanges(changes);
+      for (let change of changes) {
+        if (standing.has(change)) {
+          delete change.putBack;
+        } else {
           change.putBack = true;
-          putBack.add(path);
         }
       }
+      if (standing.has(changes.at(-1)!)) {
+        reverted.delete(path);
+      } else {
+        reverted.add(path);
+      }
     }
-    if (putBack.size === 0) {
-      return reverted;
-    }
-    reverted = [...new Set([...reverted, ...putBack])].sort();
+    let paths = [...reverted].sort();
     await txQuery([
       'UPDATE realm_codemods SET applied =',
       param(JSON.stringify(applied)),
       '::jsonb, reverted =',
-      param(JSON.stringify(reverted)),
+      param(JSON.stringify(paths)),
       '::jsonb WHERE realm_url =',
       param(realmURL),
     ]);
-    return reverted;
+    return paths;
   });
+}
+
+// The codemod's changes to a file that what it holds now comes from. `changes`
+// has all of them, oldest first. Each builds on the change the file came from
+// at the time, which isn't the one before it when somebody had put that back.
+function standingChanges(changes: ChangedFile[]): Set<ChangedFile> {
+  let builtOn = new Map<ChangedFile, ChangedFile | undefined>();
+  let current: ChangedFile | undefined;
+  changes.forEach((change, index) => {
+    builtOn.set(change, current);
+    current = change;
+    let written = change.lastWrite?.contentHash;
+    if (written === undefined) {
+      return;
+    }
+    let match = findLast(changes.slice(0, index + 1), ({ from, to }) =>
+      [from, to].includes(written),
+    );
+    // Content one commit wrote and a later one converted counts as written: the
+    // codemod can itself bring a file back to what it once was, by removing a
+    // comment it no longer has a reason for.
+    if (match) {
+      current = match.to === written ? match : builtOn.get(match);
+    }
+  });
+  let standing = new Set<ChangedFile>();
+  for (let change = current; change; change = builtOn.get(change)) {
+    standing.add(change);
+  }
+  return standing;
 }
 
 // A realm the codemod can run over, read as the realm's owner.
@@ -295,8 +368,9 @@ export interface CodemodRealm {
   // is one of this realm's unless another's URL is given.
   hashOf(path: string, inRealm?: string): Promise<string | undefined>;
   // Records the files that are back at the content a commit converted them from,
-  // or have been since, whatever they hold now. Answers every file the codemod
-  // leaves alone for that, by path.
+  // or have been since, whatever they hold now, unless what the commit wrote was
+  // restored after that. Answers every file the codemod leaves alone for that,
+  // by path.
   recordPutBacks(): Promise<string[]>;
   // The URL of the realm a module in a report belongs to, and its path there.
   locate(module: string, realm: string): { realmURL: string; path: string };
@@ -433,18 +507,27 @@ export async function openCodemodRealm(
     hashOf,
     async recordPutBacks() {
       let { applied } = await codemodHistory(dbAdapter, realmURL);
-      // Later commits replace earlier ones.
-      let last = new Map(
-        applied.flatMap(({ files }) => files).map((file) => [file.path, file]),
-      );
+      let changed = [
+        ...new Set(applied.flatMap(({ files }) => files.map((f) => f.path))),
+      ];
+      // Before the files are read, so that a write made meanwhile counts as
+      // later than what was read.
+      let journaled = (await query(dbAdapter, [
+        `SELECT p.path, MAX(p.seq) AS seq FROM realm_change_event_paths p
+           JOIN realm_registry r ON r.id = p.realm_id
+          WHERE p.path IN (SELECT jsonb_array_elements_text(`,
+        param(JSON.stringify(changed)),
+        '::jsonb)) AND r.url =',
+        param(realmURL),
+        'GROUP BY p.path',
+      ])) as { path: string; seq: number | string }[];
+      let seqs = new Map(journaled.map(({ path, seq }) => [path, Number(seq)]));
       let files = await Promise.all(
-        [...last.values()].map(async ({ path, to }) => {
+        changed.map(async (path) => {
           let contentHash = await hashOf(path);
-          // The codemod can itself bring a file back to what it once was, by
-          // removing a comment it no longer has a reason for.
-          return contentHash === undefined || contentHash === to
+          return contentHash === undefined
             ? []
-            : [{ path, contentHash }];
+            : [{ path, contentHash, seq: seqs.get(path) ?? 0 }];
         }),
       );
       return await recordPutBacks(dbAdapter, realmURL, {
