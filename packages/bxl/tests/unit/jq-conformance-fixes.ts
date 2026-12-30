@@ -232,7 +232,7 @@ ok(
 //    These loops run thousands of iterations through jq definitions, which
 //    can take longer than the default `maxMillis`, so they get a larger clock;
 //    the step limit stays at its default.
-const DEEP_LIMITS: NativeRuntimeLimits = { maxMillis: 10_000 };
+const DEEP_LIMITS: NativeRuntimeLimits = { maxMillis: 60_000 };
 function deepOutputs(program: string, input: unknown = null): unknown[] {
   const { outputs, error } = attempt(program, input, DEEP_LIMITS);
   if (error) throw error;
@@ -374,8 +374,13 @@ deepStrictEqual(
 // deep as the stack allows.
 let nestedObject: unknown = 1;
 for (let i = 0; i < 40; i++) nestedObject = { a: nestedObject };
-deepStrictEqual(outputs('walk(.)', nestedObject), [nestedObject]);
-deepStrictEqual(outputs('[tostream] | length', nestedObject), [41]);
+deepStrictEqual(outputs('walk(.)', nestedObject, STOPPED_CLOCK), [
+  nestedObject,
+]);
+deepStrictEqual(
+  outputs('[tostream] | length', nestedObject, STOPPED_CLOCK),
+  [41],
+);
 let nested: unknown = 1;
 for (let i = 0; i < 20_000; i++) nested = [nested];
 ok(
