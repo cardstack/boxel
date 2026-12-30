@@ -27,7 +27,10 @@ import {
 } from '@cardstack/runtime-common/jobs/codemod-batch';
 import { enqueueCodemodDryRuns } from '@cardstack/runtime-common/jobs/codemod-dry-run';
 import type { CodemodBatchResult } from '@cardstack/runtime-common/tasks/codemod-apply';
-import type { AppliedCodemod } from '@cardstack/runtime-common/tasks/codemod-dry-run';
+import {
+  recordPutBacks,
+  type AppliedCodemod,
+} from '@cardstack/runtime-common/tasks/codemod-dry-run';
 import type { RewriteRealmFiles } from '@cardstack/runtime-common/tasks/index';
 import { PostgresChangeJournal, type PgAdapter } from '@cardstack/postgres';
 import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
@@ -808,6 +811,37 @@ module(basename(import.meta.filename), function (hooks) {
     await editGarden('pot.gts', second);
     await advance();
     assert.deepEqual(await potPutBack(), [true, false]);
+  });
+
+  test('a file put back after a commit landed and before it was recorded stays put back', async function (assert) {
+    await runBatch({ realmURLs: [GARDEN] });
+    let first = await onDisk(GARDEN, 'pot.gts');
+    await editGarden(
+      'pot.gts',
+      first.replace(
+        /}\n$/,
+        `  @field again = contains(StringField, { computeVia() { return this.name; } });\n}\n`,
+      ),
+    );
+    rewrite = async (...args) => {
+      let answer = await sendRewrite(...args);
+      await editGarden('pot.gts', first);
+      await editGarden('pot.gts', `// mine\n${first}`);
+      await recordPutBacks(dbAdapter, GARDEN);
+      return answer;
+    };
+    await runBatch({ realmURLs: [GARDEN] });
+    await enqueueCodemodBatchAdvance(publisher);
+    await jobsDone('codemod-batch-advance');
+
+    let { applied, reverted } = await row(GARDEN);
+    assert.strictEqual(applied.length, 2);
+    assert.deepEqual(reverted, ['pot.gts']);
+    assert.deepEqual(await inPlace(GARDEN), {
+      revertTo: applied[0].previousRevision,
+      files: ['plant.gts', 'pot.gts', 'text.ts'],
+      fields: ['Plant.title', 'Pot.copy'],
+    });
   });
 
   test('a restore the journal has no write for counts, and an older write does not undo it', async function (assert) {

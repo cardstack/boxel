@@ -45,7 +45,8 @@ export const COMMITS_WITHOUT_REVISION = `
 // (`recordPutBacks`). The first undoes that commit, and the second brings it
 // back. The change journal has the hash each write left, so a write counts
 // whatever was written to the file since. Only writes after the codemod's last
-// one to the file do. The journal is kept for days, so what it says has to be
+// one to the file do, and one after a commit that `applied` doesn't have yet
+// waits until it does. The journal is kept for days, so what it says has to be
 // recorded before then.
 export const PUT_BACKS_NOT_RECORDED = `
   SELECT DISTINCT ON (c.realm_url, p.path)
@@ -60,7 +61,12 @@ export const PUT_BACKS_NOT_RECORDED = `
     JOIN realm_change_events e ON e.seq = p.seq
    WHERE e.changes @> jsonb_build_array(
            jsonb_build_object('path', p.path, 'contentHash', left_at.hash))
-     AND (e.correlation_id = c.applying->'entry'->>'id') IS NOT TRUE
+     AND NOT EXISTS (
+           SELECT 1 FROM realm_change_event_paths earlier
+             JOIN realm_change_events own ON own.seq = earlier.seq
+            WHERE earlier.realm_id = p.realm_id AND earlier.path = p.path
+              AND earlier.seq <= p.seq
+              AND own.correlation_id = c.applying->'entry'->>'id')
      AND NOT EXISTS (
            SELECT 1 FROM jsonb_array_elements(c.applied) AS other,
                   jsonb_array_elements(other->'files') AS changed
