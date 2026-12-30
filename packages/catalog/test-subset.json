@@ -112,6 +112,7 @@
       "realm-policy-write-lock-test",
       "refusal-matrix/realm-server-test",
       "refusal-matrix/realm-test",
+      "route-realm-access/table-test",
       "server-endpoints/delegated-session-federated-endpoints-test",
       "server-endpoints/policy-scoped-search-test",
       "visitor-access-test"
