@@ -688,6 +688,32 @@ static isolated = class Isolated extends Component<typeof Person> {
     );
   });
 
+  it('are warned about by a push of the module, which goes through', async () => {
+    let localDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-push-lint-'));
+    try {
+      let { realmUrl: pushRealm } = await createTestRealmViaCli(home);
+      fs.writeFileSync(path.join(localDir, 'person.gts'), UNFORMATTED);
+      for (let flags of [['--dry-run'], []]) {
+        let res = await runBoxel(
+          ['realm', 'push', localDir, pushRealm, ...flags],
+          { home },
+        );
+        expect(res.exitCode, res.stderr).toBe(0);
+        expect(res.stderr).toMatch(/^ {2}warning 9:\d+ .*\(js-compute: /m);
+        expect(res.stderr).toMatch(
+          /^ {2}warning 10:\d+ .*\(bxl-string-form: .* \[fixable\]$/m,
+        );
+      }
+      let saved = await verifyPm.authedRealmFetch(
+        new URL('person.gts', pushRealm).href,
+        { headers: { Accept: 'application/vnd.card+source' } },
+      );
+      expect(await saved.text()).toBe(UNFORMATTED);
+    } finally {
+      fs.rmSync(localDir, { recursive: true, force: true });
+    }
+  });
+
   it('reports none while the rule is off', async () => {
     await useStage(undefined);
     try {

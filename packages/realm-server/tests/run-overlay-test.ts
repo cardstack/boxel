@@ -65,13 +65,12 @@ export class Person extends CardDef {
       'notice.gts': `import { CardDef, field, contains } from 'https://cardstack.com/base/card-api';
 import StringField from 'https://cardstack.com/base/string';
 import { operation, bxl } from 'https://cardstack.com/base/operations';
+import { bxl as formula, jq } from '@cardstack/bxl';
 export class Notice extends CardDef {
   @field body = contains(StringField);
   @field status = contains(StringField);
   @field headline = contains(StringField, {
-    computeVia: function (this: Notice) {
-      return 'Notice: ' + (this.body ?? '');
-    },
+    computeVia: formula(jq\`js_add("Notice: "; if .body == null then "" else .body end)\`),
   });
   @operation static close = { base: 'transform', set: { status: 'closed' } };
   @operation static stampHeadline = {

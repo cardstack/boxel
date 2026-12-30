@@ -1,19 +1,23 @@
-// Pretui — Grid: a fitted-format card grid, a thin wrap of boxel-ui GridContainer.
+// Pretui — Grid: a card grid whose tiles take a fitted format's size.
 import Component from '@glimmer/component';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import { GridContainer as BoxelGridContainer } from '@cardstack/boxel-ui/components';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import type { FittedFormatId } from '@cardstack/boxel-ui/helpers';
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
+import type { ComponentLike } from '@glint/template';
+import { FITTED_FORMATS, type FittedFormatId } from '@cardstack/runtime-common';
+import { keepStyle, type KeptProperty } from '../internal/keep-style';
 
-// ── Grid — WRAPS boxel-ui ────────────────────────────────────────────────
-// boxel-ui's GridContainer layout engine: an auto-fill CSS grid whose
-// column width and row height come from the fitted-format spec table
-// (@size), with a one-column list mode (@viewFormat='list'). Yields each
-// item with a curried GridItemContainer that clamps the tile to the
-// format's dimensions (@fullWidthItem stretches width, keeps height).
-// Wave-0 adaptations: @items is required (boxel's itemless free-content
-// mode is dropped — use plain CSS grid for that) and @tag is dropped
-// (the container renders boxel's default div).
+export type { FittedFormatId };
+
+const FORMAT_SIZES = new Map<string, { width: number; height: number }>(
+  FITTED_FORMATS.flatMap((group) => [...group.specs]).map((spec) => [
+    spec.id,
+    spec,
+  ]),
+);
+
+export interface GridCellSignature {
+  Blocks: { default: [] };
+  Element: HTMLDivElement;
+}
 
 export interface GridSignature<T = unknown> {
   Args: {
@@ -27,42 +31,80 @@ export interface GridSignature<T = unknown> {
     fullWidthItem?: boolean;
   };
   Blocks: {
-    /* eslint-disable @typescript-eslint/no-explicit-any -- the SECOND param
-       is boxel-ui's curried GridItemContainer, whose signature is not
-       exported from the components barrel; the first is the caller's row */
-    default: [item: T, gridItemContainer: any];
-    /* eslint-enable @typescript-eslint/no-explicit-any */
+    default: [item: T, Cell: ComponentLike<GridCellSignature>];
   };
   Element: HTMLDivElement;
 }
 
-// A class rather than a TemplateOnlyComponent for one reason: a
-// `const … : TemplateOnlyComponent<S>` cannot carry a type parameter, and
-// `T` flowing into the yielded block is worth the extra three lines. The
-// rendered DOM is byte-identical.
+const GridCell: TemplateOnlyComponent<GridCellSignature> = <template>
+  <div class='pretui-grid-cell' data-test-pretui-grid-cell ...attributes>
+    {{yield}}
+  </div>
+  <style scoped>
+    @layer PretComponent {
+      .pretui-grid-cell {
+        inline-size: var(--_cell-width);
+        max-inline-size: 100%;
+        block-size: var(--_tile-height);
+      }
+    }
+  </style>
+</template>;
+
 export class Grid<T = unknown> extends Component<GridSignature<T>> {
+  // Without a size each property is `initial`, which makes the rules that read
+  // it fall back to one column of content-sized cells, and keeps a grid nested
+  // in a cell from inheriting the outer grid's size.
+  get keptStyle(): KeptProperty[] {
+    let { size, fullWidthItem } = this.args;
+    let format = size === undefined ? undefined : FORMAT_SIZES.get(size);
+    if (size !== undefined && !format) {
+      console.error(
+        `Grid: "${size}" is not a fitted format. Use one of ${[...FORMAT_SIZES.keys()].join(', ')}`,
+      );
+    }
+    let width = format ? `${format.width}px` : 'initial';
+    return [
+      { property: '--_tile-width', value: width, strength: 'arg' },
+      {
+        property: '--_tile-height',
+        value: format ? `${format.height}px` : 'initial',
+        strength: 'arg',
+      },
+      {
+        property: '--_cell-width',
+        value: format && fullWidthItem ? '100%' : width,
+        strength: 'arg',
+      },
+    ];
+  }
+
   <template>
-    <div class='pretui-grid' data-test-pretui-grid ...attributes>
-      <BoxelGridContainer
-        @items={{@items}}
-        @size={{@size}}
-        @viewFormat={{@viewFormat}}
-        @fullWidthItem={{@fullWidthItem}}
-        as |item ItemContainer|
-      >
-        {{yield item ItemContainer}}
-      </BoxelGridContainer>
+    <div
+      class='pretui-grid'
+      data-view={{if @viewFormat @viewFormat 'grid'}}
+      {{keepStyle this.keptStyle}}
+      data-test-pretui-grid
+      ...attributes
+    >
+      {{#each @items as |item|}}
+        {{yield item GridCell}}
+      {{/each}}
     </div>
     <style scoped>
       @layer PretComponent {
-        /* The engine's cell gap reads --boxel-sp — remapped to the Pretui
-           spacing scale so grid rhythm follows the theme. */
         .pretui-grid {
-          width: 100%;
-          font-size: var(--text-ui-md, 12.5px);
-          letter-spacing: var(--track-ui, 0.01em);
-          color: var(--foreground);
-          --boxel-sp: var(--space-4, 11px);
+          display: grid;
+          /* a column narrows with a container slimmer than the format */
+          grid-template-columns: repeat(
+            auto-fill,
+            minmax(min(100%, var(--_tile-width)), var(--_tile-width))
+          );
+          gap: var(--pretui-grid-gap, var(--boxel-sp-sm));
+          inline-size: 100%;
+        }
+        .pretui-grid[data-view='list'] {
+          grid-template-columns: minmax(0, 1fr);
         }
       }
     </style>

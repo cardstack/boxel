@@ -12,6 +12,7 @@
 // large spreadsheet's unread sheets never cost anything.
 
 import { FileContentMismatchError } from './file-content-mismatch-error.ts';
+import { inflate } from './inflate.ts';
 
 // The Office core properties (`docProps/core.xml`) and extended properties
 // (`docProps/app.xml`), the two blocks every Office document shares regardless
@@ -115,6 +116,9 @@ const SIG_EOCD = 0x06054b50;
 // The file still downloads and identifies; only the extracted facts are skipped.
 export const OOXML_MAX_BYTES = 32 * 1024 * 1024;
 
+// A part that inflates past this size is left unread.
+const OOXML_MAX_PART_BYTES = 32 * 1024 * 1024;
+
 function u16(bytes: Uint8Array, at: number): number {
   return bytes[at]! | (bytes[at + 1]! << 8);
 }
@@ -178,20 +182,6 @@ function readCentralDirectory(
   return entries;
 }
 
-async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array | undefined> {
-  if (typeof DecompressionStream === 'undefined') {
-    return undefined;
-  }
-  try {
-    let stream = new Blob([bytes as BlobPart])
-      .stream()
-      .pipeThrough(new DecompressionStream('deflate-raw'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
-  } catch {
-    return undefined;
-  }
-}
-
 // An opened OOXML container: its ZIP directory plus the raw bytes, so any part
 // can be inflated by name on demand.
 export class OoxmlPackage {
@@ -230,8 +220,8 @@ export class OoxmlPackage {
     return [...this.entries.keys()];
   }
 
-  // Inflate one part to text. Returns undefined when the part is absent or won't
-  // inflate, so one unreadable part never fails the whole read.
+  // Inflate one part to text. Returns undefined when the part is absent, too
+  // large or won't inflate, so one unreadable part never fails the whole read.
   async readText(name: string): Promise<string | undefined> {
     let entry = this.entries.get(name);
     if (!entry) {
@@ -252,8 +242,8 @@ export class OoxmlPackage {
       return utf8.decode(raw.subarray(0, entry.uncompressedSize));
     }
     if (entry.method === 8) {
-      let inflated = await inflateRaw(raw);
-      return inflated ? utf8.decode(inflated) : undefined;
+      let inflated = await inflate(raw, 'deflate-raw', OOXML_MAX_PART_BYTES);
+      return inflated instanceof Uint8Array ? utf8.decode(inflated) : undefined;
     }
     return undefined;
   }

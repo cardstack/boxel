@@ -10,6 +10,7 @@ import {
   settled,
 } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { getPageTitle } from 'ember-page-title/test-support';
 import window from 'ember-window-mock';
@@ -132,9 +133,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       static headerColor = '#355e3b';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -169,9 +168,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       @field preferredCarrier = contains(StringField);
       @field remarks = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: ShippingInfo) {
-          return this.preferredCarrier;
-        },
+        computeVia: bxl(jq`.preferredCarrier`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -185,9 +182,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       static displayName = 'Country';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia(this: CountryWithNoEmbedded) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
     }
 
@@ -254,17 +249,12 @@ module('Acceptance | operator mode tests', function (hooks) {
       @field pet = linksTo(Pet);
       @field friends = linksToMany(Pet);
       @field firstLetterOfTheName = contains(StringField, {
-        computeVia: function (this: Person) {
-          if (!this.firstName) {
-            return;
-          }
-          return this.firstName[0];
-        },
+        computeVia: bxl(
+          jq`if (js_truthy(.firstName) | not) then null else js_index(.firstName; 0) end`,
+        ),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field address = contains(Address);
       @field addressWithNoEmbedded = contains(AddressWithNoEmbedded);
@@ -298,14 +288,13 @@ module('Acceptance | operator mode tests', function (hooks) {
       static displayName = 'Boom Person';
       @field firstName = contains(StringField);
       @field boom = contains(StringField, {
+        // @js-compute-fixture: it throws, and a formula gives null instead of an error
         computeVia: function (this: BoomPerson) {
           throw new Error('Boom!');
         },
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: BoomPerson) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
     }
 
@@ -318,6 +307,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       @field firstName = contains(StringField);
       @field status = contains(StringField);
       @field cardTitle = contains(StringField, {
+        // @js-compute-fixture: it throws, and a formula gives null instead of an error
         computeVia: function (this: ExplodingPerson) {
           if (this.status === 'boom') {
             throw new Error('Boom!');

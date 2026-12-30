@@ -16,6 +16,7 @@ import {
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -66,9 +67,7 @@ module('Integration | computeds', function (hooks) {
       @field firstName = contains(StringField);
       @field lastName = contains(StringField);
       @field fullName = contains(StringField, {
-        computeVia: function (this: Person) {
-          return `${this.firstName} ${this.lastName}`;
-        },
+        computeVia: bxl(jq`"\(js_string(.firstName)) \(js_string(.lastName))"`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><@fields.fullName /></template>
@@ -89,9 +88,9 @@ module('Integration | computeds', function (hooks) {
       @field cardTitle = contains(StringField);
       @field author = contains(Person);
       @field summary = contains(StringField, {
-        computeVia: function (this: Post) {
-          return `${this.cardTitle} by ${this.author.firstName}`;
-        },
+        computeVia: bxl(
+          jq`"\(js_string(.cardTitle)) by \(js_string(.author.firstName))"`,
+        ),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><@fields.summary /></template>
@@ -127,11 +126,7 @@ module('Integration | computeds', function (hooks) {
     class Post extends CardDef {
       @field cardTitle = contains(StringField);
       @field author = contains(Person, {
-        computeVia: function (this: Post) {
-          let person = new Person();
-          person.firstName = 'Mango';
-          return person;
-        },
+        computeVia: bxl(jq`{ firstName: "Mango" }`, { as: Person }),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -152,9 +147,7 @@ module('Integration | computeds', function (hooks) {
       @field firstName = contains(StringField);
       @field languagesSpoken = containsMany(StringField);
       @field reverseLanguagesSpoken = containsMany(StringField, {
-        computeVia: function (this: Person) {
-          return [...this.languagesSpoken].reverse();
-        },
+        computeVia: bxl(jq`(js_spread(.languagesSpoken) | reverse)`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -180,9 +173,7 @@ module('Integration | computeds', function (hooks) {
       @field firstName = contains(StringField);
       @field languagesSpoken = containsMany(StringField);
       @field reverseLanguagesSpoken = containsMany(StringField, {
-        computeVia: function (this: Person) {
-          return [...this.languagesSpoken].reverse();
-        },
+        computeVia: bxl(jq`(js_spread(.languagesSpoken) | reverse)`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -213,9 +204,7 @@ module('Integration | computeds', function (hooks) {
     class Family extends CardDef {
       @field people = containsMany(Person);
       @field reversePeople = containsMany(Person, {
-        computeVia: function (this: Family) {
-          return [...this.people].reverse();
-        },
+        computeVia: bxl(jq`(js_spread(.people) | reverse)`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><@fields.reversePeople /></template>
@@ -269,9 +258,7 @@ module('Integration | computeds', function (hooks) {
     class Family extends CardDef {
       @field people = containsMany(Person);
       @field reversePeople = containsMany(Person, {
-        computeVia: function (this: Family) {
-          return [...this.people].reverse();
-        },
+        computeVia: bxl(jq`(js_spread(.people) | reverse)`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><@fields.reversePeople /></template>
@@ -295,9 +282,9 @@ module('Integration | computeds', function (hooks) {
     class Family extends CardDef {
       @field people = containsMany(Person);
       @field totalAge = contains(NumberField, {
-        computeVia: function (this: Family) {
-          return this.people.reduce((sum, person) => sum + person.age, 0);
-        },
+        computeVia: bxl(
+          jq`if .people == null then null else reduce .people[] as $person (0; . as $sum | js_add($sum; $person.age)) end`,
+        ),
       });
     }
 
@@ -318,6 +305,9 @@ module('Integration | computeds', function (hooks) {
     assert.strictEqual(family.totalAge, 9, 'computed is correct');
     family.people[0].age = 4;
     family.people = [...family.people];
+    // A BXL formula keeps the value it computed for the rest of the microtask,
+    // so a read in the same one as the write would still see the old total.
+    await Promise.resolve();
 
     assert.strictEqual(family.totalAge, 10, 'computed is correct');
   });
@@ -326,9 +316,7 @@ module('Integration | computeds', function (hooks) {
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field alias = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
     }
 
@@ -361,9 +349,7 @@ module('Integration | computeds', function (hooks) {
       @field cardTitle = contains(StringField);
       @field author = contains(Person);
       @field friend = linksTo(Pet, {
-        computeVia: function (this: Post) {
-          return this.author.bestFriend;
-        },
+        computeVia: bxl(jq`.author.bestFriend`),
       });
     }
 
@@ -414,10 +400,9 @@ module('Integration | computeds', function (hooks) {
       @field author = linksTo(Person);
       @field factCheckers = linksToMany(Pet);
       @field collaborators = linksToMany(Pet, {
-        computeVia(this: Post) {
-          let mango = this.author.pets.find((p) => p.name === 'Mango');
-          return [mango, ...this.factCheckers];
-        },
+        computeVia: bxl(
+          jq`(if .author.pets == null then null else first((.author.pets[] as $p | if ($p.name == "Mango") then $p else empty end), null) end) as $mango | [$mango, js_spread(.factCheckers)[]]`,
+        ),
       });
     }
 
@@ -472,9 +457,9 @@ module('Integration | computeds', function (hooks) {
       @field cardTitle = contains(StringField);
       @field author = contains(Author);
       @field summary = contains(StringField, {
-        computeVia: function (this: Post) {
-          return `${this.cardTitle} by ${this.author.firstName} ${this.author.lastName}`;
-        },
+        computeVia: bxl(
+          jq`"\(js_string(.cardTitle)) by \(js_string(.author.firstName)) \(js_string(.author.lastName))"`,
+        ),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -527,13 +512,9 @@ module('Integration | computeds', function (hooks) {
       @field cardTitle = contains(StringField);
       @field tags = containsMany(Tag);
       @field tagSummary = contains(StringField, {
-        computeVia: function (this: Article) {
-          if (this.tags.length === 0) {
-            return `${this.cardTitle} (no tags)`;
-          }
-          let tagNames = this.tags.map((tag) => tag.name).join(', ');
-          return `${this.cardTitle} [${tagNames}]`;
-        },
+        computeVia: bxl(
+          jq`if (js_length(.tags) == 0) then "\(js_string(.cardTitle)) (no tags)" else (if .tags == null then null else js_join([.tags[] as $tag | $tag.name]; ", ") end) as $tagNames | "\(js_string(.cardTitle)) [\(js_string($tagNames))]" end`,
+        ),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -601,13 +582,9 @@ module('Integration | computeds', function (hooks) {
       @field cardTitle = contains(StringField);
       @field categories = linksToMany(Category);
       @field categorySummary = contains(StringField, {
-        computeVia: function (this: Blog) {
-          if (this.categories.length === 0) {
-            return `${this.cardTitle} (no categories)`;
-          }
-          let categoryNames = this.categories.map((cat) => cat.name).join(', ');
-          return `${this.cardTitle} [${categoryNames}]`;
-        },
+        computeVia: bxl(
+          jq`if (js_length(.categories) == 0) then "\(js_string(.cardTitle)) (no categories)" else (if .categories == null then null else js_join([.categories[] as $cat | $cat.name]; ", ") end) as $categoryNames | "\(js_string(.cardTitle)) [\(js_string($categoryNames))]" end`,
+        ),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -674,20 +651,17 @@ module('Integration | computeds', function (hooks) {
     class Ledger extends CardDef {
       @field amounts = containsMany(NumberField);
       @field total = contains(NumberField, {
+        // @js-compute-fixture: it counts its own calls
         computeVia: function (this: Ledger) {
           totalCalls++;
           return this.amounts.reduce((sum, amount) => sum + amount, 0);
         },
       });
       @field doubled = contains(NumberField, {
-        computeVia: function (this: Ledger) {
-          return this.total + this.total;
-        },
+        computeVia: bxl(jq`js_add(.total; .total)`),
       });
       @field summary = contains(StringField, {
-        computeVia: function (this: Ledger) {
-          return `${this.total} (${this.doubled})`;
-        },
+        computeVia: bxl(jq`"\(js_string(.total)) (\(js_string(.doubled)))"`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -746,6 +720,7 @@ module('Integration | computeds', function (hooks) {
     class Timesheet extends CardDef {
       @field minutesByDay = containsMany(NumberField);
       @field days = containsMany(Day, {
+        // @js-compute-fixture: it counts its own calls
         computeVia: function (this: Timesheet) {
           daysCalls++;
           return this.minutesByDay.map(
@@ -754,9 +729,9 @@ module('Integration | computeds', function (hooks) {
         },
       });
       @field totalMinutes = contains(NumberField, {
-        computeVia: function (this: Timesheet) {
-          return this.days.reduce((sum, day) => sum + day.minutes, 0);
-        },
+        computeVia: bxl(
+          jq`if .days == null then null else reduce .days[] as $day (0; . as $sum | js_add($sum; $day.minutes)) end`,
+        ),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -805,6 +780,7 @@ module('Integration | computeds', function (hooks) {
     class Timesheet extends CardDef {
       @field minutesByDay = containsMany(NumberField);
       @field days = containsMany(Day, {
+        // @js-compute-fixture: it counts its own calls
         computeVia: function (this: Timesheet) {
           daysCalls++;
           return this.minutesByDay.map(
@@ -813,9 +789,9 @@ module('Integration | computeds', function (hooks) {
         },
       });
       @field totalMinutes = contains(NumberField, {
-        computeVia: function (this: Timesheet) {
-          return this.days.reduce((sum, day) => sum + day.minutes, 0);
-        },
+        computeVia: bxl(
+          jq`if .days == null then null else reduce .days[] as $day (0; . as $sum | js_add($sum; $day.minutes)) end`,
+        ),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -878,9 +854,7 @@ module('Integration | computeds', function (hooks) {
     class Post extends CardDef {
       @field author = contains(Author);
       @field byline = contains(StringField, {
-        computeVia: function (this: Post) {
-          return `by ${this.author.firstName}`;
-        },
+        computeVia: bxl(jq`"by \(js_string(.author.firstName))"`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -916,12 +890,14 @@ module('Integration | computeds', function (hooks) {
       @field label = contains(StringField);
       @field amounts = containsMany(NumberField);
       @field total = contains(NumberField, {
+        // @js-compute-fixture: it counts its own calls
         computeVia: function (this: Ledger) {
           totalCalls++;
           return this.amounts.reduce((sum, amount) => sum + amount, 0);
         },
       });
       @field title = contains(StringField, {
+        // @js-compute-fixture: the test is about a read in the same turn as a write, and a formula keeps its value until the microtask ends
         computeVia: function (this: Ledger) {
           return `${this.label}: ${this.total}`;
         },
@@ -962,6 +938,7 @@ module('Integration | computeds', function (hooks) {
   test('a computed that reads realm meta sees a meta assignment in the same turn', async function (assert) {
     class Note extends CardDef {
       @field home = contains(StringField, {
+        // @js-compute-fixture: it reads `this[realmURL]`, which a formula can't
         computeVia: function (this: Note) {
           return this[realmURL]?.href ?? 'nowhere';
         },
@@ -989,6 +966,7 @@ module('Integration | computeds', function (hooks) {
   test('a field computed that reads its realm sees the realm it is attached to in the same turn', async function (assert) {
     class Place extends FieldDef {
       @field home = contains(StringField, {
+        // @js-compute-fixture: it reads `this[realmURL]`, which a formula can't
         computeVia: function (this: Place) {
           return this[realmURL]?.href ?? 'nowhere';
         },
@@ -1018,6 +996,7 @@ module('Integration | computeds', function (hooks) {
     class Gauge extends CardDef {
       @field reading = contains(NumberField);
       @field level = contains(NumberField, {
+        // @js-compute-fixture: the test is about a computeVia that throws, and a formula gives null instead
         computeVia: function (this: Gauge) {
           if (this.reading < 0) {
             throw new Error('negative reading');

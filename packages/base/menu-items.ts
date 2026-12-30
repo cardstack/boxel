@@ -1,9 +1,11 @@
-import type { BaseDef, CardCrudFunctions, CardDef } from './card-api';
+import type {
+  BaseDef,
+  CardCrudFunctions,
+  CardDef,
+  CardOrFieldTypeIcon,
+} from './card-api';
 import { instanceRealmId, openableURLOf } from './card-api';
-import {
-  copyCardURLToClipboard,
-  type MenuItemOptions,
-} from '@cardstack/boxel-ui/helpers';
+import { copyCardURLToClipboard } from '@cardstack/boxel-ui/helpers';
 
 import CopyCardAsMarkdownTool from '@cardstack/boxel-host/commands/copy-card-as-markdown';
 import CopyCardCommand from '@cardstack/boxel-host/commands/copy-card';
@@ -16,6 +18,7 @@ import SetWorkspacePinTool from '@cardstack/boxel-host/commands/set-workspace-pi
 import ShowCardTool from '@cardstack/boxel-host/commands/show-card';
 import SwitchSubmodeTool from '@cardstack/boxel-host/commands/switch-submode';
 import UpdateCodePathWithSelectionTool from '@cardstack/boxel-host/commands/update-code-path-with-selection';
+import type { ComponentLike } from '@glint/template';
 import type {
   ToolContext,
   Format,
@@ -61,6 +64,23 @@ type MenuContext =
         activeRealmURL: string;
       };
     };
+
+export interface MenuItemOptions {
+  action: () => void;
+  checked?: boolean;
+  dangerous?: boolean;
+  disabled?: boolean;
+  header?: boolean;
+  icon?: CardOrFieldTypeIcon;
+  iconURL?: string;
+  id?: string;
+  inactive?: boolean;
+  label: string;
+  postscript?: string;
+  subtext?: string;
+  subtextComponent?: ComponentLike;
+  tags?: string[];
+}
 
 export type GetMenuItemParams = {
   canEdit: boolean;

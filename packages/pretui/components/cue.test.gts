@@ -44,7 +44,7 @@ module('Pretui | components/cue', function (hooks) {
     assert.true(ids.every(Boolean), 'every cue is referenceable');
   });
 
-  test('every non-neutral tone carries a glyph, so it survives grayscale', async function (assert) {
+  test('info, success and warning carry a glyph; an error is text alone', async function (assert) {
     await render(
       <template>
         <Cue @tone='info' @text='i' />
@@ -57,10 +57,10 @@ module('Pretui | components/cue', function (hooks) {
       let g = e.querySelector('[data-test-pretui-cue-glyph]');
       return g?.querySelector('svg') ? 'icon' : g?.textContent?.trim();
     });
-    assert.deepEqual(glyphs, ['i', 'icon', '!', 'icon'], 'color is never the only signal');
+    assert.deepEqual(glyphs, ['i', 'icon', 'icon', undefined]);
     assert.deepEqual(
       all('[data-test-pretui-cue-glyph]').map((g) => g.getAttribute('aria-hidden')),
-      Array(4).fill('true'),
+      Array(3).fill('true'),
       'and the glyph is decorative — the text carries the meaning',
     );
   });
@@ -93,7 +93,7 @@ module('Pretui | components/cue', function (hooks) {
     let el = cue();
     assert.strictEqual(el.dataset['kind'], 'error');
     assert.strictEqual(el.dataset['tone'], 'danger', 'the tone follows the kind without being restated');
-    assert.dom('[data-test-pretui-cue-glyph="danger"] svg').exists();
+    assert.dom('[data-test-pretui-cue-glyph]').doesNotExist('an error has no icon');
   });
 
   test('an explicit tone still wins over the kind default', async function (assert) {

@@ -1233,6 +1233,7 @@ module(basename(import.meta.filename), function (hooks) {
         'listBotCommands',
         'listBotRegistrations',
         'listCatalogRealms',
+        'listCodemodNotices',
         'listIncomingWebhooks',
         'listPublicRealms',
         'listWebhookCommands',

@@ -53,7 +53,7 @@ class FieldErrorUsage extends Component {
   <template>
     <FreestyleUsage
       @name='FieldError'
-      @description="One issue, rendered. Three severities on the Law 2 hue treatment, sharing Alert's glyph vocabulary so a field message and a banner about the same thing read as one system. Unknown severities FAIL CLOSED — anything that is not exactly 'warning' or 'info' renders and blocks as an error, matching the guide contract where an unevaluable rule counts as a failure. The live-region policy is deliberate: role='alert' interrupts, so @announce is opt-in and FormField only turns it on in record mode, where the message follows one discrete commit. In submit mode the ErrorSummary announces by taking focus; in live mode nothing announces and the message is still read when the field is focused, because it is in the control's aria-describedby."
+      @description="One issue, rendered. Three severities, each in its own ink; a warning and info also carry a glyph, and an error is text alone. Unknown severities FAIL CLOSED — anything that is not exactly 'warning' or 'info' renders and blocks as an error, matching the guide contract where an unevaluable rule counts as a failure. The live-region policy is deliberate: role='alert' interrupts, so @announce is opt-in and FormField only turns it on in record mode, where the message follows one discrete commit. In submit mode the ErrorSummary announces by taking focus; in live mode nothing announces and the message is still read when the field is focused, because it is in the control's aria-describedby."
       @source={{this.usage}}
     >
       <:example>
@@ -107,23 +107,6 @@ class FieldErrorUsage extends Component {
           @description='The FormIssue: { targetPath, severity, message, ruleId? }.'
         />
       </:api>
-      <:cssVars as |Css|>
-        <Css.Basic
-          @name='--pretui-issue-error'
-          @value='var(--destructive)'
-          @description='Hue for the error severity; the whole treatment derives from it.'
-        />
-        <Css.Basic
-          @name='--pretui-issue-warning'
-          @value='var(--warning)'
-          @description='Hue for the warning severity.'
-        />
-        <Css.Basic
-          @name='--pretui-issue-info'
-          @value='var(--pretui-info)'
-          @description='Hue for the info severity.'
-        />
-      </:cssVars>
     </FreestyleUsage>
     <style scoped>
       .demo-forms-errorstage {

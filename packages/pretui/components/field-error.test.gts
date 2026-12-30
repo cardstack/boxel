@@ -26,23 +26,20 @@ function all(): HTMLElement[] {
 module('Pretui | components/field-error', function (hooks) {
   setupCardTest(hooks);
 
-  test('prints the rule-authored message verbatim behind a decorative glyph', async function (assert) {
+  test('prints the rule-authored message verbatim', async function (assert) {
     await render(<template><FieldError @issue={{ERR}} /></template>);
     assert.strictEqual(el().querySelector('.pretui-field-error-msg')?.textContent?.trim(), 'Total exceeds the budget.');
-    assert.strictEqual(
-      el().querySelector('.pretui-field-error-glyph')?.getAttribute('aria-hidden'),
-      'true',
-      'the glyph is colour-plus-shape; the text carries the meaning',
-    );
     assert.strictEqual(el().dataset['severity'], 'error');
   });
 
-  test("an error's glyph is Cue's x icon; warning and info stay text", async function (assert) {
+  test('an error has no icon; a warning has a decorative glyph', async function (assert) {
     await render(<template><FieldError @issue={{ERR}} /></template>);
-    assert.dom('[data-test-pretui-field-error-glyph="error"] svg').exists();
+    assert.dom('[data-test-pretui-field-error-glyph]').doesNotExist();
+    assert.dom('[data-test-pretui-field-error] svg').doesNotExist();
 
     await render(<template><FieldError @issue={{WARN}} /></template>);
-    assert.dom('[data-test-pretui-field-error-glyph="warning"]').hasText('!');
+    assert.dom('[data-test-pretui-field-error-glyph="warning"]').hasAttribute('aria-hidden', 'true');
+    assert.dom('[data-test-pretui-field-error-glyph="warning"] svg').exists();
   });
 
   test('renders each severity, and fails closed on one it does not recognise', async function (assert) {

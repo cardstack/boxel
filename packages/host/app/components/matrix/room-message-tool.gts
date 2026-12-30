@@ -3305,12 +3305,12 @@ export default class RoomMessageTool extends Component<Signature> {
                 @tone={{if
                   (or this.isSuperseded this.isStopped)
                   'muted'
-                  (if this.invalidToolCallState 'attention' 'failed')
+                  'failed'
                 }}
                 @glyph={{if
                   this.isStopped
                   'stop'
-                  (if this.invalidToolCallState 'warning' 'failed')
+                  (if this.invalidToolCallState 'error' 'failed')
                 }}
                 data-test-boxel-alert={{if
                   this.invalidToolCallState

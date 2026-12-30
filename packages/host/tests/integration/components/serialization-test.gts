@@ -32,6 +32,7 @@ import EthereumAddressField from '@cardstack/base/ethereum-address';
 import NumberField from '@cardstack/base/number';
 import { RichMarkdownField } from '@cardstack/base/rich-markdown';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import formatISO from 'date-fns/formatISO';
 import parseISO from 'date-fns/parseISO';
@@ -447,9 +448,7 @@ module('Integration | serialization', function (hooks) {
 
     class Post extends CardDef {
       @field author = contains(Person, {
-        computeVia: function (this: Post) {
-          return new Person({ name: 'Computed Author' });
-        },
+        computeVia: bxl(jq`{ name: "Computed Author" }`, { as: Person }),
       });
     }
 
@@ -485,9 +484,7 @@ module('Integration | serialization', function (hooks) {
 
     class Post extends CardDef {
       @field authors = containsMany(Person, {
-        computeVia: function (this: Post) {
-          return [new Person({ name: 'Computed Author' })];
-        },
+        computeVia: bxl(jq`[{ name: "Computed Author" }]`, { as: Person }),
       });
     }
 
@@ -733,15 +730,13 @@ module('Integration | serialization', function (hooks) {
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -822,12 +817,9 @@ module('Integration | serialization', function (hooks) {
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field nickName = contains(StringField, {
-        computeVia: function (this: Person) {
-          if (!this.firstName) {
-            return;
-          }
-          return this.firstName + '-poo';
-        },
+        computeVia: bxl(
+          jq`if (js_truthy(.firstName) | not) then null else js_add(.firstName; "-poo") end`,
+        ),
       });
     }
 
@@ -1095,12 +1087,10 @@ module('Integration | serialization', function (hooks) {
   test('can serialize a linksTo relationship', async function (assert) {
     class Toy extends CardDef {
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Toy) {
-          return this.cardDescription;
-        },
+        computeVia: bxl(jq`.cardDescription`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
       @field cardDescription = contains(StringField);
     }
@@ -1108,30 +1098,26 @@ module('Integration | serialization', function (hooks) {
       @field firstName = contains(StringField);
       @field favoriteToy = linksTo(Toy);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Pet',
+        computeVia: bxl(jq`"Pet"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field pet = linksTo(Pet);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -1240,12 +1226,10 @@ module('Integration | serialization', function (hooks) {
   test('can serialize a linksTo relationship with an unsaved card', async function (assert) {
     class Toy extends CardDef {
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Toy) {
-          return this.cardDescription;
-        },
+        computeVia: bxl(jq`.cardDescription`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
       @field cardDescription = contains(StringField);
     }
@@ -1253,30 +1237,26 @@ module('Integration | serialization', function (hooks) {
       @field firstName = contains(StringField);
       @field favoriteToy = linksTo(Toy);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Pet',
+        computeVia: bxl(jq`"Pet"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field pet = linksTo(Pet);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -1513,30 +1493,26 @@ module('Integration | serialization', function (hooks) {
     class Pet extends CardDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Pet',
+        computeVia: bxl(jq`"Pet"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field pet = linksTo(Pet);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -1634,24 +1610,20 @@ module('Integration | serialization', function (hooks) {
     class Pet extends CardDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
     }
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field pet = linksTo(Pet);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -1897,15 +1869,13 @@ module('Integration | serialization', function (hooks) {
       @field firstName = contains(StringField);
       @field friend = linksTo(() => Person);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -2098,12 +2068,10 @@ module('Integration | serialization', function (hooks) {
   test('can serialize a contains field that has a nested linksTo field', async function (assert) {
     class Toy extends CardDef {
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Toy) {
-          return this.cardDescription;
-        },
+        computeVia: bxl(jq`.cardDescription`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
       @field cardDescription = contains(StringField);
     }
@@ -2111,30 +2079,26 @@ module('Integration | serialization', function (hooks) {
       @field firstName = contains(StringField);
       @field favoriteToy = linksTo(Toy);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Pet',
+        computeVia: bxl(jq`"Pet"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field pet = contains(Pet);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -2244,37 +2208,33 @@ module('Integration | serialization', function (hooks) {
   test('can serialize a contains field that only has a nested linksTo field', async function (assert) {
     class Toy extends CardDef {
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Toy) {
-          return this.cardDescription;
-        },
+        computeVia: bxl(jq`.cardDescription`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
       @field cardDescription = contains(StringField);
     }
     class Pet extends FieldDef {
       @field favoriteToy = linksTo(Toy);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Pet',
+        computeVia: bxl(jq`"Pet"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field pet = contains(Pet);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -2381,42 +2341,36 @@ module('Integration | serialization', function (hooks) {
     class Toy extends CardDef {
       @field cardDescription = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Toy) {
-          return this.cardDescription;
-        },
+        computeVia: bxl(jq`.cardDescription`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Pet extends FieldDef {
       @field firstName = contains(StringField);
       @field favoriteToy = linksTo(Toy);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Pet',
+        computeVia: bxl(jq`"Pet"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field pets = containsMany(Pet);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -2766,18 +2720,16 @@ module('Integration | serialization', function (hooks) {
       @field birthdate = contains(DateField);
       @field lastLogin = contains(DateTimeField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
     }
 
     class Post extends CardDef {
       @field author = contains(Person);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Post) {
-          return this.author?.cardTitle ?? 'Post';
-        },
+        computeVia: bxl(
+          jq`if .author.cardTitle == null then "Post" else .author.cardTitle end`,
+        ),
       });
       @field cardDescription = contains(StringField);
       @field cardThumbnailURL = contains(StringField);
@@ -2828,9 +2780,9 @@ module('Integration | serialization', function (hooks) {
     class Employee extends Person {
       @field department = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Employee) {
-          return `${this.firstName} - ${this.department}`;
-        },
+        computeVia: bxl(
+          jq`"\(js_string(.firstName)) - \(js_string(.department))"`,
+        ),
       });
     }
 
@@ -3148,15 +3100,13 @@ module('Integration | serialization', function (hooks) {
     class Person extends FieldDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template><@fields.firstName /></template>
@@ -3168,10 +3118,10 @@ module('Integration | serialization', function (hooks) {
       @field reviews = contains(NumberField);
       @field author = contains(Person);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Post',
+        computeVia: bxl(jq`"Post"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
       static edit = class Edit extends Component<typeof this> {
         <template>
@@ -3238,13 +3188,10 @@ module('Integration | serialization', function (hooks) {
     class Person extends CardDef {
       @field birthdate = contains(DateField);
       @field firstBirthday = contains(DateField, {
-        computeVia: function (this: Person) {
-          return new Date(
-            this.birthdate.getFullYear() + 1,
-            this.birthdate.getMonth(),
-            this.birthdate.getDate(),
-          );
-        },
+        // The 366 days from October 30, 2019 to October 30, 2020.
+        computeVia: bxl(
+          jq`js_date(js_get_time(.birthdate) + 366 * 24 * 60 * 60 * 1000)`,
+        ),
       });
     }
     await setupIntegrationTestRealm({
@@ -3268,14 +3215,14 @@ module('Integration | serialization', function (hooks) {
     class Probe extends FieldDef {
       @field raw = contains(StringField);
       @field innerComputed = contains(StringField, {
-        computeVia: function (this: Probe) {
-          return `inner:${this.raw ?? ''}`;
-        },
+        computeVia: bxl(
+          jq`"inner:\(js_string(if .raw == null then "" else .raw end))"`,
+        ),
       });
       @field innerComputedMany = containsMany(StringField, {
-        computeVia: function (this: Probe) {
-          return [`many:${this.raw ?? ''}`, 'constant'];
-        },
+        computeVia: bxl(
+          jq`["many:\(js_string(if .raw == null then "" else .raw end))", "constant"]`,
+        ),
       });
     }
     class ComputedProbe extends CardDef {
@@ -3337,13 +3284,10 @@ module('Integration | serialization', function (hooks) {
     class Person extends CardDef {
       @field birthdate = contains(DateField);
       @field firstBirthday = contains(DateField, {
-        computeVia: function (this: Person) {
-          return new Date(
-            this.birthdate.getFullYear() + 1,
-            this.birthdate.getMonth(),
-            this.birthdate.getDate(),
-          );
-        },
+        // The 366 days from October 30, 2019 to October 30, 2020.
+        computeVia: bxl(
+          jq`js_date(js_get_time(.birthdate) + 366 * 24 * 60 * 60 * 1000)`,
+        ),
       });
     }
     await setupIntegrationTestRealm({
@@ -3383,13 +3327,10 @@ module('Integration | serialization', function (hooks) {
     class Person extends CardDef {
       @field birthdate = contains(DateField);
       @field firstBirthday = contains(DateField, {
-        computeVia: function (this: Person) {
-          return new Date(
-            this.birthdate.getFullYear() + 1,
-            this.birthdate.getMonth(),
-            this.birthdate.getDate(),
-          );
-        },
+        // The 366 days from October 30, 2019 to October 30, 2020.
+        computeVia: bxl(
+          jq`js_date(js_get_time(.birthdate) + 366 * 24 * 60 * 60 * 1000)`,
+        ),
       });
     }
     await setupIntegrationTestRealm({
@@ -3430,10 +3371,10 @@ module('Integration | serialization', function (hooks) {
       class Pet extends CardDef {
         @field name = contains(StringField);
         @field cardDescription = contains(StringField, {
-          computeVia: () => 'Pet',
+          computeVia: bxl(jq`"Pet"`),
         });
         @field cardThumbnailURL = contains(StringField, {
-          computeVia: () => '../pet.svg',
+          computeVia: bxl(jq`"../pet.svg"`),
         });
       }
       class Person extends CardDef {
@@ -3441,15 +3382,13 @@ module('Integration | serialization', function (hooks) {
         @field friend = linksTo(() => Person);
         @field pet = linksTo(Pet);
         @field friendPet = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pet;
-          },
+          computeVia: bxl(jq`.friend.pet`),
         });
         @field cardDescription = contains(StringField, {
-          computeVia: () => 'Person',
+          computeVia: bxl(jq`"Person"`),
         });
         @field cardThumbnailURL = contains(StringField, {
-          computeVia: () => '../../person.svg',
+          computeVia: bxl(jq`"../../person.svg"`),
         });
       }
       await setupIntegrationTestRealm({
@@ -3560,9 +3499,7 @@ module('Integration | serialization', function (hooks) {
         @field friend = linksTo(() => Person);
         @field pet = linksTo(Pet);
         @field friendPet = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pet;
-          },
+          computeVia: bxl(jq`.friend.pet`),
         });
       }
       await setupIntegrationTestRealm({
@@ -3677,9 +3614,7 @@ module('Integration | serialization', function (hooks) {
         @field friend = linksTo(() => Person);
         @field pet = linksTo(Pet);
         @field friendPet = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pet;
-          },
+          computeVia: bxl(jq`.friend.pet`),
         });
       }
       await setupIntegrationTestRealm({
@@ -3731,9 +3666,7 @@ module('Integration | serialization', function (hooks) {
         @field friend = linksTo(() => Person);
         @field pet = linksTo(Pet);
         @field friendPet = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pet;
-          },
+          computeVia: bxl(jq`.friend.pet`),
         });
       }
       await setupIntegrationTestRealm({
@@ -3791,9 +3724,7 @@ module('Integration | serialization', function (hooks) {
         @field friend = linksTo(() => Person);
         @field pet = linksTo(Pet);
         @field friendPet = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pet;
-          },
+          computeVia: bxl(jq`.friend.pet`),
         });
       }
       await setupIntegrationTestRealm({
@@ -3994,16 +3925,16 @@ module('Integration | serialization', function (hooks) {
       @field location = contains(StringField);
       @field cardTitle = contains(StringField);
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Schedule extends CardDef {
       @field appointments = containsMany(Appointment);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Schedule',
+        computeVia: bxl(jq`"Schedule"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     await setupIntegrationTestRealm({
@@ -4104,19 +4035,17 @@ module('Integration | serialization', function (hooks) {
     class Animal extends FieldDef {
       @field species = contains(StringField);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Animal',
+        computeVia: bxl(jq`"Animal"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Person extends Animal {
       @field firstName = contains(StringField);
       @field birthdate = contains(DateField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField);
     }
@@ -4124,10 +4053,10 @@ module('Integration | serialization', function (hooks) {
       @field cardTitle = contains(StringField);
       @field author = contains(Person);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Post',
+        computeVia: bxl(jq`"Post"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     await setupIntegrationTestRealm({
@@ -4180,19 +4109,19 @@ module('Integration | serialization', function (hooks) {
       @field firstName = contains(StringField);
       @field birthdate = contains(DateField);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
     class Employee extends Person {
       @field department = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Employee) {
-          return `${this.firstName} - ${this.department}`;
-        },
+        computeVia: bxl(
+          jq`"\(js_string(.firstName)) - \(js_string(.department))"`,
+        ),
       });
     }
 
@@ -4200,10 +4129,10 @@ module('Integration | serialization', function (hooks) {
       @field cardTitle = contains(StringField);
       @field author = contains(Person);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Post',
+        computeVia: bxl(jq`"Post"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -4277,28 +4206,26 @@ module('Integration | serialization', function (hooks) {
       @field birthdate = contains(DateField);
       @field loves = contains(FieldDef);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
     class Pet extends FieldDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
     }
 
     class Employee extends Person {
       @field department = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Employee) {
-          return `${this.firstName} - ${this.department}`;
-        },
+        computeVia: bxl(
+          jq`"\(js_string(.firstName)) - \(js_string(.department))"`,
+        ),
       });
     }
 
@@ -4306,10 +4233,10 @@ module('Integration | serialization', function (hooks) {
       @field cardTitle = contains(StringField);
       @field author = contains(Person);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Post',
+        computeVia: bxl(jq`"Post"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -4397,24 +4324,20 @@ module('Integration | serialization', function (hooks) {
     class Person extends FieldDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
     class Employee extends Person {
       @field department = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Employee) {
-          return this.department;
-        },
+        computeVia: bxl(jq`.department`),
       });
     }
 
@@ -4425,15 +4348,13 @@ module('Integration | serialization', function (hooks) {
     class Group extends CardDef {
       @field people = containsMany(Person);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return 'Group';
-        },
+        computeVia: bxl(jq`"Group"`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A group of people',
+        computeVia: bxl(jq`"A group of people"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -4846,30 +4767,26 @@ module('Integration | serialization', function (hooks) {
     class Person extends FieldDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
     class Role extends FieldDef {
       @field roleName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Role) {
-          return this.roleName;
-        },
+        computeVia: bxl(jq`.roleName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Role',
+        computeVia: bxl(jq`"Role"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -4883,12 +4800,14 @@ module('Integration | serialization', function (hooks) {
 
     class Group extends CardDef {
       @field people = containsMany(Person);
-      @field cardTitle = contains(StringField, { computeVia: () => 'Group' });
+      @field cardTitle = contains(StringField, {
+        computeVia: bxl(jq`"Group"`),
+      });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A group of people',
+        computeVia: bxl(jq`"A group of people"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -4997,9 +4916,7 @@ module('Integration | serialization', function (hooks) {
     class Toy extends FieldDef {
       @field cardDescription = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Toy) {
-          return this.cardDescription;
-        },
+        computeVia: bxl(jq`.cardDescription`),
       });
     }
     class Pet extends CardDef {
@@ -5324,15 +5241,13 @@ module('Integration | serialization', function (hooks) {
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     await setupIntegrationTestRealm({
@@ -5390,25 +5305,23 @@ module('Integration | serialization', function (hooks) {
     class Person extends FieldDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Post extends CardDef {
       @field cardTitle = contains(StringField);
       @field author = contains(Person);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Post',
+        computeVia: bxl(jq`"Post"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
 
@@ -5475,35 +5388,33 @@ module('Integration | serialization', function (hooks) {
     class Person extends FieldDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A person',
+        computeVia: bxl(jq`"A person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Post extends FieldDef {
       @field cardTitle = contains(StringField);
       @field author = contains(Person);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A post',
+        computeVia: bxl(jq`"A post"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Blog extends CardDef {
       @field posts = containsMany(Post);
-      @field _metadata = contains(StringField, { computeVia: () => 'Blog' });
+      @field _metadata = contains(StringField, { computeVia: bxl(jq`"Blog"`) });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A blog post',
+        computeVia: bxl(jq`"A blog post"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     await setupIntegrationTestRealm({
@@ -5601,36 +5512,34 @@ module('Integration | serialization', function (hooks) {
       @field firstName = contains(StringField);
       @field certificate = linksTo(Certificate);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A person',
+        computeVia: bxl(jq`"A person"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Post extends FieldDef {
       @field cardTitle = contains(StringField);
       @field author = contains(Person);
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A post',
+        computeVia: bxl(jq`"A post"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     class Blog extends CardDef {
       @field posts = containsMany(Post);
-      @field _metadata = contains(StringField, { computeVia: () => 'Blog' });
+      @field _metadata = contains(StringField, { computeVia: bxl(jq`"Blog"`) });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A blog post',
+        computeVia: bxl(jq`"A blog post"`),
       });
       @field editor = contains(Person);
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     await setupIntegrationTestRealm({
@@ -5892,20 +5801,19 @@ module('Integration | serialization', function (hooks) {
     class Person extends CardDef {
       @field birthdate = contains(DateField);
       @field firstBirthday = contains(DateField, {
-        computeVia: function (this: Person) {
-          return new Date(
-            this.birthdate.getFullYear() + 1,
-            this.birthdate.getMonth(),
-            this.birthdate.getDate(),
-          );
-        },
+        // The 366 days from October 30, 2019 to October 30, 2020.
+        computeVia: bxl(
+          jq`js_date(js_get_time(.birthdate) + 366 * 24 * 60 * 60 * 1000)`,
+        ),
       });
-      @field cardTitle = contains(StringField, { computeVia: () => 'Person' });
+      @field cardTitle = contains(StringField, {
+        computeVia: bxl(jq`"Person"`),
+      });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'A person with birthdate',
+        computeVia: bxl(jq`"A person with birthdate"`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     await setupIntegrationTestRealm({
@@ -6071,9 +5979,7 @@ module('Integration | serialization', function (hooks) {
     class Person extends CardDef {
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
 
       createEponymousPet() {
@@ -6183,21 +6089,15 @@ module('Integration | serialization', function (hooks) {
         },
       });
       @field matchCount = contains(NumberField, {
-        computeVia: function (this: QueryCard) {
-          return this.matches.length;
-        },
+        computeVia: bxl(jq`js_length(.matches)`),
       });
       // Reaches the query field through `matchCount` rather than directly, so
       // it is tainted only if the taint is transitive.
       @field matchSummary = contains(StringField, {
-        computeVia: function (this: QueryCard) {
-          return `${this.matchCount} matches`;
-        },
+        computeVia: bxl(jq`"\(js_string(.matchCount)) matches"`),
       });
       @field shoutedTitle = contains(StringField, {
-        computeVia: function (this: QueryCard) {
-          return this.cardTitle.toUpperCase();
-        },
+        computeVia: bxl(jq`js_upper(.cardTitle)`),
       });
     }
 
@@ -6237,18 +6137,14 @@ module('Integration | serialization', function (hooks) {
       class Pet extends CardDef {
         @field firstName = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       class Person extends CardDef {
         @field firstName = contains(StringField);
         @field pets = linksToMany(Pet);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       await setupIntegrationTestRealm({
@@ -6339,18 +6235,14 @@ module('Integration | serialization', function (hooks) {
       class Pet extends CardDef {
         @field firstName = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       class Person extends CardDef {
         @field firstName = contains(StringField);
         @field pets = linksToMany(Pet);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       await setupIntegrationTestRealm({
@@ -6850,27 +6742,21 @@ module('Integration | serialization', function (hooks) {
       class Toy extends CardDef {
         @field cardDescription = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Toy) {
-            return this.cardDescription;
-          },
+          computeVia: bxl(jq`.cardDescription`),
         });
       }
       class Pet extends CardDef {
         @field firstName = contains(StringField);
         @field favoriteToy = linksTo(Toy);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Pet) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       class Person extends CardDef {
         @field firstName = contains(StringField);
         @field pets = linksToMany(Pet);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Pet) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       await setupIntegrationTestRealm({
@@ -7004,24 +6890,20 @@ module('Integration | serialization', function (hooks) {
       class Pet extends CardDef {
         @field firstName = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Pet) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       class Person extends CardDef {
         @field firstName = contains(StringField);
         @field pets = linksToMany(Pet);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
         @field cardDescription = contains(StringField, {
-          computeVia: () => 'Person',
+          computeVia: bxl(jq`"Person"`),
         });
         @field cardThumbnailURL = contains(StringField, {
-          computeVia: () => 'person.svg',
+          computeVia: bxl(jq`"person.svg"`),
         });
       }
       await setupIntegrationTestRealm({
@@ -7190,30 +7072,26 @@ module('Integration | serialization', function (hooks) {
       class Pet extends CardDef {
         @field firstName = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Pet) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
         @field cardDescription = contains(StringField, {
-          computeVia: () => 'Pet',
+          computeVia: bxl(jq`"Pet"`),
         });
         @field cardThumbnailURL = contains(StringField, {
-          computeVia: () => 'pet.svg',
+          computeVia: bxl(jq`"pet.svg"`),
         });
       }
       class Person extends CardDef {
         @field firstName = contains(StringField);
         @field pets = linksToMany(Pet);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
         @field cardDescription = contains(StringField, {
-          computeVia: () => 'Person',
+          computeVia: bxl(jq`"Person"`),
         });
         @field cardThumbnailURL = contains(StringField, {
-          computeVia: () => 'person.svg',
+          computeVia: bxl(jq`"person.svg"`),
         });
       }
       await setupIntegrationTestRealm({
@@ -7369,15 +7247,13 @@ module('Integration | serialization', function (hooks) {
         @field firstName = contains(StringField);
         @field friends = linksToMany(() => Person);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
         @field cardDescription = contains(StringField, {
-          computeVia: () => 'Person',
+          computeVia: bxl(jq`"Person"`),
         });
         @field cardThumbnailURL = contains(StringField, {
-          computeVia: () => 'person.svg',
+          computeVia: bxl(jq`"person.svg"`),
         });
       }
       await setupIntegrationTestRealm({
@@ -7472,9 +7348,7 @@ module('Integration | serialization', function (hooks) {
         @field firstName = contains(StringField);
         @field friends = linksToMany(() => Person);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.firstName;
-          },
+          computeVia: bxl(jq`.firstName`),
         });
       }
       await setupIntegrationTestRealm({
@@ -7657,9 +7531,7 @@ module('Integration | serialization', function (hooks) {
         @field firstName = contains(StringField);
         @field friend = linksTo(Friend);
         @field friendPets = linksToMany(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pets;
-          },
+          computeVia: bxl(jq`.friend.pets`),
         });
       }
       await setupIntegrationTestRealm({
@@ -7801,9 +7673,7 @@ module('Integration | serialization', function (hooks) {
         @field firstName = contains(StringField);
         @field friend = linksTo(Friend);
         @field friendPets = linksToMany(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pets;
-          },
+          computeVia: bxl(jq`.friend.pets`),
         });
       }
       await setupIntegrationTestRealm({
@@ -7937,9 +7807,7 @@ module('Integration | serialization', function (hooks) {
         @field firstName = contains(StringField);
         @field friend = linksTo(Friend);
         @field friendPets = linksToMany(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pets;
-          },
+          computeVia: bxl(jq`.friend.pets`),
         });
       }
       await setupIntegrationTestRealm({
@@ -7993,6 +7861,7 @@ module('Integration | serialization', function (hooks) {
         @field firstName = contains(StringField);
         @field friend = linksTo(Friend);
         @field friendPets = linksToMany(Pet, {
+          // @js-compute-fixture: checks that a computeVia that returns undefined gives an empty list
           computeVia: function (this: Person) {
             return this.friend?.pets;
           },
@@ -8044,9 +7913,7 @@ module('Integration | serialization', function (hooks) {
         @field friend = linksTo(Friend);
         @field ownPets = linksToMany(Pet);
         @field friendPets = linksToMany(Pet, {
-          computeVia: function (this: Person) {
-            return this.friend?.pets;
-          },
+          computeVia: bxl(jq`.friend.pets`),
         });
       }
       await setupIntegrationTestRealm({
@@ -8389,9 +8256,7 @@ module('Integration | serialization', function (hooks) {
           @field anotherBigInt = contains(BigIntegerField);
           @field someNull = contains(BigIntegerField);
           @field someComputed = contains(BigIntegerField, {
-            computeVia: function (this: Sample) {
-              return this.someBigInt + this.anotherBigInt;
-            },
+            computeVia: bxl(jq`js_add(.someBigInt; .anotherBigInt)`),
           });
           //TODO: This doesn't seem to work
           // Promise rejected during "can perform bigint operations with computed": Cannot mix BigInt and other types, use explicit conversions

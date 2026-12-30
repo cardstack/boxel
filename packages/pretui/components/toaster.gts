@@ -72,7 +72,6 @@
 // 5. **The remaining time is a non-color channel** — the
 //     life bar is the only "how long have I got" signal in any of the three.
 import AlertCircleIcon from '@cardstack/boxel-icons/alert-circle';
-import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CheckIcon from '@cardstack/boxel-icons/check';
 import InfoIcon from '@cardstack/boxel-icons/info-circle';
 import XIcon from '@cardstack/boxel-icons/x';
@@ -87,6 +86,7 @@ import { modifier } from 'ember-modifier';
 import { OwnedTimers, listenDocument, listenDocumentCapture } from '../focus';
 import { Button } from './button';
 import { IconButton } from './icon-button';
+import { WarningTriangle } from '../internal/warning-triangle';
 
 // ── The toast model ──────────────────────────────────────────────────────
 
@@ -334,7 +334,7 @@ export function resolveToastPlacement(
 const TOAST_ICONS = {
   info: InfoIcon,
   success: CheckIcon,
-  warning: AlertTriangleIcon,
+  warning: WarningTriangle,
   danger: AlertCircleIcon,
 };
 
@@ -966,6 +966,10 @@ export class Toaster extends Component<ToasterSignature> {
           place-items: center;
           block-size: var(--_toast-row);
           color: var(--pretui-toast-icon-color, var(--pretui-toast-ink));
+        }
+        /* the filled triangle takes the tone itself, as in Alert */
+        .pretui-toast-item[data-tone='warning'] .pretui-toast-icon {
+          color: var(--pretui-toast-icon-color, var(--pretui-toast-tone));
         }
         .pretui-toast-title,
         .pretui-toast-body {

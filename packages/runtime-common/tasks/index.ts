@@ -9,6 +9,7 @@ import type {
   DefinitionLookup,
   VirtualNetwork,
   RealmFileRewrite,
+  RealmRewriteOptions,
 } from '../index.ts';
 import type { RewriteRealmFilesAnswer } from '../worker-request.ts';
 import type { JobInfo, IndexingProgressEvent } from '../worker.ts';
@@ -22,6 +23,7 @@ import type { OAuthProviderCleanup } from './oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from '../ai-batches.ts';
 import type { CreateIndexVisitProducer } from '../index-runner/index-visit-producer.ts';
 import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
+import type { NodeVisitSettings } from '../shadow-index/check-rows.ts';
 export type * from './lint.ts';
 export * from '#lint-task';
 export * from './full-reindex.ts';
@@ -38,6 +40,7 @@ export * from './scoped-css-gc.ts';
 export * from './prerender-html.ts';
 export * from './prerender-html-reconcile.ts';
 export * from './shadow-index.ts';
+export * from './codemod-apply.ts';
 export * from './codemod-dry-run.ts';
 export * from './run-command.ts';
 export * from './run-automation.ts';
@@ -71,6 +74,7 @@ export type CreatePrerenderAuth = (
 export type RewriteRealmFiles = (
   realmURL: string,
   files: RealmFileRewrite[],
+  opts?: RealmRewriteOptions,
 ) => Promise<RewriteRealmFilesAnswer>;
 
 export interface TaskArgs {
@@ -85,6 +89,9 @@ export interface TaskArgs {
   // Builds the Node indexer's definition entries. Optional: without it a
   // `shadow_index` job builds none.
   nodeDefinitions?: NodeDefinitions;
+  // How the Node indexer visits files. Optional: without it, or without
+  // `nodeDefinitions`, a `shadow_index` job compares no rows.
+  nodeVisitSettings?: NodeVisitSettings;
   virtualNetwork: VirtualNetwork;
   log: LoggerInstance;
   matrixURL: string;

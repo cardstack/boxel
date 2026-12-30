@@ -1,4 +1,5 @@
 import { FileContentMismatchError } from './file-content-mismatch-error.ts';
+import { inflate } from './inflate.ts';
 
 // Facts read from a font file's own tables. Every field is optional: a family
 // declares what it could parse, and the shells degrade to identity-only for a
@@ -90,23 +91,6 @@ interface SfntTableEntry {
   origLength: number;
 }
 
-// Inflate a zlib stream (WOFF per-table compression is RFC 1950). Returns
-// undefined when no decompressor is available rather than throwing, so a WOFF
-// still yields whatever tables happened to be stored uncompressed.
-async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array | undefined> {
-  if (typeof DecompressionStream === 'undefined') {
-    return undefined;
-  }
-  try {
-    let stream = new Blob([bytes as BlobPart])
-      .stream()
-      .pipeThrough(new DecompressionStream('deflate'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
-  } catch {
-    return undefined;
-  }
-}
-
 function sfntTableSource(bytes: Uint8Array): TableSource {
   let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // A bare sfnt begins with a 12-byte offset table (version, table count, and
@@ -142,6 +126,10 @@ function sfntTableSource(bytes: Uint8Array): TableSource {
     },
   };
 }
+
+// A table that inflates past this size is left unread. The tables this reads hold
+// names and measurements, not glyphs, and are inflated side by side.
+const WOFF_MAX_TABLE_BYTES = 4 * 1024 * 1024;
 
 // WOFF header is 44 bytes; the table directory is 20-byte records. A table whose
 // compressed length equals its original length is stored raw; otherwise it is
@@ -188,7 +176,8 @@ function woffTableSource(bytes: Uint8Array): TableSource {
       if (entry.compLength >= entry.origLength) {
         return slice;
       }
-      return inflateZlib(slice);
+      let inflated = await inflate(slice, 'deflate', WOFF_MAX_TABLE_BYTES);
+      return inflated instanceof Uint8Array ? inflated : undefined;
     },
   };
 }

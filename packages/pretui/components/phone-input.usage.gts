@@ -4,12 +4,6 @@ import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
 import { PhoneInput } from './phone-input';
 
-// ── PhoneInput ← phone-input/usage.gts ───────────────────────────────────
-// Dropped knobs: none upstream — the full set carries over. Same surface
-// adaptation as EmailInput: @onChange(value, NormalizePhoneFormatResult,
-// ev) splits into @onInput(value) + @onValidation(errorMessage | null).
-// @onInput receives boxel's sanitized value: E.164 when valid, trimmed
-// digits otherwise.
 class PhoneInputUsage extends Component {
   @tracked value = '';
   @tracked lastError: string | null = null;
@@ -30,7 +24,7 @@ class PhoneInputUsage extends Component {
   <template>
     <FreestyleUsage
       @name='PhoneInput'
-      @description="Wraps boxel-ui's PhoneInput — as-you-type formatting, E.164 normalization, and region validation via awesome-phonenumber — re-dressed through the Pretui token channel. Sanitized values arrive via @onInput; the current validation error message (or null) via @onValidation."
+      @description='A phone field that checks the number, formats it when the user leaves the field, and reports it in E.164 form. A number without a leading + is read as a US number.'
       @source={{this.usage}}
     >
       <:example>
@@ -73,13 +67,17 @@ class PhoneInputUsage extends Component {
           @name='controlId'
           @description="The input's id for label wiring — supplied by a wrapping Field's yielded controlId."
         />
+        <Args.String
+          @name='describedBy'
+          @description='Ids of elements that describe the input, read before its error.'
+        />
         <Args.Action
           @name='onInput'
-          @description='Receives the sanitized value as a string: E.164 when valid, trimmed digits otherwise.'
+          @description='Receives the number in E.164 form when it is valid, and the digits typed so far otherwise.'
         />
         <Args.Action
           @name='onValidation'
-          @description="Receives the current validation error message, or null when valid/empty — boxel-ui's NormalizePhoneFormatResult, collapsed to its error message."
+          @description='Receives what is wrong with the entry, or null, right after each onInput. Reported even before the field shows it.'
         />
       </:api>
     </FreestyleUsage>

@@ -81,6 +81,7 @@ const reportGts = `
   import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
   import { Student } from "./student";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Report extends CardDef {
     @field title = contains(StringField);
@@ -88,9 +89,7 @@ const reportGts = `
     // Reads the linked student into the report's own index row, so a hub
     // pass for the student visits the report rather than only re-rendering it.
     @field studentName = contains(StringField, {
-      computeVia: function (this: Report) {
-        return this.student?.name;
-      },
+      computeVia: bxl(jq\`.student.name\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
       <template><p class="report">{{@model.title}} for {{@model.student.name}}</p></template>

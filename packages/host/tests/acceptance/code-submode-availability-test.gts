@@ -31,21 +31,21 @@ const petSource = `
   import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
   import { FileDef } from "@cardstack/base/file-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Pet extends CardDef {
     static displayName = 'Pet';
     @field name = contains(StringField);
     @field notes = linksTo(FileDef);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
   }
 
   export class Exploding extends CardDef {
     static displayName = 'Exploding';
     @field cardTitle = contains(StringField, {
+      // @js-compute-fixture: it throws, and a formula gives null instead of an error
       computeVia: function () {
         throw new Error('Boom!');
       },

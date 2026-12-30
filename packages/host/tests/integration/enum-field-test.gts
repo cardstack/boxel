@@ -21,6 +21,7 @@ import StringField from '@cardstack/base/string';
 import ArrowDownIcon from '@cardstack/boxel-icons/arrow-down';
 import ArrowUpIcon from '@cardstack/boxel-icons/arrow-up';
 import MinusIcon from '@cardstack/boxel-icons/minus';
+import { bxl, jq } from '@cardstack/bxl';
 
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
@@ -386,9 +387,7 @@ module('Integration | enumField', function (hooks) {
     class Task extends CardDef {
       @field priorityRaw = contains(PriorityField);
       @field priority = contains(PriorityField, {
-        computeVia: function (this: Task) {
-          return this.priorityRaw;
-        },
+        computeVia: bxl(jq`.priorityRaw`),
       });
     }
 

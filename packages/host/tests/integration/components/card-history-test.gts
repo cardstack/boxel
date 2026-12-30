@@ -1,6 +1,7 @@
 import { click, settled, waitFor, waitUntil } from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -142,9 +143,7 @@ module('Integration | card history', function (hooks) {
       @field name = contains(StringField);
       @field friend = linksTo(() => Pet);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>

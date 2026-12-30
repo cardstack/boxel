@@ -251,7 +251,14 @@ export class Rating extends Component<RatingSignature> {
         }
         .pretui-rating-fill {
           fill: var(--pretui-rating-hue, var(--warning, var(--boxel-warning)));
-          stroke: var(--pretui-rating-hue, var(--warning, var(--boxel-warning)));
+          /* a step toward the text color, so a pale hue keeps an edge on a light
+             card and a deep one on a dark card; 80% is the lightest mix that
+             holds amber at 3:1 on white */
+          stroke: color-mix(
+            in oklch,
+            var(--pretui-rating-hue, var(--warning)) 80%,
+            var(--foreground)
+          );
           stroke-width: 1.5;
           stroke-linejoin: round;
         }

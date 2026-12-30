@@ -42,7 +42,7 @@ module('Integration | EmailField', function (hooks) {
     let card = new ContactCard({ email: 'alice@email.com' });
     await renderCard(loader, card, 'edit');
 
-    const emailInput = `[data-test-field="email"] [data-test-email-input] input`;
+    const emailInput = `[data-test-field="email"] [data-test-email-input]`;
 
     assert.dom(emailInput).hasAttribute('type', 'email', 'input type is email');
     assert

@@ -15,6 +15,7 @@ import {
   hasExecutableExtension,
 } from '@cardstack/runtime-common/executable-extensions';
 import {
+  isNestedTooDeeply,
   parseModuleIR,
   parseProgram,
 } from '@cardstack/runtime-common/module-ir/parse';
@@ -666,17 +667,14 @@ class Modules {
     let { moduleURL, realm, source } = found;
     let parsed = this.#parsed.get(moduleURL);
     if (!parsed) {
-      parsed = parseModuleIR(moduleURL, source).then(
-        (ir) => ({ ir, source, realm }),
-        (error) => {
-          // Too deeply nested for the parser's stack.
-          if (error instanceof RangeError) {
-            this.tooDeep++;
-            return 'missing';
-          }
-          throw error;
-        },
-      );
+      parsed = parseModuleIR(moduleURL, source).then((ir) => {
+        // Nested past the parser's limit.
+        if (isNestedTooDeeply(ir)) {
+          this.tooDeep++;
+          return 'missing' as const;
+        }
+        return { ir, source, realm };
+      });
       this.#parsed.set(moduleURL, parsed);
     }
     return await parsed;

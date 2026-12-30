@@ -31,6 +31,11 @@ import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import type { NodeDefinitions } from './node-definitions/node-definitions.ts';
+import {
+  CODEMOD_APPLY_JOB_TYPE,
+  CODEMOD_BATCH_ADVANCE_JOB_TYPE,
+} from './jobs/codemod-batch.ts';
+import type { NodeVisitSettings } from './shadow-index/check-rows.ts';
 import { CODEMOD_DRY_RUN_JOB_TYPE } from './jobs/codemod-dry-run.ts';
 import * as Tasks from './tasks/index.ts';
 import type {
@@ -274,6 +279,7 @@ export class Worker {
   #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
   // See `TaskArgs.nodeDefinitions`.
   readonly nodeDefinitions: NodeDefinitions | undefined;
+  #nodeVisitSettings: NodeVisitSettings | undefined;
   // See `TaskArgs.definitionLookup`. It has no realm registered, so a process
   // that builds with it outside an index pass tells it of invalidations
   // through a `ModuleCacheInvalidationListener`.
@@ -319,6 +325,7 @@ export class Worker {
     prerenderer,
     createIndexVisitProducer,
     createNodeDefinitions,
+    nodeVisitSettings,
     createPrerenderAuth,
     createOAuthTabAuth,
     mintRunToken,
@@ -350,6 +357,8 @@ export class Worker {
     createNodeDefinitions?: (
       args: Pick<TaskArgs, 'getAuthedFetch'>,
     ) => NodeDefinitions;
+    // See `TaskArgs.nodeVisitSettings`.
+    nodeVisitSettings?: NodeVisitSettings;
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
@@ -405,6 +414,7 @@ export class Worker {
     this.#meteredCharges = meteredCharges;
     this.#oauthProviderCleanup = oauthProviderCleanup;
     this.#aiBatchSettlement = aiBatchSettlement;
+    this.#nodeVisitSettings = nodeVisitSettings;
     this.nodeDefinitions = createNodeDefinitions?.({
       getAuthedFetch: this.makeAuthedFetch.bind(this),
     });
@@ -428,6 +438,7 @@ export class Worker {
       createIndexVisitProducer: this.#createIndexVisitProducer,
       definitionLookup: this.definitionLookup,
       nodeDefinitions: this.nodeDefinitions,
+      nodeVisitSettings: this.#nodeVisitSettings,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,
       getAuthedFetch: this.makeAuthedFetch.bind(this),
@@ -476,6 +487,16 @@ export class Worker {
         this.#queue.register(
           CODEMOD_DRY_RUN_JOB_TYPE,
           Tasks['codemodDryRun'](taskArgs),
+        ),
+      [CODEMOD_APPLY_JOB_TYPE]: () =>
+        this.#queue.register(
+          CODEMOD_APPLY_JOB_TYPE,
+          Tasks['codemodApply'](taskArgs),
+        ),
+      [CODEMOD_BATCH_ADVANCE_JOB_TYPE]: () =>
+        this.#queue.register(
+          CODEMOD_BATCH_ADVANCE_JOB_TYPE,
+          Tasks['codemodBatchAdvance'](taskArgs),
         ),
       'media-cache-gc': () =>
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
