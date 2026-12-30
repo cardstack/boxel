@@ -2198,6 +2198,18 @@ module(basename(import.meta.filename), function () {
           },
         );
 
+        await dbAdapter.execute(
+          `INSERT INTO shadow_index (realm_url, url, checked_at, verdict) VALUES ($1, $2, 1, 'mismatch'), ($3, $4, 1, 'mismatch')`,
+          {
+            bind: [
+              publishedRealmURL,
+              `${publishedRealmURL}mango.json`,
+              sourceRealmUrlString,
+              `${sourceRealmUrlString}mango.json`,
+            ],
+          },
+        );
+
         // Now unpublish the realm
         let unpublishResponse = await request
           .post('/_unpublish-realm')
@@ -2296,6 +2308,11 @@ module(basename(import.meta.filename), function () {
           await dbAdapter.execute(`SELECT url FROM shadow_failing_cards`),
           [],
           'and so are its failing cards',
+        );
+        assert.deepEqual(
+          await dbAdapter.execute(`SELECT realm_url FROM shadow_index`),
+          [{ realm_url: sourceRealmUrlString }],
+          'and its checks, which the history can be filled from again',
         );
 
         // Verify that source realm info no longer includes lastPublishedAt

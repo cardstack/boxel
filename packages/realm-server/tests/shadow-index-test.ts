@@ -1222,6 +1222,11 @@ module(basename(import.meta.filename), function (hooks) {
       let otherRealm = 'http://127.0.0.1:4445/other/';
       let theirs = `${otherRealm}mango.json`;
       await dbAdapter.execute(
+        `insert into realm_registry (url, kind, disk_id, owner_username)
+         values ($1, 'source', 'other', 'node-test_realm')`,
+        { bind: [otherRealm] },
+      );
+      await dbAdapter.execute(
         `insert into boxel_index (url, file_alias, realm_url, type, generation, types)
          select $1, $1, $2, type, generation, types from boxel_index
           where url = $3 and type = 'instance'`,

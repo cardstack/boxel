@@ -18,6 +18,10 @@ module(basename(import.meta.filename), function (hooks) {
   setupDB(hooks, {
     beforeEach: async (_dbAdapter) => {
       dbAdapter = _dbAdapter;
+      await dbAdapter.execute(
+        `insert into realm_registry (url, kind, disk_id, owner_username)
+         values ('a/', 'source', 'a', 'mango'), ('b/', 'source', 'b', 'mango')`,
+      );
     },
   });
 
@@ -101,6 +105,9 @@ module(basename(import.meta.filename), function (hooks) {
       // Only Node's row says the type of a card the browser never rendered.
       ['b/', 'unrendered', 3, 'mismatch', null, 'm/Plant'],
       ['b/', 'only-rejected', 8, 'rejected', 'm/Unchecked'],
+      // A realm that has been unpublished.
+      ['gone/', 'failing', 1, 'mismatch', 'gone/Person'],
+      ['gone/', 'failing', 9, 'mismatch', 'm/Person'],
     ]);
     let expected = {
       history: [

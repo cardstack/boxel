@@ -16,6 +16,9 @@
 // The release before this one left out the definition of a card that the
 // browser never rendered. Node's row of a mismatch has it, unless Node couldn't
 // load the card's type either. Such a check is of no definition, and is left out.
+//
+// The checks of a realm that no longer exists are left out too. The release
+// before this one keeps them when it unpublishes a realm, whose history is gone.
 exports.up = (pgm) => {
   pgm.sql(`
     LOCK TABLE shadow_index, shadow_failing_cards, shadow_row_history
@@ -28,6 +31,7 @@ exports.up = (pgm) => {
              coalesce(definition, node_row->'instance'->'types'->>0) AS definition
         FROM shadow_index
        WHERE verdict IN ('match', 'mismatch', 'timeout')
+         AND realm_url IN (SELECT url FROM realm_registry)
     ) counted
      WHERE definition IS NOT NULL
   `);
