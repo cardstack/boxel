@@ -6,6 +6,12 @@
 // keyed by the old value is rebuilt on its next read, and the rows computed by
 // the old code can be found by the value they carry.
 //
+// For a row, the hash covers what the Node producer computes. It doesn't cover
+// the code that turns a producer's result into rows (`index-runner/` and
+// `index-writer.ts`), which the browser's rows go through too. Neither stamp
+// moves when that code changes, so a deploy that changes what it writes needs a
+// full reindex.
+//
 // The realm server and the worker each compute it when they start, with the
 // same function over the same files (`packages/realm-server/lib/
 // indexer-version.ts`), so the two images of one build report one value. Each

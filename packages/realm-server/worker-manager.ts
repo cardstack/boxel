@@ -42,9 +42,7 @@ writeSync(
 import {
   logger,
   query as _query,
-  IndexWriter,
   isPrefixForm,
-  VirtualNetwork,
   type Expression,
   type StatusArgs,
   type IndexingProgressEvent,
@@ -86,6 +84,7 @@ import {
   workerHeapLimitMb,
 } from './lib/worker-heap-limit.ts';
 import { workerSpecs } from './lib/worker-lanes.ts';
+import { markFailedIndexEntry } from './lib/mark-failed-index-entry.ts';
 import {
   markFailedJob,
   type MarkFailedJobResult,
@@ -834,7 +833,7 @@ async function monitorWorker(workerId: string, worker: ChildProcess) {
       // Skip the error doc only when another worker holds the job — that
       // attempt is the authority on what its index rows should say.
       if (outcome !== 'not-ours' && url && realm && deps) {
-        await markFailedIndexEntry({
+        await markFailedIndexEntry(adapter, {
           url,
           realm,
           deps,
@@ -849,51 +848,6 @@ async function monitorWorker(workerId: string, worker: ChildProcess) {
     log.info(`killing worker ${workerId} due to stuck jobs`);
     worker.kill();
   }
-}
-
-async function markFailedIndexEntry({
-  url,
-  realm,
-  message,
-  deps,
-  indexerVersion,
-}: {
-  url: string;
-  realm: string;
-  message: string;
-  deps?: string[];
-  indexerVersion?: string | null;
-}) {
-  log.info(`marking index entry ${url} with an error doc`);
-  let indexWriter = new IndexWriter(adapter);
-  // The worker-manager doesn't run inside any particular realm context, so
-  // it can't see the per-realm prefix mappings. An empty VirtualNetwork is
-  // sufficient here because `invalidate` consumes already-URL-form inputs
-  // and unresolveURL falls through to the original URL when no realm
-  // mapping matches.
-  let batch = await indexWriter.createBatch(
-    new URL(realm),
-    new VirtualNetwork(),
-  );
-  await batch.invalidate([new URL(url)]);
-  let invalidations = batch.invalidations;
-  for (let file of [url, ...invalidations]) {
-    let entryType: 'instance-error' | 'file-error' = file.endsWith('.json')
-      ? 'instance-error'
-      : 'file-error';
-    await batch.updateEntry(new URL(file), {
-      type: entryType,
-      error: {
-        message,
-        status: 500,
-        additionalErrors: null,
-        deps: file === url ? deps : [url],
-      },
-      // The files that depend on `url` got no visit of their own.
-      indexerVersion: file === url ? indexerVersion : null,
-    });
-  }
-  await batch.done();
 }
 
 async function startWorker(
@@ -1064,7 +1018,7 @@ async function startWorker(
           // child's own close handler closing the reservation first is a race
           // this path can lose.
           if (outcome !== 'not-ours' && url && realm) {
-            await markFailedIndexEntry({
+            await markFailedIndexEntry(adapter, {
               url,
               realm,
               deps,

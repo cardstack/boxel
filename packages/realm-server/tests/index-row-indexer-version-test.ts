@@ -18,6 +18,7 @@ import {
 import { IndexRunner } from '@cardstack/runtime-common/index-runner';
 import type { IndexVisitProducer } from '@cardstack/runtime-common/index-runner/index-visit-producer';
 import type { PgAdapter } from '@cardstack/postgres';
+import { markFailedIndexEntry } from '../lib/mark-failed-index-entry.ts';
 import {
   closeTestPgAdapter,
   createTestPgAdapter,
@@ -51,6 +52,8 @@ module(basename(import.meta.filename), function (hooks) {
   let adapter: PgAdapter;
   let files: Map<string, LooseSingleCardDocument>;
   let unreadable: Set<string>;
+  // The cards whose content a card's own content is computed from.
+  let reads: Map<string, string[]>;
   let reported: { status: string; indexerVersion: unknown }[];
   // Job ids for passes with no `jobs` row, well clear of the ids the table
   // hands out, and one per pass so no pass reads another's staged rows as its
@@ -62,6 +65,7 @@ module(basename(import.meta.filename), function (hooks) {
     adapter = await createTestPgAdapter();
     files = new Map();
     unreadable = new Set();
+    reads = new Map();
     reported = [];
   });
 
@@ -172,7 +176,7 @@ module(basename(import.meta.filename), function (hooks) {
             } as SingleCardDocument,
             searchDoc: { title },
             displayNames: ['Card'],
-            deps: [],
+            deps: reads.get(url.href.slice(testRealm.length)) ?? [],
             types: ['@cardstack/base/card-api/CardDef'],
           },
           fileExtract: {
@@ -523,6 +527,37 @@ module(basename(import.meta.filename), function (hooks) {
       'so an error recorded for a worker that died there can carry it',
     );
   });
+
+  for (let version of ['v2', null]) {
+    test(`the error of a worker that died on a card visited by ${version ? 'Node' : 'the browser'} names ${version ? 'its version' : 'no version'}`, async function (assert) {
+      writeCard('mango.json', 'Mango');
+      writeCard('van-gogh.json', 'Van Gogh');
+      reads.set('van-gogh.json', [`${testRealm}mango.json`]);
+      await index(['mango.json', 'van-gogh.json'], { node: 'v1' });
+
+      await markFailedIndexEntry(adapter, {
+        url: `${testRealm}mango.json`,
+        realm: testRealm,
+        message: 'the worker died',
+        deps: [],
+        indexerVersion: version,
+      });
+
+      let card = async (name: string) => {
+        let row = (await rowsOf(name)).find(({ type }) => type === 'instance')!;
+        return { message: row.message, indexer_version: row.indexer_version };
+      };
+      assert.deepEqual(await card('mango.json'), {
+        message: 'the worker died',
+        indexer_version: version,
+      });
+      assert.deepEqual(
+        await card('van-gogh.json'),
+        { message: 'the worker died', indexer_version: null },
+        'a card that depends on it got no visit of its own',
+      );
+    });
+  }
 
   test('a file that could not be read is recorded under no version, since nothing visited it', async function (assert) {
     writeCard('mango.json', 'Mango');
