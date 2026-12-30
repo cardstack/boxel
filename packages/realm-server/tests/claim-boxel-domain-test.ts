@@ -255,9 +255,16 @@ module(basename(import.meta.filename), function () {
 
     test('should return 422 when hostname is already claimed', async function (assert) {
       const hostname = 'claimed-site.boxel.site';
+      const otherUser = await insertUser(
+        dbAdapter,
+        'other-matrix-user-id',
+        'other-user',
+        'other-user@example.com',
+      );
+      await register('https://existing-realm.com/');
 
       let { valueExpressions, nameExpressions } = asExpressions({
-        user_id: user.id,
+        user_id: otherUser.id,
         source_realm_url: 'https://existing-realm.com',
         hostname: hostname,
         claimed_at: Math.floor(Date.now() / 1000),
@@ -282,10 +289,55 @@ module(basename(import.meta.filename), function () {
         422,
         'Should return 422 for already claimed hostname',
       );
-      assert.ok(
-        assertErrorIncludes(response, 'Hostname is already claimed'),
-        'Should have error message about hostname already claimed',
+      assert.deepEqual(
+        response.body.errors,
+        ['Hostname is already claimed'],
+        "Should not name another user's workspace",
       );
+    });
+
+    test("should name the caller's own workspace that holds the hostname", async function (assert) {
+      const hostname = 'shared-site.boxel.site';
+      const holdingRealmURL = 'https://test-realm.com/first/';
+      const holdingRealmId = await register(holdingRealmURL);
+      await register('https://test-realm.com/second/');
+
+      let { valueExpressions, nameExpressions } = asExpressions({
+        user_id: user.id,
+        realm_id: holdingRealmId,
+        source_realm_url: holdingRealmURL,
+        hostname,
+        claimed_at: Math.floor(Date.now() / 1000),
+      });
+      await query(
+        dbAdapter,
+        insert('claimed_domains_for_sites', nameExpressions, valueExpressions),
+      );
+
+      const response = await makePostRequest(defaultToken, {
+        data: {
+          type: 'claimed-domain',
+          attributes: {
+            source_realm_url: 'https://test-realm.com/second/',
+            hostname,
+          },
+        },
+      });
+      assert.strictEqual(response.status, 422);
+      assert.deepEqual(response.body.errors, [
+        `Your workspace ${holdingRealmURL} holds ${hostname}. Unmount it or unclaim the site name there before you claim it for another workspace.`,
+      ]);
+
+      const sameRealm = await makePostRequest(defaultToken, {
+        data: {
+          type: 'claimed-domain',
+          attributes: { source_realm_url: holdingRealmURL, hostname },
+        },
+      });
+      assert.strictEqual(sameRealm.status, 422);
+      assert.deepEqual(sameRealm.body.errors, [
+        `This workspace already holds ${hostname}`,
+      ]);
     });
 
     test('should return 404 when the realm is not in the registry', async function (assert) {

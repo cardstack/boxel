@@ -3,7 +3,8 @@
 // (`realm-procedures/procedures/boxel-domains.ts`), served through `serve`.
 //
 //   → { "available": true, "hostname": "<subdomain>.<site domain>" }
-//   → { "available": false, "hostname": "...", "error": "<why>" }
+//   → { "available": false, "hostname": "...", "error": "<why it can never be claimed>" }
+//   → { "available": false, "hostname": "...", "reason": "<the caller's workspace that holds it>" }
 
 import type Koa from 'koa';
 import {
