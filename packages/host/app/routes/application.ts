@@ -2,6 +2,10 @@ import Route from '@ember/routing/route';
 import { service } from '@ember/service';
 
 import ENV from '@cardstack/host/config/environment';
+import {
+  installContentLoaders,
+  removeContentLoaders,
+} from '@cardstack/host/lib/content-loaders';
 
 import type MonacoService from '../services/monaco-service';
 
@@ -29,25 +33,7 @@ export default class Application extends Route {
         }
         return await route.monacoService.getMonacoContext();
       };
-      // Lazy-load KaTeX for math rendering in markdown content.
-      // The base package's markdown template calls this via globalThis.
-      (globalThis as any).__loadKatex ??= async () => {
-        let mod = await import('katex');
-        return mod.default;
-      };
-      // Lazy-load Mermaid.js for diagram rendering in markdown content.
-      // The base package's markdown template calls this via globalThis.
-      (globalThis as any).__loadMermaid ??= async () => {
-        let mod = await import('mermaid');
-        return mod.default;
-      };
-      // Lazy-load CodeMirror for WYSIWYG editing in RichMarkdownField.
-      // The base package's CodeMirrorEditor component calls this via globalThis.
-      (globalThis as any).__loadCodeMirror ??= async () => {
-        // @ts-expect-error dynamic import resolved by Ember's build pipeline
-        let mod = await import('@cardstack/host/lib/codemirror-context');
-        return mod.default;
-      };
+      installContentLoaders();
     }
   }
 
@@ -55,9 +41,7 @@ export default class Application extends Route {
     super.willDestroy?.();
     if (typeof globalThis !== 'undefined') {
       delete (globalThis as any).__loadMonacoForMarkdown;
-      delete (globalThis as any).__loadKatex;
-      delete (globalThis as any).__loadMermaid;
-      delete (globalThis as any).__loadCodeMirror;
+      removeContentLoaders();
     }
   }
 }

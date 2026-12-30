@@ -3,6 +3,8 @@
 // importing it must not change the Boxel app: its imports are ones
 // app/app.ts makes too, and it configures only KernelApplication.
 // The imports before the application's keep the Boxel app's boot order.
+// app/app.ts also imports lib/run-channel, the prerender server's channel
+// into a tab, and the deprecation workflow; the kernel serves neither.
 import 'decorator-transforms/globals';
 import '../lib/public-path';
 import '../lib/setup-globals';
@@ -15,13 +17,21 @@ import 'katex/dist/katex.min.css';
 import Application from '@ember/application';
 import type ApplicationInstance from '@ember/application/instance';
 
+import * as eaMotion from 'ember-animated/services/-ea-motion';
+// @ts-expect-error ember-keyboard ships no type declarations for its service
+import * as keyboard from 'ember-keyboard/services/keyboard.js';
 import loadInitializers from 'ember-load-initializers';
 import * as glimmerOverrides from 'ember-provide-consume-context/initializers/glimmer-overrides';
 import Resolver from 'ember-resolver';
 
 import config from '@cardstack/host/config/environment';
+import { installContentLoaders } from '@cardstack/host/lib/content-loaders';
 import BoxelConnectService from '@cardstack/host/services/boxel-connect';
 import CardService from '@cardstack/host/services/card-service';
+// @ts-expect-error ember-sortable is boxel-ui's dependency, not host's: its
+// service reaches host only through Embroider's merge of addon app-js into
+// the app's module namespace, which the type checker doesn't see.
+import * as sortableState from '@cardstack/host/services/ember-sortable-internal-state';
 import EnvironmentService from '@cardstack/host/services/environment-service';
 import HostURLService from '@cardstack/host/services/host-url-service';
 import LoaderService from '@cardstack/host/services/loader-service';
@@ -72,6 +82,12 @@ const modules: Record<string, { default: unknown }> = {
   [`${prefix}/services/operator-mode-state-service`]: {
     default: OperatorModeStateServiceStandIn,
   },
+  // Addon services that card code reaches: the plural-field editors sort
+  // with ember-sortable, Pret UI components bind keys with ember-keyboard,
+  // and image cards animate with ember-animated.
+  [`${prefix}/services/ember-sortable-internal-state`]: sortableState,
+  [`${prefix}/services/keyboard`]: keyboard,
+  [`${prefix}/services/-ea-motion`]: eaMotion,
   // Patches the Glimmer runtime so the contexts CardRenderer provides, such
   // as the format to render in, reach the card's components.
   [`${prefix}/initializers/glimmer-overrides`]: glimmerOverrides,
@@ -102,7 +118,8 @@ export async function bootKernel(
   options: KernelOptions,
 ): Promise<ApplicationInstance> {
   let { cardURL, format } = options;
-  let app = KernelApplication.create({ rootElement: into });
+  installContentLoaders();
+  let app = KernelApplication.create({ ...config.APP, rootElement: into });
   app.register(
     'template:application',
     <template><KernelRoot @cardURL={{cardURL}} @format={{format}} /></template>,

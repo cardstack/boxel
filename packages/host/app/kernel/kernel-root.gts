@@ -1,3 +1,4 @@
+import type Owner from '@ember/owner';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -13,15 +14,10 @@ import type { CardDef, Format } from '@cardstack/base/card-api';
 
 // The formats the kernel renders a card in. `isolated` is the default when
 // the page names none.
-export const kernelFormats = [
-  'fitted',
-  'embedded',
-  'isolated',
-  'edit',
-] as const;
-export type KernelFormat = (typeof kernelFormats)[number] & Format;
+const kernelFormats = ['fitted', 'embedded', 'isolated', 'edit'] as const;
+type KernelFormat = (typeof kernelFormats)[number] & Format;
 
-export function isKernelFormat(value: unknown): value is KernelFormat {
+function isKernelFormat(value: unknown): value is KernelFormat {
   return (kernelFormats as readonly unknown[]).includes(value);
 }
 
@@ -33,7 +29,7 @@ function loadErrorMessage(e: unknown): string {
     return 'There is no card at this URL. Check that the card URL is right.';
   }
   if (status === 401 || status === 403) {
-    return "This card's realm is not public, so the kernel cannot read it. Use a card from a public realm.";
+    return "This card's realm is not public, so this page cannot read it. Use a card from a public realm.";
   }
   if (typeof status === 'number') {
     return `The realm server answered ${status}. Try again, or check the card URL.`;
@@ -56,8 +52,8 @@ export default class KernelRoot extends Component<Signature> {
   @tracked private card: CardDef | undefined;
   @tracked private error: string | undefined;
 
-  constructor(owner: unknown, args: Signature['Args']) {
-    super(owner as any, args);
+  constructor(owner: Owner, args: Signature['Args']) {
+    super(owner, args);
     if (this.args.cardURL && !this.formatError) {
       this.load(this.args.cardURL);
     }

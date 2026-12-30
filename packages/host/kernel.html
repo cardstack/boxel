@@ -4,7 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <!-- The boxel-ui cascade layer order, as in index.html. -->
+    <!-- The boxel-ui cascade layer order, ahead of every stylesheet, as in
+         index.html. Mirrors @cardstack/boxel-ui/styles/global.css — keep the
+         two in sync. -->
     <style>
       @layer vendor, reset, utilities, boxelComponentL1, boxelComponentL2,
         boxelComponentL3, boxelComponentL4;
@@ -66,9 +68,17 @@
       import { bootKernel } from './app/kernel/app';
 
       let params = new URLSearchParams(window.location.search);
-      bootKernel(document.getElementById('boxel-kernel'), {
+      let root = document.getElementById('boxel-kernel');
+      bootKernel(root, {
         cardURL: params.get('card') ?? undefined,
         format: params.get('format') ?? undefined,
+      }).catch((e) => {
+        console.error(e);
+        let message = document.createElement('p');
+        message.setAttribute('role', 'alert');
+        message.textContent =
+          'This page could not start. Reload it to try again.';
+        root.replaceChildren(message);
       });
     </script>
   </body>

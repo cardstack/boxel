@@ -382,15 +382,19 @@ function excludeTestFixturesFromProduction(mode) {
 // The kernel (kernel.html, app/kernel/) is the Boxel app's card runtime
 // without the app around it, built as a second entry of this package.
 // @embroider/vite builds index.html (and tests/index.html) unless the config
-// takes charge of the inputs, so this adds the kernel to the inputs it set.
+// takes charge of the inputs, so this adds the kernel to the inputs it set
+// (an object keyed by entry name, as of @embroider/vite 1.7).
 function kernelEntry() {
   return {
     name: 'boxel-kernel-entry',
     config(config) {
       let input = config.build?.rolldownOptions?.input;
-      if (input && typeof input === 'object' && !Array.isArray(input)) {
-        input.kernel = 'kernel.html';
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error(
+          'boxel-kernel-entry expected @embroider/vite to set build.rolldownOptions.input to an object of entries',
+        );
       }
+      input.kernel = 'kernel.html';
     },
   };
 }
@@ -398,7 +402,9 @@ function kernelEntry() {
 // Embroider fills each page's `{{content-for}}` placeholders from the entries
 // it records for index.html and tests/index.html, and throws on any other
 // page. The kernel takes the Boxel app's own entries, so its page carries the
-// same config meta tag.
+// same config meta tag. 'embroider-content-for' is @embroider/vite's internal
+// plugin name (1.7); if it changes, Embroider throws on kernel.html as on
+// any page it has no entries for.
 function withKernelContentFor(plugins) {
   return plugins.flat().map((plugin) => {
     if (plugin?.name !== 'embroider-content-for') {
