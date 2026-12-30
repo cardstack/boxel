@@ -107,7 +107,7 @@ export function exportIdentityPlugin(babel: typeof Babel): PluginObj<State> {
         let moduleIdentifier: string = resolved;
         let exportedNames = collectLocalExports(program);
         let markedDefinitionCall = markedDefinitionMatcher(program);
-        let enumFieldCall = enumFieldMatcher(program);
+        let enumFieldCall = enumFieldMatcher(program, moduleIdentifier);
         let tagged = new Set<t.Node>();
 
         function tag(
@@ -292,18 +292,38 @@ function markedDefinitionMatcher(
 export const enumModule =
   /^(?:@cardstack\/base\/|https:\/\/cardstack\.com\/base\/)enum(?:\.gts|\.ts)?$/;
 
+const BASE_PREFIX = '@cardstack/base/';
+
+// A relative specifier in a base realm module, such as `./enum`, as the base
+// realm names the module it reaches, which is how the Node definition builder
+// reads it. A base realm module is compiled under its canonical name, the
+// prefix spelling. Any other specifier is unchanged.
+function inBaseRealm(specifier: string, moduleIdentifier: string): string {
+  if (
+    !/^\.{1,2}\//.test(specifier) ||
+    !moduleIdentifier.startsWith(BASE_PREFIX)
+  ) {
+    return specifier;
+  }
+  let path = moduleIdentifier.slice(BASE_PREFIX.length);
+  return BASE_PREFIX + new URL(specifier, `file:///${path}`).pathname.slice(1);
+}
+
 // Recognizes a direct call to `enumField`, the enum module's default export,
 // imported by any local name or reached through a namespace as `ns.default`,
 // and returns the call.
 function enumFieldMatcher(
   program: NodePath<t.Program>,
+  moduleIdentifier: string,
 ): (expression: t.Node | null | undefined) => t.CallExpression | undefined {
   let names = new Set<string>();
   let namespaces = new Set<string>();
   for (let statement of program.get('body')) {
     if (
       !statement.isImportDeclaration() ||
-      !enumModule.test(statement.node.source.value)
+      !enumModule.test(
+        inBaseRealm(statement.node.source.value, moduleIdentifier),
+      )
     ) {
       continue;
     }

@@ -69,6 +69,14 @@ const DEFINITION_MARKERS = new Set<UnreadReason>([
   'serializer-override',
 ]);
 
+// Markers for a decorator spelled `field` or `operation` that may not be the
+// platform's. A class on a package's, such as a Glimmer component with its own
+// `@field`, can't be a definition, so they don't make it one.
+const SPELLED_MARKERS = new Set<UnreadReason>([
+  'platform-name-not-imported',
+  'compiled-decorator',
+]);
+
 // Whether a class has members only a card or field definition has. `end` is
 // where the chain it belongs to stops.
 export function hasDefinitionMembers(
@@ -86,7 +94,9 @@ export function hasDefinitionMembers(
     (end !== 'non-realm' && cls.displayName !== undefined) ||
     ir.unread.some(
       ({ reason, span }) =>
-        DEFINITION_MARKERS.has(reason) && contains(cls.span, span),
+        DEFINITION_MARKERS.has(reason) &&
+        !(end === 'non-realm' && SPELLED_MARKERS.has(reason)) &&
+        contains(cls.span, span),
     )
   );
 }

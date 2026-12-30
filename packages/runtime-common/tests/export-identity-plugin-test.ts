@@ -454,6 +454,23 @@ const tests = Object.freeze({
       );
     },
 
+  'reads a relative enum import in a base realm module, and in no other':
+    async (assert) => {
+      let source = `
+      import enumField from './enum';
+      export const Status = enumField(StringField, { options: ['a'] });
+    `;
+      assert.codeEqual(
+        transform(source, { moduleIdentifier: '@cardstack/base/status' }),
+        `
+        import enumField from './enum';
+        export const Status = enumField(StringField, { options: ['a'] });
+        Object.defineProperty(Status, Symbol.for('cardstack-ident'), { value: ['@cardstack/base/status', 'Status'], configurable: true, writable: true });
+      `,
+      );
+      assert.codeEqual(transform(source), source);
+    },
+
   'leaves a call to an unmarked function alone': async (assert) => {
     assert.codeEqual(
       transform(`

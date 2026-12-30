@@ -9,7 +9,7 @@ import {
   contentTagPreprocessor,
   loadContentTag,
 } from '../content-tag-loader.ts';
-import { baseRealmAliasURL } from '../realm-prefixes.ts';
+import { baseRealmAliasURL, namesRealmModule } from '../realm-prefixes.ts';
 import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { liftIcon, readIcon } from './icons.ts';
 import { readLoads } from './loads.ts';
@@ -1035,31 +1035,16 @@ function exportedLocalNames(program: t.Program): Set<string> {
   return names;
 }
 
-// The names the module declares at its top level, exported or not.
 // The module-level functions, declared or bound to a function expression,
-// whose body declares a class that extends something or calls `enumField`.
+// that return a class or an `enumField` call. A class built on a package's,
+// such as a Glimmer component, or on a global, such as `Error`, isn't one.
 function factoriesOf(
   program: NodePath<t.Program>,
   isEnumField: (node: t.Node) => boolean,
 ): string[] {
   let factories: string[] = [];
-  let consider = (name: string, fn: NodePath) => {
-    let builds = false;
-    fn.traverse({
-      Class(path) {
-        if (path.node.superClass) {
-          builds = true;
-          path.stop();
-        }
-      },
-      CallExpression(path) {
-        if (isEnumField(path.node)) {
-          builds = true;
-          path.stop();
-        }
-      },
-    });
-    if (builds) {
+  let consider = (name: string, fn: NodePath<t.Function>) => {
+    if (returnedValues(fn).some((value) => builds(value, fn, isEnumField))) {
       factories.push(name);
     }
   };
@@ -1087,6 +1072,83 @@ function factoriesOf(
   return factories;
 }
 
+// A function's expression body, or what each `return` in its own body returns.
+function returnedValues(fn: NodePath<t.Function>): NodePath[] {
+  let body = fn.get('body') as NodePath;
+  if (!body.isBlockStatement()) {
+    return [body];
+  }
+  let values: NodePath[] = [];
+  body.traverse({
+    Function(path) {
+      path.skip();
+    },
+    ReturnStatement(path) {
+      let argument = path.get('argument');
+      if (argument.node) {
+        values.push(argument as NodePath);
+      }
+    },
+  });
+  return values;
+}
+
+// Whether a value `fn` returns is an `enumField` call, or a class `fn`
+// declares on a parent that a realm may serve.
+function builds(
+  value: NodePath,
+  fn: NodePath<t.Function>,
+  isEnumField: (node: t.Node) => boolean,
+): boolean {
+  while (
+    value.isParenthesizedExpression() ||
+    value.isTSAsExpression() ||
+    value.isTSSatisfiesExpression() ||
+    value.isTSNonNullExpression()
+  ) {
+    value = value.get('expression') as NodePath;
+  }
+  if (isEnumField(value.node)) {
+    return true;
+  }
+  if (value.isIdentifier()) {
+    let declared = value.scope.getBinding(value.node.name)?.path;
+    if (!declared?.isDescendant(fn)) {
+      return false;
+    }
+    value = declared.isVariableDeclarator()
+      ? (declared.get('init') as NodePath)
+      : declared;
+  }
+  if (!value.isClass()) {
+    return false;
+  }
+  let parent = value.get('superClass') as NodePath;
+  return parent.node ? !outsideRealms(parent) : false;
+}
+
+// Whether a class's parent is a global or comes from a package, so it can't
+// be a definition. One the parser can't follow, such as a call, may be.
+function outsideRealms(parent: NodePath): boolean {
+  let name = parent.isIdentifier()
+    ? parent.node.name
+    : parent.isMemberExpression() && parent.node.object.type === 'Identifier'
+      ? parent.node.object.name
+      : undefined;
+  if (name === undefined) {
+    return false;
+  }
+  let binding = parent.scope.getBinding(name);
+  if (!binding) {
+    return true;
+  }
+  let declaration = binding.path.parentPath;
+  return binding.kind === 'module' && declaration?.isImportDeclaration()
+    ? !namesRealmModule(declaration.node.source.value)
+    : false;
+}
+
+// The names the module declares at its top level, exported or not.
 function topLevelNames(program: t.Program): Set<string> {
   let names = new Set<string>();
   for (let statement of program.body) {

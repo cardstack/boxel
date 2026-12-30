@@ -639,6 +639,7 @@ import enumField from '@cardstack/base/enum';
 import StringField from '@cardstack/base/string';
 import { statusField } from './status';
 import * as fields from './fields';
+import GlimmerComponent from '@glimmer/component';
 
 export function tierField(options: string[]) {
   return class TierField extends FieldDef {
@@ -651,6 +652,16 @@ function plain() {
   class Inner {}
   return new Inner();
 }
+function namedField() {
+  class Named extends FieldDef {}
+  return Named;
+}
+function createStore() {
+  class NotFound extends Error {}
+  return { NotFound };
+}
+const makeModal = () => class Modal extends GlimmerComponent {};
+const makeError = () => class extends Error {};
 export const Tier = tierField(['gold']);
 export const Kind = (kindField(['a']) as typeof FieldDef);
 export const Status = statusField({ options: [] });
@@ -661,7 +672,11 @@ const Private = tierField(['hidden']);
 export const value = globalThis.compute();
 `;
     let ir = await parseModuleIR('https://realm/factories.gts', source);
-    assert.deepEqual(ir.factories, ['tierField', 'kindField']);
+    assert.deepEqual(
+      ir.factories,
+      ['tierField', 'kindField', 'namedField'],
+      "a class a function only declares, or builds on a package's or a global, isn't one",
+    );
     assert.deepEqual(
       ir.built.map(({ local, callee, span }) => [
         local,

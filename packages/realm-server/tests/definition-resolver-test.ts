@@ -2382,13 +2382,20 @@ export class Rush extends TicketStatus {}
       let files = {
         'cards.gts': `
 ${CARD_API}
+import GlimmerComponent from '@glimmer/component';
 import { field as f, contains as has } from './helpers';
 export class Lost extends CardDef { @f label = contains(StringField); }
 export class Kept extends Lost { @field label = contains(StringField); }
 export class Called extends CardDef { @field label = has(StringField); }
+export class Form extends GlimmerComponent { @f email = ''; }
 `,
         'helpers.gts': `export { field, contains } from '@cardstack/base/card-api';`,
       };
+      assert.deepEqual(
+        Object.keys(await resolveAll(files, 'cards.gts')).sort(),
+        ['Called', 'Kept', 'Lost'],
+        "a class on a package's is no definition",
+      );
       let codes = async (name: string) =>
         reasonsOf(await resolveOne(files, 'cards.gts', name)).map(
           ({ code }) => code,
