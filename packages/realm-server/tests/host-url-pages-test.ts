@@ -1389,9 +1389,11 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   // How much of a served capture is the poster's magenta block, read from
-  // the bytes its ETag names.
+  // the bytes its ETag names. An object key is hex, and a host URL marks the
+  // ETag with a suffix after a `.` that names its translation.
   function magentaCoverage(etag: string | undefined) {
-    let bytes = mediaCacheAdapter.objects.get((etag ?? '').replace(/"/g, ''));
+    let objectKey = (etag ?? '').replace(/"/g, '').split('.')[0];
+    let bytes = mediaCacheAdapter.objects.get(objectKey);
     if (!bytes) {
       throw new Error(`the store holds no capture named by ETag ${etag}`);
     }
