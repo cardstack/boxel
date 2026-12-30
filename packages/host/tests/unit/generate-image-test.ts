@@ -14,6 +14,14 @@ const REFUSAL = JSON.stringify({
 
 const json = (body: object) => new Response(JSON.stringify(body));
 
+// How the send-request-via-proxy tool returns a request that failed.
+const wrapped = (status: number, reason: string) => {
+  let error = `Request forward failed: ${status} - ${reason}`;
+  return new Response(JSON.stringify({ error, details: `Error: ${error}` }), {
+    status: 500,
+  });
+};
+
 // Answers each request in turn, and records what was sent.
 function sender(...answers: (() => Response)[]) {
   let sent: { url: string; body: any }[] = [];
@@ -68,16 +76,7 @@ module('Unit | generate-image', function () {
         throw new Error(`Request forward failed: 404 - ${REFUSAL}`);
       },
     ],
-    [
-      'returned',
-      () =>
-        new Response(
-          JSON.stringify({
-            error: `Request forward failed: 404 - ${REFUSAL}`,
-          }),
-          { status: 500 },
-        ),
-    ],
+    ['returned', () => wrapped(404, REFUSAL)],
   ] as [string, () => Response][]) {
     test(`an image-only model is asked through the images endpoint when its refusal is ${how}`, async function (assert) {
       let { sent, send } = sender(refuse, () =>
@@ -125,18 +124,40 @@ module('Unit | generate-image', function () {
     assert.strictEqual(sent.length, 1);
   });
 
-  test('a refusal by the images endpoint is reported with its reason', async function (assert) {
+  test('a paid answer that mentions the images endpoint is not sent again', async function (assert) {
+    let { sent, send } = sender(() =>
+      json({ choices: [{ message: { content: REFUSAL } }] }),
+    );
+
+    await assert.rejects(
+      generateImage({ prompt: 'a dot', model: 'test/chat' }, send),
+      /Image generation failed: .*images endpoint/,
+    );
+    assert.strictEqual(sent.length, 1);
+  });
+
+  test('a refusal other than a 404 is not sent again, whatever it says', async function (assert) {
+    let { sent, send } = sender(() => wrapped(403, REFUSAL));
+
+    await assert.rejects(
+      generateImage({ prompt: 'a dot', model: 'test/chat' }, send),
+      /Request forward failed: 403/,
+    );
+    assert.strictEqual(sent.length, 1);
+  });
+
+  test('a refusal by the images endpoint is reported once, without its JSON wrapper', async function (assert) {
+    let reason = `Endpoint ${IMAGES_URL} is not whitelisted.`;
     let { sent, send } = sender(
-      () => new Response(REFUSAL, { status: 404 }),
-      () =>
-        new Response(`Endpoint ${IMAGES_URL} is not whitelisted.`, {
-          status: 400,
-        }),
+      () => wrapped(404, REFUSAL),
+      () => wrapped(400, reason),
     );
 
     await assert.rejects(
       generateImage({ prompt: 'a dot', model: 'test/image-only' }, send),
-      /is not whitelisted/,
+      (error: Error) =>
+        error.message ===
+        `Failed to generate an image: Request forward failed: 400 - ${reason}`,
     );
     assert.strictEqual(sent.length, 2);
   });

@@ -15,6 +15,9 @@ import type * as CardAPI from '@cardstack/base/card-api';
 import type { CardDef } from '@cardstack/base/card-api';
 import type * as BaseToolModule from '@cardstack/base/command';
 
+// How long to wait for each answer. A high-quality image can take over 90 s.
+const REQUEST_TIMEOUT_MS = 120_000;
+
 function generateFilenameFromCardName(cardName: string | undefined): string {
   const uniqueId = uuidv4().split('-')[0]; // Use first segment of UUID for brevity
 
@@ -42,6 +45,15 @@ export default class GenerateThumbnailTool extends HostBaseTool<
   typeof BaseToolModule.GenerateThumbnailOutput
 > {
   static actionVerb = 'Generate';
+
+  // An image-only model takes two requests: the one chat refuses, then its own.
+  // Both end before the tool service gives up, so no image is saved after the
+  // user is told that it failed. The service's usual timeout is left for the
+  // rest of the work.
+  static extraExecuteTimeMsFor(): number {
+    return 2 * REQUEST_TIMEOUT_MS;
+  }
+
   description =
     'Generate an AI thumbnail image and save it as an ImageDef in the realm';
 
@@ -86,6 +98,7 @@ export default class GenerateThumbnailTool extends HostBaseTool<
             url,
             method: 'POST',
             requestBody,
+            timeoutMs: REQUEST_TIMEOUT_MS,
           })
         ).response,
     );

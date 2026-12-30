@@ -47,6 +47,12 @@ interface ImageRequest {
   aspectRatio?: string;
 }
 
+// The chat endpoint refuses an image-only model, at no cost, with a 404 whose
+// message names the endpoint to use instead. Following it keeps a list of such
+// models out of this code. It does upload the source image twice for one.
+const IMAGE_ONLY_REFUSAL_RE =
+  /Request forward failed: 404\b.*\/api\/v1\/images endpoint/s;
+
 // Sends one image request to the model through the realm server's proxy, as
 // `send` does it, and returns the first image in the answer. The request
 // spends the user's credit whether or not an image comes back.
@@ -54,18 +60,18 @@ export async function generateImage(
   request: ImageRequest,
   send: Send,
 ): Promise<GeneratedImage> {
+  let answer: any;
   try {
-    return await generateThroughChat(request, send);
+    answer = await postJSON(send, OPENROUTER_CHAT_URL, chatBody(request));
   } catch (error) {
-    // The chat endpoint refuses an image-only model, at no cost, with a
-    // message that names the endpoint to use instead. Following it keeps a
-    // list of such models out of this code. It does upload the source image
-    // twice for one.
-    if (!(error as Error)?.message?.includes('/api/v1/images endpoint')) {
+    if (!IMAGE_ONLY_REFUSAL_RE.test((error as Error)?.message ?? '')) {
       throw error;
     }
+    return await generateThroughImages(request, send);
   }
-  return await generateThroughImages(request, send);
+  // Read outside the `try`: this answer is paid for, so nothing in it may lead
+  // to a second request.
+  return imageFromChat(answer);
 }
 
 function imageReference(url: string) {
@@ -78,7 +84,7 @@ function imageReference(url: string) {
 async function postJSON(send: Send, url: string, body: object): Promise<any> {
   let response = await send({ url, requestBody: JSON.stringify(body) });
   if (!response.ok) {
-    let reason = await response.text().catch(() => '');
+    let reason = failureReason(await response.text().catch(() => ''));
     throw new Error(
       `Failed to generate an image: ${reason || response.statusText}`,
     );
@@ -86,11 +92,27 @@ async function postJSON(send: Send, url: string, body: object): Promise<any> {
   return await response.json();
 }
 
-async function generateThroughChat(
-  { prompt, sourceImageDataUrl, model, aspectRatio }: ImageRequest,
-  send: Send,
-): Promise<GeneratedImage> {
-  let responseData = await postJSON(send, OPENROUTER_CHAT_URL, {
+// The send-request-via-proxy tool wraps a failure as JSON, with the reason in
+// `error` and again in `details`.
+function failureReason(body: string): string {
+  try {
+    let { error } = JSON.parse(body);
+    if (typeof error === 'string' && error) {
+      return error;
+    }
+  } catch {
+    // not JSON: the body is the reason
+  }
+  return body;
+}
+
+function chatBody({
+  prompt,
+  sourceImageDataUrl,
+  model,
+  aspectRatio,
+}: ImageRequest) {
+  return {
     model: model?.trim() || DEFAULT_IMAGE_GENERATION_LLM,
     messages: [
       {
@@ -102,7 +124,10 @@ async function generateThroughChat(
       },
     ],
     ...(aspectRatio ? { image_config: { aspect_ratio: aspectRatio } } : {}),
-  });
+  };
+}
+
+function imageFromChat(responseData: any): GeneratedImage {
   let message = responseData.choices?.[0]?.message;
   let dataUrl: string | undefined = Array.isArray(message?.images)
     ? message.images
