@@ -897,6 +897,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       }
       .row-actions {
         display: flex;
+        flex-wrap: wrap;
         gap: var(--boxel-sp-xs);
       }
       .confirm,
@@ -915,7 +916,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         overflow-wrap: break-word;
       }
       .explain {
-        --pretui-tooltip-measure: 20rem;
+        --pretui-tooltip-measure: 16rem;
       }
       .confirm-text {
         margin-bottom: var(--boxel-sp-xs);
