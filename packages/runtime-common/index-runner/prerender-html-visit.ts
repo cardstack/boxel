@@ -394,8 +394,10 @@ export async function runPrerenderHtmlPass({
       );
     }
     if (gate.superseded) {
-      // The retry computes this invalidation set again and queues a render of
-      // it that waits for the retry's own commit.
+      // The retry computes the replaced pass's invalidation set again and
+      // queues a render of it that waits for the retry's own commit. URLs that
+      // a reconcile repair merged into this job may not be in that set. They
+      // stay stale until the next reconcile sweep queues them again.
       operations.clear();
       totalFiles = filesCompleted;
     }
