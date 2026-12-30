@@ -538,6 +538,8 @@
   "root-only-query-fields-test.ts": 5.8,
   "route-guards-test.ts": 0,
   "route-pattern-test.ts": 0,
+  "route-realm-access/harness-test.ts": 0.1,
+  "route-realm-access/table-test.ts": 180,
   "run-command-task-test.ts": 0,
   "run-commit-test.ts": 12.7,
   "run-indexing-charge-test.ts": 10.9,

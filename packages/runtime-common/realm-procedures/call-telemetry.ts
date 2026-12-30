@@ -158,19 +158,21 @@ export interface ProcedureCallEvent {
   totalMs: number;
 }
 
-// Test seam: when set, lines go to the sink instead of the logger. The sink
-// is also handed what the call answered, `executeProcedure`'s `Executed`
-// value, or `undefined` when the call threw, so a test can compare the
-// values two transports got for one call before either encodes them.
-export type ProcedureCallSink = (
-  event: ProcedureCallEvent,
-  answered: unknown,
-) => void;
+// What a call came to: what it answered, `executeProcedure`'s `Executed`
+// value, or what it threw.
+export type ProcedureCallOutcome = { answered: unknown } | { threw: unknown };
 
-let procedureCallSink: ProcedureCallSink | undefined;
+// Test seam: when set, lines go to the sink instead of the logger. The sink
+// is also handed the call's outcome, so a test can compare what two
+// transports got for one call before either encodes it.
+let procedureCallSink:
+  | ((event: ProcedureCallEvent, outcome: ProcedureCallOutcome) => void)
+  | undefined;
 
 export function setProcedureCallSink(
-  sink: ProcedureCallSink | undefined,
+  sink:
+    | ((event: ProcedureCallEvent, outcome: ProcedureCallOutcome) => void)
+    | undefined,
 ): void {
   procedureCallSink = sink;
 }
@@ -178,10 +180,13 @@ export function setProcedureCallSink(
 // Created lazily, as the other JSON channels' loggers are.
 let procedureCallLog: ReturnType<typeof logger> | undefined;
 
-function emitProcedureCall(event: ProcedureCallEvent, answered: unknown): void {
+function emitProcedureCall(
+  event: ProcedureCallEvent,
+  outcome: ProcedureCallOutcome,
+): void {
   try {
     if (procedureCallSink) {
-      procedureCallSink(event, answered);
+      procedureCallSink(event, outcome);
       return;
     }
     (procedureCallLog ??= logger(PROCEDURES_CHANNEL)).info(
@@ -203,12 +208,16 @@ export async function recordProcedureCall<R>(
   let gate = new GateTally();
   let started = performance.now();
   let step = () => run(recorder);
-  let answered: R | undefined;
+  let outcome: ProcedureCallOutcome = { threw: undefined };
   try {
-    answered = storage
+    let answered = storage
       ? await storage.run({ ...storage.getStore(), gate }, step)
       : await step();
+    outcome = { answered };
     return answered;
+  } catch (error) {
+    outcome = { threw: error };
+    throw error;
   } finally {
     let callId = currentCallId();
     emitProcedureCall(
@@ -223,7 +232,7 @@ export async function recordProcedureCall<R>(
         gateMs: round(gate.ms),
         totalMs: elapsedMs(started),
       },
-      answered,
+      outcome,
     );
   }
 }

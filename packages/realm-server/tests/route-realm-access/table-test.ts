@@ -2,7 +2,14 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import supertest from 'supertest';
-import { SupportedMimeType, rri, type Realm } from '@cardstack/runtime-common';
+import {
+  LINT_FILENAME_HEADER,
+  SupportedMimeType,
+  encodeLintFilename,
+  rri,
+  type Query,
+  type Realm,
+} from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
 import {
   ClearFailed,
@@ -10,7 +17,11 @@ import {
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
-import type { RealmAccess } from '@cardstack/mcp-server/src/realm-access';
+import type {
+  AtomicWriteOperation,
+  RealmAccess,
+  SearchEntriesInput,
+} from '@cardstack/mcp-server/src/realm-access';
 import type { RealmServerMcpCaller } from '../../lib/mcp-telemetry.ts';
 import { inProcessRealmAccess } from '../../lib/mcp-realm-access.ts';
 import { resolveOAuthAccessToken } from '../../lib/oauth-provider/lookup.ts';
@@ -26,6 +37,7 @@ import { entryQueryOfCardQuery } from '../../realm-procedures/procedures/search-
 import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
 import { inProcessHostFor } from '../helpers/workspace-list.ts';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
+import { warmLintThread } from '../helpers/lint-thread.ts';
 import {
   MATRIX_FILE_SIZE_LIMIT_BYTES,
   mintTokens,
@@ -87,6 +99,7 @@ module(
   function (hooks) {
     setupCatalogTestSubset(hooks);
     let matrix = setupMatrixServer(hooks, import.meta.filename);
+    warmLintThread(hooks);
     let started: MatrixServer;
     let tokens: MintedTokens;
     let callers: Caller[];
@@ -162,7 +175,7 @@ module(
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
             callId: 'route-realm-access',
-          } as RealmServerMcpCaller,
+          },
         });
       }
       return resolved;
@@ -295,51 +308,75 @@ module(
       }
     });
 
-    // `/_federated-search` is the route of `searchCards`: the connector sends
-    // its card query as the entry query it is searched as, which the route is
-    // sent here. The route runs `searchEntries` and the connector `searchCards`,
-    // the same work under two names, so a cell compares the two by their
-    // answers alone.
+    // `/_federated-search` runs `searchEntries`, which a connector's
+    // `searchEntries` runs too. The connector's `searchCards` sends its card
+    // query as the entry query it is searched as, which the route is sent
+    // here, so it is compared with the route as well. Each side's rows are
+    // compared beside its plan (see `sideDuring`).
     test('searches answer alike', async function (assert) {
       assert.timeout(300_000);
+      let rows = 0;
       for (let kind of REALM_KINDS) {
         let realm = started.realms[kind].url;
         for (let { label, token, caller } of callers) {
-          for (let [call, realms] of [
-            ['searchCards', [realm]],
-            [
-              'searchCards across realms',
-              [realm, realmURLOf(otherRealm(kind))],
-            ],
+          for (let [across, realms] of [
+            ['', [realm]],
+            [' across realms', [realm, realmURLOf(otherRealm(kind))]],
           ] as const) {
-            let query = { filter: { type: PERSON(realm) } };
-            // Both procedures under one name, since only the name differs.
+            // Each realm's person cards, by each realm's own Person type.
+            let query = {
+              filter: {
+                any: realms.map((named) => ({ type: PERSON(named) })),
+              },
+            };
+            let entryQuery = entryQueryOfCardQuery(query as Query, [...realms]);
+            let route = await sideDuring(SEARCHES, normalizer(), () =>
+              send('QUERY', new URL('/_federated-search', realm).href, {
+                token,
+                accept: SupportedMimeType.CardJson,
+                contentType: SupportedMimeType.JSON,
+                body: JSON.stringify(entryQuery),
+              }),
+            );
+            compareCell(
+              assert,
+              `${kind} | ${label} | searchEntries${across}`,
+              route,
+              await sideDuring(SEARCHES, normalizer(), () =>
+                access.searchEntries(
+                  {
+                    query: entryQuery as SearchEntriesInput['query'],
+                    realms,
+                  },
+                  caller,
+                ),
+              ),
+            );
+            // `searchCards` runs the same work under its own name, so only
+            // the name is read alike.
             let named = (side: Side) =>
               side.map((call) => ({ ...call, procedure: '<search>' }));
             compareCell(
               assert,
-              `${kind} | ${label} | ${call}`,
-              named(
-                await sideDuring(SEARCHES, normalizer(), () =>
-                  send('QUERY', new URL('/_federated-search', realm).href, {
-                    token,
-                    accept: SupportedMimeType.CardJson,
-                    contentType: SupportedMimeType.JSON,
-                    body: JSON.stringify(
-                      entryQueryOfCardQuery(query, [...realms]),
-                    ),
-                  }),
-                ),
-              ),
+              `${kind} | ${label} | searchCards${across}`,
+              named(route),
               named(
                 await sideDuring(SEARCHES, normalizer(), () =>
                   access.searchCards({ query, realms }, caller),
                 ),
               ),
             );
+            rows += route.reduce(
+              (sum, { computed }) =>
+                sum +
+                ((computed as { data?: unknown[] } | undefined)?.data?.length ??
+                  0),
+              0,
+            );
           }
         }
       }
+      assert.ok(rows > 0, 'some search finds rows to compare');
     });
 
     test('writes answer alike', async function (assert) {
@@ -466,6 +503,57 @@ module(
               ),
             [[routeDir, connectorDir]],
           );
+
+          // A batch through `/_atomic`: an add of a new path, an update of a
+          // path that is not there, and the two together, all or nothing.
+          let add = (dir: string) => ({
+            op: 'add' as const,
+            href: `${dir}/added.md`,
+            data: { type: 'source', attributes: { content: '# Added\n' } },
+          });
+          let update = (dir: string) => ({
+            op: 'update' as const,
+            href: `${dir}/missing.md`,
+            data: { type: 'source', attributes: { content: '# No\n' } },
+          });
+          for (let [batch, operations] of [
+            ['an add', (dir: string) => [add(dir)]],
+            ['an update of a missing path', (dir: string) => [update(dir)]],
+            [
+              'an add beside an update of a missing path',
+              (dir: string) => [add(dir), update(dir)],
+            ],
+          ] as const) {
+            let [routeDir, connectorDir] = dirs();
+            let writeId = `route-realm-access-${written}`;
+            await cell(
+              assert,
+              at(`atomicWrite ${batch}`),
+              ['atomic.write'],
+              () =>
+                send('POST', `${realm}_atomic`, {
+                  token,
+                  accept: SupportedMimeType.JSONAPI,
+                  contentType: SupportedMimeType.JSONAPI,
+                  headers: { 'X-Boxel-Client-Request-Id': writeId },
+                  body: JSON.stringify({
+                    'atomic:operations': operations(routeDir),
+                  }),
+                }),
+              () =>
+                access.atomicWrite(
+                  {
+                    realm,
+                    operations: operations(
+                      connectorDir,
+                    ) as AtomicWriteOperation[],
+                    writeId,
+                  },
+                  caller,
+                ),
+              [[routeDir, connectorDir]],
+            );
+          }
         }
       }
     });
@@ -527,10 +615,10 @@ module(
           holds: { 'note.md': () => '# Note\n' },
         },
         {
-          removal: 'a file named without its extension',
+          removal: 'a module named without its extension',
           call: 'deleteFile',
-          name: 'note',
-          holds: { 'note.md': () => '# Note\n' },
+          name: 'answer',
+          holds: { 'answer.gts': () => 'export const answer = 42;\n' },
         },
         {
           removal: 'a file that is not there',
@@ -626,6 +714,96 @@ module(
                 () => access[call]({ url: `${realm}${name}`, writeId }, caller),
               );
             }
+          }
+        }
+      }
+    });
+
+    test('checks answer alike', async function (assert) {
+      assert.timeout(300_000);
+      for (let kind of REALM_KINDS) {
+        let realm = started.realms[kind].url;
+        for (let { label, token, caller } of callers) {
+          let at = (call: string) => `${kind} | ${label} | ${call}`;
+
+          // Whether the caller may read and update the realm's card, and
+          // create one of its type and where; and a question the route
+          // rejects.
+          let card = `${realm}person-1`;
+          let type = PERSON(realm);
+          for (let [shape, body] of [
+            [
+              'reading, updating and creating',
+              {
+                checks: [
+                  { target: card, operation: 'read' },
+                  { target: card, operation: 'update' },
+                  { target: type, operation: 'create' },
+                ],
+                grantedPaths: [{ type, operation: 'create' }],
+              },
+            ],
+            [
+              'an operation with no name',
+              { checks: [{ target: card, operation: '' }] },
+            ],
+          ] as const) {
+            await cell(
+              assert,
+              at(`checkCapabilities ${shape}`),
+              ['capabilities.check'],
+              () =>
+                send('POST', `${realm}_capabilities`, {
+                  token,
+                  accept: SupportedMimeType.JSON,
+                  contentType: SupportedMimeType.JSON,
+                  body: JSON.stringify(body),
+                }),
+              () =>
+                access.checkCapabilities(
+                  {
+                    realm,
+                    ...(body as object),
+                  },
+                  caller,
+                ),
+            );
+          }
+
+          // The realm's indexing errors; the private realm holds one.
+          await cell(
+            assert,
+            at('indexingErrors'),
+            ['indexing-errors.read'],
+            () =>
+              send('GET', `${realm}_indexing-errors`, {
+                token,
+                accept: SupportedMimeType.JSONAPI,
+              }),
+            () => access.indexingErrors({ realm }, caller),
+          );
+
+          // A source autofix changes, and one the route rejects as empty.
+          for (let [shape, source] of [
+            ['a source', 'export const answer=42'],
+            ['an empty source', '  \n'],
+          ] as const) {
+            await cell(
+              assert,
+              at(`lint ${shape}`),
+              ['lint.check'],
+              () =>
+                send('QUERY', `${realm}_lint`, {
+                  token,
+                  accept: SupportedMimeType.JSON,
+                  headers: {
+                    [LINT_FILENAME_HEADER]: encodeLintFilename('answer.ts'),
+                  },
+                  body: source,
+                }),
+              () =>
+                access.lint({ realm, filename: 'answer.ts', source }, caller),
+            );
           }
         }
       }

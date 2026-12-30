@@ -1,7 +1,9 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
-import { compareCell, normalizer, type Side } from './harness.ts';
+import { recordProcedureCall } from '@cardstack/runtime-common/realm-procedures/call-telemetry';
+import { ProcedureFailure } from '@cardstack/runtime-common/realm-procedures/contract';
+import { compareCell, normalizer, sideDuring, type Side } from './harness.ts';
 
 // The route ↔ `RealmAccess` table passes only when its comparison fails a
 // mismatch, so a deliberate one is injected here, where no realm runs: the
@@ -14,7 +16,7 @@ function recorder() {
     failures,
     assert: {
       deepEqual(actual: unknown, expected: unknown, message?: string) {
-        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        if (!QUnit.equiv(actual, expected)) {
           failures.push(message ?? '');
         }
       },
@@ -82,6 +84,34 @@ module(`route-realm-access/${basename(import.meta.filename)}`, function () {
     assert.deepEqual(failures, [
       'public | writer | writeBinary: each side runs the procedure',
     ]);
+  });
+
+  test('a throw that differs fails its cell, by name', async function (assert) {
+    // A procedure call that throws `error`, recorded as `executeProcedure`
+    // records one.
+    let throwing = (error: Error) => () =>
+      recordProcedureCall(
+        { procedure: 'card.read', realm: null, transport: 'http' },
+        async () => {
+          throw error;
+        },
+      ).catch(() => undefined);
+    let { assert: cellAssert, failures } = recorder();
+    compareCell(
+      cellAssert,
+      'policy | reader | readCard person-1',
+      await sideDuring(
+        ['card.read'],
+        normalizer(),
+        throwing(new ProcedureFailure(500, 'the read failed')),
+      ),
+      await sideDuring(
+        ['card.read'],
+        normalizer(),
+        throwing(new TypeError('no such property')),
+      ),
+    );
+    assert.deepEqual(failures, ['policy | reader | readCard person-1']);
   });
 
   test('what differs only by transport passes', function (assert) {

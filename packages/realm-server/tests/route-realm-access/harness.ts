@@ -8,21 +8,28 @@
 // under, or the refusal. The HTTP response can't be read back into that
 // value, since different causes give one response on purpose, so the harness
 // reads each side's value from the procedure call sink, which is handed what
-// each call answered, at the moment it answered: a search computes after
-// `executeProcedure` answers, and what it fills in then is the encoder's.
+// each call answered, at the moment it answered.
+//
+// A search answers a plan, and its rows are computed after
+// `executeProcedure` answers, by the encoder or from a cache. So the harness
+// computes each side's plan once more after the call, and compares the
+// document it computes beside the plan.
 
 import {
   setProcedureCallSink,
   type ProcedureCallEvent,
+  type ProcedureCallOutcome,
 } from '@cardstack/runtime-common/realm-procedures/call-telemetry';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 
 // One side of a cell: each procedure call it made, by its procedure's name,
-// with what it answered as `normalize` read it then, or that it threw.
+// with what it answered as `normalize` read it then, or what it threw, by
+// its class and the status it carries.
 export type Side = {
   procedure: string;
   executed?: unknown;
-  threw?: true;
+  computed?: unknown;
+  threw?: { name: string; status?: unknown };
   refusal?: string;
 }[];
 
@@ -33,26 +40,50 @@ export async function sideDuring(
   run: () => Promise<unknown>,
 ): Promise<Side> {
   let side: Side = [];
-  setProcedureCallSink((event: ProcedureCallEvent, answered: unknown) => {
-    if (!procedures.includes(event.procedure)) {
-      return;
-    }
-    side.push(
-      answered === undefined
-        ? {
-            procedure: event.procedure,
-            threw: true,
-            ...(event.refusal ? { refusal: event.refusal } : {}),
-          }
-        : { procedure: event.procedure, executed: normalize(answered) },
-    );
-  });
+  let computes = new Map<Side[number], () => Promise<string>>();
+  setProcedureCallSink(
+    (event: ProcedureCallEvent, outcome: ProcedureCallOutcome) => {
+      if (!procedures.includes(event.procedure)) {
+        return;
+      }
+      if ('threw' in outcome) {
+        side.push({
+          procedure: event.procedure,
+          threw: thrownAs(outcome.threw),
+          ...(event.refusal ? { refusal: event.refusal } : {}),
+        });
+        return;
+      }
+      side.push({
+        procedure: event.procedure,
+        executed: normalize(outcome.answered),
+      });
+      let compute = (
+        outcome.answered as { result?: { compute?: unknown } } | undefined
+      )?.result?.compute;
+      if (typeof compute === 'function') {
+        computes.set(side[side.length - 1], compute as () => Promise<string>);
+      }
+    },
+  );
   try {
     await run();
   } finally {
     setProcedureCallSink(undefined);
   }
+  for (let [call, compute] of computes) {
+    call.computed = normalize(JSON.parse(await compute()));
+  }
   return side;
+}
+
+function thrownAs(error: unknown): { name: string; status?: unknown } {
+  let status = (error as { status?: unknown } | undefined)?.status;
+  return {
+    name:
+      error instanceof Error ? error.constructor.name : String(typeof error),
+    ...(status !== undefined ? { status } : {}),
+  };
 }
 
 // The part of the table's assert a comparison uses, so a test of the harness
@@ -126,6 +157,9 @@ export function normalizer(replace: [string, string][] = []) {
   // The objects above the one being read, so a value reached twice is read
   // twice and only a cycle is cut.
   let above = new Set<object>();
+  // How many cards' `attributes` the value being read sits in: a card's own
+  // fields are compared whole, even one named as a dropped key.
+  let inAttributes = 0;
   let normalize = (value: unknown, key?: string): unknown => {
     if (typeof value === 'string') {
       let out = value;
@@ -183,8 +217,9 @@ export function normalizer(replace: [string, string][] = []) {
     let record = Object.fromEntries(
       Object.entries(value).filter(
         ([k, v]) =>
-          !(k === 'transport' && (v === 'http' || v === 'mcp')) &&
-          !DROPPED_KEYS.has(k),
+          inAttributes > 0 ||
+          (!(k === 'transport' && (v === 'http' || v === 'mcp')) &&
+            !DROPPED_KEYS.has(k)),
       ),
     );
     if (
@@ -206,7 +241,16 @@ export function normalizer(replace: [string, string][] = []) {
     }
     let out: Record<string, unknown> = {};
     for (let [k, v] of Object.entries(record)) {
-      out[k] = normalize(v, k);
+      if (k === 'attributes') {
+        inAttributes++;
+      }
+      try {
+        out[k] = normalize(v, k);
+      } finally {
+        if (k === 'attributes') {
+          inAttributes--;
+        }
+      }
     }
     return out;
   };
