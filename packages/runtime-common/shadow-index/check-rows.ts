@@ -5,7 +5,6 @@ import type { DBAdapter } from '../db.ts';
 import { isCardError } from '../error.ts';
 import { dbAdapterQuerier } from '../expression.ts';
 import { getContentMeta } from '../file-meta.ts';
-import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
 import {
   RealmPaths,
   rri,
@@ -20,6 +19,8 @@ import {
   compareIndexResults,
   supersedingCodes,
   type CompareIndexResultsOptions,
+  type ComparedCardError,
+  type ComparedCardResult,
   type IndexResultDifference,
   type IndexResultVerdict,
 } from '../index-runner/compare-index-results.ts';
@@ -503,7 +504,7 @@ class RowComparer {
       ({ verdict, differences } = compareIndexResults(
         browser,
         { ...factsOf(result), ...node },
-        await this.#optionsFor(browser.deps, node.deps, result),
+        await this.#optionsFor(browser.deps, node, result),
       ));
     } else if (committed.instance || nodeRows.instance) {
       verdict = 'mismatch';
@@ -547,10 +548,10 @@ class RowComparer {
 
   async #optionsFor(
     browserDeps: readonly string[],
-    nodeDeps: readonly string[],
+    { deps: nodeDeps, kind }: ComparedCardResult | ComparedCardError,
     result: IndexVisitRenderResult & NodeIndexVisitOutput,
   ): Promise<CompareIndexResultsOptions> {
-    let { virtualNetwork, settings } = this.#context;
+    let { virtualNetwork } = this.#context;
     let { sources, linked, files } = await this.#cardsReachedBy(
       result,
       nodeDeps,
@@ -561,20 +562,21 @@ class RowComparer {
       // file has changed since the visit read it.
       ...(result.renderEdgeModules ?? []),
     ]);
-    let schema = await schemaModulesOf(sources, this.#graph);
+    // An error row has no values, so nothing in it comes from a linked card.
+    let schema = await schemaModulesOf(
+      kind === 'error' ? sources.slice(0, 1) : sources,
+      this.#graph,
+    );
     let modules = new Set([...staticGraph, ...schema]);
     for (let dep of browserDeps) {
-      if (!modules.has(dep) && !dep.endsWith('.json')) {
-        let isPackage = [PACKAGES_FAKE_ORIGIN, `${settings.iconsURL}/`].some(
-          (prefix) => dep.startsWith(prefix),
-        );
-        // A card in another realm is spelled as a module is.
-        if (
-          isPackage ||
-          typeof (await this.#definitions.lookupModule(rri(dep))) !== 'string'
-        ) {
-          modules.add(dep);
-        }
+      // A card in another realm is spelled as a module is. A module that no
+      // realm serves is a package's.
+      if (
+        !modules.has(dep) &&
+        !dep.endsWith('.json') &&
+        (await this.#definitions.lookupModule(rri(dep))) !== 'missing'
+      ) {
+        modules.add(dep);
       }
     }
     return {

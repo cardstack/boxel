@@ -156,6 +156,8 @@ module(basename(import.meta.filename), function (hooks) {
       'pair.json': cardOf('Pair', {}, { friend: './frida.json' }),
       'slow.json': cardOf('Slow'),
       'oversized.json': cardOf('Oversized'),
+      // Its module has no such export.
+      'gone.json': cardOf('Gone', {}, { friend: './frida.json' }),
     },
     onRealmSetup(args) {
       realm = args.testRealm;
@@ -675,6 +677,22 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(event.differences, ['search_doc firstName']);
       assert.notOk(/Secret|Van Gogh/.test(JSON.stringify(events())));
       assert.strictEqual(await boxelIndexFingerprint(), before);
+    });
+
+    test('a card both indexers fail on is a match, whatever the cards it links to are made of', async function (assert) {
+      let [row] = await checkRowsOf(`${testRealm}gone.json`);
+      assert.strictEqual(row.verdict, 'match', JSON.stringify(row.differences));
+    });
+
+    test('a module of a package on another server is a dep the Node indexer may leave out', async function (assert) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set deps = deps || '["https://packages.example/three@0.160.0"]'
+          where url = $1 and type = 'instance'`,
+        { bind: [mango] },
+      );
+      let [row] = await checkRowsOf(mango);
+      assert.strictEqual(row.verdict, 'match', JSON.stringify(row.differences));
     });
 
     test('a job whose files all have no row completes', async function (assert) {

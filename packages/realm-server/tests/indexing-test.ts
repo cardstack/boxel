@@ -2131,8 +2131,6 @@ module(basename(import.meta.filename), function () {
                 why: 'a module its realm may not read is missing (404) to Node and unauthorized (401) to the browser, which stops there, and fails the file’s extract too',
                 differences: [
                   'error_doc (whole column), browser: instance-error 401, Node: instance-error 404',
-                  'deps (whole column) @cardstack/base/card-api, only in Node',
-                  `deps (whole column) ${testRealm1URL}article, only in Node`,
                   'file row error_doc (whole column), browser: instance-error 401, Node: none',
                 ],
               },
