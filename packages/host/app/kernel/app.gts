@@ -1,6 +1,7 @@
-// The kernel's application. kernel.html boots it; nothing here runs on
-// import beyond what app/app.ts also imports, because the Boxel app's
-// compat-modules loads every module under app/, this one included.
+// The kernel's application. kernel.html boots it. The Boxel app's
+// compat-modules loads every module under app/, this one included, so
+// importing it must not change the Boxel app: its imports are ones
+// app/app.ts makes too, and it configures only KernelApplication.
 // The imports before the application's keep the Boxel app's boot order.
 import 'decorator-transforms/globals';
 import '../lib/public-path';
@@ -13,8 +14,9 @@ import 'katex/dist/katex.min.css';
 
 import Application from '@ember/application';
 import type ApplicationInstance from '@ember/application/instance';
-import { renderComponent } from '@ember/renderer';
 
+import loadInitializers from 'ember-load-initializers';
+import * as glimmerOverrides from 'ember-provide-consume-context/initializers/glimmer-overrides';
 import Resolver from 'ember-resolver';
 
 import config from '@cardstack/host/config/environment';
@@ -25,6 +27,7 @@ import HostURLService from '@cardstack/host/services/host-url-service';
 import LoaderService from '@cardstack/host/services/loader-service';
 import MessageService from '@cardstack/host/services/message-service';
 import NetworkService from '@cardstack/host/services/network';
+import PolicyAuditConfirmationService from '@cardstack/host/services/policy-audit-confirmation';
 import RealmService from '@cardstack/host/services/realm';
 import RealmInfoService from '@cardstack/host/services/realm-info-service';
 import RealmServerService from '@cardstack/host/services/realm-server';
@@ -57,6 +60,9 @@ const modules: Record<string, { default: unknown }> = {
   [`${prefix}/services/message-service`]: { default: MessageService },
   [`${prefix}/services/boxel-connect`]: { default: BoxelConnectService },
   [`${prefix}/services/host-url-service`]: { default: HostURLService },
+  [`${prefix}/services/policy-audit-confirmation`]: {
+    default: PolicyAuditConfirmationService,
+  },
   // Inert stand-ins for what the kernel has no use for.
   [`${prefix}/services/matrix-service`]: { default: MatrixServiceStandIn },
   [`${prefix}/services/tool-service`]: { default: ToolServiceStandIn },
@@ -66,6 +72,9 @@ const modules: Record<string, { default: unknown }> = {
   [`${prefix}/services/operator-mode-state-service`]: {
     default: OperatorModeStateServiceStandIn,
   },
+  // Patches the Glimmer runtime so the contexts CardRenderer provides, such
+  // as the format to render in, reach the card's components.
+  [`${prefix}/initializers/glimmer-overrides`]: glimmerOverrides,
 };
 
 export class KernelApplication extends Application {
@@ -74,6 +83,8 @@ export class KernelApplication extends Application {
   autoboot = false;
 }
 
+loadInitializers(KernelApplication, prefix, modules);
+
 export interface KernelOptions {
   // The URL of the card to render.
   cardURL: string | undefined;
@@ -81,19 +92,20 @@ export interface KernelOptions {
   format: string | undefined;
 }
 
-// Boots the kernel's application and renders its root into `into`.
+// Boots the kernel's application and renders its root into `into`, as the
+// application template of the one route Ember's own router has with no map.
+// The root renders the way the Boxel app's routes do: rendered with
+// `renderComponent` instead, the format CardRenderer provides never reached
+// the card, which rendered isolated in every format.
 export async function bootKernel(
   into: Element,
   options: KernelOptions,
 ): Promise<ApplicationInstance> {
+  let { cardURL, format } = options;
   let app = KernelApplication.create({ rootElement: into });
-  await app.boot();
-  let instance = app.buildInstance();
-  await instance.boot();
-  renderComponent(KernelRoot, {
-    into,
-    owner: instance,
-    args: { cardURL: options.cardURL, format: options.format },
-  });
-  return instance;
+  app.register(
+    'template:application',
+    <template><KernelRoot @cardURL={{cardURL}} @format={{format}} /></template>,
+  );
+  return (await app.visit('/', { location: 'none' })) as ApplicationInstance;
 }

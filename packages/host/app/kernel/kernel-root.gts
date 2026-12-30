@@ -25,6 +25,22 @@ export function isKernelFormat(value: unknown): value is KernelFormat {
   return (kernelFormats as readonly unknown[]).includes(value);
 }
 
+// A failed read's message carries the server's whole response body, so the
+// page names the cause from the status instead.
+function loadErrorMessage(e: unknown): string {
+  let status = (e as { status?: unknown } | undefined)?.status;
+  if (status === 404) {
+    return 'There is no card at this URL. Check that the card URL is right.';
+  }
+  if (status === 401 || status === 403) {
+    return "This card's realm is not public, so the kernel cannot read it. Use a card from a public realm.";
+  }
+  if (typeof status === 'number') {
+    return `The realm server answered ${status}. Try again, or check the card URL.`;
+  }
+  return 'Check that the card URL is right and that its realm server is running.';
+}
+
 interface Signature {
   Args: {
     cardURL: string | undefined;
@@ -73,7 +89,7 @@ export default class KernelRoot extends Component<Signature> {
         rri(doc.data.id ?? cardURL),
       )) as CardDef;
     } catch (e: unknown) {
-      this.error = e instanceof Error ? e.message : String(e);
+      this.error = loadErrorMessage(e);
     }
   }
 
@@ -93,9 +109,8 @@ export default class KernelRoot extends Component<Signature> {
         {{/if}}
       {{else if this.error}}
         <p class='kernel-message' role='alert' data-test-kernel-error>
-          The card could not be loaded:
-          {{this.error}}. Check that the card URL is right and that the card's
-          realm is public.
+          The card could not be loaded.
+          {{this.error}}
         </p>
       {{else if @cardURL}}
         <p class='kernel-message' role='status' data-test-kernel-loading>
