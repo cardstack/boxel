@@ -211,8 +211,10 @@ refuse that until the user agrees to it.
 When the app helps an administrator put a realm on the web, it MUST make public
 only the home card, the realm's code that card loads, and the images it links to
 itself. It MUST leave an image that a policy rule it didn't write names to that
-rule. The app MUST tell the administrator when the home card links to cards
-that visitors can't see and no policy rule names. It MUST NOT make those cards
+rule. The app MUST tell the administrator when the home card links to cards,
+or finds them with a query field, that visitors can't see and no policy rule
+names. The default home page lists every card in the realm, so there the app
+MUST count them all. It MUST NOT make those cards
 public itself, and SHOULD NOT stop the administrator from going on.
 
 The policy rules the app writes MUST name each file by its own path. The app

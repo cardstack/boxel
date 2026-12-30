@@ -34,13 +34,13 @@ import HowItWorks from './host-url-wizard/how-it-works';
 // The second step has one check. When visitors can't see the home page, its
 // button writes the policy rules that let them, which the realm server works
 // out (`lib/visitor-access.ts` there). The rules open the home page alone. The
-// step also warns of the cards the page links to that no policy rule names,
+// step also warns of the cards the page shows that no policy rule names,
 // and leaves them to the owner.
 
 const ADDRESS_STEP = 2;
 
-// How many of the linked cards the warning names.
-const NAMED_LINKS = 3;
+// How many of the hidden cards the warning names.
+const NAMED_CARDS = 3;
 
 interface Signature {
   Args: {
@@ -152,25 +152,26 @@ export default class HostURLWizard extends Component<Signature> {
     this.step = step;
   };
 
-  // ── The warning about linked cards ──
+  // ── The warning about hidden cards ──
 
-  private get hiddenLinks() {
-    return this.report?.hiddenLinks ?? [];
+  private get hiddenCardCount() {
+    return this.report?.hiddenCardCount ?? 0;
   }
 
   private get warningTitle() {
-    let { length } = this.hiddenLinks;
-    return `Your home page links to ${length} ${length === 1 ? 'card' : 'cards'} visitors can’t see`;
+    let count = this.hiddenCardCount;
+    return `Your home page links to ${count} private ${count === 1 ? 'card' : 'cards'}`;
   }
 
   private get warningText() {
-    let titles = this.hiddenLinks.map(({ title }) => title);
-    let named = titles.slice(0, NAMED_LINKS);
-    let rest = titles.length - named.length;
+    let named = (this.report?.hiddenCards ?? [])
+      .slice(0, NAMED_CARDS)
+      .map(({ title }) => title);
+    let rest = this.hiddenCardCount - named.length;
     let last = rest > 0 ? `${rest} more` : named.pop();
     let list = named.length > 0 ? `${named.join(', ')} and ${last}` : last;
-    let them = titles.length === 1 ? 'it' : 'them';
-    return `${list}. To make ${them} readable, add a policy for ${them}.`;
+    let them = this.hiddenCardCount === 1 ? 'it' : 'them';
+    return `${list}. No policy lets visitors see ${them} yet.`;
   }
 
   // The button makes the policy card when the workspace has none, so the card
@@ -359,11 +360,11 @@ export default class HostURLWizard extends Component<Signature> {
                 </Alert>
               {{else if this.loadTask.isRunning}}
                 <p class='muted' data-test-visitor-access-loading>Loading…</p>
-              {{else if this.hiddenLinks.length}}
+              {{else if this.hiddenCardCount}}
                 <Alert
                   @tone='warning'
                   @title={{this.warningTitle}}
-                  data-test-visitor-access-hidden-links
+                  data-test-visitor-access-hidden-cards
                 >
                   {{this.warningText}}
                   {{#if this.policyCard}}
@@ -373,7 +374,7 @@ export default class HostURLWizard extends Component<Signature> {
                         @size='sm'
                         {{on 'click' this.openPolicyCard}}
                         data-test-visitor-access-open-policy
-                      >Open policy card</Button>
+                      >Change in policy card</Button>
                     </div>
                   {{/if}}
                 </Alert>

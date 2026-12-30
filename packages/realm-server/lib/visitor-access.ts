@@ -27,7 +27,7 @@ import { cardModules, homePage } from './anonymous-home-page.ts';
 
 // What the Host URLs wizard needs to open a realm's home page to visitors who
 // aren't signed in: the policy rules that make it public, and the cards it
-// links to that would still be hidden, which the wizard warns about.
+// shows that would still be hidden, which the wizard warns about.
 //
 // The rules open the home card, the code it loads, and the images it links to
 // itself. A realm served at a host URL must let visitors read its home card and
@@ -53,7 +53,18 @@ const TS_FILE_DEF = {
   name: 'TsFileDef',
 };
 
-export interface HiddenLink {
+// The pages a realm has until someone gives it another home page. Both list
+// every card in the realm with searches their templates run, which leave no
+// trace on the card itself.
+const DEFAULT_HOME_PAGES = [
+  { module: '@cardstack/base/workspace', name: 'Workspace' },
+  { module: '@cardstack/base/cards-grid', name: 'CardsGrid' },
+];
+
+// How many hidden cards the report names. Their count is always whole.
+const MAX_NAMED_CARDS = 100;
+
+export interface HiddenCard {
   id: string;
   title: string;
 }
@@ -62,13 +73,16 @@ export interface VisitorAccessReport {
   // The policy card the realm's pointer names, when it names one, and whether
   // that card is stored in this realm. The wizard changes only a policy card
   // in this realm, since one in another realm can govern other realms too, so
-  // for one elsewhere the report holds no links and no rules.
+  // for one elsewhere the report holds no cards and no rules.
   policyCard?: string;
   policyCardInRealm: boolean;
-  // The cards and files in this realm that the home card links to itself, that
-  // no policy rule names. Visitors can't see them, and nobody has decided that
-  // they shouldn't. Images are left out, as the rules open them.
-  hiddenLinks: HiddenLink[];
+  // The cards and files in this realm that the home card links to or finds with
+  // a query field, or every card for a default home page, that no policy rule
+  // names. Visitors can't see them, and nobody has decided that they
+  // shouldn't. Images are left out, as the rules open the linked ones. A card
+  // that another template finds with a search of its own isn't known here.
+  hiddenCards: HiddenCard[];
+  hiddenCardCount: number;
   // The rules that make the home page public.
   homePageRules: VisitorAccessRule[];
 }
@@ -86,7 +100,12 @@ export async function visitorAccess(
   let home = await homePage(realm);
   // A realm whose root redirects serves no home card.
   if ('redirectTo' in home || (policyCard && !policyCardInRealm)) {
-    return { ...policy, hiddenLinks: [], homePageRules: [] };
+    return {
+      ...policy,
+      hiddenCards: [],
+      hiddenCardCount: 0,
+      homePageRules: [],
+    };
   }
   let rules = policyCard ? await storedRules(realm, policyCard) : [];
   if (!rules) {
@@ -109,7 +128,7 @@ export async function visitorAccess(
     module: rri(IMAGE_DEF.module),
     name: IMAGE_DEF.name,
   });
-  let isImage = ({ types }: LinkedRow) =>
+  let isImage = ({ types }: CardRow) =>
     imageKeys.some((key) => types.includes(key));
   let linked = await linkedRows(
     realm,
@@ -118,14 +137,26 @@ export async function visitorAccess(
   );
   let permissions = await fetchRealmPermissions(dbAdapter, new URL(realm.url));
   let everyoneCanRead = Boolean(permissions['*']?.includes('read'));
+  let hidden = everyoneCanRead
+    ? []
+    : [
+        ...linked,
+        ...(await foundRows(realm, dbAdapter, home.cardId, card.types ?? [])),
+      ].filter(
+        (row, i, rows) =>
+          !isImage(row) &&
+          !matches(named, row) &&
+          // Nobody means these for visitors, and no rule can open the last two.
+          ![home.cardId, policyCard, `${realm.url}realm`].includes(row.id) &&
+          rows.findIndex(({ path }) => path === row.path) === i,
+      );
 
   return {
     ...policy,
-    hiddenLinks: everyoneCanRead
-      ? []
-      : linked
-          .filter((row) => !isImage(row) && !matches(named, row))
-          .map(({ id, title }) => ({ id, title })),
+    hiddenCards: hidden
+      .slice(0, MAX_NAMED_CARDS)
+      .map(({ id, title }) => ({ id, title })),
+    hiddenCardCount: hidden.length,
     homePageRules: rulesFor({
       homeType: codeRefFromInternalKey(card.types?.[0]) ?? CARD_DEF,
       homeCard: `${realm.paths.local(new URL(home.cardId))}.json`,
@@ -158,27 +189,67 @@ async function storedRules(
     : undefined;
 }
 
+// The cards the home page shows because a search finds them: every card in the
+// realm for a default home page, and otherwise what its query fields find.
+async function foundRows(
+  realm: Realm,
+  dbAdapter: DBAdapter,
+  homeCard: string,
+  homeTypes: string[],
+): Promise<CardRow[]> {
+  let defaultKeys = await Promise.all(
+    DEFAULT_HOME_PAGES.map(({ module, name }) =>
+      realm.realmIndexQueryEngine.typeKeysFor({ module: rri(module), name }),
+    ),
+  );
+  if (defaultKeys.flat().some((key) => homeTypes.includes(key))) {
+    let rows = await indexRows(dbAdapter, realm, [`AND type = 'instance'`]);
+    return rows.map((row) => cardRow(realm, row));
+  }
+  let found = await realm.realmIndexQueryEngine.cardDocument(
+    new URL(homeCard),
+    { loadLinks: true, resolveLinksOnly: true },
+  );
+  if (found?.type !== 'doc') {
+    return [];
+  }
+  let ids = Object.values(found.doc.data.relationships ?? {})
+    .flat()
+    .filter((relationship) => relationship?.links?.search)
+    .flatMap((relationship) => relationship.data ?? [])
+    .flatMap((data) => ('id' in data && data.id ? [data.id] : []));
+  return await linkedRows(realm, dbAdapter, urlsInRealm(realm, homeCard, ids));
+}
+
 // The URLs in this realm that a card's own relationships link to. A
-// query-backed field links to nothing itself: its search finds its cards.
+// query-backed field links to nothing itself: its search finds its cards
+// (`foundRows`).
 function linksOf(
   realm: Realm,
   id: string,
   relationships: object | undefined,
 ): URL[] {
+  let references = Object.values(relationships ?? {})
+    .flat()
+    .flatMap((relationship) => {
+      let { self, search } = (relationship?.links ?? {}) as {
+        self?: string | null;
+        search?: string | null;
+      };
+      return self && !search ? [self] : [];
+    });
+  return urlsInRealm(realm, id, references);
+}
+
+// What a card's references name in this realm, other than the card itself.
+function urlsInRealm(realm: Realm, id: string, references: string[]): URL[] {
   let links = new Map<string, URL>();
-  for (let relationship of Object.values(relationships ?? {}).flat()) {
-    let { self, search } = (relationship?.links ?? {}) as {
-      self?: string | null;
-      search?: string | null;
-    };
-    if (!self || search) {
-      continue;
-    }
+  for (let reference of references) {
     let url: URL;
     try {
-      url = /^\.{0,2}\//.test(self)
-        ? new URL(self, id)
-        : realm.virtualNetwork.toURL(self);
+      url = /^\.{0,2}\//.test(reference)
+        ? new URL(reference, id)
+        : realm.virtualNetwork.toURL(reference);
     } catch {
       continue;
     }
@@ -189,7 +260,7 @@ function linksOf(
   return [...links.values()];
 }
 
-interface LinkedRow extends HiddenLink {
+interface CardRow extends HiddenCard {
   // The path of its stored file in the realm.
   path: string;
   // Every type key in its adoption chain.
@@ -201,30 +272,20 @@ async function linkedRows(
   realm: Realm,
   dbAdapter: DBAdapter,
   links: URL[],
-): Promise<LinkedRow[]> {
+): Promise<CardRow[]> {
   if (links.length === 0) {
     return [];
   }
   let hrefs = addExplicitParens(
     separatedByCommas(links.map(({ href }): Expression => [param(href)])),
   ) as Expression;
-  let rows = (await query(dbAdapter, [
-    `SELECT url, file_alias, type, types, search_doc->>'cardTitle' AS title`,
-    `FROM boxel_index WHERE realm_url =`,
-    param(realm.url),
-    `AND type IN ('instance', 'file') AND is_deleted IS NOT TRUE`,
-    `AND (url IN`,
+  let rows = await indexRows(dbAdapter, realm, [
+    `AND type IN ('instance', 'file') AND (url IN`,
     ...hrefs,
     `OR file_alias IN`,
     ...hrefs,
     `)`,
-  ])) as {
-    url: string;
-    file_alias: string | null;
-    type: 'instance' | 'file';
-    types: string[] | null;
-    title: string | null;
-  }[];
+  ]);
   return links.flatMap((link) => {
     // A card's `.json` file has a row of its own beside the card's.
     let found = rows.filter(
@@ -234,11 +295,41 @@ async function linkedRows(
     if (!row) {
       return [];
     }
-    let path = realm.paths.local(realm.virtualNetwork.toURL(row.url));
-    return [
-      { id: link.href, title: row.title || path, path, types: row.types ?? [] },
-    ];
+    return [{ ...cardRow(realm, row), id: link.href }];
   });
+}
+
+interface IndexRow {
+  url: string;
+  file_alias: string | null;
+  type: 'instance' | 'file';
+  types: string[] | null;
+  title: string | null;
+}
+
+async function indexRows(
+  dbAdapter: DBAdapter,
+  realm: Realm,
+  condition: Expression,
+): Promise<IndexRow[]> {
+  return (await query(dbAdapter, [
+    `SELECT url, file_alias, type, types, search_doc->>'cardTitle' AS title`,
+    `FROM boxel_index WHERE realm_url =`,
+    param(realm.url),
+    `AND is_deleted IS NOT TRUE`,
+    ...condition,
+    `ORDER BY url`,
+  ])) as unknown as IndexRow[];
+}
+
+function cardRow(realm: Realm, { url, types, title }: IndexRow): CardRow {
+  let path = realm.paths.local(realm.virtualNetwork.toURL(url));
+  return {
+    id: url.replace(/\.json$/, ''),
+    title: title || path,
+    path,
+    types: types ?? [],
+  };
 }
 
 // The cards and files a rule names: those whose adoption chain holds one of
@@ -249,7 +340,7 @@ interface Matcher {
   paths?: PathSpecifier;
 }
 
-function matches(matchers: Matcher[], { types, path }: LinkedRow): boolean {
+function matches(matchers: Matcher[], { types, path }: CardRow): boolean {
   return matchers.some(
     ({ keys, paths }) =>
       (!keys || keys.some((key) => types.includes(key))) &&

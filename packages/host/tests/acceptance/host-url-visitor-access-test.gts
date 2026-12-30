@@ -90,7 +90,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       .dom('[data-test-visitor-access-state]')
       .containsText('Visitors can’t see your home page yet.');
     assert
-      .dom('[data-test-visitor-access-hidden-links]')
+      .dom('[data-test-visitor-access-hidden-cards]')
       .doesNotExist('the home page links to no hidden card');
     assert
       .dom('[data-test-wizard-hint]')
@@ -137,21 +137,21 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-host-url-wizard]').doesNotExist();
   });
 
-  test('warns about linked cards visitors can’t see, without stopping, and opens the policy card', async function (assert) {
-    fake.hiddenLinks = ['About us', 'Contact', 'Cedar Hearth', 'Blog', 'Shop'];
+  test('warns about private cards the home page links to, without stopping, and opens the policy card', async function (assert) {
+    fake.hiddenCards = ['About us', 'Contact', 'Cedar Hearth', 'Blog', 'Shop'];
     await openAccessStep();
     assert
-      .dom('[data-test-visitor-access-hidden-links]')
-      .containsText('Your home page links to 5 cards visitors can’t see')
+      .dom('[data-test-visitor-access-hidden-cards]')
+      .containsText('Your home page links to 5 private cards')
       .containsText(
-        'About us, Contact, Cedar Hearth and 2 more. To make them readable, add a policy for them.',
+        'About us, Contact, Cedar Hearth and 2 more. No policy lets visitors see them yet.',
       );
     assert
       .dom('[data-test-visitor-access-open-policy]')
       .doesNotExist('there may be no policy card yet');
 
     await click('[data-test-visitor-access-save]');
-    assert.dom('[data-test-visitor-access-hidden-links]').exists();
+    assert.dom('[data-test-visitor-access-hidden-cards]').exists();
     await click('[data-test-wizard-next]');
     assert.dom('[data-test-host-url-address-step]').exists();
 
@@ -163,20 +163,22 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
   });
 
   test('the warning names one or two cards in full', async function (assert) {
-    fake.hiddenLinks = ['About us'];
+    fake.hiddenCards = ['About us'];
     await openAccessStep();
     assert
-      .dom('[data-test-visitor-access-hidden-links]')
-      .containsText('Your home page links to 1 card visitors can’t see')
-      .containsText('About us. To make it readable, add a policy for it.');
+      .dom('[data-test-visitor-access-hidden-cards]')
+      .containsText('Your home page links to 1 private card')
+      .containsText('About us. No policy lets visitors see it yet.');
 
-    fake.hiddenLinks = ['About us', 'Contact'];
+    fake.hiddenCards = ['About us', 'Contact'];
     await click('[data-test-host-url-manager] [data-test-close-modal]');
     await click('[data-test-publish-realm-button]');
     await click('[data-test-wizard-next]');
     assert
-      .dom('[data-test-visitor-access-hidden-links]')
-      .containsText('About us and Contact. To make them readable');
+      .dom('[data-test-visitor-access-hidden-cards]')
+      .containsText(
+        'About us and Contact. No policy lets visitors see them yet.',
+      );
   });
 
   test('with a public home page, the wizard opens at the address, and the step before offers no button', async function (assert) {

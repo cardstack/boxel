@@ -1,5 +1,5 @@
 // What the Host URLs wizard reads, as a procedure: the policy rules that make a
-// realm's home page public, and the cards the page links to that visitors
+// realm's home page public, and the cards the page shows that visitors
 // still can't see (`lib/visitor-access.ts`). The work of
 // `GET /_host-urls/visitor-access`, which the route's adapter
 // (`handlers/handle-host-urls.ts`) and any caller in the process call alike.

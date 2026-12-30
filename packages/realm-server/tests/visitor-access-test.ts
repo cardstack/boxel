@@ -337,38 +337,41 @@ module(basename(import.meta.filename), function (hooks) {
     return report;
   }
 
-  // The titles of the links the report warns about in Opened, under a policy
+  // The titles of the cards the report warns about in Opened, under a policy
   // with these rules.
   async function hiddenUnder(rules: unknown[]) {
     await realm(OPENED).write('policy.json', policyJSON(rules));
-    return (await reportOf(OPENED)).hiddenLinks.map(({ title }) => title);
+    return (await reportOf(OPENED)).hiddenCards.map(({ title }) => title);
   }
 
-  test('with no policy, the rules open the home page alone, and what it links to is hidden', async function (assert) {
+  test('with no policy, the rules open the home page alone, and what it shows is hidden', async function (assert) {
     let report = await reportOf(SITE);
 
     assert.strictEqual(report.policyCard, undefined);
     assert.false(report.policyCardInRealm);
     assert.deepEqual(report.homePageRules, homePageRules(SITE));
     assert.deepEqual(
-      report.hiddenLinks
+      report.hiddenCards
         .map(({ id, title }) => [id.slice(SITE.length), title])
         .sort(),
       [
+        ['people/bob', 'Untitled Card'],
         ['posts/first', 'First'],
         ['posts/second', 'Second'],
         ['terms.md', 'terms.md'],
       ],
-      'not the photo the rules open, a link of a linked card, or a card a search finds',
+      'what it links to and what its query field finds, but not the photo the rules open or a link of a linked card',
     );
+    assert.strictEqual(report.hiddenCardCount, 4);
   });
 
   test('a linked card a policy rule names is not listed as hidden', async function (assert) {
     let report = await reportOf(OPENED);
     assert.strictEqual(report.policyCard, `${OPENED}policy`);
     assert.true(report.policyCardInRealm);
-    assert.deepEqual(report.hiddenLinks.map(({ title }) => title).sort(), [
+    assert.deepEqual(report.hiddenCards.map(({ title }) => title).sort(), [
       'First',
+      'Untitled Card',
       'terms.md',
     ]);
     assert.deepEqual(
@@ -376,6 +379,22 @@ module(basename(import.meta.filename), function (hooks) {
       homePageRules(OPENED),
       'the wizard proposes its own rules again',
     );
+  });
+
+  test('a default home page shows every card, so each one no rule names is hidden', async function (assert) {
+    for (let [module, name] of [
+      ['@cardstack/base/workspace', 'Workspace'],
+      ['@cardstack/base/cards-grid', 'CardsGrid'],
+    ]) {
+      await realm(OPENED).write('index.json', card(module, name, {}));
+      let { hiddenCards, hiddenCardCount } = await reportOf(OPENED);
+      assert.deepEqual(
+        hiddenCards.map(({ id }) => id.slice(OPENED.length)),
+        ['people/ada', 'people/bob', 'posts/draft', 'posts/first'],
+        `${name}: not the page itself, the realm’s settings, its policy or the post a rule names`,
+      );
+      assert.strictEqual(hiddenCardCount, 4);
+    }
   });
 
   test('under the rules, a visitor sees the home page and its photo, and nothing it links to', async function (assert) {
@@ -418,12 +437,24 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a rule names a card whatever it allows, and more when its type or path can’t be read', async function (assert) {
     let cases: [object, string[], string][] = [
-      [{ targetType: POST }, ['terms.md'], 'a rule that allows nothing'],
-      [{ targetType: null, paths: ['posts/'] }, ['terms.md'], 'any type'],
-      [{ targetType: POST, paths: ['a/*'] }, ['terms.md'], 'any path'],
+      [
+        { targetType: POST },
+        ['Untitled Card', 'terms.md'],
+        'a rule that allows nothing',
+      ],
+      [
+        { targetType: null, paths: ['posts/'] },
+        ['Untitled Card', 'terms.md'],
+        'any type',
+      ],
+      [
+        { targetType: POST, paths: ['a/*'] },
+        ['Untitled Card', 'terms.md'],
+        'any path',
+      ],
       [
         { targetType: null, paths: [] },
-        ['First', 'Second', 'terms.md'],
+        ['First', 'Second', 'Untitled Card', 'terms.md'],
         'a blank rule names nothing',
       ],
     ];
@@ -456,7 +487,7 @@ module(basename(import.meta.filename), function (hooks) {
       param(SITE),
       `, '*', true, false, false)`,
     ]);
-    assert.deepEqual((await reportOf(SITE)).hiddenLinks, []);
+    assert.deepEqual((await reportOf(SITE)).hiddenCards, []);
   });
 
   test('a policy card that can’t be read is refused', async function (assert) {

@@ -70,8 +70,8 @@ export class FakeHostURLs {
   listCalls = 0;
   refusal: string | undefined;
   claimedDomain: ClaimedDomain | null = null;
-  // The titles of the cards the home page links to that visitors can't see.
-  hiddenLinks: string[] = [];
+  // The titles of the cards the home page shows that visitors can't see.
+  hiddenCards: string[] = [];
   // Whether visitors can view the home page without a rule in the realm's
   // policy card. The wizard then starts at its last step.
   isHomePagePublic = true;
@@ -115,15 +115,15 @@ export class FakeHostURLs {
       let policyCard = await this.#policyCard();
       let policyCardInRealm = Boolean(policyCard?.startsWith(testRealmURL));
       let isForeign = Boolean(policyCard) && !policyCardInRealm;
+      let hiddenCards = isForeign ? [] : this.hiddenCards;
       return {
         ...(policyCard ? { policyCard } : {}),
         policyCardInRealm,
-        hiddenLinks: isForeign
-          ? []
-          : this.hiddenLinks.map((title) => ({
-              id: `${testRealmURL}${title}`,
-              title,
-            })),
+        hiddenCards: hiddenCards.map((title) => ({
+          id: `${testRealmURL}${title}`,
+          title,
+        })),
+        hiddenCardCount: hiddenCards.length,
         homePageRules: isForeign ? [] : HOME_PAGE_RULES,
       };
     });

@@ -476,11 +476,13 @@ export const checkHostURLHomePage: RealmOperation<
 export interface VisitorAccessReport {
   policyCard?: string;
   // Whether that card is stored in this realm. When it is stored in another,
-  // the report holds no links and no rules.
+  // the report holds no cards and no rules.
   policyCardInRealm: boolean;
-  // The cards and files the home card links to that no policy rule names, so
-  // visitors can't see them. Its images aren't among them.
-  hiddenLinks: { id: string; title: string }[];
+  // The cards and files the home page shows that no policy rule names, so
+  // visitors can't see them. Images aren't among them. A long list is cut off,
+  // and the count is whole.
+  hiddenCards: { id: string; title: string }[];
+  hiddenCardCount: number;
   // The policy rules that make the home page public.
   homePageRules: VisitorAccessRule[];
 }
@@ -490,7 +492,7 @@ export interface VisitorAccessInput {
 }
 
 // Reads the policy rules that make a realm's home page public, and which cards
-// it links to stay hidden, with `GET /_host-urls/visitor-access?realm=`. It
+// it shows stay hidden, with `GET /_host-urls/visitor-access?realm=`. It
 // changes nothing. Only the realm's administrators may ask.
 export const visitorAccess: RealmOperation<
   VisitorAccessInput,
