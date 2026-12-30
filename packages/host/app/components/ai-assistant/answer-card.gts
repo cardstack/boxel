@@ -124,9 +124,9 @@ export default class AnswerCard extends Component<Signature> {
       .answer-card-menu {
         --ring: var(--boxel-dark);
       }
-      /* the menu's trigger fits the hat's line, in the hat's gray */
+      /* the menu's trigger fits the hat's line */
       .answer-card-options {
-        color: var(--boxel-450);
+        color: var(--boxel-500);
       }
     </style>
   </template>
