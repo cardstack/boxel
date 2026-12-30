@@ -556,11 +556,11 @@ has the value that causes it:
   cycle where the card reappears, so `this.manager.reports[0].name` reads
   `null` when that report is the card itself, where JavaScript gives its
   name.
-- **A date in a string is an error.** A template literal, `+` or `join` over a
-  `DateField` value gives JavaScript's text for a date, which depends on the
-  host's time zone, so `js_string`, `js_add` and `js_join` refuse one. The
-  translator can't tell a date from other values, so it translates the body
-  and the evaluation fails.
+- **A date in a string has the host's time zone.** A template literal, `+` or
+  `join` over a `DateField` value gives JavaScript's text for a date, such as
+  `Wed Dec 30 2026 00:00:00 GMT+0000 (Coordinated Universal Time)`. The index
+  holds it in UTC, and a viewer's browser computes it in its own zone, as with
+  the JavaScript body.
 - **`toLocaleString('en-US')` on a date, a boolean or a list is an error.** A
   date's depends on the host's time zone, and `js_to_locale_string` formats
   numbers and gives back strings alone. The translator rejects a date the body

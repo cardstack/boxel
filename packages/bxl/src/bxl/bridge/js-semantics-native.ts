@@ -133,16 +133,15 @@
  *
  * - A `Date` (`DateField`, `DateTimeField`) is truthy, and converts to a
  *   number as its epoch milliseconds, so `js_round` of one is
- *   `Math.round(date)`. Its string form depends on the host time zone, which
- *   indexing and a viewer's browser don't share, so `js_string` of one, and
- *   `js_add` with one, throw rather than give a value that varies by host.
+ *   `Math.round(date)`. Its string form is JavaScript's, in the host's time
+ *   zone, as the body this stands for gives. A stored date is midnight in that
+ *   zone, so in any other the text could name the day before.
  * - A `bigint` (`BigIntegerField`) prints as its digits and concatenates with
  *   a string, adds to another `bigint`, and throws where JavaScript throws a
  *   `TypeError`: added to a number and passed to `Math.round`.
  *
  * `js_string` and `js_join` walk arrays element by element rather than calling
- * `String()` or `join` on them, so the Date refusal reaches a Date nested inside an
- * array: `String([date])` would quietly give the host-zone string.
+ * `String()` or `join` on them, so a long result is charged as it is built.
  */
 import {
   type BareNativeFilter,
@@ -200,10 +199,7 @@ function jsJoin(values: unknown[], separator: string): string {
 /** ECMAScript ToString over BXL values. */
 function jsString(value: unknown): string {
   if (isDate(value)) {
-    throw new JqEvaluateError(
-      "a Date's JavaScript string form depends on the host time zone, so it " +
-        'has no reproducible value',
-    );
+    return Date.prototype.toString.call(value);
   }
   if (Array.isArray(value)) {
     return jsJoin(value, ',');

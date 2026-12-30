@@ -1522,6 +1522,31 @@ export class Annual extends Report {}
     ]);
   });
 
+  test("writes a date into text as JavaScript does, in the process's time zone", async function (assert) {
+    let { serialized, searchDoc, failedFields } = await computeCardRow(
+      inputFor('a.json', card('./task', 'Task', { due: '2026-12-30' }), {
+        'task.gts': `
+import { CardDef, contains, field } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import DateField from '@cardstack/base/date';
+export class Task extends CardDef {
+  @field due = contains(DateField);
+  @field summary = contains(StringField, {
+    computeVia: function (this: Task) {
+      return \`Due \${this.due}\`;
+    },
+  });
+}
+`,
+      }),
+    );
+    // Midnight in the process's zone, as the browser reads a stored date.
+    let summary = `Due ${new Date(2026, 11, 30)}`;
+    assert.deepEqual(failedFields, []);
+    assert.strictEqual(serialized.data.attributes?.summary, summary);
+    assert.strictEqual(searchDoc.summary, summary);
+  });
+
   // The file's spelling, which is what the browser stores for a link it didn't
   // load. For one it loaded, the browser stores the target's own id, so
   // `../themes/dark` would be `@cardstack/catalog/themes/dark`.

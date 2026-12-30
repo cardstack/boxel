@@ -16,16 +16,24 @@
  *
  * BXL has no `undefined`, so it is not in the tables: a field JavaScript read
  * as `undefined` reaches a translated body as `null`. A `Date` is in its own
- * cases below, because its JavaScript string form depends on the host time
- * zone and the helpers refuse it.
+ * cases below, because its JavaScript string form is in the host's time zone.
  *
- * The runner sweeps host time zones, so a date case that read the host's
- * would fail under one of them.
+ * The runner sweeps host time zones, so those cases run the JavaScript in a
+ * `check`, under the same zone as the program (`inHostZone`).
  */
+import { deepStrictEqual } from 'node:assert';
+
 import type { CoverageCase, Expectation } from './case.ts';
 
 // A fixed instant, so the cases agree under every zone the runner sweeps.
 const date = new Date('2026-12-21T15:30:00.5Z');
+
+const laterDate = new Date('2027-01-01T03:00:00Z');
+
+// The value the JavaScript gives in the zone the program ran under.
+function inHostZone(javaScript: () => unknown): Pick<Expectation, 'check'> {
+  return { check: (outputs) => deepStrictEqual(outputs, [javaScript()]) };
+}
 
 const coercionValues: unknown[] = [
   '',
@@ -454,26 +462,28 @@ export const jsSemanticsCases: CoverageCase[] = [
   },
   {
     covers: 'js_string/1',
-    // JavaScript gives the date in the host's zone, which indexing and a
-    // viewer's browser don't share, so the helper refuses it.
     source: 'js_string(.value)',
     input: { value: date },
-    throws: /host time zone/,
+    ...inHostZone(() => String(date)),
   },
   {
     covers: 'js_string/1',
-    // `String([date])` prints the date in the host zone too, so the refusal
-    // has to reach a date nested in an array.
     source: 'js_string(.value)',
     input: { value: [1, date] },
-    throws: /host time zone/,
+    ...inHostZone(() => String([1, date])),
+  },
+  {
+    covers: 'js_string/1',
+    source: 'js_string(.value)',
+    input: { value: new Date(NaN) },
+    expected: 'Invalid Date',
   },
   {
     covers: 'js_add/2',
-    // `date + 1` converts the date to that same host-zone string.
+    // `date + 1` converts the date to a string, not to a number.
     source: 'js_add(.value; 1)',
     input: { value: date },
-    throws: /host time zone/,
+    ...inHostZone(() => (date as any) + 1),
   },
   ...coercionValues.map(
     (value): CoverageCase => ({
@@ -573,7 +583,7 @@ export const jsSemanticsCases: CoverageCase[] = [
     covers: 'js_index/2',
     source: 'js_index(.value; .key)',
     input: { value: {}, key: date },
-    throws: /host time zone/,
+    expected: null,
   },
   ...[
     [],
@@ -650,10 +660,10 @@ export const jsSemanticsCases: CoverageCase[] = [
   },
   {
     covers: 'js_sort/1',
-    // JavaScript compares dates as host-zone text.
+    // JavaScript compares dates as text, which starts with the day's name.
     source: 'js_sort(.value)',
-    input: { value: [date, date] },
-    throws: /host time zone/,
+    input: { value: [date, laterDate] },
+    ...inHostZone(() => [date, laterDate].sort()),
   },
   ...['a - c', '', 'constructor'].map(
     (order): CoverageCase => ({
@@ -699,10 +709,9 @@ export const jsSemanticsCases: CoverageCase[] = [
   ),
   {
     covers: 'js_join/2',
-    // A date's string form depends on the host zone, inside a list as well.
     source: 'js_join(.value; ",")',
     input: { value: ['a', date] },
-    throws: /host time zone/,
+    ...inHostZone(() => ['a', date].join(',')),
   },
   ...arithmeticOperands.flatMap((left) =>
     arithmeticOperands.map(
@@ -806,10 +815,9 @@ export const jsSemanticsCases: CoverageCase[] = [
   },
   {
     covers: 'js_split/2',
-    // A date's string form depends on the host zone, as an argument as well.
     source: 'js_split(.value; .separator)',
-    input: { value: 'a', separator: date },
-    throws: /host time zone/,
+    input: { value: `on ${date.toISOString()}`, separator: date },
+    expected: [`on ${date.toISOString()}`],
   },
   {
     covers: 'js_pad_start/2',

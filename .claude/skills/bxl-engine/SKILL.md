@@ -924,8 +924,11 @@ to call them.
   translator rejects an argument that may be `null` where JavaScript has a
   default for `undefined`.
   A row is for a method on a string unless its `on` says a number or a date.
-- **No builtin reads the host's time zone or locale,** because the indexer, the
-  realm server and a viewer's browser don't share one. `js_date` takes a
+- **Only a date's text reads the host's time zone, and nothing reads its
+  locale.** `js_string`, `js_add` and `js_join` print a date as JavaScript does,
+  so a translated field keeps the text its body gave: the indexer runs in UTC,
+  as the prerender's tabs do, and a viewer's browser prints its own zone.
+  Everything else must give one answer everywhere. `js_date` takes a
   number, a `Date`, or text whose instant the text itself fixes: a date alone,
   which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
   throws on any other text JavaScript finds a date in, and on a day or second
