@@ -832,7 +832,7 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
       }
       .issue-note {
         font-size: 0.75rem;
-        color: var(--destructive, var(--boxel-danger));
+        color: var(--destructive-ink);
       }
       .validation-group {
         margin-top: var(--boxel-sp-sm);

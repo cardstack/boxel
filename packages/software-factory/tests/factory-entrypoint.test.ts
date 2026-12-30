@@ -617,8 +617,24 @@ module('factory-entrypoint', function (hooks) {
     });
   });
 
-  for (let createdControl of [true, false]) {
-    test(`runFactoryEntrypoint ${createdControl ? 'sets the dashboard on a freshly-created' : 'leaves the index page of a pre-existing'} control realm, and never touches the product realm's`, async function (assert) {
+  for (let { name, createdControl, writeOk } of [
+    {
+      name: 'sets the dashboard on a freshly-created control realm before the pull',
+      createdControl: true,
+      writeOk: true,
+    },
+    {
+      name: 'runs on when the control realm dashboard cannot be written',
+      createdControl: true,
+      writeOk: false,
+    },
+    {
+      name: 'leaves the index page of a pre-existing control realm',
+      createdControl: false,
+      writeOk: true,
+    },
+  ]) {
+    test(`runFactoryEntrypoint ${name}, and never touches the product realm's`, async function (assert) {
       useTestProfile();
 
       let controlRealm = 'https://realms.example.test/testuser/control/';
@@ -626,10 +642,14 @@ module('factory-entrypoint', function (hooks) {
       let { listFiles, write } = BoxelCLIClient.prototype;
       BoxelCLIClient.prototype.listFiles = async () => ({ filenames: [] });
       BoxelCLIClient.prototype.write = async (realm, path, content) => {
-        writes.push({ realm, path, content });
-        return { ok: true };
+        if (writeOk) {
+          writes.push({ realm, path, content });
+        }
+        return { ok: writeOk };
       };
       let productIndexWritten = false;
+      let writesBeforePull = 0;
+      let loopRan = false;
 
       try {
         await runFactoryEntrypoint(
@@ -648,17 +668,22 @@ module('factory-entrypoint', function (hooks) {
               createdRealm: resolution.url === targetRealm || createdControl,
             }),
             createSeed: async () => mockSeedResult,
-            pullTargetRealm: async () => {},
+            pullTargetRealm: async () => {
+              writesBeforePull = writes.length;
+            },
             syncWorkspaceToRealm: async () => {},
             writeRealmIndex: async () => {
               productIndexWritten = true;
             },
             linkBootstrapIssueProject: async () => false,
-            runIssueLoop: async () => ({
-              outcome: 'all_issues_done' as const,
-              outerCycles: 0,
-              issueResults: [],
-            }),
+            runIssueLoop: async () => {
+              loopRan = true;
+              return {
+                outcome: 'all_issues_done' as const,
+                outerCycles: 0,
+                issueResults: [],
+              };
+            },
             fetch: briefFetch(),
           },
         );
@@ -666,13 +691,19 @@ module('factory-entrypoint', function (hooks) {
         Object.assign(BoxelCLIClient.prototype, { listFiles, write });
       }
 
+      assert.true(loopRan, 'the run goes ahead');
       assert.false(productIndexWritten, 'the product realm keeps its index');
       let indexes = writes.filter(({ path }) => path === 'index.json');
       assert.deepEqual(
         indexes.map(({ realm }) => realm),
-        createdControl ? [controlRealm] : [],
+        createdControl && writeOk ? [controlRealm] : [],
       );
-      if (createdControl) {
+      if (createdControl && writeOk) {
+        assert.strictEqual(
+          writesBeforePull,
+          writes.length,
+          'the dashboard is written before the pull',
+        );
         let { data } = JSON.parse(indexes[0].content);
         assert.strictEqual(data.meta.adoptsFrom.name, 'RealmDashboard');
         assert.deepEqual(data.relationships, {

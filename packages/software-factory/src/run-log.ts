@@ -1388,7 +1388,7 @@ class RunLogEntryEmbedded extends Component<typeof RunLogEntry> {
         color: var(--rl-interactive, #0c9d7c);
       }
       .entry[data-kind='blocked'] .chip {
-        color: #ff5050;
+        color: var(--destructive-ink);
       }
       .entry[data-kind='iteration'] .chip,
       .entry[data-kind='comment'] .chip,
@@ -1903,19 +1903,19 @@ class RunLogIsolated extends Component<typeof RunLog> {
     </article>
     <style scoped>
       .runlog {
-        --rl-ink: #272330;
-        --rl-ink-quiet: #5c5967;
-        --rl-ink-meta: #a2a2ab;
-        --rl-ink-ghost: #c0c0c7;
-        --rl-stage: var(--background, #f7f8fa);
-        --rl-surface: #ffffff;
-        --rl-track: #eef0f4;
-        --rl-border: #e2e8f0;
-        --rl-hairline: #eceef1;
-        --rl-interactive: var(--primary, #0c9d7c);
+        --rl-ink: var(--foreground);
+        --rl-ink-quiet: var(--muted-foreground);
+        --rl-ink-meta: var(--muted-foreground);
+        --rl-ink-ghost: var(--muted-foreground);
+        --rl-stage: var(--background);
+        --rl-surface: var(--card);
+        --rl-track: var(--muted);
+        --rl-border: var(--border);
+        --rl-hairline: var(--border);
+        --rl-interactive: var(--primary-ink);
         --rl-live: #00c495;
         --rl-accent: var(--boxel-teal, #00ffba);
-        --rl-attention: #d97706;
+        --rl-attention: var(--attention-ink);
         --rl-mono: var(--boxel-monospace-font-family, 'IBM Plex Mono', monospace);
         --rl-sans: var(--boxel-font-family, 'IBM Plex Sans', sans-serif);
         position: relative;
@@ -1993,7 +1993,7 @@ class RunLogIsolated extends Component<typeof RunLog> {
         text-transform: uppercase;
         color: var(--rl-interactive);
       }
-      .runlog[data-status='failed'] .live-word { color: #ff5050; }
+      .runlog[data-status='failed'] .live-word { color: var(--destructive-ink); }
       .started {
         font: 500 11px var(--rl-mono);
         font-variant-numeric: tabular-nums;
@@ -2135,8 +2135,8 @@ class RunLogIsolated extends Component<typeof RunLog> {
       }
       .newpill:hover {
         opacity: 1;
-        color: var(--rl-accent);
-        border-color: var(--rl-accent);
+        color: var(--rl-interactive);
+        border-color: var(--rl-interactive);
       }
       .newpill-arrow {
         font-size: 12px;
@@ -2153,7 +2153,6 @@ class RunLogIsolated extends Component<typeof RunLog> {
         letter-spacing: 0.09em;
         text-transform: uppercase;
         color: var(--rl-ink-meta);
-        opacity: 0.7;
       }
       .feed-end-note {
         margin: 14px 0 2px;
@@ -2162,7 +2161,6 @@ class RunLogIsolated extends Component<typeof RunLog> {
         letter-spacing: 0.09em;
         text-transform: uppercase;
         color: var(--rl-ink-meta);
-        opacity: 0.7;
       }
       .intro {
         margin-top: 16px;
@@ -2235,6 +2233,14 @@ class RunLogIsolated extends Component<typeof RunLog> {
         .stat .n { font-size: 26px; }
         .now-item { font-size: 18px; }
         .next-wrap { display: none; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .scanline,
+        .live-dot,
+        .throbber i,
+        .runlog[data-status='running'] .feed > :last-child {
+          animation: none;
+        }
       }
     </style>
   </template>
@@ -2309,7 +2315,7 @@ export class RunLog extends CardDef {
         .nm { font: 600 13.5px/1.3 var(--boxel-font-family, sans-serif); }
         .now {
           font: 400 11.5px/1.4 var(--boxel-font-family, sans-serif);
-          color: #5c5967;
+          color: var(--muted-foreground);
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
@@ -2318,10 +2324,15 @@ export class RunLog extends CardDef {
           margin-left: auto;
           font: 500 10.5px var(--boxel-monospace-font-family, monospace);
           font-variant-numeric: tabular-nums;
-          color: #a2a2ab;
+          color: var(--muted-foreground);
           white-space: nowrap;
         }
-        .counts em { font-style: normal; color: #0c9d7c; }
+        .counts em { font-style: normal; color: var(--success-ink); }
+        @media (prefers-reduced-motion: reduce) {
+          .dot {
+            animation: none;
+          }
+        }
       </style>
     </template>
   };
@@ -2380,7 +2391,7 @@ export class RunLog extends CardDef {
             flex: 1;
             min-width: 0;
             font: 400 10.5px/1.3 var(--boxel-font-family, sans-serif);
-            color: #5c5967;
+            color: var(--muted-foreground);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -2389,7 +2400,7 @@ export class RunLog extends CardDef {
             display: block;
             font: 500 10px var(--boxel-monospace-font-family, monospace);
             font-variant-numeric: tabular-nums;
-            color: #0c9d7c;
+            color: var(--success-ink);
           }
         }
         @container fitted-card (min-height: 170px) {
@@ -2401,6 +2412,11 @@ export class RunLog extends CardDef {
           }
           .nm { font-size: 13.5px; white-space: normal; }
           .now { flex: none; white-space: normal; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .fit[data-status='running'] .dot {
+            animation: none;
+          }
         }
       </style>
     </template>

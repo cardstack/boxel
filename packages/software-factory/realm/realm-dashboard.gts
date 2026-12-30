@@ -97,6 +97,11 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
     ];
   }
 
+  // On these tabs the run card scrolls, so it takes the panel's tab stop.
+  get panelIsTabStop(): boolean {
+    return !['run-log', 'telemetry'].includes(this.activeTabId);
+  }
+
   setActiveTab = (tabId: string): void => {
     this.activeTabId = tabId;
   };
@@ -131,7 +136,7 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
         role='tabpanel'
         id={{this.panelId}}
         aria-labelledby={{tabIdFor this.panelId this.activeTabId}}
-        tabindex='0'
+        tabindex={{if this.panelIsTabStop '0'}}
       >
         {{#if (eq this.activeTabId 'overview')}}
           <Overview
@@ -156,6 +161,9 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
           <div class='content-panel'>
             <@fields.runLog
               class='run-card'
+              role='region'
+              aria-label='Run log'
+              tabindex='0'
               @format='isolated'
               @displayContainer={{false}}
             />
@@ -164,6 +172,9 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
           <div class='content-panel'>
             <@fields.runTelemetry
               class='run-card'
+              role='region'
+              aria-label='Telemetry'
+              tabindex='0'
               @format='isolated'
               @displayContainer={{false}}
             />
@@ -235,10 +246,12 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
       }
       /* drawn over the panel, whose layout would cover its own outline; inset,
          so the card's edge doesn't clip it */
-      .tab-panel:focus-visible {
+      .tab-panel:focus-visible,
+      .run-card:focus-visible {
         outline: none;
       }
-      .tab-panel:focus-visible::after {
+      .tab-panel:focus-visible::after,
+      .tab-panel:has(.run-card:focus-visible)::after {
         content: '';
         position: absolute;
         inset: 0;

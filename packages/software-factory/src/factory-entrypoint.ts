@@ -857,11 +857,18 @@ export async function runFactoryEntrypoint(
       ),
   );
 
+  // The dashboard links to these from the start; the run writes them later.
+  let runCard = `Runs/${runSlugForBriefUrl(briefSourceUrl)}`;
+  let dashboardLinks = {
+    board: boardPathForBrief(brief),
+    runLog: runCard,
+    runTelemetry: `${runCard}-telemetry`,
+  };
+
   // control/product split: resolve + bootstrap the control realm the
   // same way as the target (created if missing). A control realm equal to
   // the target degenerates to the single-realm flow.
   let controlRealmUrl: string | undefined;
-  let createdControlRealm = false;
   if (options.controlRealm) {
     let controlResolution = (
       dependencies?.resolveTargetRealm ?? resolveFactoryTargetRealm
@@ -874,7 +881,22 @@ export async function runFactoryEntrypoint(
     )(controlResolution);
     if (controlRealm.url !== targetRealm.url) {
       controlRealmUrl = controlRealm.url;
-      createdControlRealm = controlRealm.createdRealm;
+      if (controlRealm.createdRealm) {
+        // Before anything else that can fail: a re-run finds the realm already
+        // there and leaves its home page alone. The page is a view onto the
+        // run, so failing to write it must not stop the run.
+        try {
+          await writeControlRealmDashboard(
+            client,
+            controlRealmUrl,
+            dashboardLinks,
+          );
+        } catch (err) {
+          log.warn(
+            `Could not set the control realm's index page: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
     }
   }
 
@@ -951,12 +973,6 @@ export async function runFactoryEntrypoint(
   // realm under the split, otherwise the target. Under the split the PRODUCT
   // realm keeps its stock index — it is the user's deliverable, not a factory
   // surface.
-  let runCard = `Runs/${runSlugForBriefUrl(briefSourceUrl)}`;
-  let dashboardLinks = {
-    board: boardPathForBrief(brief),
-    runLog: runCard,
-    runTelemetry: `${runCard}-telemetry`,
-  };
   if (targetRealm.createdRealm && !controlRealmUrl) {
     let writeRealmIndex =
       dependencies?.writeRealmIndex ?? writeRealmDashboardCard;
@@ -995,21 +1011,6 @@ export async function runFactoryEntrypoint(
       throw new Error(
         `Initial control-plane sync failed — the seed issue may not have reached the control realm: ${controlPush.error ?? 'unknown error'}`,
       );
-    }
-    if (createdControlRealm) {
-      // The home page is a view onto the run: failing to write it must not
-      // stop the run.
-      try {
-        await writeControlRealmDashboard(
-          client,
-          controlRealmUrl!,
-          dashboardLinks,
-        );
-      } catch (err) {
-        log.warn(
-          `Could not set the control realm's index page: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
     }
   }
 
