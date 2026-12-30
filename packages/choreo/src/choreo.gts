@@ -53,11 +53,7 @@ import {
   measure,
   type Snapshot,
 } from './measure.ts';
-import {
-  type ChoreoHost,
-  type ChoreoProvider,
-  setChoreoHost,
-} from './registry.ts';
+import { type ChoreoHost, setChoreoHost } from './registry.ts';
 import { type ChoreoRun, execute, type LoopPhases } from './run.ts';
 import {
   Aim,
@@ -93,7 +89,6 @@ import type {
   Query,
   Sprite,
   SpriteType,
-  TimelineNode,
 } from './types.ts';
 
 /** `{{c.kept 'card'}}` narrows by role; bare `{{c.kept}}` is handed over uncalled, so the function is a Query too */
@@ -566,25 +561,9 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
 
   /* ---- ChoreoHost ---- */
 
-  /** SPIKE (Lane): providers from outside the markup, appended to every collected tree */
-  private contributors = new Set<ChoreoProvider>();
-  contribute(provider: ChoreoProvider) {
-    this.contributors.add(provider);
-    return () => {
-      this.contributors.delete(provider);
-    };
-  }
   /** the run an attachment drives: the one playing or holding, none between runs */
   currentRun(): ChoreoRun | null {
     return this.run ?? null;
-  }
-  /** the region's own steps in document order, then whatever was contributed from outside */
-  private collectTree(root: Element): TimelineNode[] {
-    const tree = collect(root);
-    for (const provider of this.contributors) {
-      tree.push(provider.node());
-    }
-    return tree;
   }
   register(node: ChoreoNode) {
     this.participants.add(node);
@@ -1184,7 +1163,7 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     // the share badge, the hot wire — a Hold with a lifetime fired by an
     // event that inserts, removes and moves nothing. Steps that select
     // change (inserted / removed / moved) produce no cues on such a pass.
-    const tree = firstRender ? [] : this.collectTree(root);
+    const tree = firstRender ? [] : collect(root);
     const compiled = tree.length
       ? compile(tree, changeset)
       : { cues: [], gates: [] };
@@ -1646,7 +1625,7 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
       }
     }
     return (
-      treePrint(this.collectTree(root)) === this.scorePrint &&
+      treePrint(collect(root)) === this.scorePrint &&
       this.layoutOf() === this.layoutPrint
     );
   }

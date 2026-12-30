@@ -8,7 +8,7 @@
 import { type ParticipantHost, setParticipantHost } from 'glimmer-motion';
 
 import type { ChoreoRun } from './run.ts';
-import type { ChoreoNode, TimelineNode } from './types.ts';
+import type { ChoreoNode } from './types.ts';
 
 // The `{{motion}}` args a region adds, typed here because the package's root
 // declarations re-export this module; measure.ts, which applies `pack`, is
@@ -26,20 +26,9 @@ declare module 'glimmer-motion/participant' {
   }
 }
 
-/** anything that can put a node on a region's timeline — a step component, or a lane from outside */
-export interface ChoreoProvider {
-  node(): TimelineNode;
-}
-
 export interface ChoreoHost extends ParticipantHost {
   /** a destroyed participant asks whether the region still needs its element; true → the region unmounts it later */
   claim(node: ChoreoNode): boolean;
-  /**
-   * SPIKE (Lane): a provider from OUTSIDE the region's markup — a parent's
-   * lane addressed at this region — whose node joins the tree the region
-   * collects on every pass, after its own steps. Returns the remover.
-   */
-  contribute(provider: ChoreoProvider): () => void;
   /** the run the region is playing or holding, for an attachment to drive; null between runs */
   currentRun(): ChoreoRun | null;
   register(node: ChoreoNode): () => void;
@@ -79,7 +68,7 @@ export function choreoHostAt(el: Element): ChoreoHost | undefined {
   return hosts.get(el);
 }
 
-/** the host of the region rendered with `@id` — a lane's way of naming the region it plays in */
+/** the host of the region rendered with `@id` */
 export function choreoHostById(id: string): ChoreoHost | undefined {
   return hostsById.get(id);
 }

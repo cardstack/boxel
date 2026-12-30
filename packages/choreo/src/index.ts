@@ -22,7 +22,6 @@ export {
   type ChoreoHost,
   choreoHostAt,
   choreoHostById,
-  type ChoreoProvider,
   closestChoreo,
 } from './registry.ts';
 export type { ChoreoRun } from './run.ts';

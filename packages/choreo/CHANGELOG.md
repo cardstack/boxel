@@ -14,6 +14,13 @@ versions may change behavior until `1.0.0`.
 
 ## [Unreleased]
 
+### Removed
+
+- **`ChoreoHost.contribute()` and the `ChoreoProvider` type.** They were a spike for a film-graph
+  `f.Lane` that was never built. `choreoHostById`, `choreoHostAt` and `closestChoreo` stay.
+- **`JOIN_SECS` and `STILL_JOINS`** from `@cardstack/choreo/film`. Read `secs` and `still` from
+  `PRESENTATIONS` instead.
+
 ### Added
 
 - **A region renders `data-motion-render-detector`.** A region snapshots every projecting element

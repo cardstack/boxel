@@ -20,7 +20,7 @@ Built-in names include cut, blend, blur, defocus, dip, flash, iris, luma, melt, 
 
 `Over` distinguishes picture-only transitions from transitions over everything. A picture-only join leaves typography and other foreground layers outside its coverage, so their timing must avoid describing the incoming scene over an outgoing still. An everything join can cover those layers together and reveal an incoming composition already underway.
 
-`PRESENTATIONS`, `JOIN_SECS`, and `STILL_JOINS` describe the registered behavior. `Joins` renders the chosen presentation. The exported presentation components include Blend, Blur, Dip, Flash, Iris, Luma, Melt, and Wipe; helpers such as seamShape, inGlass, and retire support their integration.
+`PRESENTATIONS` maps each name to its component, its length in seconds (`secs`), and whether it holds a still of the outgoing shot (`still`). `Joins` renders the chosen presentation. The exported presentation components include Blend, Blur, Dip, Flash, Iris, Luma, Melt, and Wipe; helpers such as seamShape, inGlass, and retire support their integration.
 
 ## Extending the Vocabulary
 
@@ -32,7 +32,7 @@ Review several frames before, during, and after the join. Confirm the outgoing s
 
 ## API Coverage
 
-**@cardstack/choreo/film**: `JoinInto`, `Blend`, `Blur`, `Dip`, `Flash`, `inGlass`, `Iris`, `JOIN_SECS`, `Joins`, `Luma`, `Melt`, `Presentation`, `PresentationComponent`, `PRESENTATIONS`, `PresentationSignature`, `retire`, `seamShape`, `STILL_JOINS`, `Wipe`, `Join`, `JoinName`, `Over`, `SeamSpec`.
+**@cardstack/choreo/film**: `JoinInto`, `Blend`, `Blur`, `Dip`, `Flash`, `inGlass`, `Iris`, `Joins`, `Luma`, `Melt`, `Presentation`, `PresentationComponent`, `PRESENTATIONS`, `PresentationSignature`, `retire`, `seamShape`, `Wipe`, `Join`, `JoinName`, `Over`, `SeamSpec`.
 
 **FilmVocabulary**: `f.Join`.
 

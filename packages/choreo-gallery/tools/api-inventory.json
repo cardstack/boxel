@@ -172,14 +172,6 @@
     },
     {
       "entrypoint": "@cardstack/choreo",
-      "symbol": "ChoreoProvider",
-      "source": "packages/choreo/src/registry.ts",
-      "kind": "type",
-      "guide": "interactive-registry",
-      "declaration": "packages/choreo/src/index.ts"
-    },
-    {
-      "entrypoint": "@cardstack/choreo",
       "symbol": "closestChoreo",
       "source": "packages/choreo/src/registry.ts",
       "kind": "value",
@@ -1708,14 +1700,6 @@
     },
     {
       "entrypoint": "@cardstack/choreo/film",
-      "symbol": "JOIN_SECS",
-      "source": "packages/choreo/src/film/joins.gts",
-      "kind": "value",
-      "guide": "film-joins",
-      "declaration": "packages/choreo/src/film/index.ts"
-    },
-    {
-      "entrypoint": "@cardstack/choreo/film",
       "symbol": "Joins",
       "source": "packages/choreo/src/film/joins.gts",
       "kind": "value",
@@ -1781,14 +1765,6 @@
     {
       "entrypoint": "@cardstack/choreo/film",
       "symbol": "seamShape",
-      "source": "packages/choreo/src/film/joins.gts",
-      "kind": "value",
-      "guide": "film-joins",
-      "declaration": "packages/choreo/src/film/index.ts"
-    },
-    {
-      "entrypoint": "@cardstack/choreo/film",
-      "symbol": "STILL_JOINS",
       "source": "packages/choreo/src/film/joins.gts",
       "kind": "value",
       "guide": "film-joins",

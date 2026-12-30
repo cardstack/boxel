@@ -82,7 +82,6 @@ export {
   Flash,
   inGlass,
   Iris,
-  JOIN_SECS,
   Joins,
   Luma,
   Melt,
@@ -92,7 +91,6 @@ export {
   type PresentationSignature,
   retire,
   seamShape,
-  STILL_JOINS,
   Wipe,
 } from './joins.gts';
 export {
