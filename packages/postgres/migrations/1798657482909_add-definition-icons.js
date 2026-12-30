@@ -12,16 +12,18 @@ exports.shorthands = undefined;
 // is how deleting the module finds its icons.
 //
 // The (realm_url, rendered_at) index covers the fingerprint a search folds
-// into its cache key, so reading it never touches the markup.
+// into its cache key, which seeks on each realm whose icons it may show.
 exports.up = (pgm) => {
   pgm.createTable('definition_icons', {
     type_key: { type: 'varchar', notNull: true },
     realm_url: { type: 'varchar', notNull: true },
     module_url: { type: 'varchar', notNull: true },
     icon_html: { type: 'varchar', notNull: true },
-    // The hash of the module source the icon was rendered from.
+    // The hash of the source the icon was rendered from: the definition's
+    // module, and each module it inherits the icon through.
     source_hash: { type: 'varchar', notNull: true },
-    // When it was rendered, in epoch milliseconds.
+    // When this markup was first stored, in epoch milliseconds. Storing the
+    // same markup for newer source keeps it.
     rendered_at: { type: 'bigint', notNull: true },
   });
   pgm.addConstraint('definition_icons', 'definition_icons_pkey', {

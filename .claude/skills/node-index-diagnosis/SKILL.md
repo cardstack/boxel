@@ -730,7 +730,7 @@ Work through, in order: `SHADOW_DEFINITIONS=true` on the shadow-index worker; wh
 
 ## Where does a type's icon come from?
 
-Search results and the type lists (`_types`, `_federated-types`) show the icon stored for the type's definition in `definition_icons`, when one is stored that the read may show, and otherwise the type's `icon_html` from `boxel_index` (ADR 079). A stored icon is shown only when its `realm_url` is the realm being read or a realm everyone may read, so a type from a private realm shows its rows' icon in other realms.
+Search results and the type lists (`_types`, `_federated-types`) show the icon stored for the type's definition in `definition_icons`, when one is stored that the read may show, and otherwise the type's `icon_html` from `boxel_index` (ADR 079). A stored icon is shown only when its `realm_url` is the realm being read or a realm everyone may read (never an archived one), so a type from a private realm shows its rows' icon in other realms.
 
 For one type in one realm, with the icon each place holds and which one is served:
 
@@ -739,7 +739,8 @@ SELECT t.type_key, d.realm_url AS definition_realm, d.source_hash,
        to_timestamp(d.rendered_at / 1000) AS rendered_at,
        CASE WHEN d.realm_url = '<realmURL>' OR EXISTS (
               SELECT 1 FROM realm_user_permissions p
-               WHERE p.realm_url = d.realm_url AND p.username = '*' AND p.read)
+               WHERE p.realm_url = d.realm_url AND p.username = '*' AND p.read
+                 AND p.realm_url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL))
             THEN 'definition_icons' ELSE 'icon_html' END AS served_from,
        d.icon_html AS stored_icon,
        (SELECT max(i.icon_html) FROM boxel_index i

@@ -227,6 +227,18 @@ module(basename(import.meta.filename), function () {
       ] as Expression);
       assert.strictEqual(await searchedIcon(personKey), STORED_ICON);
       assert.strictEqual(await summaryIcon(personKey), STORED_ICON);
+
+      await query(dbAdapter, [
+        `INSERT INTO realm_metadata (url, archived_at) VALUES (`,
+        param(OTHER_REALM),
+        `, NOW())`,
+      ] as Expression);
+      assert.strictEqual(
+        await searchedIcon(personKey),
+        rowIcon,
+        'an archived realm is readable by no one',
+      );
+      assert.strictEqual(await summaryIcon(personKey), rowIcon);
     });
 
     test('a card+html validator moves with the stored icon', async function (assert) {
