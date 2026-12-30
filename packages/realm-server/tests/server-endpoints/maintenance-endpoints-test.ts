@@ -2690,6 +2690,22 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           'public',
           'the realm info says public',
         );
+        let catalogRealmIds = async () => {
+          let response = await context.request
+            .get('/_catalog-realms')
+            .set('Accept', 'application/json');
+          return (response.body.data as { id: string }[]).map(({ id }) => id);
+        };
+        await context.request
+          .post(
+            `/_grafana-set-realm-catalog` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}&catalog=true`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`);
+        assert.true(
+          (await catalogRealmIds()).includes(testRealmURL.href),
+          'the catalog lists the realm',
+        );
         // Stands in for a peer replica, which drops its cached realm info on
         // this notification.
         let notified = false;
@@ -2732,6 +2748,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           'shared',
           'the realm info says shared',
         );
+        assert.false(
+          (await catalogRealmIds()).includes(testRealmURL.href),
+          'the catalog no longer lists the realm',
+        );
         let perms = await fetchRealmPermissions(
           context.dbAdapter,
           testRealmURL,
@@ -2741,6 +2761,42 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           ['@node-test_realm:localhost', writer].sort(),
           'the other rows are untouched',
         );
+
+        let grant = await context.request
+          .post(
+            `/_grafana-upsert-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=${encodeURIComponent('*')}&read=true&write=false`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`);
+        assert.strictEqual(grant.status, 200, 'granting * again HTTP 200');
+        assert.strictEqual(
+          (await context.testRealm.getRealmInfo()).visibility,
+          'public',
+          'the realm info says public again',
+        );
+      });
+
+      test('the * grant of a system realm is not removed', async function (assert) {
+        await context.dbAdapter.execute(
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
+             VALUES ($1, 'bootstrap', $1, 'system')
+             ON CONFLICT (url) DO UPDATE SET kind = 'bootstrap'`,
+          { bind: [testRealmURL.href] },
+        );
+        let removal = await context.request
+          .post(
+            `/_grafana-remove-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=${encodeURIComponent('*')}`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`);
+        assert.strictEqual(removal.status, 400, 'HTTP 400 status');
+        let perms = await fetchRealmPermissions(
+          context.dbAdapter,
+          testRealmURL,
+        );
+        assert.deepEqual(perms['*'], ['read'], 'the * row is untouched');
       });
     },
   );

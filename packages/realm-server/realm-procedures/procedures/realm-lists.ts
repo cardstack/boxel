@@ -74,9 +74,10 @@ export const listCatalogRealms: ServerProcedure<
 );
 
 // The catalog list changes when an operator opts a realm in or out
-// (`/_grafana-set-realm-catalog`) or removes a realm's `*` grant
-// (`/_grafana-remove-realm-user-permission`). Both reset this instance's cache
-// at once.
+// (`/_grafana-set-realm-catalog`), and when a listed realm's `*` grant is added
+// or removed. The operator endpoints reset this instance's cache at once; a
+// grant changed through the realm's own permissions endpoint shows up when the
+// cache expires.
 // Peer instances pick the change up when their copy expires.
 const CATALOG_REALMS_TTL_MS = 60_000;
 let catalogRealms: { realms: CatalogRealm[]; fetchedAt: number } | null = null;

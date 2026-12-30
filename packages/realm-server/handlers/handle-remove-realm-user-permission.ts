@@ -3,7 +3,8 @@ import {
   fetchRealmPermissions,
   insertPermissions,
   logger,
-  notifyRealmIndexUpdated,
+  param,
+  query,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
 import { REALMS_LIST_UPDATED_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
@@ -25,7 +26,10 @@ import {
   resolveAdminCreds,
 } from '../synapse.ts';
 import { withWorkspaceListLock } from '../lib/workspace-list.ts';
-import { resetCatalogRealms } from './handle-fetch-catalog-realms.ts';
+import {
+  dropCachesOfEveryoneGrant,
+  usersAffectedByGrant,
+} from '../lib/everyone-grant.ts';
 
 const log = logger('realm-server');
 
@@ -35,8 +39,10 @@ function isMatrixUserId(user: string): boolean {
 
 // Takes one `read` / `write` row off a realm: a user's, or the `*` row that
 // grants everyone. Removing the `*` row leaves the access that other rows and
-// the realm's policy grant. The `users` row is refused; it is changed through
-// the realm's permissions endpoint. The realm owner's row is refused: a row
+// the realm's policy grant, and leaves published copies of the realm public.
+// The `*` row of a system realm is refused, because every other realm reads it
+// through that row. The `users` row is refused; it is changed through the
+// realm's permissions endpoint. The realm owner's row is refused: a row
 // delete can't keep the owner's `read` and `realm-owner`, which every
 // permission endpoint must preserve (ADR 006 §1.2).
 //
@@ -83,6 +89,20 @@ export default function handleRemoveRealmUserPermission({
     }
     let normalizedRealmHref = normalizedRealmURL.href;
 
+    if (isEveryone) {
+      let [registryRow] = (await query(dbAdapter, [
+        `SELECT kind FROM realm_registry WHERE url =`,
+        param(normalizedRealmHref),
+      ])) as { kind: string }[];
+      if (registryRow?.kind === 'bootstrap') {
+        await sendResponseForBadRequest(
+          ctxt,
+          `cannot remove the "*" grant of ${normalizedRealmHref}, a system realm that other realms read through it`,
+        );
+        return;
+      }
+    }
+
     let currentPermissions = await fetchRealmPermissions(
       dbAdapter,
       new URL(normalizedRealmHref),
@@ -101,14 +121,11 @@ export default function handleRemoveRealmUserPermission({
       [user]: [],
     });
 
-    // The realm's cached `_info` carries its visibility, and the catalog lists
-    // public realms only, so both are dropped when the `*` row goes. Peer
-    // instances drop their `_info` too; their catalog lists expire on their
-    // own.
     if (isEveryone) {
-      reconciler.mounted.get(normalizedRealmHref)?.clearRealmIndexCaches();
-      await notifyRealmIndexUpdated(dbAdapter, normalizedRealmHref);
-      resetCatalogRealms();
+      await dropCachesOfEveryoneGrant(
+        { dbAdapter, reconciler },
+        normalizedRealmHref,
+      );
     }
 
     // The realm's event room holds exactly the users its grants name. The `*`
@@ -136,15 +153,9 @@ export default function handleRemoveRealmUserPermission({
 
     // A running session re-derives its realm list from `_realm-auth` on this
     // signal, so the realm leaves the workspace chooser without a reload.
-    // Removing the `*` row moves the realm's events from session rooms into
-    // its event room, so every user the realm still names is told to ask again
-    // which room to listen in. Best-effort: a delivery failure must not fail
-    // the removal, and `sendEvent` is a no-op when the user has no session
-    // room.
-    let usersToNotify = isEveryone
-      ? Object.keys(currentPermissions).filter(isMatrixUserId)
-      : [user];
-    for (let userToNotify of usersToNotify) {
+    // Best-effort: a delivery failure must not fail the removal, and
+    // `sendEvent` is a no-op when the user has no session room.
+    for (let userToNotify of usersAffectedByGrant(user, currentPermissions)) {
       try {
         await sendEvent(userToNotify, REALMS_LIST_UPDATED_EVENT_TYPE);
       } catch (e: any) {
