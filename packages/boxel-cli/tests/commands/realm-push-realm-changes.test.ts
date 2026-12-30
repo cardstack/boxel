@@ -4,12 +4,14 @@ import * as os from 'os';
 import * as path from 'path';
 import { pull } from '../../src/commands/realm/pull.ts';
 import { pushCommand } from '../../src/commands/realm/push.ts';
+import { sync } from '../../src/commands/realm/sync.ts';
 import { FakeRealm, runCommand } from '../helpers/fake-realm.ts';
 
 // How `boxel realm push` treats files that changed on the realm since the last
 // pull or push, at the edges a realm server can't easily stage: lost
 // responses and unreadable mtimes. tests/integration/realm-push.test.ts covers
-// the main cases against a real realm server.
+// the main cases against a real realm server. Also how push and sync resend a
+// write the realm turns away for now.
 
 const ROOT = 'https://realms.example.test/example-user/example-realm/';
 
@@ -157,7 +159,7 @@ describe('realm push → changes made on the realm', () => {
   });
 });
 
-describe('realm push → writes the realm turns away for now', () => {
+describe('realm push and sync → writes the realm turns away for now', () => {
   const atomicWrites = () =>
     realm.writes.filter((write) => write.path === '_atomic').length;
 
@@ -173,6 +175,39 @@ describe('realm push → writes the realm turns away for now', () => {
     expect(atomicWrites()).toBe(3);
     expect(realm.files.get('a.gts')).toBe('a2\n');
     expect(result.stdout).toContain('The realm is busy (503)');
+  });
+
+  it('lands a sync that waits for indexing once the realm stops turning it away', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({});
+    const atomicUrls: string[] = [];
+    const authenticator = realm.authenticator();
+    const recording = {
+      authedRealmFetch: (input: string | URL, init?: RequestInit) => {
+        if (String(input).includes('_atomic')) {
+          atomicUrls.push(String(input));
+        }
+        return authenticator.authedRealmFetch(input, init);
+      },
+    } as typeof authenticator;
+
+    const result = await runCommand(() =>
+      sync(localDir, ROOT, {
+        authenticator: recording,
+        preferLocal: true,
+        waitForIndex: true,
+        claudeSkills: false,
+      }),
+    );
+
+    expect(result.stderr).toBe('');
+    expect(atomicUrls).toEqual([
+      `${ROOT}_atomic?waitForIndex=true`,
+      `${ROOT}_atomic?waitForIndex=true`,
+    ]);
+    expect(realm.files.get('a.gts')).toBe('a2\n');
   });
 
   it('reports a batch the realm keeps turning away after three resends', async () => {

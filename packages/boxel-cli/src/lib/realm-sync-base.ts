@@ -162,8 +162,10 @@ const MODULE_EXTENSIONS = /\.(gts|ts|gjs|js)$/;
 // How an /_atomic request the realm turned away for now (a 503 with
 // `Retry-After`, such as a write that waited past the realm's staging wait
 // limit behind earlier module passes) is sent again: after the interval the
-// realm names, capped at five seconds, at most three times, as the host app
-// sends a write the realm refuses the same way. The realm can hold each send
+// realm names, capped at five seconds, at most three times. These are the
+// host app's limits for a write the realm refuses the same way; the host also
+// adds a random delay to spread out the many tabs it may be serving, which a
+// single CLI client doesn't need. The realm can hold each send
 // for its whole staging wait limit before turning it away, so a batch it keeps
 // turning away is reported after four such holds and up to fifteen seconds of
 // waiting.
