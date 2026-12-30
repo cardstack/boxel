@@ -7,6 +7,7 @@ import { dbAdapterQuerier } from '../expression.ts';
 import { getContentMeta } from '../file-meta.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
 import {
+  DiskTimeoutError,
   RealmPaths,
   rri,
   verdictCoversRow,
@@ -201,6 +202,10 @@ export async function checkRows(
         try {
           return await run();
         } catch (error) {
+          // Every other file would wait for the same volume.
+          if (error instanceof DiskTimeoutError) {
+            throw error;
+          }
           failed++;
           context.logWarn(`could not check ${url}`, error);
           return undefined;
@@ -353,6 +358,7 @@ class RowVisitor {
           recordedCreatedAt: async () => undefined,
         },
         jobInfo,
+        keepBytes: true,
         ...quiet,
       });
     } catch (error) {
@@ -377,7 +383,6 @@ class RowVisitor {
       realmURL: new URL(realmURL),
       fileRead,
       claimedAt,
-      reader,
       definitions: nodeDefinitions.lookup,
       links: this.#links,
       jobInfo,

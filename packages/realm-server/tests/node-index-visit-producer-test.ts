@@ -626,28 +626,6 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a file that can’t be read to its end fails the visit', async function (assert) {
-    let png = Buffer.from(BINARY_FILES['files/dot.png'], 'base64');
-    await visits.withLinks(async (links) => {
-      await assert.rejects(
-        visits.visitInNode(visits.nodeProducer(), 'files/dot.png', links, {
-          openFile: async () =>
-            new ReadableStream<Uint8Array>(
-              {
-                start: (controller) =>
-                  controller.enqueue(new Uint8Array(png.subarray(0, 8))),
-                pull(controller) {
-                  controller.error(new Error('the connection was reset'));
-                },
-              },
-              { highWaterMark: 0 },
-            ),
-        }),
-        /the connection was reset/,
-      );
-    });
-  });
-
   // The reader, with one read of `id` answered by `answer` instead.
   function answeringOnce(
     links: LinkedCardReader,

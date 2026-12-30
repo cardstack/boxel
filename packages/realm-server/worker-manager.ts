@@ -155,6 +155,7 @@ let {
   indexingDashboard,
   prerendererUrl,
   serviceName = 'worker',
+  realmsRootPath,
   skipPrerenderHtmlRealm: skipPrerenderHtmlRealms = [],
 } = yargs(process.argv.slice(2))
   .usage('Start worker manager')
@@ -232,6 +233,11 @@ let {
     serviceName: {
       description:
         'Traefik service name for registration in branch mode (default: worker)',
+      type: 'string',
+    },
+    realmsRootPath: {
+      description:
+        "Where the volume that holds the realms' files is mounted, passed on to each worker (see worker.ts). It may name a directory that isn't there: workers then read files over HTTP.",
       type: 'string',
     },
     skipPrerenderHtmlRealm: {
@@ -869,6 +875,7 @@ async function startWorker(
       `--priority=${priority}`,
       ...(opts?.indexJobsOnly ? [`--indexJobsOnly`] : []),
       ...(opts?.shadowIndexOnly ? [`--shadowIndexOnly`] : []),
+      ...(realmsRootPath ? [`--realmsRootPath=${realmsRootPath}`] : []),
       ...skipPrerenderHtmlRealms.map(
         (realmURL) => `--skipPrerenderHtmlRealm=${realmURL}`,
       ),

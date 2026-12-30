@@ -176,15 +176,16 @@ async function isRejectedInNode(
     fileRead: {
       localPath: 'root.json',
       content,
+      bytes: new TextEncoder().encode(content),
       lastModified: 0,
       resourceCreatedAt: 0,
       isModule: false,
       parsedCardResource: resource,
+      readSteps: {},
       startedAt: 0,
       endedAt: 0,
     },
     claimedAt: 0,
-    openFile: async () => new TextEncoder().encode(content),
     links: reader,
   } as unknown as IndexVisitInput);
   let error = result.card?.error;

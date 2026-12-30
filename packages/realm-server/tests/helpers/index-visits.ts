@@ -170,6 +170,7 @@ export class IndexVisits {
         jobInfo,
       ),
       jobInfo,
+      keepBytes: true,
       logDebug() {},
       logInfo() {},
       logWarn() {},
@@ -186,7 +187,7 @@ export class IndexVisits {
     {
       fileRead,
       ...given
-    }: Partial<Pick<IndexVisitInput, 'links' | 'openFile'>> & {
+    }: Partial<Pick<IndexVisitInput, 'links'>> & {
       fileRead?: IndexVisitFileRead;
     } = {},
   ): Promise<IndexVisitRenderResult> {
@@ -202,7 +203,6 @@ export class IndexVisits {
       realmURL,
       fileRead: fileRead ?? (await this.read(file)),
       claimedAt,
-      reader: this.#reader(),
       definitions: this.definitions.lookup,
       jobInfo,
       priority: 0,
@@ -215,7 +215,6 @@ export class IndexVisits {
     file: string,
     links: LinkedCardReader,
     given: {
-      openFile?: IndexVisitInput['openFile'];
       fileRead?: IndexVisitFileRead;
     } = {},
   ): Promise<NodeVisitResult> {

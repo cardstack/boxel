@@ -1336,9 +1336,6 @@ module(basename(import.meta.filename), function () {
           }
           return { content, lastModified: 0, path: url.href };
         },
-        async readStream() {
-          return undefined;
-        },
         async mtimes() {
           return {};
         },
@@ -3434,9 +3431,6 @@ module(basename(import.meta.filename), function () {
               return undefined;
             }
             return { content: 'plain text', lastModified: 0, path: url };
-          },
-          async readStream() {
-            return undefined;
           },
           async mtimes() {
             return {};
