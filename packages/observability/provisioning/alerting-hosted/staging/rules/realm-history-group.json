@@ -1,0 +1,361 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "realm-history-group",
+      "folder": "defd2d156sav4d",
+      "interval": "60s",
+      "rules": [
+        {
+          "uid": "realm-history-not-recording",
+          "title": "Realm historian not recording",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "cef5v5sl9k7i8f",
+              "model": {
+                "datasource": {
+                  "type": "grafana-postgresql-datasource",
+                  "uid": "cef5v5sl9k7i8f"
+                },
+                "editorMode": "code",
+                "format": "table",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "rawQuery": true,
+                "rawSql": "-- How many realms record history while no realm-historian task holds a\n-- shard lease, so none of their writes is being recorded; 0 while a task\n-- holds one, or while no realm records. A task renews its lease every 10 s\n-- and it expires 30 s after the last renewal. A task that loses its lease\n-- or fails a query exits, ECS replaces one that fails its health check, and\n-- one stopped cleanly deletes its lease row, so an empty table and an\n-- expired row both read as no live lease. The service runs one shard; with\n-- more, a shard no task holds shows as its realms falling behind.\nSELECT CASE\n         WHEN EXISTS (SELECT 1 FROM realm_historian_leases WHERE expires_at > now()) THEN 0\n         ELSE (SELECT count(*)\n                 FROM realm_history_state state\n                 JOIN realm_registry registry ON registry.id = state.realm_id\n                WHERE state.enabled AND registry.kind <> 'published')\n       END AS realms_not_recorded;",
+                "refId": "A"
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [0],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "5m",
+          "annotations": {
+            "summary": "{{ if $values }}No realm-historian task has held a shard lease for at least 5 minutes, so the writes of the {{ printf \"%.0f\" $values.B.Value }} realms that record history aren't being recorded. They stay in the change journal, which never deletes a recording realm's unrecorded events, and a task that starts again catches up, about 20 minutes per hour of outage, keeping only the latest content of a file written more than once meanwhile. A task that loses its lease or fails a query exits, and ECS replaces one that fails its health check, so look at why the service has no running task: aws ecs describe-services --cluster staging --services boxel-realm-historian-staging, then the stopped tasks' stoppedReason, and the last lines of the task: tail-logs.sh --env staging --service realm-historian --since 1h --no-follow --confirm{{ else }}Grafana could not run this rule's query against the Boxel database (the boxel-db data source), so this alert says nothing about realm-historian's lease. Check the database and the Grafana task's connection to it: the rds-group alert and the realm server's dbConnections health lines (tail-logs.sh --env staging --service realm-server --confirm).{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-staging-internal"
+          }
+        },
+        {
+          "uid": "realm-history-recording-behind",
+          "title": "Realm history recording behind",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "cef5v5sl9k7i8f",
+              "model": {
+                "datasource": {
+                  "type": "grafana-postgresql-datasource",
+                  "uid": "cef5v5sl9k7i8f"
+                },
+                "editorMode": "code",
+                "format": "table",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "rawQuery": true,
+                "rawSql": "-- For each realm that records history and hasn't stalled, how many\n-- minutes ago the oldest write its history doesn't hold yet happened (the\n-- liveness query in packages/realm-historian/README.md). Only while a task\n-- holds a lease: with none, \"Realm historian not recording\" fires instead\n-- of one alert per realm. A stalled realm has its own alert.\nSELECT registry.url AS realm,\n       extract(epoch FROM now() - min(events.occurred_at))::float8 / 60 AS minutes_behind\n  FROM realm_history_state state\n  JOIN realm_registry registry ON registry.id = state.realm_id\n  JOIN realm_change_events events\n    ON events.realm_id = state.realm_id\n   AND (events.xid, events.seq) > (state.cursor_xid, state.cursor_seq)\n WHERE state.enabled AND state.status = 'ok' AND registry.kind <> 'published'\n   AND EXISTS (SELECT 1 FROM realm_historian_leases WHERE expires_at > now())\n GROUP BY registry.url;",
+                "refId": "A"
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [30],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "summary": "{{ if $values }}The oldest write to {{ $labels.realm }} that realm-historian hasn't recorded happened {{ printf \"%.0f\" $values.B.Value }} minutes ago, while a realm-historian task is running. A healthy realm records a write within a minute, and a maintenance pass holds a realm's recording while it repacks: 2 to 3 minutes for most realms, about 20 minutes for the first repack of a realm with 100,000 files. Right after realm-historian was down, every realm written meanwhile reads this far behind until the task catches up, about 20 minutes per hour of outage. Otherwise, look for a repack still running on the realm (its maintenance line comes when the pass ends), a transaction holding the journal's visibility horizon (Visibility horizon age on the Realm History dashboard) or a recorder stuck on one event: tail-logs.sh --env staging --service realm-historian --filter '{{ $labels.realm }}' --since 1h --no-follow --confirm{{ else }}Grafana could not run this rule's query against the Boxel database (the boxel-db data source), so this alert says nothing about how far behind each realm's recording is. Check the database and the Grafana task's connection to it: the rds-group alert and the realm server's dbConnections health lines (tail-logs.sh --env staging --service realm-server --confirm).{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-staging-internal"
+          }
+        },
+        {
+          "uid": "realm-history-stalled",
+          "title": "Realm history recording stalled",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "cef5v5sl9k7i8f",
+              "model": {
+                "datasource": {
+                  "type": "grafana-postgresql-datasource",
+                  "uid": "cef5v5sl9k7i8f"
+                },
+                "editorMode": "code",
+                "format": "table",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "rawQuery": true,
+                "rawSql": "-- One row per realm whose recording has stalled. A stall lasts until a\n-- person sets the realm's status back to ok, so the alert fires for as long\n-- as the realm records nothing.\nSELECT registry.url AS realm,\n       left(coalesce(state.stalled_reason, 'no reason recorded'), 300) AS reason,\n       1 AS stalled\n  FROM realm_history_state state\n  JOIN realm_registry registry ON registry.id = state.realm_id\n WHERE state.enabled AND state.status = 'stalled' AND registry.kind <> 'published';",
+                "refId": "A"
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [0],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "summary": "{{ if $values }}Recording of {{ $labels.realm }} has stalled: {{ $labels.reason }}. Its writes stay in the change journal, but none is recorded until the stall is cleared, and the other realms record on. The error is in the log line that starts \"recording {{ $labels.realm }} stalled\": tail-logs.sh --env staging --service realm-historian --filter 'recording {{ $labels.realm }} stalled' --since 1d --no-follow --confirm. Once the cause is fixed, set the realm's realm_history_state.status back to ok and restart realm-historian, because a running task keeps the stalled recorder and records nothing for the realm until it restarts: aws ecs update-service --cluster staging --service boxel-realm-historian-staging --force-new-deployment. A realm stalled with \"is not a SHA-256 repo\" needs scripts/reset-sha1-history.ts instead (packages/realm-historian/README.md, Recording).{{ else }}Grafana could not run this rule's query against the Boxel database (the boxel-db data source), so this alert says nothing about which realms have stalled. Check the database and the Grafana task's connection to it: the rds-group alert and the realm server's dbConnections health lines (tail-logs.sh --env staging --service realm-server --confirm).{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-staging-internal"
+          }
+        },
+        {
+          "uid": "realm-history-background-failing",
+          "title": "Realm history background job keeps failing",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "instant",
+              "relativeTimeRange": {
+                "from": 1800,
+                "to": 0
+              },
+              "datasourceUid": "loki",
+              "model": {
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki"
+                },
+                "editorMode": "code",
+                "expr": "sum by (job, realm) (count_over_time({service=\"realm-historian\"} |= \"boxel:realm-history\" |= \"failed\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"background\" | outcome=\"failed\" [30m]))",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "queryType": "instant",
+                "refId": "A"
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [1],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "summary": "{{ if $values }}realm-historian's {{ $labels.job }} job failed {{ printf \"%.0f\" $values.B.Value }} times on {{ $labels.realm }} in the last 30 minutes. A failed job is tried again, after 10 minutes for backfill and sweep and 1 minute for the others, so it is failing every time. maintain is the repack pass: while it fails, the realm's loose objects pile up and its history reads slow down. backfill is the realm's initial snapshot: while it fails, the realm has no history. A job that a deploy or the realm's own writes cut short doesn't count. The error is in the warning \"{{ $labels.job }} on {{ $labels.realm }} failed; trying again\": tail-logs.sh --env staging --service realm-historian --filter '{{ $labels.job }} on {{ $labels.realm }} failed' --since 1h --no-follow --confirm{{ else }}Grafana could not run this rule's Loki query, so this alert says nothing about realm-historian's background jobs. The fault is Loki itself (overloaded, or down): check the Loki task and the context canceled and context deadline exceeded errors in /ecs/loki-staging.{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-staging-internal"
+          }
+        }
+      ]
+    }
+  ]
+}

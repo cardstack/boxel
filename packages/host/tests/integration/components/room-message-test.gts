@@ -674,6 +674,13 @@ module('Integration | Component | RoomMessage', function (hooks) {
         `[data-test-tool-call-id="invalid-call"] [data-test-tool-call-click-reason="realm.workspaces.delete"]`,
       )
       .exists('a call that offers Try Anyway still says what the click allows');
+
+    let refusal =
+      '[data-test-tool-call-id="invalid-call"] [data-test-boxel-alert]';
+    assert
+      .dom(refusal)
+      .hasAttribute('data-tone', 'failed', 'a refused call reads as an error');
+    assert.dom(`${refusal} [data-glyph="error"]`).exists({ count: 1 });
   });
 
   for (let mode of ['ask', 'act'] as const) {

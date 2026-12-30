@@ -6,12 +6,15 @@ import Component from '@glimmer/component';
 
 import FileCode from '@cardstack/boxel-icons/file-code';
 import RefreshCw from '@cardstack/boxel-icons/refresh-cw';
-import TriangleAlert from '@cardstack/boxel-icons/triangle-alert';
 import { eq } from '@cardstack/pretui/helpers';
 
 import { IconButton, Pill, Tooltip } from '@cardstack/boxel-ui/components';
 import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
-import { IconX, Download } from '@cardstack/boxel-ui/icons';
+import {
+  Download,
+  IconX,
+  WarningTriangleFilled,
+} from '@cardstack/boxel-ui/icons';
 
 import type { FileUploadStatus } from '@cardstack/host/lib/file-upload-state';
 
@@ -112,7 +115,7 @@ export default class FilePill extends Component<FilePillSignature> {
         {{#if @warningMessage}}
           <Tooltip @placement='top'>
             <:trigger>
-              <TriangleAlert class='warning-icon' width='18' height='18' />
+              <WarningTriangleFilled width='18' height='18' />
             </:trigger>
             <:content>
               {{@warningMessage}}
@@ -188,9 +191,6 @@ export default class FilePill extends Component<FilePillSignature> {
 
       .has-warning {
         border-color: var(--boxel-warning-200);
-      }
-      .warning-icon {
-        color: var(--boxel-warning-200);
       }
       .file-name {
         display: inline-block;

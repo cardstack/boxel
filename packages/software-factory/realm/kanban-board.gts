@@ -32,6 +32,7 @@ import SquareKanban from '@cardstack/boxel-icons/square-kanban';
 
 import { KanbanColumnField } from './kanban-column.gts';
 import { KanbanBoardPlacement } from './kanban-board-placement.gts';
+import { bxl, jq } from '@cardstack/bxl';
 
 class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
   @tracked isSidebarOpen = false;
@@ -440,11 +441,9 @@ export class KanbanBoard extends CardDef {
   @field hideEmptyColumns = contains(BooleanField);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: KanbanBoard) {
-      return this.cardInfo.name?.trim()?.length
-        ? this.cardInfo.name
-        : (this.boardTitle ?? 'Kanban Board');
-    },
+    computeVia: bxl(
+      jq`if js_truthy(js_length(js_trim(.cardInfo.name))) then .cardInfo.name else if .boardTitle == null then "Kanban Board" else .boardTitle end end`,
+    ),
   });
 
   static isolated: BaseDefComponent = KanbanBoardIsolated;

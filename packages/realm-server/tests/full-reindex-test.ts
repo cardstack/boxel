@@ -385,7 +385,9 @@ module(basename(import.meta.filename), function (hooks) {
         realmURL: a,
         realmUsername: 'owner',
         changes: [{ url: `${a}card.json`, operation: 'update' }],
-        spawningIndexPasses: [{ jobId: passA, passId: uuidv4() }],
+        spawningIndexPasses: [
+          { jobId: passA, passId: uuidv4(), reservationId: null },
+        ],
         generation: 1,
         loaderEpoch: 'epoch',
         spawningJobId: passA,

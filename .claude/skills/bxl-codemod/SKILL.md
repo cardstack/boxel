@@ -45,7 +45,8 @@ BOXEL_PROFILE=<id> boxel realm list            # realms a local stack serves
 ```
 
 - **Leave `packages/base` as it is.** It is platform code, not a realm to convert.
-- **Leave a card that exists to show or test a JavaScript `computeVia`.** The task has no option to skip a file, so restore it after writing, and say so in the pull request.
+- **Leave a card that exists to show or test a JavaScript `computeVia`.** The task has no option to skip a file, so restore it after writing, mark the field with a [`@js-compute-fixture` comment](#8-cards-declared-in-test-files), and say so in the pull request. A second run still reports such a file, and that is the only change it should.
+- **A fixture directory with no `realm.json`** gets its root from whoever serves it, as `packages/ai-assistant-evals/eval-realm` does. Add one that holds `{}` for the run, and remove it afterwards.
 - **The task reads realm files, not cards declared in a test file.** For those, see [Cards declared in test files](#8-cards-declared-in-test-files).
 - **boxel-catalog is its own repo.** Convert a checkout of it in a pull request there, after loading `catalog-pairing`. `packages/catalog/contents` is a clone that boxel's git ignores.
 
@@ -124,7 +125,7 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 
 ### Guard what can be empty
 
-A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in three sections:
+A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The same goes for a callback that returns nothing on some path, as in `map((x) => { if (x.ok) return x.n; })`. The report lists the converted fields where that happens, in three sections:
 
 - **Fields that give a wrong value when an input is empty.** The formula gives a date, a number or an order that looks right, such as 1970 for `new Date(this.due)`. Guard every one before `--write`.
 - **Fields that become null when an input is empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list, a new instance of a compound type such as `Money`, or `false` for a `BooleanField`. The formula gives `null`. Code that loops over the field or reads a property of it can fail, and a search for `false` misses the card. Guard every one before `--write`, as in `this.friend?.pets ?? []`, `this.friend?.price ?? new Money()` or `this.friend?.active ?? false`.
@@ -146,7 +147,7 @@ Two kinds of list, compound or boolean field can become `null` without being lis
 - a field that returns a property of something other than the card, such as `this.friends[0].config`, or `config` read inside a shared function that is given `this.friend`;
 - a compound or boolean field whose type comes from an import under "Imports that could not be read". Map that realm and run again.
 
-The three sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
+The three sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail, and code that reads a computed again right after a write, which no comparison of index rows shows.
 
 A guard also changes what the field gives today for an empty value, so pick the value its readers should see, and list the guarded fields in the pull request. Then do the dry run again.
 
@@ -160,7 +161,12 @@ mise run codemod:bxl -- packages/experiments-realm --write
 
 A synced workspace often has no commit to go back to. Copy the directory before you write. Outside a git checkout nothing is checked, and in a directory a checkout ignores you need `--allow-dirty`.
 
-The codemod doesn't format what it writes. Run Prettier on the changed files, and then the codemod again: it should say "Nothing to change".
+The codemod doesn't format what it writes. Run Prettier on the changed files, and then the codemod again: it should say "Nothing to change". Leave out a file that wasn't formatted before the conversion, or the whole file is reformatted: `prettier --list-different` finds those when you run it before `--write`.
+
+The codemod leaves two things in the module for you:
+
+- **A constant that only a converted field read.** The formula holds its value, so delete the constant, and move a comment that explains it to the field.
+- **A number elsewhere that describes the file,** such as an evaluation's criterion that counts a module's lines.
 
 ### Writing to a realm by its URL
 
@@ -183,9 +189,15 @@ Each comment names its reason codes and what to change. [`translator-reasons.md`
 Choose the first of these that fits:
 
 1. **Reword the JavaScript so it translates,** when the fix is small: a `??` fallback, `===` in place of `==`, a function moved to the top level of a module. Run the codemod again and it converts the field.
-2. **Write the formula by hand,** when BXL has a function for what the JavaScript did.
+2. **Write the formula by hand,** when BXL has a function for what the JavaScript did. For the name of the card's realm, that is `realmName()`. The codemod converts `this[realmInfo]?.name` read directly, but not `this[realmInfo]` held in a constant first. A formula can read nothing else of the realm's info.
 3. **Move the value to a getter or the template,** when it is only shown. This is the only fix for `reads-clock`. Check first that no query, `searchable` route or other computed field reads it, since the field leaves the index.
 4. **Leave the field and its comment,** when none of these is small. List it in the pull request.
+
+Some fields need a particular rewrite:
+
+- **`reads-getter`:** the code reads a getter, a method or a plain property. A formula sees only fields, so it would get `null`. Make the getter a computed field, or write what it gives into the field. When each subclass overrides the getter with its own name, read `this.constructor.displayName`, which a formula can read.
+- **`Number.isNaN(value)` after a null check:** a formula has no `NaN`. Write `!Number.isFinite(value)`, which gives the same answer for every number JSON can hold.
+- **A query kept in a constant, or built by a call:** write it out in the field's options. `on` can go when it names the field's own type.
 
 Don't delete a comment by hand. Every run removes them all and writes back the ones still needed, so run the codemod with `--write` after your edits.
 
@@ -238,14 +250,26 @@ The core converts only classes at a module's top level. So the script builds one
 
 A field that reads a variable of its test is left, as `free-variable`, unless its module declares the variable too. A class that extends one its module doesn't have still converts, with a `non-literal-extends` comment for step 5 to take out.
 
+A test file often gets its base classes from `loader.import` instead of an import, so write those into the module as imports too. In a file where `bxl` already names something else, such as the export of `@cardstack/base/operations`, import the tag as `bxl as formula` and write the formulas with that name.
+
+**A card written as source text** is a module of its own. Take the text between the backticks, undo its escapes (`` \` ``, `\$` and `\\`), convert it with `convertModules` (`runtime-common/codemod/convert-module.ts`), and escape the result again. In the file a formula then reads ``bxl(jq\`.firstName\`)``, and its import goes inside the text, not at the top of the test file. Look for assertions that compare that text or count its lines, because the import adds one. Look too for a card made by editing that text, such as `countrySource.replace('return this.name', 'return missing(this.name)')`: once the function is a formula, the edit finds nothing and changes nothing, without an error.
+
+- **The text has `${…}` in it.** Put a name such as `INTERPOLATED_0_` in place of each before converting, and put each back after. A formula may hold one: `js_index(.${rosterField}; 0)` is plain text by the time the card's module is parsed.
+- **The text is put together from pieces.** A class that a function such as `labelled('Item', '@field …')` writes has no module of its own to convert. Write its formula by hand, and add the import to the text around the pieces.
+- **The import isn't indented,** because the codemod adds it at the start of a line. Indent it to match the others.
+- **The text has its compiled form beside it,** as `cardSrc` and `compiledCard` in `runtime-common/etc/test-fixtures.ts` do. Change both.
+
+**A test that edits a constant the field imports needs a helper.** The codemod copies an imported constant's value into the formula, so an edit to the constant's module no longer changes the field. Export the value as a helper instead, ``export const versionLabel = jq`def versionLabel: "L1";` ``, and pass it with ``bxl.with({ versionLabel })(jq`versionLabel + " v1"`)``. The field still depends on that module. Don't name the helper after a jq keyword, such as `label`, `def` or `reduce`: `bxl.with` then throws, and the module doesn't load.
+
 **A field that gives a date needs a `Date`.** The value of a `DateField` is a `Date` at local midnight, and `new Date(year, month, day)` is left as `reads-zone-or-locale`. By hand, add days to the field it starts from: ``bxl(jq`js_date(js_get_time(.birthdate) + 7 * 24 * 60 * 60 * 1000)`)``. When clocks go back between the two dates it gives the day before, so use it for a fixture's fixed dates and not in a realm's cards. `DATE` gives a serial number, which the field doesn't read as a date, `EDATE` gives `null` for a `Date`, and `js_date_utc` gives midnight UTC, which is the day before in the Americas.
 
 **Keep the JavaScript when the test is about it.** The browser runs JavaScript computed fields until stage 3, so a test of how they run still needs one. These do:
 
-- a card that throws on purpose. A formula gives `null` instead;
+- a card that throws on purpose, or that throws because a link is broken or a query's rows are missing. A formula gives `null` instead;
 - a test of what card-api does with an `undefined` result, which it turns into the field's empty value. A formula can't give `undefined`;
 - a `computeVia` that counts its own calls;
-- one that reads what a formula can't, such as `this[realmURL]`;
+- one that reads what a formula can't, such as `this[realmURL]`, or calls `getRelationshipMembershipState`;
+- a test that gives the function to a tool as input, such as `ModuleSyntax.addField`;
 - a test that compares JavaScript with BXL.
 
 Read each test before you convert it, because the codemod doesn't warn about the first kind when the error comes from reading an empty value. `this.other.name` with no `other` throws in JavaScript, and its formula gives `null`.
@@ -253,9 +277,13 @@ Read each test before you convert it, because the codemod doesn't warn about the
 Mark each one with a comment on the line above its `computeVia` that says what the test checks, such as `// @js-compute-fixture: checks that a computeVia that throws makes an error row`. Stage 3 finds them all by it:
 
 ```sh
-grep -rn '@js-compute-fixture' packages/*/tests
+grep -rn '@js-compute-fixture' packages/*/tests packages/test-realm-cards
 ```
+
+Tests of the translator, the codemod, the module IR parser, the definition resolver, the Node indexer and lint keep their JavaScript without the comment. It is their input, whichever indexer runs the cards.
 
 A test about something else, such as serialization or links, converts even when its name says "computed". List the marked tests in the pull request.
 
 The assertions stay as they are. If one fails after the conversion, the formula gives a different value: fix the formula, not the assertion.
+
+The exception is a test that reads a computed, writes a field it depends on and reads it again without an `await`. The formula isn't wrong: it keeps its result until the current microtask ends, so the second read gives the old value where the JavaScript gave the new one. Add `await Promise.resolve()` between the write and the second read. When the test is about that same-turn read, keep its JavaScript.

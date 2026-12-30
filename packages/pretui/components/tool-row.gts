@@ -227,7 +227,7 @@ export interface ToolLineSignature {
   Args: {
     /** colours the glyph, and for failed, attention and muted the text */
     tone?: ToolLineTone;
-    /** the line's mark: ✓ ✕ ↻ ! ? for outcomes; ◐ (or 'current') for a
+    /** the line's mark: ✓ ✕ ↻ ! ? or 'error' for outcomes; ◐ (or 'current') for a
      * line under way, drawn as the thin turning ring; · ○ or none for a note,
      * which keeps the column empty */
     glyph?: string;
@@ -362,9 +362,14 @@ export class ToolLine extends Component<ToolLineSignature> {
           );
           box-shadow: inset 1px 0 0 var(--border-strong);
         }
-        .pretui-toolline-glyph {
+        /* as tall as the text's first line, so the mark centers on it */
+        .pretui-toolline .pretui-toolline-glyph {
+          align-self: start;
+          block-size: 1lh;
+          line-height: inherit;
           text-align: center;
-          font-size: var(--boxel-caption-font-size);
+        }
+        .pretui-toolline-glyph {
           color: var(--subtle-foreground);
         }
         /* done is ink with its check, not green; a state colours the mark
@@ -380,6 +385,10 @@ export class ToolLine extends Component<ToolLineSignature> {
         }
         .pretui-toolline[data-tone='attention'] .pretui-toolline-glyph {
           color: var(--attention-ink);
+        }
+        .pretui-toolline[data-tone='attention']
+          .pretui-toolline-glyph:is([data-glyph='warning'], [data-glyph='!']) {
+          color: var(--warning);
         }
         .pretui-toolline[data-tone='muted'] .pretui-toolline-text {
           color: var(--muted-foreground);

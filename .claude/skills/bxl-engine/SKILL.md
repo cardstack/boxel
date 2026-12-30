@@ -802,10 +802,10 @@ indexing path.
 
 `src/bxl/bridge/card-input-native.ts` holds the builtins that read what a
 JavaScript `computeVia` reached for outside the card's fields:
-`cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and `/2`,
-`formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
+`cardDisplayName/0`, `cardMeta/0` and `/1`, `realmName/0`, `resolveURL/1` and
+`/2`, `formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
 `card-input` library, which `DEFAULT_BUILTIN_LIBRARIES` includes, so every
-computed field resolves them. Seven rules hold them together:
+computed field resolves them. Eight rules hold them together:
 
 - **They read the raw card, not the lazy view.** A card reaches a builtin as
   the facade `materializeCardInput` built, which has no class and no
@@ -816,7 +816,7 @@ computed field resolves them. Seven rules hold them together:
   answers `null` on every live card while plain-JSON tests stay green.
 - **Two card shapes answer them.** A card-api instance carries its type as
   its class. A stand-in from `createLinkedEvaluationPass` has no class, so the
-  pass stamps `CARD_DISPLAY_NAME` and `CARD_META` on it, and a compound value
+  pass stamps `CARD_DISPLAY_NAME`, `CARD_META` and `CARD_REALM_INFO` on it, and a compound value
   gets its owning card's id under `cardstack-relative-to`. A change to what a
   builtin reads needs both shapes changed together; the coverage cases cover
   the instance shape and `tests/boxel/linked-cards.ts` the stand-in.
@@ -852,6 +852,16 @@ computed field resolves them. Seven rules hold them together:
   `realmInfo` from its current settings, so a stored computed reading them
   would index `null` or a stale value. Add a key only once the render route
   gives it the live value.
+- **`realmName` makes the card depend on the realm's `realm.json`,** so a
+  rename indexes again each card that reads the name, and no other. In
+  card-api the `[realmInfo]` getter records the dependency while a computed
+  field runs, and not for a read from a template. In
+  `createLinkedEvaluationPass` the host's `readRealm(cardId)` returns the name
+  with the `source` it read, which joins `cardsRead`. The value has to be the
+  new name in the very pass the rename starts, so nothing on its way may come
+  from the index: `Realm.parseRealmInfo` takes the name from the file, and a
+  prerender tab reads realm info again when its render scope moves. Any other
+  setting a formula reads needs all of that first.
 - **`markdownText`'s patterns cap every span.** Regex work isn't counted
   against the runtime's step budget, so an uncapped lazy span such as
   `[\s\S]*?` makes a body of unclosed openers (`_a _a …`) quadratic: 15 s at
@@ -1020,8 +1030,9 @@ the card. A list callback therefore binds its item with
 `.items[] as $item | …` rather than piping into it. `reduce` is the one form
 where jq replaces `.`, with the accumulator, so inside its body a card field
 reads through `$card`, bound before the `reduce`. `cardDisplayName`, the
-translation of `this.constructor.displayName`, reads the card from `.` too, so
-there it is `($card | cardDisplayName)`. A new form that changes `.` needs the
+translation of `this.constructor.displayName`, and `realmName`, that of
+`this[realmInfo]?.name`, read the card from `.` too, so there they are
+`($card | cardDisplayName)` and `($card | realmName)`. A new form that changes `.` needs the
 same treatment, or its card reads silently read something else.
 
 ## The codemod core
@@ -1099,7 +1110,8 @@ it writes is what the shadow measured. It reads and writes no files.
   `module-not-writable`, for a field that needs a helper added to a module
   `canWrite` is false for, with the functions that need one; `import-cycle`;
   `class-name-hidden`, for a compound value whose class has the name of a class
-  expression around the field, so the formula can't name it; `read-back-failed`;
+  expression around the field, so the formula can't name it; `reads-getter`;
+  `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1107,6 +1119,15 @@ it writes is what the shadow measured. It reads and writes no files.
   so the cycle did no harm, but when the helper's module loads first the card's
   class runs before the BXL helper exists and the module throws. Move the
   function to a module that doesn't import the card, and it converts.
+- **`reads-getter` is a field whose formula would read a class member that isn't
+  a field:** a getter, a method or a plain property. JavaScript reads it off the
+  card, and a formula sees only fields, so it would give `null` with no error.
+  `MemberReads` (`codemod/member-read.ts`) follows each path the formula reads
+  through the declared types: the card's own members, its parents', and those
+  of what it links to or contains. A name nothing declares isn't one, since a
+  subtype may have a field by that name, and nor is a `static`, a setter or a
+  `declare`. The modules it reads only for their types aren't in the report's
+  `files`.
 - **It reads its output back.** The result is parsed again, and each converted
   field, with its `{ as }` class, and each added helper must be exactly what
   the translator gave. If one
@@ -1133,13 +1154,14 @@ helper or other top-level statement that holds each one.
   markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
   so a card rejected only for a helper elsewhere gets no comment. A field left
-  with `import-cycle` or `class-name-hidden` gives a reason of that name at its
-  own span, because only the card's author can move the function or rename the
-  class expression.
+  with `import-cycle`, `class-name-hidden` or `reads-getter` gives a reason of
+  that name at its own span, because only the card's author can move the
+  function, rename the class expression or make the getter a field.
 - **`reason-messages.ts` holds one message for each code** the parser, the
   resolver and the translator give, and for `import-cycle`,
-  `class-name-hidden` and `table-changed`, with the link to its entry in
-  `docs/card-definition-syntax.md`. Those three and a code only the translator
+  `class-name-hidden`, `reads-getter` and `table-changed`, with the link to its
+  entry in `docs/card-definition-syntax.md`. Those four and a code only the
+  translator
   gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or

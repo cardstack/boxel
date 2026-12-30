@@ -602,6 +602,12 @@ refused: <reason>, resource …`. The lookup checks the grant before the
      renewing has no refresh token.
    - `wrong-resource`: the token was issued for another resource (its
      `resource` column).
+
+   A call to `/mcp` the controller admitted is a tool call from there on: a
+   refusal, error or slow answer is on its `tool-call` line on `boxel:mcp`,
+   which the `mcp-diagnosis` skill follows to the realm's procedures and
+   policy.
+
 8. **Did it stop later?** The user's grants, newest first:
 
 ```sql

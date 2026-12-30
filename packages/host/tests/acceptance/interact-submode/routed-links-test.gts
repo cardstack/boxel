@@ -1,5 +1,6 @@
 import { click, settled, waitFor, waitUntil } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import window from 'ember-window-mock';
 import { module, test } from 'qunit';
@@ -139,9 +140,7 @@ module('Acceptance | interact submode | routed links', function (hooks) {
       static displayName = 'Author';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Author) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
 
       // A linked author is itself a link to the author.

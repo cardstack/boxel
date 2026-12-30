@@ -6,6 +6,8 @@
 import { md5 } from 'super-fast-md5';
 
 import {
+  FORMULA_DIFFERENCE_MESSAGES,
+  differenceText,
   isCommented,
   reasonText,
   type FieldReport,
@@ -73,6 +75,15 @@ export interface AppliedCodemod {
   // that records none.
   revision?: string | null;
   previousRevision?: string | null;
+  // The files the commit changed, by path. Some only gained a comment.
+  // `putBack` is set on one that somebody has put back since to what it held
+  // before this commit or an earlier one.
+  files?: { path: string; putBack?: true }[];
+  // The fields it converted. `module` is a path.
+  fields?: ({
+    module: string;
+    definition: string;
+  } & Pick<FieldReport, 'field' | 'differsWhenEmpty'>)[];
   // Set when the commit only added helpers that another realm's fields call.
   forRealm?: string;
 }
@@ -99,6 +110,18 @@ export interface CodemodLeftover {
   needsPerson: boolean;
 }
 
+// How a formula's value can differ from the JavaScript's when a card leaves
+// something out.
+export interface CodemodDifference {
+  kind: FieldReport['differsWhenEmpty'][number]['kind'];
+  // What the formula gives, and what to write for it to give something else: in
+  // JavaScript for a field the codemod will convert, and in the formula for one
+  // it converted.
+  message: string;
+  // Where the code that differs is, when it isn't in the field's module.
+  because: CodemodCause | null;
+}
+
 export interface CodemodDefinition {
   module: string;
   definition: string;
@@ -107,22 +130,34 @@ export interface CodemodDefinition {
     field: string;
     // Leaves out the constants of a realm the caller can't read.
     inlined: FieldReport['inlined'];
-    // `because` is where the code that differs is, when it isn't the field's.
-    differsWhenEmpty: {
-      kind: FieldReport['differsWhenEmpty'][number]['kind'];
-      because: CodemodCause | null;
-    }[];
+    differsWhenEmpty: CodemodDifference[];
   }[];
   left: CodemodLeftover[];
 }
 
+// Everything the codemod changed in the realm, over all its commits there, less
+// the files somebody put back.
 export interface CodemodConversion {
-  // ISO 8601.
+  // When the newest commit was made, ISO 8601, and the revision that holds it.
   at: string | null;
   revision: string | null;
-  // The revision `boxel realm revert` takes to undo the conversion. It restores
-  // the whole realm, so it undoes later edits too.
+  // The revision `boxel realm revert` takes to undo the whole conversion: the
+  // one before the first conversion that still stands, meaning one with a file
+  // that nobody has put back since. It restores the whole realm, so it undoes
+  // later edits too. Null until the realm's history has recorded that
+  // conversion's commit, and once every file was put back.
   revertTo: string | null;
+  // The files it changed, by path. Some only gained a comment. When somebody
+  // put every one back, this is empty and `reverted` isn't.
+  files: string[];
+  // The fields it rewrote as formulas, as they were then: a later edit to a
+  // formula isn't seen here. The report no longer lists them in `converts`.
+  fields: {
+    module: string;
+    definition: string;
+    field: string;
+    differsWhenEmpty: CodemodDifference[];
+  }[];
 }
 
 export interface CodemodReport {
@@ -130,11 +165,20 @@ export interface CodemodReport {
   releasedAt: string;
   // When the realm's files were read for this report, ISO 8601.
   reportedAt: string;
-  // The newest conversion of the realm. Null before the first.
+  // The end of the notice period of a realm that will be converted, ISO 8601.
+  // An operator starts the conversion some time after it, or sooner if they
+  // waive the period. Null when the period hasn't started, when the codemod
+  // has nothing to change, and once the realm was converted.
+  convertsAfter: string | null;
+  // Null before the first conversion of the realm.
   conversion: CodemodConversion | null;
   // The files somebody put back after the codemod converted them, by path. The
   // codemod leaves them alone from then on.
   reverted: string[];
+  // How many places in the code a person has to change: one for each comment the
+  // codemod leaves. Several leftovers can share a comment, and one leftover can
+  // have several. The files in `unread` get none.
+  commentCount: number;
   // The definitions with something to convert or change.
   definitions: CodemodDefinition[];
   // The definitions whose cards stop being indexed once every card is indexed
@@ -185,9 +229,17 @@ export function realmsNamedIn(report: RealmReport): string[] {
 }
 
 export function codemodReport(
-  { report, applied, reverted, reportReleasedAt, dryRunAt }: ReleasedCodemod,
+  {
+    report,
+    applied,
+    reverted,
+    reportReleasedAt,
+    noticeReleasedAt,
+    dryRunAt,
+  }: ReleasedCodemod,
   // Whether the report's reader can read another realm, by identifier.
   canRead: (realm: string) => boolean,
+  noticePeriodMs: number,
 ): CodemodReport {
   let isReadable = (realm: string | null | undefined) =>
     realm === report.realm || (realm != null && canRead(realm));
@@ -195,6 +247,15 @@ export function codemodReport(
   let canSee = (module: string) => isReadable(realmOf.get(module));
   let causeIn = (module: string | undefined): CodemodCause | null =>
     module === undefined ? null : { module: canSee(module) ? module : null };
+  let differences = (
+    found: FieldReport['differsWhenEmpty'],
+    textOf: (kind: CodemodDifference['kind']) => string,
+  ): CodemodDifference[] =>
+    found.map(({ kind, module }) => ({
+      kind,
+      message: textOf(kind),
+      because: causeIn(module),
+    }));
   let isOwn = ownModulesOf(report);
   let leftover = (
     reason: ReportedReason,
@@ -210,18 +271,62 @@ export function codemodReport(
       needsPerson: isCommented(reason, isOwn),
     };
   };
-  let newest = conversionsOf(applied).at(-1);
+  let conversions = conversionsOf(applied).map(standingPart);
+  let newest = conversions.at(-1);
+  let firstStanding = conversions.find(
+    ({ files }) => !files || files.length > 0,
+  );
+  // A field that two conversions rewrote counts once.
+  let fields = new Map(
+    conversions
+      .flatMap(({ fields }) => fields ?? [])
+      .map((field) => [
+        JSON.stringify([field.module, field.definition, field.field]),
+        field,
+      ]),
+  );
+  // Stands in for the number of comments in a report from before one had it.
+  let commentedReasons = [
+    ...report.definitions.flatMap(({ reasons, fields }) => [
+      ...reasons,
+      ...fields.flatMap(({ reasons }) => reasons),
+    ]),
+    ...report.outsideDefinitions.map(({ code }) => ({ code })),
+  ].filter((reason) => isCommented(reason, isOwn));
   return {
     releasedAt: new Date(reportReleasedAt).toISOString(),
     reportedAt: new Date(dryRunAt).toISOString(),
+    convertsAfter:
+      !newest && noticeReleasedAt !== null && mayBeConverted(report)
+        ? new Date(noticeReleasedAt + noticePeriodMs).toISOString()
+        : null,
     conversion: newest
       ? {
           at: newest.at ? new Date(newest.at).toISOString() : null,
           revision: newest.revision ?? null,
-          revertTo: newest.previousRevision ?? null,
+          revertTo: firstStanding?.previousRevision ?? null,
+          files: [
+            ...new Set(
+              conversions.flatMap(({ files }) =>
+                (files ?? []).map(({ path }) => path),
+              ),
+            ),
+          ],
+          fields: [...fields.values()].map(
+            ({ module, definition, field, differsWhenEmpty }) => ({
+              module: `${report.realm}${module}`,
+              definition,
+              field,
+              differsWhenEmpty: differences(
+                differsWhenEmpty,
+                (kind) => FORMULA_DIFFERENCE_MESSAGES[kind],
+              ),
+            }),
+          ),
         }
       : null,
     reverted,
+    commentCount: report.summary.comments ?? commentedReasons.length,
     definitions: report.definitions.map(
       ({ module, definition, fields, reasons }) => ({
         module,
@@ -231,10 +336,7 @@ export function codemodReport(
           .map(({ field, inlined, differsWhenEmpty = [] }) => ({
             field,
             inlined: inlined.filter(({ module }) => canSee(module)),
-            differsWhenEmpty: differsWhenEmpty.map(({ kind, module }) => ({
-              kind,
-              because: causeIn(module),
-            })),
+            differsWhenEmpty: differences(differsWhenEmpty, differenceText),
           })),
         left: [
           ...reasons.map((reason) => leftover(reason, null)),
@@ -352,6 +454,18 @@ export function mayBeConverted({
 
 function conversionsOf(applied: AppliedCodemod[]): AppliedCodemod[] {
   return applied.filter(({ forRealm }) => !forRealm);
+}
+
+// A conversion with only the files and fields that nobody has put back since.
+function standingPart(conversion: AppliedCodemod): AppliedCodemod {
+  let { files, fields } = conversion;
+  let isPutBack = (module: string) =>
+    files?.some(({ path, putBack }) => path === module && putBack);
+  return {
+    ...conversion,
+    files: files?.filter(({ putBack }) => !putBack),
+    fields: fields?.filter(({ module }) => !isPutBack(module)),
+  };
 }
 
 function ownModulesOf({ files }: RealmReport): (module: string) => boolean {

@@ -31,6 +31,11 @@ export const POLICY_AUDIT_CONFIRMATION_HEADER =
 
 export const POLICY_OPENS_SHARES_CODE = 'policy-opens-shares-to-anonymous';
 
+// The title of the refusal a write gets for want of that confirmation, which
+// a caller that receives only the status and title tells it apart by.
+export const POLICY_OPENS_SHARES_TITLE =
+  'Confirm the shared keys this change opens';
+
 // One share the change opens to visitors.
 export interface PolicyShareAuditEntry {
   // The realm the share is in, which the policy governs.
@@ -106,11 +111,6 @@ export interface PolicyAuditOptions {
   confirmation: string | null;
   // Who is writing, for the notices.
   actor: string | null;
-  // The write is an OAuth caller's, which may not change what any realm's
-  // policy admits (ADR 021 §1.6): the realm refuses it if it would change
-  // `realm.json`'s `policy` or `config`, or write or remove the realm's
-  // policy card or any RealmPolicy card.
-  oauthCaller?: true;
 }
 
 // The confirmation a request's headers carry, if any.
@@ -125,13 +125,8 @@ export function policyAuditConfirmation(headers: {
 export function policyAuditOptions(
   confirmation: string | null,
   actor: string | null | undefined,
-  { oauthCaller = false }: { oauthCaller?: boolean } = {},
 ): PolicyAuditOptions {
-  return {
-    confirmation,
-    actor: actor ?? null,
-    ...(oauthCaller ? { oauthCaller: true as const } : {}),
-  };
+  return { confirmation, actor: actor ?? null };
 }
 
 // The audit a refusal carries, read back from an error document's `meta`, or

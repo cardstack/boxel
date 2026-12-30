@@ -19,6 +19,7 @@ export type ReasonCode =
   | TranslatorReasonCode
   | 'import-cycle'
   | 'class-name-hidden'
+  | 'reads-getter'
   | 'table-changed';
 
 const REFERENCE =
@@ -119,7 +120,7 @@ const TRANSLATOR_MESSAGES: Record<
   'has-parameters':
     "This computed field's function declares parameters, and it is called with none. Remove them, and read the card's fields in a BXL formula.",
   'this-escape':
-    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`.",
+    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`, and for the name of its realm, `realmName`.",
   'computed-member':
     "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':
@@ -134,6 +135,8 @@ const TRANSLATOR_MESSAGES: Record<
     "This computed field calls a function from a module that imports this one, directly or through others. As a BXL helper it might not exist yet when this class is defined. Move the function to a module that doesn't import this one, or write the value here as a BXL formula.",
   'class-name-hidden':
     'This computed field builds a value of a class that has the same name as the class expression around the field, so a formula here would name the wrong one. Rename the class expression.',
+  'reads-getter':
+    "This code reads a getter, a method or a property that isn't a field, on this card or on one it reaches. A formula reads only fields, so it would get null there. Make it a computed field with a formula of its own, or write what it gives into this one.",
   'table-changed':
     'This code changes a list or object that a computed field reads, or uses it in a way that could, such as returning it, or passing it to a function or a template. A formula would hold a copy that misses the change, so the field is still JavaScript. Only read the list or object here, or write the field as a BXL formula.',
   'missing-argument':

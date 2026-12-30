@@ -4,6 +4,7 @@ import GlimmerComponent from '@glimmer/component';
 
 import { CardDef, contains, field } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { provide } from 'ember-provide-consume-context';
 import { module, test } from 'qunit';
@@ -86,9 +87,7 @@ module('Integration | search-entries-result', function (hooks) {
       static displayName = 'Pet';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
     }
 

@@ -1414,9 +1414,9 @@ LIMIT 20;
 
 ### A prerender_html job's wait on its spawning passes
 
-An index pass enqueues its `prerender_html` job as soon as its invalidation set is fixed, mid-pass, but it takes its generation only when it commits. So the job's args name each spawning pass as `spawningIndexPasses: [{ jobId, passId }]`, where `passId` is the id its batch minted. The job's visits wait until each `passId` has a `realm_index_commits` row, or until that pass's job has stopped running without one (a failed commit, a deleted realm). In that case the job renders against the committed index and logs a `warn` naming the job and pass.
+An index pass enqueues its `prerender_html` job as soon as its invalidation set is fixed, mid-pass, but it takes its generation only when it commits. So the job's args name each spawning pass as `spawningIndexPasses: [{ jobId, passId, reservationId }]`, where `passId` is the id its batch minted and `reservationId` the attempt that ran it. The job's visits wait until each `passId` has a `realm_index_commits` row, or until that pass's job has stopped running without one (a failed commit, a deleted realm). In that case the job renders against the committed index and logs a `warn` naming the job and pass. While a worker holds the spawning job the wait has no ceiling, however long the pass takes. Once no worker has held any of the spawning jobs for 10 minutes, the job stops waiting and renders against the committed index, with the same `warn`. A dead worker whose reservation nobody closed counts as holding its job until `locked_until` passes, which on a from-scratch pass can be an hour or more after it died, and the 10 minutes start only then.
 
-The wait is keyed on the pass rather than the job because one job id can commit twice: a job whose reservation expires, or whose worker dies between its commit and its resolve, runs again under the same id with a new pass. A peer pass's commit never releases the wait either, even though it advances `current_generation`.
+The wait is keyed on the pass rather than the job because one job id can commit twice: a job whose reservation expires, or whose worker dies between its commit and its resolve, runs again under the same id with a new pass. When every spawning pass was replaced by such a retry, the job renders nothing and logs `rendering nothing: spawning index job <id> runs again without having committed pass <passId>`, because the retry queues its own render. A peer pass's commit never releases the wait either, even though it advances `current_generation`.
 
 A reconcile repair has no spawning passes, and waits on the committed `generation` it was spawned from, which its first probe passes. A job enqueued by a worker predating `spawningIndexPasses` waits for `current_generation` to reach its `generation`. Spawned jobs carry the generation their pass anticipated in `generation` too, but only an older worker reads it.
 
@@ -1446,8 +1446,8 @@ ORDER BY j.id DESC
 LIMIT 20;
 ```
 
-- **A long `spawn_gate_ms`** is the job waiting out its spawning pass's remaining runtime, not a slow render. On a from-scratch spawn it can cover most of the index pass.
-- **`spawner_commits` shorter than `spawning_passes`** means a pass never committed. The job rendered against whatever production held, and its log has a `rendering against the committed index: spawning index job <id> stopped running without committing pass <passId>` warning.
+- **A long `spawn_gate_ms`** is the job waiting out its spawning pass's remaining runtime, not a slow render. On a from-scratch spawn it can cover most of the index pass, which on a large realm is hours.
+- **`spawner_commits` shorter than `spawning_passes`** means a pass never committed. The job rendered against whatever production held, and its log has a `rendering against the committed index: spawning index job <id> stopped running without committing pass <passId>` warning (or `had not committed pass <passId> and no worker held it for 600000 ms`). If the realm's index then commits, the reconcile sweep finds those rows stale and renders them again.
 - **A row whose `generation` differs from `stampedFromIndexGeneration`** should not exist; the two are written together.
 
 ### What Mode K can't tell you
@@ -2261,20 +2261,20 @@ Telemetry here carries URLs, type keys, counts and timings, never field values.
 
 ### The "Indexing speedup" dashboard
 
-The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) charts these numbers for the time range, limited by its Realm picker. Its panels run the queries in the steps below, so start there for a trend or a ranking, and come back to SQL to filter further or to drill into one job. Each panel answers one question:
+The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) charts these numbers for the time range, limited by its Realm picker. Its first rows compare the shadow Node indexer (`node-index-diagnosis`); the rows in this table come after them, with the per-card cost last. The panels in the table run the queries in the steps below, so start there for a trend or a ranking, and come back to SQL to filter further or to drill into one job. Each panel answers one question:
 
 | Row                      | Panel                                                | What it answers                                                                                                                        |
 | ------------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Per-card browser cost    | Per-card cost (p50, p95, Cards measured)             | What one card costs the browser indexer, over the cards whose latest visit ran in the range (Step 1).                                  |
-|                          | Per-card cost over time (p50 / p95)                  | Whether that cost is moving since the last full reindex, bucketed by `diagnostics.indexedAt`.                                          |
-|                          | Per-card cost by realm                               | Which realms the browser indexer spends its time on: `total` is the sum of their cards' costs, and `errors` counts visits that failed. |
-|                          | Per-card cost by definition                          | Which definitions cost the most, by `types->>0`, with the realms each appears in.                                                      |
 | Write to queryable       | Write-to-queryable latency (p50 / p95)               | How long a write takes to become searchable, bucketed by when its pass finished (Step 2).                                              |
 |                          | Write-to-queryable latency by realm                  | Which realms wait longest, and how much of it is queue wait (`queue_p50`); hand a queue-bound realm to Mode P.                         |
 | Full reindex             | Full reindex p50 / p95 (per realm), Realms reindexed | How long a realm's from-scratch pass takes to make it searchable, and how many realms were reindexed (Step 3).                         |
 |                          | First enqueue to last commit                         | A fleet reindex's wall time, once the range is narrowed to that one wave.                                                              |
 |                          | Full reindexes                                       | Each from-scratch job, slowest first, with its queue wait and visit loop; `job_id` feeds Mode K.                                       |
 | Commit to prerender HTML | Commit-to-HTML latency (p50 / p95), by realm         | How far HTML trails the index, and which realms' HTML queues longest (Step 4).                                                         |
+| Per-card browser cost    | Per-card cost (p50, p95, Cards measured)             | What one card costs the browser indexer, over the cards whose latest visit ran in the range (Step 1).                                  |
+|                          | Per-card cost over time (p50 / p95)                  | Whether that cost is moving since the last full reindex, bucketed by `diagnostics.indexedAt`.                                          |
+|                          | Per-card cost by realm                               | Which realms the browser indexer spends its time on: `total` is the sum of their cards' costs, and `errors` counts visits that failed. |
+|                          | Per-card cost by definition                          | Which definitions cost the most, by `types->>0`, with the realms each appears in.                                                      |
 
 The per-card panels read `boxel_index`, which keeps only each card's newest row: a card counts once, at its latest visit, and a card re-indexed after the range ends drops out of it. They filter and bucket on `diagnostics.indexedAt`, when that visit ran, because `indexed_at` also moves when a render-only dependent's row is re-stamped without a visit. A visit whose render failed or timed out is counted at the time it took, since the browser paid it; a timeout can move p95 and `total` on its own, so check `errors` first. A full reindex replaces every card's row, so the over-time chart starts at the last one, and visits during it include the fleet's wait for a tab.
 

@@ -48,7 +48,7 @@ export class ImportLookup {
     }
     this.#modules.startRun();
     let targets = await importedTargets({ ir, source }, (identifier) =>
-      this.#modules.read(identifier, readAs, signal),
+      this.#modules.read(identifier, readAs, { signal }),
     );
     // Autofix writes a realm's URL as the prefix the realm is registered
     // under, and the rule sees the source after that.

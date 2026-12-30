@@ -270,6 +270,22 @@ check("a translated slice leads to its list's elements", () => {
   deepStrictEqual(wholeReads, ['from']);
 });
 
+check('a translated index leads to the element it picks', () => {
+  deepStrictEqual(jqMode('js_index(.items; 0) | .price').reads, [
+    'items.price',
+  ]);
+  deepStrictEqual(
+    jqMode(
+      'js_index(js_sort(js_spread(.items); [.items[] | [.rank]]; "a - b"); 0) | .price',
+    ).reads,
+    ['items', 'items.price', 'items.rank'],
+  );
+  // A key that isn't known still names one element, which isn't read whole.
+  const atKey = jqMode('js_index(.items; .at) | .price');
+  deepStrictEqual(atKey.reads, ['at', 'items', 'items.price']);
+  deepStrictEqual(atKey.wholeReads, ['at']);
+});
+
 check("a translated loop leads to its list's elements", () => {
   // Each variable the loop changes is a key of its own, so an item one of
   // them holds doesn't make the others' reads.

@@ -1,3 +1,4 @@
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { FieldContainer } from '@cardstack/boxel-ui/components';
@@ -138,9 +139,7 @@ export function setupOperatorModeTests(
       static displayName = 'Car';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Car) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -162,9 +161,7 @@ export function setupOperatorModeTests(
       static displayName = 'Pet';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -187,9 +184,7 @@ export function setupOperatorModeTests(
       @field preferredCarrier = contains(StringField);
       @field remarks = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: ShippingInfo) {
-          return this.preferredCarrier;
-        },
+        computeVia: bxl(jq`.preferredCarrier`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -255,14 +250,10 @@ export function setupOperatorModeTests(
       @field nicknames = containsMany(StringField);
       @field favoriteGames = containsMany(StringField);
       @field firstLetterOfTheName = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName[0];
-        },
+        computeVia: bxl(jq`js_index(.firstName; 0)`),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field address = contains(Address);
       static isolated = class Isolated extends Component<typeof this> {
@@ -316,9 +307,9 @@ export function setupOperatorModeTests(
       @field firstName = contains(StringField);
       @field lastName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Author) {
-          return [this.firstName, this.lastName].filter(Boolean).join(' ');
-        },
+        computeVia: bxl(
+          jq`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")`,
+        ),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -383,6 +374,7 @@ export function setupOperatorModeTests(
       @field name = contains(StringField);
       @field status = contains(StringField);
       @field cardTitle = contains(StringField, {
+        // @js-compute-fixture: it throws, and a formula gives null instead of an error
         computeVia: function (this: ExplodingCard) {
           if (this.status === 'boom') {
             throw new Error('Boom!');
@@ -433,9 +425,7 @@ export function setupOperatorModeTests(
       static displayName = 'Pet Room';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: PetRoom) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
     }
 

@@ -8,14 +8,13 @@ import {
   CardDef,
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Person extends CardDef {
   static displayName = 'Person';
   @field firstName = contains(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Person) {
-      return this.firstName;
-    },
+    computeVia: bxl(jq\`.firstName\`),
   });
   static isolated = class Isolated extends Component<typeof this> {
     <template>
@@ -40,6 +39,7 @@ export function compiledCard(
   return `
 import { contains, field, Component, CardDef } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { setComponentTemplate } from "@ember/component";
 import { createTemplateFactory } from "@ember/template-factory";
 export class Person extends CardDef {
@@ -54,9 +54,7 @@ export class Person extends CardDef {
   static {
     dt7948.g(this.prototype, "cardTitle", [field], function () {
       return contains(StringField, {
-        computeVia: function () {
-          return this.firstName;
-        }
+        computeVia: bxl(jq\`.firstName\`)
       });
     });
   }

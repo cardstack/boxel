@@ -9,15 +9,16 @@ import {
 import DateField from '@cardstack/base/date';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Speaker extends CardDef {
   static displayName = 'Speaker';
   @field fullName = contains(StringField);
   @field company = contains(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Speaker) {
-      return this.fullName ?? 'Unnamed speaker';
-    },
+    computeVia: bxl(
+      jq`if .fullName == null then "Unnamed speaker" else .fullName end`,
+    ),
   });
 }
 
@@ -36,13 +37,13 @@ export class Conference extends CardDef {
   @field venue = contains(StringField);
   @field sessions = containsMany(Session);
   @field sessionCount = contains(NumberField, {
-    computeVia: function (this: Conference) {
-      return this.sessions?.length ?? 0;
-    },
+    computeVia: bxl(
+      jq`((js_length(.sessions)) as $value | if $value == null then 0 else $value end)`,
+    ),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Conference) {
-      return this.name ?? 'Untitled conference';
-    },
+    computeVia: bxl(
+      jq`if .name == null then "Untitled conference" else .name end`,
+    ),
   });
 }

@@ -28,6 +28,7 @@ import {
   parseRealmsFromPayload,
   query,
   registeredRealmURL,
+  POLICY_OPENS_SHARES_TITLE,
   RESOURCE_ALREADY_EXISTS_TITLE,
   rri,
   isPrefixForm,
@@ -444,10 +445,8 @@ export function inProcessRealmAccess(
     // workspace the call names: the batch reaches the procedure as the
     // route's body carries it, so a batch the route would refuse is refused
     // here, all or nothing. It never waits for its index pass; a tool reads
-    // how indexing went separately (`indexingErrors`). An `/mcp` caller is
-    // always a signed-in OAuth caller, so the write is held to the
-    // policy-change guard (ADR 021 §1.6), and no confirmation or history
-    // header goes with it.
+    // how indexing went separately (`indexingErrors`). No confirmation or
+    // history header goes with it.
     atomicWrite: ({ realm, operations, writeId }, caller) =>
       runInRealm(host, realm, atomicWrite, caller, {
         input: ({ url }) => ({
@@ -526,10 +525,8 @@ export function inProcessRealmAccess(
     // Through the realm's own `execute`, as the card+source and octet-stream
     // writes are served, so the tool and the route write alike and refuse
     // alike for one user (ADR 057 §1.1). The realm holds the bytes to its
-    // own size limit for the file's kind, and an OAuth caller's write
-    // that would change what a realm's policy admits is refused `forbidden`
-    // (ADR 021 §1.6). `ifMatch` reaches the write as the route's `If-Match`
-    // does. The answer is where the file now is (where the card's type
+    // own size limit for the file's kind. `ifMatch` reaches the write as the
+    // route's `If-Match` does. The answer is where the file now is (where the card's type
     // declares its own `create`, where that minted the card), the version
     // the realm recorded for the bytes it holds, the one `readFile` reports.
     // The write carries the connector's writeId as its client request id, the
@@ -615,13 +612,11 @@ export function inProcessRealmAccess(
     // `DELETE`s are served, so the tool and the route remove alike and refuse
     // alike for one user (ADR 057 §1.1). `ifMatch` reaches the removal as the
     // route's `If-Match` does: a card's validator (`readCard`'s `etag`) for a
-    // card, a file's version (`readFile`'s `version`) for a file. An OAuth
-    // caller's removal of what decides a realm's policy is refused
-    // `forbidden` (ADR 021 §1.6). A card's removal waits for its own index
-    // pass within the route's bound; a file's doesn't wait, and answers the
-    // URL of the file it removed. Each carries the
-    // connector's writeId as its client request id, the one `indexingErrors`
-    // takes as `touchedBy`.
+    // card, a file's version (`readFile`'s `version`) for a file. A card's
+    // removal waits for its own index pass within the route's bound; a file's
+    // doesn't wait, and answers the URL of the file it removed. Each carries
+    // the connector's writeId as its client request id, the one
+    // `indexingErrors` takes as `touchedBy`.
     deleteCard: ({ url, ifMatch, writeId }, caller) =>
       runInRealm(host, url, deleteCard, caller, {
         input: ({ url }) => ({
@@ -651,11 +646,10 @@ export function inProcessRealmAccess(
     // and refuses an entry that writes, and a write batch is cleared at
     // write, as the route's `QUERY` and `POST` are. The batch waits for its
     // own indexing within the route's bound, never skipping it, so an entry
-    // answers whether its indexing landed in time (`meta.indexPending`). An
-    // OAuth caller's write that would change what a realm's policy admits is
-    // refused `forbidden` (ADR 021 §1.6), and so is a batch holding a
-    // `callApi`. The batch carries the connector's writeId as its client
-    // request id, the one `indexingErrors` takes as `touchedBy`. A write
+    // answers whether its indexing landed in time (`meta.indexPending`). A
+    // batch holding a `callApi` is refused `forbidden`. The batch carries the
+    // connector's writeId as its client request id, the one `indexingErrors`
+    // takes as `touchedBy`. A write
     // entry's `data.id` is answered as a URL: a realm registered under a
     // prefix answers its ids in prefix form (`@cardstack/catalog/…`), which
     // the connector can't place in the workspace it named by URL.
@@ -1643,6 +1637,16 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
   // such a refusal is named by its reason. A refusal for the connection's
   // rate or the server's load says when to call again.
   let { reason } = refusal;
+  // A write whose policy opens shared keys to people who aren't signed in
+  // lands only with a confirmation, which `/mcp` never sends (ADR 021 §1.6),
+  // so neither re-reading nor confirming gets it saved here.
+  if (opensSharedKeys(reason)) {
+    return {
+      refused: 'forbidden',
+      message: `${refusal.message.replace(/ Confirm to save it;.*$/, '')} This connection can't confirm that.`,
+      next: 'Tell the user that a person has to make this change in Boxel.',
+    };
+  }
   let answer: RealmRefusal = {
     refused: codeOf(refusal),
     message: refusal.message,
@@ -1806,6 +1810,28 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
           return 'authentication-required';
       }
     }
+  }
+}
+
+// The realm's refusal of a write for want of the confirmation of the shared
+// keys its policy change opens: a 409 titled so, by whichever write route.
+function opensSharedKeys(reason: Refusal['reason']): boolean {
+  switch (reason.code) {
+    case 'card-write-refused':
+    case 'file-write-refused':
+      return (
+        reason.error.status === 409 &&
+        'title' in reason.error &&
+        reason.error.title === POLICY_OPENS_SHARES_TITLE
+      );
+    case 'atomic-write-refused':
+      return (
+        reason.refused.as === 'card-error' &&
+        reason.refused.status === 409 &&
+        reason.refused.title === POLICY_OPENS_SHARES_TITLE
+      );
+    default:
+      return false;
   }
 }
 

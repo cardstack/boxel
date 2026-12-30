@@ -116,6 +116,7 @@ import { recordCurrentPricing } from './lib/metered-charge.ts';
 import { startRecordingFileTraffic } from './lib/file-traffic.ts';
 import { transpilerIdentity } from './lib/transpiler-identity.ts';
 import { ModuleCompilePool } from './lib/module-compile-pool.ts';
+import { NodeDefinitionPool } from './lib/node-definition-pool.ts';
 import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
 import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
@@ -777,11 +778,15 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // Compiles every mounted realm's modules on worker threads, so a large
   // module's compile holds up only its own request.
   let moduleCompilePool = new ModuleCompilePool();
+  // Parses and resolves modules for the realm server's Node definition
+  // builds on worker threads. Its threads start only when a build needs one.
+  let nodeDefinitionPool = new NodeDefinitionPool();
   let sessionSampling = startSessionSampling(new SessionProbe());
   let stopHealthSampler = startHealthSampler({
     connectionStats: () => dbAdapter.connectionStats,
     sessionStats: sessionSampling.latest,
     compilePoolStats: () => moduleCompilePool.takeStats(),
+    definitionPoolStats: () => nodeDefinitionPool.takeStats(),
   });
   let reconciler: RealmRegistryReconciler | undefined;
   let fileChangesListener: RealmFileChangesListener | undefined;

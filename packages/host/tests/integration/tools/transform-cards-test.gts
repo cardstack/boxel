@@ -1,6 +1,7 @@
 import { getOwner } from '@ember/owner';
 import type { RenderingTestContext } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, skip, test } from 'qunit';
 
@@ -80,9 +81,7 @@ module('Integration | tools | transform-cards', function (hooks) {
       @field name = contains(StringField);
       @field age = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
     }
 
@@ -91,9 +90,7 @@ module('Integration | tools | transform-cards', function (hooks) {
       @field name = contains(StringField);
       @field species = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
     }
 

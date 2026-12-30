@@ -11,7 +11,7 @@ import { messageFor, type ReasonCode } from './reason-messages.ts';
 // cause, so there is no comment to leave for its author.
 type WaitingCode = Exclude<
   LeftField['why'],
-  'rejected' | 'import-cycle' | 'class-name-hidden'
+  'rejected' | 'import-cycle' | 'class-name-hidden' | 'reads-getter'
 >;
 
 export type ReportedCode = ReasonCode | WaitingCode;
@@ -89,6 +89,10 @@ export interface RealmReport {
     fields: Record<FieldReport['outcome'], number>;
     // How many definitions have each reason.
     reasons: Partial<Record<ReportedCode, number>>;
+    // How many comments the codemod leaves on what a person has to change, one
+    // above each class member, class or other top-level statement with a reason.
+    // Absent in a report stored before reports counted them.
+    comments?: number;
   };
   // The definitions with something to convert or change. One that is in the
   // supported syntax already isn't here.
@@ -127,7 +131,7 @@ export interface RealmReport {
   // the type is compound or a boolean.
   unreadImports: ({ module: string; specifier: string } & Unread)[];
   // Every file the conversion read, those of other realms included. One read
-  // only for `stopsWorking` isn't here.
+  // only for `stopsWorking`, or for the types of what a field reads, isn't here.
   files: {
     module: string;
     realm: string;
@@ -185,6 +189,25 @@ const DIFFERENCE_MESSAGES: Record<DifferenceKind | EmptiedKind, string> = {
     'The JavaScript gives `false`. Write `this.friend?.active ?? false`, and `return false;` in place of a bare `return;`.',
 };
 
+// The same, for a field that is a formula already.
+export const FORMULA_DIFFERENCE_MESSAGES: Record<
+  FieldReport['differsWhenEmpty'][number]['kind'],
+  string
+> = {
+  date: 'The formula gives 1970 for an empty date. To give nothing instead, test for the date first, as in `if .due == null then null else … end`.',
+  number:
+    'The formula counts an empty number as 0, and joins an empty text as "null". For another value, give the empty one a fallback, as in `(.first // "")`.',
+  comparison:
+    'The formula compares an empty value as 0. To give nothing instead, test for the value first, as in `if .price == null then null else … end`.',
+  sort: 'The formula sorts an item with an empty key as 0. To put the item somewhere else, give the key a fallback, as in `($a.rank // 1000)`.',
+  text: 'The formula writes "null" for an empty value. To write nothing, give the value a fallback, as in `(.note // "")`.',
+  list: 'The formula gives `null` for an empty list, and a template or another field that loops over the list can then fail. To give an empty list, write a fallback, as in `(.friend.pets // [])`.',
+  compound:
+    "The formula gives `null` for an empty value, and a template or another field that reads a property of the value can then fail. To give a new instance, write a fallback and name the field's own type, as in ``bxl(jq`.friend.price // {}`, { as: Money })``.",
+  boolean:
+    'The formula gives `null` for an empty value, and a search for `false` no longer finds the card. To give `false`, write a fallback, as in `(.friend.active // false)`.',
+};
+
 function isWaiting(code: ReportedCode): code is WaitingCode {
   return Object.hasOwn(WAITING_MESSAGES, code);
 }
@@ -196,6 +219,20 @@ export function reasonText(code: ReportedCode): {
   link?: string;
 } {
   return isWaiting(code) ? { text: WAITING_MESSAGES[code] } : messageFor(code);
+}
+
+// What a formula gives when a card leaves something out, and how to write the
+// code so that it gives something else.
+export function differenceText(
+  kind: FieldReport['differsWhenEmpty'][number]['kind'],
+): string {
+  let message = DIFFERENCE_MESSAGES[kind];
+  if (kind === 'text') {
+    return `JavaScript writes "undefined" in the text, and the formula writes "null". To write neither, give the value a fallback. ${message}`;
+  }
+  return Object.hasOwn(BECOMES_NULL_TITLES, kind)
+    ? `The formula gives \`null\`, and a template, a search or another field that uses the value can then go wrong. ${message}`
+    : message;
 }
 
 // Whether the codemod leaves a comment for a reason. `isOwn` says which modules

@@ -23,6 +23,7 @@ import { ResultDetailGroup } from './result-detail-group.gts';
 import Box from '@cardstack/boxel-icons/box';
 import CircleCheck from '@cardstack/boxel-icons/circle-check';
 import CircleX from '@cardstack/boxel-icons/circle-x';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class InstantiateCardEntry extends FieldDef {
   static displayName = 'Instantiate Card Entry';
@@ -74,20 +75,16 @@ export class InstantiateResult extends ValidationResult {
   @field cardResults = containsMany(InstantiateCardEntry);
 
   @field cardsChecked = contains(NumberField, {
-    computeVia: function (this: InstantiateResult) {
-      return this.cardResults?.length ?? 0;
-    },
+    computeVia: bxl(
+      jq`((js_length(.cardResults)) as $value | if $value == null then 0 else $value end)`,
+    ),
   });
 
   @field cardsWithErrors = contains(NumberField, {
-    computeVia: function (this: InstantiateResult) {
-      return (this.cardResults ?? []).filter((c) => !!c.error).length;
-    },
+    computeVia: bxl(
+      jq`js_length([(if .cardResults == null then [] else .cardResults end)[] as $c | if ((js_truthy($c.error) | not) | not) then $c else empty end])`,
+    ),
   });
-
-  get resultLabel() {
-    return 'InstantiateResult';
-  }
 
   get cardsPassed() {
     return (this.cardsChecked ?? 0) - (this.cardsWithErrors ?? 0);

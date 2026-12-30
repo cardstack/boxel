@@ -495,21 +495,12 @@ async function definitionParseErrors(
   filename: string,
 ): Promise<LintMessage[]> {
   const { parseModuleIR } = await import('../module-ir/parse.ts');
-  let message: string;
-  let start = 0;
-  try {
-    const { parseError } = await parseModuleIR(filename, source);
-    if (!parseError) {
-      return [];
-    }
-    message = parseError.message;
-    start = parseError.span.start;
-  } catch (e) {
-    if (!(e instanceof RangeError)) {
-      throw e;
-    }
-    message = 'the module is nested too deeply to read its definitions';
+  const { parseError } = await parseModuleIR(filename, source);
+  if (!parseError) {
+    return [];
   }
+  const { message } = parseError;
+  const { start } = parseError.span;
   const before = source.slice(0, start).split(LINE_BREAK);
   return [
     {

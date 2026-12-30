@@ -119,6 +119,7 @@ module('Integration | tools | add-field-to-card-definition', function (hooks) {
       incomingRelativeTo: undefined,
       outgoingRelativeTo: undefined,
       outgoingRealmURL: undefined,
+      // @js-compute-fixture: the tool takes a JavaScript function and writes it as given
       computedFieldFunctionSourceCode: `
           function () {
             let prefix = this.firstName.length > 5 ? 'Big' : 'Lil';
