@@ -671,7 +671,7 @@ SELECT reason, count(*) AS definitions, count(DISTINCT realm_url) AS realms
  GROUP BY 1 ORDER BY 2 DESC;
 ```
 
-A field declared with a `field` or field call that doesn't come straight from `@cardstack/base/card-api`, such as one a realm module re-exports, isn't a mismatch: the definition is rejected with `platform-name-not-imported`, and its differences show the field as `missing-field`.
+A field declared with a `field` or field call that doesn't come straight from `@cardstack/base/card-api`, such as one a realm module re-exports, isn't a mismatch: the definition is rejected with `platform-name-not-imported`, and its differences show the field as `missing-field`. So is a module stored as compiled output, whose fields are `static { dt7948.g(this.prototype, "name", [field], …) }` blocks: it is rejected with `compiled-decorator`.
 
 ### Why was a definition rejected?
 

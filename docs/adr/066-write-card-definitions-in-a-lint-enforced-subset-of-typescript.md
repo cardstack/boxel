@@ -157,6 +157,7 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                          | Read                                          |
 | `@field` with any other initializer                                                                                          | Rejecting: `field-initializer`                |
 | A `field` or `operation` decorator, or a field call under `@field`, that isn't imported from its platform module (§1.2)      | Rejecting: `platform-name-not-imported`       |
+| A static block that applies `field` or `operation` as compiled output does, `dt7948.g(this.prototype, "name", [field], …)`   | Rejecting: `compiled-decorator`               |
 | `Type` as an identifier, `ns.Type`, an `enumField(Base, { … })` call (§1.5), or for links a thunk `() => Identifier`         | Read                                          |
 | Any other `Type` expression                                                                                                  | Rejecting: `non-reference-type`               |
 | `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                     | Read; any other: `operation-form`             |

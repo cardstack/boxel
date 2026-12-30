@@ -87,8 +87,8 @@ export interface ClassIR {
   // Declaration order.
   fields: FieldIR[];
   operations: OperationIR[];
-  // Members whose `field` or `operation` decorator isn't imported from its
-  // platform module, each holding a `platform-name-not-imported` marker. A
+  // Members whose `field` or `operation` decorator the parser can't read, each
+  // holding a `platform-name-not-imported` or `compiled-decorator` marker. A
   // class nearer a definition that declares the same name puts the marker
   // out of its reach. Absent when there are none.
   unreadMembers?: { name: string; span: Span }[];
@@ -219,6 +219,9 @@ export const unreadReasons = [
   // platform's but not imported from its module, such as one a realm module
   // re-exports
   'platform-name-not-imported',
+  // A static block that applies `field` or `operation` the way compiled output
+  // does, `dt7948.g(this.prototype, "name", [field], …)`
+  'compiled-decorator',
   // A bxl(fx/jq, …) call whose second argument isn't { as: Identifier }
   // (ADR 066 §1.8)
   'bxl-options',

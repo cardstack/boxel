@@ -69,6 +69,13 @@ export function readClassMembers(
   let serializerName: string | Unread | undefined;
 
   for (let member of body.body) {
+    if (member.type === 'StaticBlock') {
+      for (let applied of compiledDecorators(member, ctx)) {
+        ctx.marker('compiled-decorator', applied.call);
+        unreadMembers.push({ name: applied.name, span: spanOf(member) });
+      }
+      continue;
+    }
     if (
       member.type !== 'ClassProperty' &&
       member.type !== 'ClassMethod' &&
@@ -178,6 +185,50 @@ function platformLookalike(
     let name = ctx.platform.spelledName(d.expression);
     return name === 'field' || name === 'operation';
   });
+}
+
+// The members a static block decorates with `field` or `operation` the way
+// compiled output does: `static { dt7948.g(this.prototype, "name", [field],
+// function () { return contains(StringField); }); }`. Source a realm stores
+// already compiled runs in the browser with the fields, so each is reported
+// rather than skipped.
+function compiledDecorators(
+  block: t.StaticBlock,
+  ctx: ReaderContext,
+): { name: string; call: t.CallExpression }[] {
+  let found: { name: string; call: t.CallExpression }[] = [];
+  for (let statement of block.body) {
+    let call =
+      statement.type === 'ExpressionStatement'
+        ? unwrap(statement.expression)
+        : undefined;
+    if (
+      call?.type !== 'CallExpression' ||
+      call.callee.type !== 'MemberExpression' ||
+      call.callee.computed ||
+      call.callee.property.type !== 'Identifier' ||
+      call.callee.property.name !== 'g'
+    ) {
+      continue;
+    }
+    let [, nameArg, decoratorsArg] = call.arguments;
+    let name = nameArg ? stringValue(nameArg) : undefined;
+    let decorators =
+      decoratorsArg && unwrap(decoratorsArg).type === 'ArrayExpression'
+        ? (unwrap(decoratorsArg) as t.ArrayExpression).elements
+        : [];
+    let decorates = decorators.some((d) => {
+      if (!d || d.type === 'SpreadElement') {
+        return false;
+      }
+      let spelled = ctx.platform.of(d)?.name ?? ctx.platform.spelledName(d);
+      return spelled === 'field' || spelled === 'operation';
+    });
+    if (name !== undefined && decorates) {
+      found.push({ name, call });
+    }
+  }
+  return found;
 }
 
 // The names in a `static captures`, and which of them feeds the thumbnail. The

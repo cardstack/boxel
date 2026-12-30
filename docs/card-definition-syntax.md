@@ -237,6 +237,32 @@ export class Contact extends CardDef {
 
 **Fix:** import each one from `@cardstack/base/card-api`, or `@cardstack/base/operations` for `operation`.
 
+### `compiled-decorator`
+
+A file that holds compiled output, such as one saved back from the transpiled module, applies each field in a `static { … }` block instead of declaring it with `@field`. The browser runs it and gets the fields, but the parser reads only the source form, so the definition is rejected.
+
+**Allowed**
+
+```ts
+export class Contact extends CardDef {
+  @field email = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+export class Contact extends CardDef {
+  static {
+    dt7948.g(this.prototype, 'email', [field], function () {
+      return contains(StringField);
+    });
+  }
+}
+```
+
+**Fix:** replace the file with its source, where each field is written as `@field name = contains(Type)`.
+
 ## Classes
 
 A module may export any number of definitions, and a class doesn't have to be exported to be used as a field type or a parent in the same module. `export { A, B as C }`, `export { A } from './a'` and `export *` all work.

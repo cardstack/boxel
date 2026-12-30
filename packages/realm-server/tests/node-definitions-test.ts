@@ -1867,6 +1867,37 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a module stored as compiled output rejects its definition, rather than losing its fields', async function (assert) {
+      await edit(
+        'compiled.gts',
+        `
+          import { CardDef, field, contains } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          export class Compiled extends CardDef {
+            static displayName = "Compiled";
+            static {
+              dt7948.g(this.prototype, "label", [field], function () {
+                return contains(StringField);
+              });
+            }
+            #label = (dt7948.i(this, "label"), void 0);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}compiled.gts`);
+
+      let compiled = (await verdicts(clinic)).find(
+        (v) => v.name === 'Compiled',
+      );
+      assert.strictEqual(compiled?.verdict, 'rejected');
+      assert.deepEqual(compiled?.reasons, ['compiled-decorator']);
+      assert.deepEqual(
+        compiled?.differences,
+        [{ path: 'fields.label', code: 'missing-field' }],
+        'the tab has the field, which the Node builder could not read',
+      );
+    });
+
     test('an icon its module does not export is no icon, as it is in a tab, and the definition matches', async function (assert) {
       await edit(
         'caption.gts',

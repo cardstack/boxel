@@ -279,6 +279,11 @@ const UNREAD_FIXTURES: Record<
       "import { field as f } from './shared';\nexport class A extends CardDef { @f name = contains(StringField); }",
     at: '@f',
   },
+  'compiled-decorator': {
+    source:
+      'export class A extends CardDef { static { dt7948.g(this.prototype, "name", [field], function () { return contains(StringField); }); } }',
+    at: 'dt7948.g(this.prototype, "name", [field], function () { return contains(StringField); })',
+  },
   'bxl-options': {
     source:
       'export class A extends CardDef { @field name = contains(StringField, { computeVia: bxl(fx`1`, { as: StringField, extra: 1 }) }); }',

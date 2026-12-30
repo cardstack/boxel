@@ -67,6 +67,8 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
     "This code gives one of the card API's functions another name, passes it on, wraps it or reaches it with a computed key. Call the function itself wherever it is needed. To shorten its name, rename it in the import.",
   'platform-name-not-imported':
     "This field or operation gets `field`, `operation` or its field call from somewhere other than the card API's own module, such as a module of this realm that re-exports it. Import it directly from `@cardstack/base/card-api`, or `@cardstack/base/operations` for `operation`.",
+  'compiled-decorator':
+    'This class is compiled output: its fields are applied in `static { … }` blocks rather than declared with `@field`. Replace the file with its source, where each field is written as `@field name = contains(Type)`.',
   'bxl-options':
     "This formula has an option other than `as`, or an `as` that names a class it can't use. Remove every option but `as`, and export the field definition that `as` names. Before you remove `schema`, change each quoted field name to PascalCase, as in `TaxRate`, or it becomes text.",
   'non-realm-definition':

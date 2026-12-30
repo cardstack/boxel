@@ -64,6 +64,7 @@ const DEFINITION_MARKERS = new Set<UnreadReason>([
   'field-initializer',
   'operation-form',
   'platform-name-not-imported',
+  'compiled-decorator',
   'non-literal-serializer',
   'serializer-override',
 ]);
