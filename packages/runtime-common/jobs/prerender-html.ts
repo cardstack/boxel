@@ -49,10 +49,13 @@ export function mergePrerenderHtmlChanges(
 // job id alone cannot name the pass — a job whose reservation expires, or whose
 // worker dies between its commit and its resolve, runs again under the same id
 // and commits a second time — so the wait is on the pass id, and the job id
-// answers only whether the pass can still commit.
+// answers only whether the pass can still commit. The reservation is the
+// attempt that ran the pass: once the job has a later one, the pass never
+// commits. Null when the args don't name it.
 export interface SpawningIndexPass extends JSONTypes.Object {
   jobId: number;
   passId: string;
+  reservationId: number | null;
 }
 
 // A prerender-html job's `spawningIndexPasses`, or undefined when its args
@@ -64,13 +67,19 @@ export function parseSpawningIndexPasses(
   if (!Array.isArray(value)) {
     return undefined;
   }
-  return value.filter(
-    (pass): pass is SpawningIndexPass =>
-      !!pass &&
-      typeof pass === 'object' &&
-      typeof (pass as SpawningIndexPass).jobId === 'number' &&
-      typeof (pass as SpawningIndexPass).passId === 'string',
-  );
+  return value
+    .filter(
+      (pass): pass is SpawningIndexPass =>
+        !!pass &&
+        typeof pass === 'object' &&
+        typeof (pass as SpawningIndexPass).jobId === 'number' &&
+        typeof (pass as SpawningIndexPass).passId === 'string',
+    )
+    .map(({ jobId, passId, reservationId }) => ({
+      jobId,
+      passId,
+      reservationId: typeof reservationId === 'number' ? reservationId : null,
+    }));
 }
 
 // A prerender-html job normally floors one tier below the index pass that
