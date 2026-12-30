@@ -325,7 +325,7 @@ module(basename(import.meta.filename), function () {
       });
       assert.strictEqual(response.status, 422);
       assert.deepEqual(response.body.errors, [
-        `Your workspace ${holdingRealmURL} holds ${hostname}. Release the site name there before you claim it for another workspace.`,
+        `Your workspace ${holdingRealmURL} holds ${hostname}. Unmount it or unclaim the site name there before you claim it for another workspace.`,
       ]);
 
       const sameRealm = await makePostRequest(defaultToken, {

@@ -199,8 +199,10 @@ async function checkBoxelDomainAvailabilityRun(
 }
 
 // Why the caller can't claim a site name they already claimed, naming the
-// workspace that holds it so they know where to release it. Undefined when
-// someone else holds the name, whose workspace isn't the caller's to see.
+// workspace that holds it so they know where to free it. Undefined when
+// someone else holds the name, whose workspace isn't the caller's to see, and
+// when the claim names no workspace in the registry, which the caller
+// couldn't open.
 async function heldByCallerReason(
   dbAdapter: Reads['dbAdapter'],
   hostname: string,
@@ -208,9 +210,9 @@ async function heldByCallerReason(
   sourceRealmURL?: string,
 ): Promise<string | undefined> {
   let [claim] = await query(dbAdapter, [
-    `SELECT COALESCE(r.url, c.source_realm_url) AS realm_url
+    `SELECT r.url AS realm_url
        FROM claimed_domains_for_sites c
-       LEFT JOIN realm_registry r ON r.id = c.realm_id
+       JOIN realm_registry r ON r.id = c.realm_id
        WHERE c.hostname = `,
     param(hostname),
     ` AND c.user_id = `,
@@ -224,7 +226,7 @@ async function heldByCallerReason(
   if (realmURL === sourceRealmURL) {
     return `This workspace already holds ${hostname}`;
   }
-  return `Your workspace ${realmURL} holds ${hostname}. Release the site name there before you claim it for another workspace.`;
+  return `Your workspace ${realmURL} holds ${hostname}. Unmount it or unclaim the site name there before you claim it for another workspace.`;
 }
 
 async function readClaimedBoxelDomainRun(

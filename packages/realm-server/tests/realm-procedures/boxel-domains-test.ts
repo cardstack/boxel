@@ -144,7 +144,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         available: false,
         hostname,
         error: undefined,
-        reason: `Your workspace ${realmURL} holds ${hostname}. Release the site name there before you claim it for another workspace.`,
+        reason: `Your workspace ${realmURL} holds ${hostname}. Unmount it or unclaim the site name there before you claim it for another workspace.`,
       },
       'taken once claimed, naming the workspace that holds it',
     );

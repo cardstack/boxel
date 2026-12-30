@@ -230,6 +230,11 @@ module(basename(import.meta.filename), function () {
         'Should not have error for claimed subdomain',
       );
       assert.strictEqual(
+        responseBody.reason,
+        undefined,
+        "Should not name another user's workspace",
+      );
+      assert.strictEqual(
         responseBody.hostname,
         hostname,
         'Should return correct hostname',
@@ -239,6 +244,9 @@ module(basename(import.meta.filename), function () {
     test("should name the caller's own workspace that holds the subdomain", async function (assert) {
       const subdomain = 'shared-site';
       const hostname = `${subdomain}.${boxelSiteDomain}`;
+      await query(dbAdapter, [
+        `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES ('https://test-realm.com/first/', 'source', 'test/first', 'test-user')`,
+      ]);
 
       let { valueExpressions, nameExpressions } = asExpressions({
         user_id: user.id,
@@ -264,8 +272,34 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(
         response.body.reason,
-        `Your workspace https://test-realm.com/first/ holds ${hostname}. Release the site name there before you claim it for another workspace.`,
+        `Your workspace https://test-realm.com/first/ holds ${hostname}. Unmount it or unclaim the site name there before you claim it for another workspace.`,
         'Should name the workspace that holds it',
+      );
+    });
+
+    test("should not name a workspace for the caller's claim that no registry row matches", async function (assert) {
+      const subdomain = 'orphaned-site';
+
+      let { valueExpressions, nameExpressions } = asExpressions({
+        user_id: user.id,
+        source_realm_url: 'https://deleted-realm.com/',
+        hostname: `${subdomain}.${boxelSiteDomain}`,
+        claimed_at: Math.floor(Date.now() / 1000),
+      });
+      await query(
+        dbAdapter,
+        insert('claimed_domains_for_sites', nameExpressions, valueExpressions),
+      );
+
+      const response = await makeCheckBoxelDomainRequest(
+        defaultToken,
+        subdomain,
+      );
+      assert.false(response.body.available, 'Should be unavailable');
+      assert.strictEqual(
+        response.body.reason,
+        undefined,
+        'Should not send the caller to a workspace that is gone',
       );
     });
 
