@@ -158,11 +158,21 @@ export interface ProcedureCallEvent {
   totalMs: number;
 }
 
-// Test seam: when set, lines go to the sink instead of the logger.
-let procedureCallSink: ((event: ProcedureCallEvent) => void) | undefined;
+// What a call came to: what it answered, `executeProcedure`'s `Executed`
+// value, or what it threw.
+export type ProcedureCallOutcome = { answered: unknown } | { threw: unknown };
+
+// Test seam: when set, lines go to the sink instead of the logger. The sink
+// is also handed the call's outcome, so a test can compare what two
+// transports got for one call before either encodes it.
+let procedureCallSink:
+  | ((event: ProcedureCallEvent, outcome: ProcedureCallOutcome) => void)
+  | undefined;
 
 export function setProcedureCallSink(
-  sink: ((event: ProcedureCallEvent) => void) | undefined,
+  sink:
+    | ((event: ProcedureCallEvent, outcome: ProcedureCallOutcome) => void)
+    | undefined,
 ): void {
   procedureCallSink = sink;
 }
@@ -170,10 +180,13 @@ export function setProcedureCallSink(
 // Created lazily, as the other JSON channels' loggers are.
 let procedureCallLog: ReturnType<typeof logger> | undefined;
 
-function emitProcedureCall(event: ProcedureCallEvent): void {
+function emitProcedureCall(
+  event: ProcedureCallEvent,
+  outcome: ProcedureCallOutcome,
+): void {
   try {
     if (procedureCallSink) {
-      procedureCallSink(event);
+      procedureCallSink(event, outcome);
       return;
     }
     (procedureCallLog ??= logger(PROCEDURES_CHANNEL)).info(
@@ -195,23 +208,32 @@ export async function recordProcedureCall<R>(
   let gate = new GateTally();
   let started = performance.now();
   let step = () => run(recorder);
+  let outcome: ProcedureCallOutcome = { threw: undefined };
   try {
-    return storage
+    let answered = storage
       ? await storage.run({ ...storage.getStore(), gate }, step)
       : await step();
+    outcome = { answered };
+    return answered;
+  } catch (error) {
+    outcome = { threw: error };
+    throw error;
   } finally {
     let callId = currentCallId();
-    emitProcedureCall({
-      ...base,
-      ...(callId === undefined ? {} : { callId }),
-      ...recorder.outcome(),
-      clearance: recorder.clearance ?? 'failed',
-      clearanceMs: recorder.clearanceMs ?? elapsedMs(started),
-      gate: gate.outcome ?? 'none',
-      gateDecisions: gate.decisions,
-      gateMs: round(gate.ms),
-      totalMs: elapsedMs(started),
-    });
+    emitProcedureCall(
+      {
+        ...base,
+        ...(callId === undefined ? {} : { callId }),
+        ...recorder.outcome(),
+        clearance: recorder.clearance ?? 'failed',
+        clearanceMs: recorder.clearanceMs ?? elapsedMs(started),
+        gate: gate.outcome ?? 'none',
+        gateDecisions: gate.decisions,
+        gateMs: round(gate.ms),
+        totalMs: elapsedMs(started),
+      },
+      outcome,
+    );
   }
 }
 

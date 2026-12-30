@@ -434,7 +434,9 @@ A kind due on a realm for 3 hours without running also logs a warning, every
 3 hours while it still is.
 
 Liveness doesn't depend on the process: these queries read it from Postgres
-(`src/liveness.ts`), for a person to run. No alert uses them yet. Every shard's lease, with `$1` the shard count; a row
+(`src/liveness.ts`), for a person to run. The realm history alerts in
+`packages/observability` (`realm-history-group.json`, see its README's
+"Hosted alert rules") read the same state. Every shard's lease, with `$1` the shard count; a row
 with a null `holder` is a shard no task records:
 
 ```sql

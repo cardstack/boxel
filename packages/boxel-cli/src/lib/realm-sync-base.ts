@@ -55,20 +55,6 @@ function decodeAtomicResultId(id: string): string {
   }
 }
 
-// A realm refuses an OAuth caller's write whole when it would change what the
-// realm's policy admits: `realm.json`'s policy or config, or a policy card.
-// The CLI says what to do instead, since the same change works from the app
-// or a profile signed in with Matrix.
-const OAUTH_POLICY_REFUSAL =
-  /An app connected with OAuth may not change (?:realm\.json's policy or config|realm\.json|a policy card)/;
-
-export function describeOAuthPolicyRefusal(text: string): string | undefined {
-  let refusal = text.match(OAUTH_POLICY_REFUSAL)?.[0];
-  return refusal
-    ? `${refusal}. This profile is signed in with OAuth, which can't change who a realm admits: make this change in the Boxel app.`
-    : undefined;
-}
-
 // Builds a structured upload error: the message embeds the response
 // status + statusText + a snippet of the response body (the realm
 // returns useful detail there — size limits, missing scopes, etc.),
@@ -79,9 +65,8 @@ async function throwUploadError(
   relativePath: string,
 ): Promise<never> {
   const bodyText = await response.text().catch(() => '');
-  const refusal = describeOAuthPolicyRefusal(bodyText);
   const message = `Failed to upload ${relativePath}: ${response.status} ${response.statusText}${
-    refusal ? ` — ${refusal}` : bodyText ? ` — ${bodyText.slice(0, 200)}` : ''
+    bodyText ? ` — ${bodyText.slice(0, 200)}` : ''
   }`;
   const err = new Error(message) as Error & {
     status?: number;
@@ -158,6 +143,78 @@ const REMOTE_CONCURRENCY = 10;
 // outlast even the longer wait realmFetch allows.
 export const ATOMIC_BATCH_SIZE = 500;
 const MODULE_EXTENSIONS = /\.(gts|ts|gjs|js)$/;
+
+// How an /_atomic request the realm turned away for now (a 503 with
+// `Retry-After`, such as a write that waited past the realm's staging wait
+// limit behind earlier module passes) is sent again: after the interval the
+// realm names, capped at five seconds, at most three times. These are the
+// host app's limits for a write the realm refuses the same way; the host also
+// adds a random delay to spread out the many tabs it may be serving, which a
+// single CLI client doesn't need. The realm can hold each send before turning
+// it away: for its staging wait limit (30 seconds) when the request waits for
+// indexing, and for its write-lock wait (60 seconds by default) when another
+// writer holds the same files. A batch the realm keeps turning away is reported
+// after four such holds and up to fifteen seconds of waiting: about four
+// minutes when each send waits out the write lock.
+const MAX_UNAVAILABLE_RETRIES = 3;
+const MAX_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
+
+// Sends an /_atomic request, and sends it again when the realm turns it away
+// for now, within the limits above. The realm answers that way having written
+// nothing, except a batch whose modules landed before its cards were refused,
+// which says so in an error's `meta.modulesWritten`. That one is answered as
+// it is: sending it again could overwrite a module someone changed meanwhile.
+// `mayResend` is asked before each resend, and a batch it turns down is
+// answered with the refusal.
+async function sendRetryingUnavailable(
+  send: () => Promise<Response>,
+  mayResend?: () => Promise<boolean>,
+): Promise<Response> {
+  for (let retriesSent = 0; ; retriesSent++) {
+    const response = await send();
+    const retryAfter = response.headers.get('Retry-After');
+    if (
+      response.status !== 503 ||
+      retryAfter === null ||
+      retriesSent >= MAX_UNAVAILABLE_RETRIES ||
+      (await wrotePartOfIt(response))
+    ) {
+      return response;
+    }
+    // An HTTP-date or otherwise unreadable `Retry-After` counts as a second.
+    let seconds = Number(retryAfter);
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      seconds = 1;
+    }
+    seconds = Math.min(seconds, MAX_UNAVAILABLE_RETRY_AFTER_SECONDS);
+    console.log(
+      `  The realm is busy (503); sending the batch again in ${seconds}s`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    if (mayResend && !(await mayResend())) {
+      return response;
+    }
+    // Ends the response so its connection is free for the next send.
+    await response.body?.cancel();
+  }
+}
+
+// Whether a refused write says part of it was written (`meta.modulesWritten`
+// on one of its errors), read from a copy so the caller can still read the
+// response. A body that is not a JSON:API errors document says nothing.
+async function wrotePartOfIt(response: Response): Promise<boolean> {
+  try {
+    const doc = (await response.clone().json()) as {
+      errors?: { meta?: { modulesWritten?: unknown } }[];
+    };
+    return (
+      Array.isArray(doc?.errors) &&
+      doc.errors.some((error) => error?.meta?.modulesWritten === true)
+    );
+  } catch {
+    return false;
+  }
+}
 
 // Directories that should always be skipped during local file traversal,
 // regardless of .gitignore / .boxelignore content.
@@ -603,10 +660,15 @@ export abstract class RealmSyncBase {
   // mark. Binary uploads run concurrently with the text batches, so the
   // marked request is held back until every other request has been answered:
   // the last text batch, or the last binary file when there is no text.
+  //
+  // `realmMtimes` is the realm's mtimes the caller decided what to upload
+  // from. With it, a batch the realm turns away for now is sent again only
+  // while none of its files changed on the realm since; without it, the
+  // caller means to replace the realm's copies whatever they hold.
   protected async uploadFilesAtomic(
     files: Map<string, string>,
     addPaths: Set<string>,
-    opts?: { final?: boolean },
+    opts?: { final?: boolean; realmMtimes?: Map<string, number> },
   ): Promise<{
     succeeded: string[];
     unanswered: string[];
@@ -658,6 +720,7 @@ export abstract class RealmSyncBase {
         textEntries,
         addPaths,
         final ? { finalAfter: binaryUploads } : undefined,
+        opts?.realmMtimes,
       ),
     ]);
     if (heldBinary) {
@@ -771,6 +834,7 @@ export abstract class RealmSyncBase {
     textEntries: Array<[string, string]>,
     addPaths: Set<string>,
     last?: { finalAfter: Promise<unknown> },
+    realmMtimes?: Map<string, number>,
   ): Promise<{
     succeeded: string[];
     unanswered: string[];
@@ -793,6 +857,7 @@ export abstract class RealmSyncBase {
         batch,
         addPaths,
         isLast && Boolean(last),
+        realmMtimes,
       );
       succeeded.push(...outcome.succeeded);
       if (outcome.fatal) {
@@ -814,8 +879,9 @@ export abstract class RealmSyncBase {
     return { succeeded, unanswered: [], failed: [] };
   }
 
-  // POST one batch to /_atomic and decode the result. `fatal` is set when
-  // the server rejected the whole batch (non-201) — callers map that to a
+  // POST one batch to /_atomic and decode the result. A batch the realm turns
+  // away for now is sent again (see `sendRetryingUnavailable`). `fatal` is set
+  // when the server rejected the whole batch (non-201) — callers map that to a
   // top-level error message; `failed` carries the per-operation errors the
   // server returned alongside. `unanswered` means the request got no
   // response at all, so the batch may or may not have been written.
@@ -823,6 +889,7 @@ export abstract class RealmSyncBase {
     textEntries: Array<[string, string]>,
     addPaths: Set<string>,
     final = false,
+    realmMtimes?: Map<string, number>,
   ): Promise<{
     succeeded: string[];
     failed: UploadFailure[];
@@ -849,22 +916,45 @@ export abstract class RealmSyncBase {
     const url = this.options.waitForIndex
       ? `${this.normalizedRealmUrl}_atomic?waitForIndex=true`
       : `${this.normalizedRealmUrl}_atomic`;
+    // A resend replaces the realm's copies of the batch's files, so it goes
+    // out only while they are still the ones the caller compared against: the
+    // realm can hold a turned-away request long enough for someone to save a
+    // file in it. A realm whose mtimes can't be read says nothing either way,
+    // so its batch isn't sent again.
+    const mayResend = realmMtimes
+      ? async () => {
+          const now = await this.getRemoteMtimes();
+          const unchanged =
+            now.size > 0 &&
+            textEntries.every(([rel]) => now.get(rel) === realmMtimes.get(rel));
+          if (!unchanged) {
+            console.log(
+              '  Not sending the batch again: a file in it changed on the realm meanwhile, or its modification times could not be read',
+            );
+          }
+          return unchanged;
+        }
+      : undefined;
     let response: Response;
     try {
       response = await sendConfirmingPolicyAudit(
         (confirmation) =>
-          this.authenticator.authedRealmFetch(url, {
-            method: 'POST',
-            headers: this.writeHeaders(
-              {
-                ...confirmation,
-                'Content-Type': 'application/vnd.api+json',
-                Accept: 'application/vnd.api+json',
-              },
-              final,
-            ),
-            body: JSON.stringify({ 'atomic:operations': operations }),
-          }),
+          sendRetryingUnavailable(
+            () =>
+              this.authenticator.authedRealmFetch(url, {
+                method: 'POST',
+                headers: this.writeHeaders(
+                  {
+                    ...confirmation,
+                    'Content-Type': 'application/vnd.api+json',
+                    Accept: 'application/vnd.api+json',
+                  },
+                  final,
+                ),
+                body: JSON.stringify({ 'atomic:operations': operations }),
+              }),
+            mayResend,
+          ),
         this.options.confirmPolicyAudit,
       );
     } catch (err) {
@@ -924,22 +1014,6 @@ export abstract class RealmSyncBase {
       errorBody = JSON.parse(errorText) as typeof errorBody;
     } catch {
       // ignore JSON parse failures — fall through to the generic message
-    }
-
-    // Matched in the body as sent: the realm answers this refusal with a
-    // top-level `message`, not a JSON:API `errors` list.
-    const refusal = describeOAuthPolicyRefusal(errorText);
-    if (refusal) {
-      // The whole batch was refused for this one reason; no file failed on
-      // its own.
-      return {
-        succeeded: [],
-        failed: [],
-        fatal: {
-          status: response.status,
-          message: `Atomic upload failed: ${response.status} ${response.statusText}. ${refusal}`,
-        },
-      };
     }
 
     const failed: UploadFailure[] = (errorBody.errors ?? []).map((e) => {
@@ -1072,11 +1146,8 @@ export abstract class RealmSyncBase {
     );
 
     if (!response.ok && response.status !== 404) {
-      const refusal = describeOAuthPolicyRefusal(
-        await response.text().catch(() => ''),
-      );
       throw new Error(
-        `Failed to delete: ${response.status} ${response.statusText}${refusal ? ` — ${refusal}` : ''}`,
+        `Failed to delete: ${response.status} ${response.statusText}`,
       );
     }
 
