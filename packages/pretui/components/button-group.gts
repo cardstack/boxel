@@ -18,7 +18,7 @@ import type { ButtonShape } from './button';
 // `initial` so recipe fallbacks re-engage), while @appearance restates the
 // five recipe declarations at group specificity — appearance recipes are
 // attribute-selected in Button, so they cannot travel as inherited props;
-// the formulas are copied verbatim from button.gts and read the same
+// the formulas are copied from button.gts, except outlined's hover, and use its
 // tone vars. Dropped (wave-0): WA's slotted radio-button support and its
 // focus/hover class relay (CSS handles both here).
 
@@ -166,7 +166,8 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         }
         /* ── appearance inheritance: Button's recipes restated at group
            specificity. They only set Button's paint vars, so the formulas
-           must stay identical to button.gts. ── */
+           must stay identical to button.gts, except outlined's hover: it
+           fills here, where a standalone button strengthens its edge. ── */
         .pretui-btngroup[data-appearance] :deep(.pretui-btn[data-appearance]) {
           --pretui-btn-surface: initial;
           --pretui-btn-surface-hover: initial;
@@ -190,9 +191,9 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         }
         .pretui-btngroup[data-appearance='outlined'] :deep(.pretui-btn[data-appearance]) {
           --pretui-btn-surface: var(--pretui-button-secondary-bg, transparent);
+          --pretui-btn-surface-hover: color-mix(in oklch, var(--pretui-btn-tint) 18%, var(--pretui-button-secondary-bg, transparent));
           --pretui-btn-surface-open: color-mix(in oklch, var(--pretui-btn-tint) 10%, var(--pretui-button-secondary-bg, transparent));
           --pretui-btn-edge: var(--pretui-button-edge, var(--pretui-btn-hairline, color-mix(in oklch, var(--pretui-tone) 45%, var(--border))));
-          --pretui-btn-edge-hover: color-mix(in oklch, var(--foreground) 30%, var(--pretui-btn-edge));
           --pretui-btn-text: var(--pretui-button-fg, var(--pretui-btn-ink, color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))));
           --pretui-btn-text-hover: var(--pretui-button-fg, var(--pretui-btn-ink, color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))));
         }
