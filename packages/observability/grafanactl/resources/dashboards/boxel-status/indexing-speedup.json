@@ -218,8 +218,7 @@
           },
           "textMode": "auto",
           "text": {
-            "titleSize": 20,
-            "valueSize": 48
+            "titleSize": 20
           }
         },
         "pluginVersion": "12.4.3",
