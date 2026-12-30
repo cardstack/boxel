@@ -389,6 +389,9 @@ export interface RenderSettleReport {
   storeLoadMs: number;
   frameWaitMs: number;
   totalMs: number;
+  // Present when the loop ran out of passes with loads still starting, so
+  // what was rendered hadn't settled.
+  gaveUp?: true;
 }
 
 // Per-render computed-field counters captured by the host's render.meta
@@ -1075,6 +1078,24 @@ export interface ModuleRenderResponse extends ModulePrerenderModel {
   meta?: PrerenderResponseMeta;
 }
 
+// The icon of one definition, rendered from its class without a card.
+export interface DefinitionIconPrerenderModel {
+  // The definition's module and the name it is exported as.
+  id: string;
+  name: string;
+  nonce: string;
+  status: 'ready' | 'error';
+  // The markup a card of this type gets from its icon route. Null exactly when
+  // `status` is `error`, and `error` then says why.
+  iconHTML: string | null;
+  error?: ErrorEntry;
+}
+
+export interface DefinitionIconRenderResponse extends DefinitionIconPrerenderModel {
+  // See ModuleRenderResponse.meta.
+  meta?: PrerenderResponseMeta;
+}
+
 export interface PrerenderResponseMeta {
   // Aggregated diagnostic payload — server-observed timings
   // (launchMs, waits, renderElapsedMs, totalElapsedMs from
@@ -1562,6 +1583,11 @@ export type ModulePrerenderArgs = {
   priority?: number;
 };
 
+// `url` is the definition's module and `name` the name it is exported as.
+export type DefinitionIconPrerenderArgs = ModulePrerenderArgs & {
+  name: string;
+};
+
 export type PrerenderCardArgs = ModulePrerenderArgs;
 
 // Canonical ordering for the composite "visit" prerender. The server-side
@@ -2046,6 +2072,11 @@ export interface Prerenderer {
   prerenderCapture?(
     args: CapturePrerenderArgs,
   ): Promise<CapturePrerenderResponse>;
+  // Optional for the same reason: render the icon a definition declares,
+  // without a card of that type.
+  prerenderDefinitionIcon?(
+    args: DefinitionIconPrerenderArgs,
+  ): Promise<DefinitionIconRenderResponse>;
 }
 
 export type RealmAction = 'read' | 'write' | 'realm-owner' | 'assume-user';
