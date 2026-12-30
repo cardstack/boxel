@@ -1376,6 +1376,39 @@ module(basename(import.meta.filename), function (hooks) {
         'and no read predicate was evaluated for the read',
       );
     });
+
+    test('a batch sent as a read is refused its write without asking the policy', async function (assert) {
+      let batch = await request
+        .post(`${path(EDUCATION)}_operations`)
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', SupportedMimeType.BoxelOperations)
+        .set('Content-Type', SupportedMimeType.BoxelOperations)
+        .set('Authorization', AUTH.reader())
+        .send(
+          envelope(
+            invoke('read', { href: ROOM_205 }),
+            invoke('update', {
+              href: BULLETIN_1,
+              data: {
+                type: 'card',
+                attributes: { body: 'Posted by a reader' },
+                meta: { adoptsFrom: adoptsFrom(BULLETIN) },
+              },
+            }),
+          ),
+        );
+      assert.strictEqual(batch.status, 400, 'the batch is refused');
+      assert.strictEqual(
+        errorOf(batch).code,
+        'wrong-entry-point',
+        'as a write in a read-only batch, which the reader may be told',
+      );
+      assert.strictEqual(
+        gateStats().policyLoads,
+        0,
+        'and the policy that grants the update was never loaded',
+      );
+    });
   });
 
   module('HEAD', function () {
@@ -1763,13 +1796,34 @@ module(basename(import.meta.filename), function (hooks) {
           .set('Content-Type', SupportedMimeType.BoxelOperations)
           .set('Authorization', AUTH.teacher())
           .send(envelope(...entries));
+      let before = gateStats().predicateEvaluations;
       let existing = await query(invoke('delete', { href: ROOM_205 }));
       let missing = await query(invoke('delete', { href: ROOM_999 }));
+      // A QUERY can't write, so the batch refuses a write the policy grants
+      // outright with the same answer, and never runs the delete's predicate.
+      let granted = await query(
+        invoke('rename', { href: ROOM_204, data: { title: 'Room 204B' } }),
+      );
       assert.strictEqual(existing.status, 404, 'QUERY: a card that exists');
       assert.strictEqual(
         existing.text,
         missing.text,
         'QUERY: the same answer as one that does not',
+      );
+      assert.strictEqual(
+        granted.text,
+        missing.text,
+        'QUERY: and as a write the policy grants',
+      );
+      assert.strictEqual(
+        gateStats().predicateEvaluations,
+        before,
+        'QUERY: no predicate was evaluated for any of them',
+      );
+      assert.strictEqual(
+        await titleOf(ROOM_204),
+        'Room 204',
+        'QUERY: renamed nothing',
       );
       let first = await operations(
         EDUCATION,

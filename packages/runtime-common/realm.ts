@@ -11023,7 +11023,12 @@ export class Realm {
     // batch would put that many point reads on the pool at once and reach the
     // staging limiter only after the pool was already spent.
     let outcomes = await settledWithin(STAGING_WIDTH, entries, (entry) =>
-      this.#resolveEnvelopeEntry(core, entry, scope),
+      this.#resolveEnvelopeEntry(
+        core,
+        entry,
+        scope,
+        clearance.level === 'read',
+      ),
     );
     let fulfilled = (outcome: (typeof outcomes)[number]) =>
       (outcome as PromiseFulfilledResult<ResolvedEnvelopeEntry>).value;
@@ -11074,7 +11079,9 @@ export class Realm {
       // `QUERY` is the read-only spelling, cleared at read — so a write
       // reaching here arrived on a call that was only authorized to read.
       // Refused before anything is staged rather than let through to a
-      // permission check that already passed for the wrong question.
+      // permission check that already passed for the wrong question. The gate
+      // evaluated no grant for it, and refused it already for a caller the
+      // realm ACL declined outright (see `GatedResolveOptions.readOnly`).
       if (clearance.level === 'read') {
         let write = resolved.find(({ definition }) => isWrite(definition.base));
         if (write) {
@@ -11502,6 +11509,7 @@ export class Realm {
     core: OperationCore,
     entry: EnvelopeEntry,
     scope: OperationScope,
+    readOnly: boolean,
   ): Promise<ResolvedEnvelopeEntry> {
     try {
       // Canonicalized once, here, and everything downstream sees the result:
@@ -11542,6 +11550,7 @@ export class Realm {
         scope,
         {
           ...storedFile,
+          ...(readOnly ? { readOnly: true } : {}),
           // Where the entry's card lands if it creates one: a named create
           // mints the type its declaration names, and the base create the
           // type its resource adopts. An envelope create names no directory,
