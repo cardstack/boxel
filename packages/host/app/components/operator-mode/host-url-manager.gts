@@ -65,8 +65,9 @@ const HOME_PAGE_RECHECK_ATTEMPTS = 20;
 // component renders: it mounts the realm at addresses, lists its host URLs,
 // marks one canonical and unmounts them. A host URL serves the realm live, so
 // there is nothing to publish and no progress to show. Sites published with v1
-// are copies: the dialog lists them with one action, Remove, and offers to
-// take over their address, which keeps the copy's files as a private workspace.
+// are copies: the dialog lists them with one action, Remove or Unpublish, and
+// offers to take over their address. Unpublishing a copy, or taking over its
+// address, keeps its files as a private workspace.
 
 interface ContentArgs {
   realmURL: string;
@@ -602,6 +603,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         <:default>{{this.loadError}}</:default>
         <:action>
           <Button
+            class='retry'
             @tone='neutral'
             @appearance='outlined'
             @size='sm'
@@ -815,6 +817,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-sm);
         line-height: var(--boxel-line-height-sm);
+      }
+      /* Stands out from the alert's tint. */
+      .retry {
+        --pretui-button-secondary-bg: var(--background);
       }
       .section {
         display: flex;
