@@ -1381,7 +1381,7 @@ export class Issue extends CardDef {
           overflow: hidden;
         }
         .meta-depends-on.has-blocked-dependency {
-          color: var(--destructive, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .blocked-dependency-dot {
           display: inline-block;
@@ -3076,14 +3076,17 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
   handleChange = (newPlacements: KanbanPlacement[]) => {
     let cards = this.args.model?.cards ?? [];
     let fieldName = this.groupByFieldName;
+    // Every card's placement comes through here, not only the moved one's. A
+    // card whose value has no column sits in a fallback column, so its value
+    // changes only when the card changes column.
+    let previousColumns = new Map(
+      this.placements.map((p) => [p.index, p.columnId]),
+    );
     this.args.model.placements = newPlacements.map((p) => {
       let card = cards[p.index] as any;
-      if (card) {
-        if (p.columnId === 'uncategorized') {
-          (card as any)[fieldName] = undefined;
-        } else if ((card as any)[fieldName] !== p.columnId) {
-          (card as any)[fieldName] = p.columnId;
-        }
+      if (card && previousColumns.get(p.index) !== p.columnId) {
+        card[fieldName] =
+          p.columnId === 'uncategorized' ? undefined : p.columnId;
       }
       return Object.assign(new KanbanBoardPlacement(), {
         itemId: card?.id ?? '',
