@@ -33,6 +33,12 @@ import type * as CardAPI from '@cardstack/base/card-api';
 // indexer reads the file again minutes later (`fileReadFailure`).
 const READ_RETRY_DELAYS_MS = [250, 1000];
 
+// A try that took longer than this to fail isn't followed by another. A server
+// that answers a database timeout with a 500 takes 10 s to do it, and the
+// extract shares the render's timeout with the card it belongs to, so waiting
+// that out again could cost the card its finished result too.
+const READ_RETRY_MAX_TRY_MS = 2000;
+
 export type FileDefExport = {
   extractAttributes: (
     url: string,
@@ -297,11 +303,18 @@ export class FileDefAttributesExtractor {
 
   async #fetch(): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
+      let startedAt = performance.now();
       try {
         return await this.#fetchOnce();
       } catch (error) {
         let delay = READ_RETRY_DELAYS_MS[attempt];
-        if (delay === undefined || !this.#isWorthRetrying(error)) {
+        let failedSlowly =
+          performance.now() - startedAt > READ_RETRY_MAX_TRY_MS;
+        if (
+          delay === undefined ||
+          failedSlowly ||
+          !this.#isWorthRetrying(error)
+        ) {
           this.#noteReadError(error);
           throw error;
         }

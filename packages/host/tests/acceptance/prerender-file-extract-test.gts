@@ -18,6 +18,7 @@ import {
 
 import type RenderFileExtractRoute from '@cardstack/host/routes/render/file-extract';
 import type RenderStoreService from '@cardstack/host/services/render-store';
+import { scheduleNativeTimeout } from '@cardstack/host/utils/render-timer-stub';
 
 import {
   getDbAdapter,
@@ -673,7 +674,10 @@ boxel:
   // Answers each read of `url` with the next of `answers`, then lets reads
   // through, as it does for an answer that is undefined. Returns the count of
   // the reads it saw.
-  function answerReads(url: string, answers: ((() => Response) | undefined)[]) {
+  function answerReads(
+    url: string,
+    answers: ((() => Response | Promise<Response>) | undefined)[],
+  ) {
     let reads = { count: 0 };
     getService('network').mount(
       async (request: Request) =>
@@ -746,6 +750,23 @@ boxel:
       assert.strictEqual(seen.count, reads, 'how often the file was read');
     });
   }
+
+  test('a read that is slow to fail is not tried again', async function (assert) {
+    let url = fileURL('recipe.md');
+    let seen = answerReads(
+      url,
+      Array(20).fill(async () => {
+        await new Promise<void>((resolve) =>
+          scheduleNativeTimeout(resolve, 2500),
+        );
+        return badGateway();
+      }),
+    );
+    let result = await extractAs(url, '.md');
+    assert.strictEqual(result.status, 'error');
+    assert.true(result.error?.error.fileReadFailure);
+    assert.strictEqual(seen.count, 1);
+  });
 
   test('a read the realm refuses is an error that is not marked as one that may pass', async function (assert) {
     let url = fileURL('recipe.md');
