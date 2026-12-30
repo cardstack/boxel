@@ -728,7 +728,7 @@ boxel:
       answer: () => new Response('Internal Server Error', { status: 500 }),
       reads: 3,
     },
-    { failure: 'a network failure', answer: networkFailure, reads: 3 },
+    { failure: 'a network failure', answer: networkFailure, reads: 2 },
     {
       failure: 'a 404',
       answer: () => new Response('Not Found', { status: 404 }),

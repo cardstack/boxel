@@ -313,7 +313,7 @@ export class FileDefAttributesExtractor {
         if (
           delay === undefined ||
           failedSlowly ||
-          !this.#isWorthRetrying(error)
+          !this.#isWorthRetrying(error, attempt)
         ) {
           this.#noteReadError(error);
           throw error;
@@ -327,12 +327,14 @@ export class FileDefAttributesExtractor {
 
   // Whether the same read can succeed a moment later: the server or the network
   // failed it, or the auth guard did. The guard fails a read with a refusal
-  // that another request may have met before it. A 404 isn't tried again: when
-  // the file is there and the server doesn't see it yet, that lasts up to a
-  // minute.
-  #isWorthRetrying(error: unknown): boolean {
+  // that another request may have met before it. A network failure is tried
+  // again once, which is enough for a dropped connection. A server that is down
+  // refuses every file of the pass, and is down for longer than the waits. A
+  // 404 isn't tried again: when the file is there and the server doesn't see it
+  // yet, that lasts up to a minute.
+  #isWorthRetrying(error: unknown, attempt: number): boolean {
     if (!isCardError(error)) {
-      return true;
+      return attempt === 0;
     }
     return (
       !error.sessionExpired &&
