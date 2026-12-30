@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import { Loader, VirtualNetwork } from '@cardstack/runtime-common';
 import { transpileJS } from '@cardstack/runtime-common/transpile';
+import { canEvaluateStrings } from '@cardstack/runtime-common/script-evaluation';
 
 // The realm transpiles card source before the loader ever sees it, and that
 // transpile is what turns `import(spec)` into
@@ -228,6 +229,18 @@ module(basename(import.meta.filename), function () {
           'the rejection came from the loader, not from the deadline',
         );
       }
+    });
+  });
+
+  // The inline-script evaluator exists for pages whose policy refuses eval.
+  // Node has no such policy and no document to put a script in.
+  module('module evaluation', function () {
+    test('Node evaluates modules with eval', async function (assert) {
+      assert.true(canEvaluateStrings());
+      let { consumer } = await makeConsumer((virtualNetwork) =>
+        virtualNetwork.shimModule('sync-shimmed-pkg', { value: 'sync' }),
+      );
+      assert.strictEqual(typeof consumer.loadSync, 'function');
     });
   });
 });
