@@ -214,12 +214,31 @@ export class ObjectStore {
       return { id, written: false };
     }
     let directory = join(this.#gitDir, 'objects', id.slice(0, 2));
-    await mkdir(directory, { recursive: true });
     let temp = join(
       directory,
       `tmp_obj_${process.pid}_${Math.random().toString(36).slice(2, 10)}`,
     );
-    let handle = await open(temp, 'wx', 0o444);
+    // A maintenance pass's `git repack -d` removes every fan-out directory
+    // it finds empty, and runs alongside recording, so the directory can go
+    // between creating it and opening the temp file in it. Once the temp
+    // file is open the directory isn't empty, and stays. Linux reports the
+    // gone directory as ENOENT; macOS reports a file created in a directory
+    // as it is removed as EINVAL.
+    let handle: Awaited<ReturnType<typeof open>>;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await mkdir(directory, { recursive: true });
+        handle = await open(temp, 'wx', 0o444);
+        break;
+      } catch (error: any) {
+        if (
+          !['ENOENT', 'EINVAL'].includes(error?.code) ||
+          attempt === MAX_OPEN_ATTEMPTS
+        ) {
+          throw error;
+        }
+      }
+    }
     try {
       await handle.writeFile(await deflateAsync(framed(type, body)));
       await handle.sync();
@@ -258,6 +277,10 @@ async function freshen(path: string): Promise<boolean> {
 }
 
 const UNFRESHENABLE = new Set(['ENOENT', 'EPERM', 'EACCES', 'EROFS']);
+
+// How many times a write tries to create its fan-out directory and open its
+// temp file there, while a repack keeps removing the directory.
+const MAX_OPEN_ATTEMPTS = 5;
 
 // The removal under way in each repo, by its resolved path: the objects
 // written or freshened since it began, and the removals started.

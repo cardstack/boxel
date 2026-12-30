@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rmdir,
   rm,
   stat,
   symlink,
@@ -217,6 +218,50 @@ module('git objects', (hooks) => {
       "its modification time is refreshed, which git prune's expiry reads",
     );
     assert.strictEqual(after.mode & 0o777, 0o444, 'objects are read-only');
+  });
+
+  test('a write survives a repack removing empty fan-out directories as it writes', async (assert) => {
+    // As `git repack -d` does, a loop removes every fan-out directory it
+    // finds empty while the writes run.
+    let objects = join(gitDir, 'objects');
+    let writing = true;
+    let sweeping = (async () => {
+      while (writing) {
+        for (let name of await readdir(objects)) {
+          if (/^[0-9a-f]{2}$/.test(name)) {
+            await rmdir(join(objects, name)).catch(() => {});
+          }
+        }
+      }
+    })();
+    let failures: string[] = [];
+    try {
+      for (let batch = 0; batch < 30; batch++) {
+        let results = await Promise.allSettled(
+          Array.from({ length: 100 }, (_, i) =>
+            store.writeBlob(`blob ${batch * 100 + i}`),
+          ),
+        );
+        for (let result of results) {
+          if (result.status === 'rejected') {
+            failures.push(String(result.reason));
+          } else {
+            // Emptied again, so the next batch writes into directories the
+            // loop can remove.
+            await rm(store.pathOf(result.value.id), { force: true });
+          }
+        }
+      }
+    } finally {
+      writing = false;
+      await sweeping;
+    }
+    assert.deepEqual(failures, [], 'every write succeeded');
+    let { id } = await store.writeBlob('written after the loop');
+    assert.strictEqual(
+      await git(gitDir, 'cat-file', 'blob', id),
+      'written after the loop',
+    );
   });
 
   test("a removal keeps an object a write uses once it has begun, whatever the object's age, and a write during a removal writes the object again", async (assert) => {
