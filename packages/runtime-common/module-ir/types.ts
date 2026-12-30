@@ -87,6 +87,11 @@ export interface ClassIR {
   // Declaration order.
   fields: FieldIR[];
   operations: OperationIR[];
+  // Members whose `field` or `operation` decorator isn't imported from its
+  // platform module, each holding a `platform-name-not-imported` marker. A
+  // class nearer a definition that declares the same name puts the marker
+  // out of its reach. Absent when there are none.
+  unreadMembers?: { name: string; span: Span }[];
   // static [primitive] declared on this class.
   primitive?: true;
   // The static [fieldSerializer] literal; the resolver checks it against the
@@ -209,9 +214,10 @@ export const unreadReasons = [
   // A platform function assigned to another binding, passed as an argument,
   // wrapped, or reached through a computed member (ADR 066 §1.3)
   'platform-name-not-static',
-  // A decorated class member whose `field` or `operation` decorator, or whose
-  // `contains`, `containsMany`, `linksTo` or `linksToMany` call, isn't imported
-  // from the platform module, such as one a realm module re-exports
+  // A `field` or `operation` decorator, or a `contains`, `containsMany`,
+  // `linksTo` or `linksToMany` call under a platform `@field`, spelled as the
+  // platform's but not imported from its module, such as one a realm module
+  // re-exports
   'platform-name-not-imported',
   // A bxl(fx/jq, …) call whose second argument isn't { as: Identifier }
   // (ADR 066 §1.8)

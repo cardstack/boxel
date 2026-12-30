@@ -16,6 +16,7 @@ import type {
   JsonLike,
   OperationIR,
   Ref,
+  Span,
   Unread,
 } from './types.ts';
 
@@ -25,6 +26,7 @@ type Members = Pick<
   | 'captures'
   | 'fields'
   | 'operations'
+  | 'unreadMembers'
   | 'primitive'
   | 'serializerName'
   | 'overrides'
@@ -59,6 +61,7 @@ export function readClassMembers(
 ): Members {
   let fields: FieldIR[] = [];
   let operations: OperationIR[] = [];
+  let unreadMembers: { name: string; span: Span }[] = [];
   let overrides: Override[] = [];
   let icon: ClassIR['icon'];
   let captures: ClassIR['captures'];
@@ -97,9 +100,13 @@ export function readClassMembers(
       }
       continue;
     }
-    let lookalike = platformLookalike(member, decorators, ctx);
+    let lookalike = platformLookalike(decorators, ctx);
     if (lookalike) {
       ctx.marker('platform-name-not-imported', lookalike);
+      let name = memberName(member);
+      if (name !== undefined) {
+        unreadMembers.push({ name, span: spanOf(member) });
+      }
       continue;
     }
     if (!member.static) {
@@ -151,47 +158,26 @@ export function readClassMembers(
     ...(captures ? { captures } : {}),
     fields,
     operations,
+    ...(unreadMembers.length > 0 ? { unreadMembers } : {}),
     ...(primitive ? { primitive: true as const } : {}),
     ...(serializerName !== undefined ? { serializerName } : {}),
     overrides,
   };
 }
 
-// The name in a decorated member that would make it a field or an operation
-// if it were the platform's: a decorator spelled `field` or `operation`, or a
-// call spelled like a field call as its value. The browser runs such a member
-// as a field when the name reaches the card API some way the parser doesn't
-// follow, such as a realm module that re-exports it, so leaving it out would
-// lose the field without saying so. A member with no decorator is neither in
-// the browser.
+// A decorator spelled `field` or `operation` that isn't the platform's. The
+// browser runs such a member as a field or an operation when the name reaches
+// the card API some way the parser doesn't follow, such as a realm module that
+// re-exports it, so leaving it out would lose it without saying so. Only the
+// decorator decides: `@tracked has = contains(…)` is never a field.
 function platformLookalike(
-  member: t.ClassProperty | t.ClassMethod | t.ClassAccessorProperty,
   decorators: t.Decorator[],
   ctx: ReaderContext,
-): t.Node | undefined {
-  if (decorators.length === 0) {
-    return undefined;
-  }
-  let decorator = decorators.find((d) => {
+): t.Decorator | undefined {
+  return decorators.find((d) => {
     let name = ctx.platform.spelledName(d.expression);
     return name === 'field' || name === 'operation';
   });
-  if (decorator) {
-    return decorator;
-  }
-  let value =
-    member.type !== 'ClassMethod' && member.value
-      ? unwrap(member.value)
-      : undefined;
-  if (
-    value?.type === 'CallExpression' &&
-    (FIELD_CALLS as readonly (string | undefined)[]).includes(
-      ctx.platform.spelledName(value.callee),
-    )
-  ) {
-    return value.callee;
-  }
-  return undefined;
 }
 
 // The names in a `static captures`, and which of them feeds the thumbnail. The
@@ -282,7 +268,17 @@ function readField(
     }
   }
   if (name === undefined || !call || value?.type !== 'CallExpression') {
-    ctx.marker('field-initializer', value ?? member);
+    // A field call that a realm module re-exports, say, is spelled as one.
+    let spelled =
+      value?.type === 'CallExpression'
+        ? ctx.platform.spelledName(value.callee)
+        : undefined;
+    ctx.marker(
+      (FIELD_CALLS as readonly (string | undefined)[]).includes(spelled)
+        ? 'platform-name-not-imported'
+        : 'field-initializer',
+      value ?? member,
+    );
     return undefined;
   }
 

@@ -2279,6 +2279,34 @@ export class E extends CardDef {}
       assert.strictEqual(errorModule('E'), undefined);
     });
 
+    test('rejects a member whose field decorator a realm module re-exports, unless a nearer class declares it', async function (assert) {
+      let files = {
+        'cards.gts': `
+${CARD_API}
+import { field as f, contains as has } from './helpers';
+export class Lost extends CardDef { @f label = contains(StringField); }
+export class Kept extends Lost { @field label = contains(StringField); }
+export class Called extends CardDef { @field label = has(StringField); }
+`,
+        'helpers.gts': `export { field, contains } from '@cardstack/base/card-api';`,
+      };
+      let codes = async (name: string) =>
+        reasonsOf(await resolveOne(files, 'cards.gts', name)).map(
+          ({ code }) => code,
+        );
+      assert.deepEqual(await codes('Lost'), ['platform-name-not-imported']);
+      assert.deepEqual(
+        await codes('Kept'),
+        [],
+        'its own label replaces the one the parser could not read',
+      );
+      assert.deepEqual(
+        await codes('Called'),
+        ['platform-name-not-imported'],
+        'a field call a realm module re-exports names the import too',
+      );
+    });
+
     test('reads no module of an icon package but the icons a realm can import', async function (assert) {
       let files = {
         'cards.gts': `

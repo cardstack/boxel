@@ -129,6 +129,15 @@ export function isRedeclared(
   if (field) {
     return declaresField(nearer, field.name);
   }
+  // A member the parser couldn't tell is a field or an operation is neither
+  // once a nearer class declares its name as either.
+  let unread = cls.unreadMembers?.find((m) => contains(m.span, marker.span));
+  if (unread) {
+    return (
+      declaresField(nearer, unread.name) ||
+      nearer.some((c) => c.operations.some((o) => o.name === unread.name))
+    );
+  }
   let operation = cls.operations.find((o) => contains(o.span, marker.span));
   if (operation) {
     return nearer.some((c) =>

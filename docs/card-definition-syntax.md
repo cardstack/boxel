@@ -187,7 +187,7 @@ export class Note extends cardApi.CardDef {
 }
 ```
 
-Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports (`platform-name-not-imported`). For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
+Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. A `@field` or `@operation`, or a field call under `@field`, imported that way is rejected (`platform-name-not-imported`). For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
 
 ### `platform-name-not-static`
 
@@ -215,7 +215,7 @@ export class Contact extends CardDef {
 
 ### `platform-name-not-imported`
 
-Import `field`, `operation` and the field functions straight from the module in the table above. A decorated member whose `@field` or `@operation`, or whose `contains`, `containsMany`, `linksTo` or `linksToMany` call, comes from any other module is rejected, even when that module re-exports the card API's own function. The browser follows the re-export and gets a field, but the parser can't see that, so it would leave the field out.
+Import `field`, `operation` and the field functions straight from the module in the table above. A member whose `@field` or `@operation` decorator comes from any other module is rejected, and so is a `@field` whose `contains`, `containsMany`, `linksTo` or `linksToMany` call does, even when that module re-exports the card API's own function. The browser follows the re-export and gets a field, but the parser can't see that, so it would leave the field out.
 
 **Allowed**
 

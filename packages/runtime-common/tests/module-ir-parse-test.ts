@@ -2345,6 +2345,18 @@ export class Doc extends CardDef {
     }
   },
 
+  'marks a member only by its decorator, not by a call spelled like a field call':
+    async (assert) => {
+      let source = `import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+import { contains } from './array-utils';
+export class Picker extends Component { @tracked has = contains([1], 1); }
+`;
+      let ir = await parseModuleIR('https://realm/picker.gts', source);
+      assert.deepEqual(ir.unread, []);
+      assert.strictEqual(ir.classes[0].unreadMembers, undefined);
+    },
+
   'reads a local extends only when it names a class in the module': async (
     assert,
   ) => {
