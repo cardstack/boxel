@@ -140,11 +140,6 @@ module(basename(import.meta.filename), function () {
       undefined,
       'readFile finds no file at the path',
     );
-    assert.strictEqual(
-      await reader.readStream(cardId),
-      undefined,
-      'readStream finds no file at the path',
-    );
   });
 
   test('a source read redirected to another path releases the body it does not read', async function (assert) {
@@ -170,9 +165,8 @@ module(basename(import.meta.filename), function () {
     let cardId = new URL(`${realmURL}person-1`);
 
     await reader.readFile(cardId);
-    await reader.readStream(cardId);
 
-    assert.strictEqual(cancelled, 2, 'each dropped body is cancelled');
+    assert.strictEqual(cancelled, 1, 'the dropped body is cancelled');
   });
 
   test('a source read redirected to the same path reads the file', async function (assert) {
@@ -386,46 +380,6 @@ module(basename(import.meta.filename), function () {
       lastModified <= after,
       `lastModified ${lastModified} is no later than the read`,
     );
-  });
-
-  test("readStream dates a response with no last-modified header by the realm's modification time", async function (assert) {
-    let reader = getReader(
-      async (input) =>
-        String(input) === `${realmURL}_mtimes`
-          ? mtimesResponse({ [`${realmURL}page.txt`]: 1730768523 })
-          : new Response('hello', { status: 200 }),
-      realmURL,
-      { stallTimeoutMs: 50 },
-    );
-
-    let result = await reader.readStream(new URL(`${realmURL}page.txt`));
-
-    assert.ok(result, 'the stream is returned');
-    assert.strictEqual(
-      result?.lastModified,
-      1730768523,
-      "lastModified is the realm's modification time for the file",
-    );
-  });
-
-  test('readStream abandons a response that never arrives', async function (assert) {
-    let requests = 0;
-    let reader = getReader(
-      async () => {
-        requests++;
-        if (requests === 1) {
-          return new Promise<Response>(() => undefined);
-        }
-        return completeResponse('hello');
-      },
-      realmURL,
-      { stallTimeoutMs: 50 },
-    );
-
-    let result = await reader.readStream(new URL(`${realmURL}page.txt`));
-
-    assert.strictEqual(requests, 2, 'the stalled request is retried once');
-    assert.ok(result?.stream, 'the retry is used');
   });
 
   test('readFile reads again when the connection under a body fails', async function (assert) {

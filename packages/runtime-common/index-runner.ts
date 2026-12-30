@@ -1348,7 +1348,6 @@ export class IndexRunner {
         realmURL: this.#realmURL,
         fileRead: read.read,
         claimedAt,
-        reader: this.#reader,
         definitions: this.#definitionLookup,
         jobInfo: this.#jobInfo,
         priority: this.#jobPriority,
