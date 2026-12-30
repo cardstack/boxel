@@ -206,9 +206,11 @@ token the lookup refuses, or one on a route no scope maps, is answered 401
 `invalid_token` whatever the reason; a scope the grant lacks, 403
 `insufficient_scope`; a token sent in the query string or a form body, 400; a
 form body too large to read, 413. The caller it yields never carries
-`secureSession` and is never turned into session claims. `/mcp`'s controller
-serves the placeholder `POST /mcp`, wherever the provider is on, which has no
-tools.
+`secureSession` and is never turned into session claims. Behind `/mcp`'s
+controller is the MCP server, whose tool calls run realm procedures as the
+OAuth caller, decided by Clear and, where the ACL declines them, by the
+realm's policy; the `mcp-diagnosis` skill traces one from its `boxel:mcp`
+line.
 
 The **Boxel API** is the resource boxel-cli calls realm and realm-server routes
 with. Its identifier is the issuer itself, and only pre-registered clients get
