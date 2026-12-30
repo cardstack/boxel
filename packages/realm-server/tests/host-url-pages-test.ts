@@ -198,6 +198,30 @@ const MEMBER_MODULE = `
   }
 `;
 
+// A Sign shows a setting of its realm's config, and a Signpost shows the
+// Sign it links to.
+const SIGN_MODULE = `
+  import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { RealmConfig } from "@cardstack/base/realm-config";
+  import { bxl, jq } from "@cardstack/bxl";
+  export class Sign extends CardDef {
+    @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+    @field label = contains(StringField, {
+      computeVia: bxl(jq\`"Realm: " + (.realmConfig.cardInfo.name // "none")\`),
+    });
+    static isolated = class Isolated extends Component<typeof this> {
+      <template><p data-sign><@fields.label /></p></template>
+    };
+  }
+  export class Signpost extends CardDef {
+    @field sign = linksTo(() => Sign);
+    static isolated = class Isolated extends Component<typeof this> {
+      <template><@fields.sign @format="isolated" /></template>
+    };
+  }
+`;
+
 // The open site's config: a field match for its Member cards, and the card
 // it shows as its 404 page.
 function openRealmConfig() {
@@ -429,6 +453,15 @@ module(basename(import.meta.filename), function (hooks) {
             'oops.json': card('./home', 'Home', {
               headline: 'Something broke here',
             }),
+            'sign.gts': SIGN_MODULE,
+            'sign.json': card('./sign', 'Sign', {}),
+            'signpost.json': JSON.stringify({
+              data: {
+                type: 'card',
+                relationships: { sign: { links: { self: './sign' } } },
+                meta: { adoptsFrom: { module: './sign', name: 'Signpost' } },
+              },
+            }),
             'thrower.gts': THROWER_MODULE,
             'throws.json': card('./thrower', 'Thrower', {}),
             // A card that fails to render: its module is not in the realm.
@@ -644,6 +677,17 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.true(row.isolated_html.includes('Vault content'));
     assert.true(row.isolated_html.includes('Org memo'));
+  });
+
+  test("a page shows a setting its card, or a card it links to, reads from its realm's config", async function (assert) {
+    for (let path of ['/sign', '/signpost']) {
+      let response = await page(path, OPEN_HOST);
+      assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+      assert.true(
+        /<p data-sign[^>]*>[\s\S]*Realm: Open/.test(response.text),
+        `${path} shows the realm's name`,
+      );
+    }
   });
 
   test("a visitor's card+json read leaves out the linked cards they may not read or load, and a signed-in reader's keeps them", async function (assert) {

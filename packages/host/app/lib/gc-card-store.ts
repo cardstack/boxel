@@ -1673,7 +1673,7 @@ export function stashedLinkedCardDocument(
   url: string,
   virtualNetwork: VirtualNetwork,
 ): Promise<SingleCardDocument> | undefined {
-  let linked = (globalThis as any).__boxelCardRenderData?.linked;
+  let { linked, realmURL } = (globalThis as any).__boxelCardRenderData ?? {};
   if (!linked) {
     return undefined;
   }
@@ -1700,5 +1700,7 @@ export function stashedLinkedCardDocument(
     return undefined;
   }
   doc.data.id ??= id as SingleCardDocument['data']['id'];
+  // The caller hands over only cards in the realm it renders.
+  doc.data.meta.realmURL ??= realmURL;
   return Promise.resolve(doc);
 }

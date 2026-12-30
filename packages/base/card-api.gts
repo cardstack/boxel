@@ -1819,11 +1819,7 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
     if (!this.ownRealm) {
       return null;
     }
-    // A linked card that a visitor's render was handed as source doesn't say
-    // which realm it is in, but the store can place its id.
-    let realm =
-      instance[realmURL]?.href ??
-      (instance.id ? getStore(instance).realmForId(instance.id) : undefined);
+    let realm = instance[realmURL]?.href;
     return realm ? { type: 'not-loaded', reference: `${realm}realm` } : null;
   }
 

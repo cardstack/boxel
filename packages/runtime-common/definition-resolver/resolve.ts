@@ -672,17 +672,16 @@ function fieldDefinitionOf(
 ): FieldDefinition {
   let { computeVia, query, searchable, ownRealm } = field.options;
   let isLink = field.call === 'linksTo' || field.call === 'linksToMany';
-  let isOwnRealm = field.call === 'linksTo' && ownRealm === true;
   let serializerName = lineage && serializerNameOf(lineage);
   return {
     type: field.call,
     isPrimitive: Boolean(lineage?.classes.some(({ cls }) => cls.primitive)),
-    isComputed: computeVia !== undefined || isOwnRealm,
+    isComputed: computeVia !== undefined || ownRealm === true,
     fieldOrCard,
     ...(serializerName ? { serializerName } : {}),
     ...(isLink && query !== undefined ? { query: query as Query } : {}),
     ...(searchable !== undefined ? { searchable } : {}),
-    ...(isOwnRealm ? { ownRealm: true } : {}),
+    ...(ownRealm ? { ownRealm } : {}),
   };
 }
 

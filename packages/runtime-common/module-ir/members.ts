@@ -359,7 +359,7 @@ function readField(
     ctx.marker('non-reference-type', typeArg ?? value);
 
   let { options, unknownOptions } = optionsArg
-    ? readOptions(optionsArg, ctx)
+    ? readOptions(optionsArg, call, ctx)
     : { options: {}, unknownOptions: [] };
 
   return {
@@ -382,6 +382,7 @@ type Options = FieldIR['options'];
 // `non-literal-option` marker, and the option is left out.
 function readOptions(
   arg: t.Node,
+  call: FieldCall,
   ctx: ReaderContext,
 ): { options: Options; unknownOptions: Unread[] } {
   let object = unwrap(arg);
@@ -448,11 +449,13 @@ function readOptions(
         unknownOptions.push(ctx.marker('unknown-option', property));
     }
   }
-  // card-api throws on these together, since each decides what the field links
-  // to.
+  // Only a `linksTo` can lead to one realm's config. card-api throws on
+  // `ownRealm` beside these options, since each decides what the field links to.
   if (
     ownRealmProperty &&
-    (read.computeVia !== undefined || read.query !== undefined)
+    (call !== 'linksTo' ||
+      read.computeVia !== undefined ||
+      read.query !== undefined)
   ) {
     unknownOptions.push(ctx.marker('unknown-option', ownRealmProperty));
     read.ownRealm = null;
