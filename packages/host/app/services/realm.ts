@@ -59,6 +59,7 @@ import {
 import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
 
 import ENV from '@cardstack/host/config/environment';
+import { currentRenderScope } from '@cardstack/host/lib/gc-card-store';
 import { realmURLDisplayText } from '@cardstack/host/lib/realm-utils';
 import {
   minTokenRefreshIntervalSec,
@@ -615,9 +616,7 @@ class RealmResource {
 
   // Re-fetches realm info after a re-index and mutates the existing tracked
   // `info` object in place so consumers (the dashboard's workspace name, index
-  // card title) reactively pick up changes such as a renamed realm. Mutating in
-  // place — rather than replacing the object — keeps the reference stable for
-  // `@cached` getters that hold onto it.
+  // card title) reactively pick up changes such as a renamed realm.
   private refreshInfo() {
     return this.refreshInfoTask.perform();
   }
@@ -628,7 +627,31 @@ class RealmResource {
       await this.fetchInfo();
       return;
     }
-    let { info, isPublic } = await this.fetchInfoFromServer();
+    this.updateInfo(await this.fetchInfoFromServer());
+  });
+
+  // Reads the realm's info again for a caller that waits for it. Unlike
+  // `refreshInfo`, a later call doesn't cancel an earlier one.
+  async reloadInfo(): Promise<void> {
+    if (!this.info) {
+      await this.fetchInfo();
+      return;
+    }
+    this.updateInfo(await this.fetchInfoFromServer());
+  }
+
+  // Mutating in place — rather than replacing the object — keeps the reference
+  // stable for `@cached` getters that hold onto it.
+  private updateInfo({
+    info,
+    isPublic,
+  }: {
+    info: RealmInfo;
+    isPublic: boolean;
+  }) {
+    if (!this.info) {
+      return;
+    }
     // Assigning onto the existing object keeps the fields only the federated
     // `/_info` batch serves (`createdAt`, `updatedAt`, `hostURLs`), which
     // this realm's own `_info` leaves out. `hostURLs` is kept explicitly as
@@ -641,7 +664,7 @@ class RealmResource {
       lastPublishedAt: this.info.lastPublishedAt,
       hostURLs: this.info.hostURLs,
     });
-  });
+  }
 
   async fetchRealmPermissions() {
     return await this.fetchRealmPermissionsTask.perform();
@@ -1022,6 +1045,40 @@ export default class RealmService extends Service {
   async ensureRealmMeta(realmURL: string): Promise<void> {
     let resource = this.getOrCreateRealmResource(realmURL);
     await resource.fetchInfo();
+  }
+
+  // The realms whose info was read for the render scope named beside them.
+  #renderInfoReads = new Map<string, Promise<void>>();
+  #renderInfoScope: string | undefined;
+
+  // Reads a realm's info once per render scope, even when this tab already
+  // holds it. A computed field can read the realm's name, and a rename indexes
+  // the cards that do, so info from before the scope would give them the old
+  // name.
+  async ensureRealmMetaForRender(realmURL: string): Promise<void> {
+    let scope = currentRenderScope();
+    if (scope !== this.#renderInfoScope) {
+      this.forgetRenderRealmMeta();
+      this.#renderInfoScope = scope;
+    }
+    let read = this.#renderInfoReads.get(realmURL);
+    if (!read) {
+      read = this.getOrCreateRealmResource(realmURL).reloadInfo();
+      this.#renderInfoReads.set(realmURL, read);
+    }
+    try {
+      await read;
+    } catch (error) {
+      // The next card that needs it asks again.
+      if (this.#renderInfoReads.get(realmURL) === read) {
+        this.#renderInfoReads.delete(realmURL);
+      }
+      throw error;
+    }
+  }
+
+  forgetRenderRealmMeta(): void {
+    this.#renderInfoReads.clear();
   }
 
   async login(realmURL: string): Promise<void> {

@@ -208,10 +208,13 @@ This is the closed list of ways the Loader departs from native ESM.
      name into its modules' tags, so a tag never depends on the URL a client
      reaches the realm by, and no reader converts it.
    - A definition a module gets from a call, rather than a class it writes,
-     is tagged only when the module wraps the call in `markDefinition`,
-     imported from `@cardstack/base/mark-definition` by that exact
-     specifier. The compiler MUST NOT recognize such definitions any other
-     way, and MUST refuse a `markDefinition` it cannot tag.
+     is tagged when it is the value of an exported binding or the default
+     export and the call is either wrapped in `markDefinition`, imported
+     from `@cardstack/base/mark-definition` by that exact specifier, or is
+     a direct call to `enumField`, the base realm's enum module's default
+     export, known by its import as the Node definition builder knows it
+     (ADR 066 §1.4). The compiler MUST NOT recognize such definitions any
+     other way, and MUST refuse a `markDefinition` it cannot tag.
    - The Loader MUST NOT write, read or rewrite identity tags. `identify` in
      `code-ref.ts` reads them.
 
@@ -280,10 +283,13 @@ iframe with its own loader.
   reader then needs a `VirtualNetwork` (§1.3 forbids the Loader one), and a
   class's identity varies with the reader's mappings. A realm's canonical name
   is constant, so it is compiled in (§1.4.5).
-- **Recognize the results of a fixed list of class factories.** The list lives
-  in the platform, so a realm's own factory needs a platform change, and the
+- **Recognize the results of a list of class factories.** The list lives in
+  the platform, so a realm's own factory needs a platform change, and the
   compiler has to resolve where each call's callee was imported from.
-  `markDefinition` says so at the call (§1.4.5).
+  `markDefinition` says so at the call (§1.4.5). `enumField` is the one
+  exception: the Node definition builder reads a direct `enumField` call as
+  a definition without `markDefinition`, and a compiler that didn't would
+  give the same definition a different identity in the browser.
 - **Serve a library to card code only from its realm.** The host bundles the
   same source for its own use, so host and card code get two instances of
   each module, and prerendered and live markup can differ.

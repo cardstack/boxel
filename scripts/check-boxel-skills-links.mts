@@ -27,6 +27,7 @@ const REQUIRED = [
   'skills/boxel-ui-guidelines/references/ui-review-procedure.md',
   'skills/boxel-ui-guidelines/references/checklist.md',
   'skills/boxel-ui-guidelines/references/theme-token-contract.md',
+  'skills/boxel-ui-guidelines/references/prevent-content-overflow.md',
 ];
 const linkedPaths = new Set(links.map(([, , path]) => path));
 const missing = REQUIRED.filter((path) => !linkedPaths.has(path));

@@ -20,7 +20,8 @@ import {
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import {
-  OAUTH_TEST_MCP,
+  OAUTH_TEST_INDEXABLE_MCP,
+  OAUTH_TEST_INDEXABLE_SERVER_URL,
   connectMcpClient,
   mintOAuthToken,
   startOAuthProviderServer,
@@ -35,8 +36,6 @@ import { registerListUser } from './helpers/workspace-list.ts';
 // with code files and cards is `mcp-create-files-test.ts`'s.
 // ============================================================================
 
-// The server's realm is served on a port its prerenderer can't load cards
-// from, so the files written are plain files, which index without rendering.
 const NOTES = '# Notes\n\nWritten through /mcp.\n';
 
 function start(
@@ -50,7 +49,10 @@ function start(
   return startOAuthProviderServer(
     args,
     'realm_server_mcp_create_files_endpoint',
-    { ...(onRealm ? { onRealm } : {}) },
+    {
+      serverURL: OAUTH_TEST_INDEXABLE_SERVER_URL,
+      ...(onRealm ? { onRealm } : {}),
+    },
   );
 }
 
@@ -109,10 +111,14 @@ module(basename(import.meta.filename), function (hooks) {
     } = await getOrCreateUser(dbAdapter, listUser.userId);
     let { token } = await mintOAuthToken(dbAdapter, {
       userId,
-      resource: OAUTH_TEST_MCP,
+      resource: OAUTH_TEST_INDEXABLE_MCP,
       scope,
     });
-    let client = await connectMcpClient(server!, token);
+    let client = await connectMcpClient(
+      server!,
+      token,
+      OAUTH_TEST_INDEXABLE_MCP,
+    );
     clients.push(client);
     return client;
   }

@@ -10,6 +10,7 @@ import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 import TextAreaField from '@cardstack/base/text-area';
 import UrlField from '@cardstack/base/url';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class LessonBlock extends FieldDef {
   static displayName = 'Lesson Block';
@@ -40,13 +41,13 @@ export class Course extends CardDef {
   // Each item is one of the LessonBlock subclasses above.
   @field blocks = containsMany(LessonBlock);
   @field blockCount = contains(NumberField, {
-    computeVia: function (this: Course) {
-      return this.blocks?.length ?? 0;
-    },
+    computeVia: bxl(
+      jq`((js_length(.blocks)) as $value | if $value == null then 0 else $value end)`,
+    ),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Course) {
-      return this.title ?? 'Untitled course';
-    },
+    computeVia: bxl(
+      jq`if .title == null then "Untitled course" else .title end`,
+    ),
   });
 }

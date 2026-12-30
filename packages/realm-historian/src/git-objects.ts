@@ -1,5 +1,6 @@
 // Loose git objects, written in git's own format so that git reads them and
-// nothing else has to: an object is the zlib deflate of
+// nothing else has to (an initial snapshot is written as a pack instead,
+// `pack-writer.ts`): an object is the zlib deflate of
 // `<type> <length>\0<body>`, named by the SHA-256 of those same bytes, at
 // `objects/<first 2 hex>/<remaining 62>`. Every repo is in git's SHA-256
 // object format (ADR 034 §1.1): a realm writer chooses each blob's bytes,

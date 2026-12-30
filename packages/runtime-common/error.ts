@@ -93,6 +93,12 @@ export interface SerializedError {
   // only where the response is read (`CardError.fromFetchResponse`), never
   // inferred from a 401, which a realm also answers a reader it refuses.
   sessionExpired?: true;
+  // Set when a file's extract couldn't read the file: the request met a 5xx, a
+  // 404 or a network failure, or its body broke off. It describes the read, not
+  // the file, whose type and attributes stay unknown until a read succeeds.
+  // Stamped only by the extract that made the read, never inferred from a
+  // status.
+  fileReadFailure?: true;
 }
 
 // What a card's data read reports about its failed render: the error's
@@ -153,8 +159,9 @@ export function isGatewayFailureStatus(status: unknown): boolean {
 // before any response existed (`visitRequestFailure`, which the visit loops
 // stamp on a rejection the prerender client marked with
 // `markVisitRequestFailure`), a fetch that met a gateway or network failure
-// (`gatewayFailure`), or one refused because the render's own session had
-// expired or been revoked (`sessionExpired`). The render twin of
+// (`gatewayFailure`), one refused because the render's own session had
+// expired or been revoked (`sessionExpired`), or a file extract that couldn't
+// read the file (`fileReadFailure`). The render twin of
 // `isTransientModuleError` (definition-lookup.ts). Never keyed on a bare
 // status, which a card render can produce for its own reasons. A genuine
 // render error (a template that throws, a 500 from the card) is not transient.
@@ -176,6 +183,7 @@ export function isTransientRenderError(
     error.visitRequestFailure === true ||
     error.gatewayFailure === true ||
     error.sessionExpired === true ||
+    error.fileReadFailure === true ||
     isLegacyRenderTimeout(error) ||
     isLegacySessionExpiry(error)
   );
@@ -316,7 +324,7 @@ export function transientRenderErrorSQL(alias: string): string {
   let doc = `${alias}.error_doc`;
   let flag = (key: string) =>
     `CAST(${doc} ->> '${key}' AS TEXT) IN ('true', '1')`;
-  return `COALESCE((${flag('renderTimeout')} OR ${flag('rendererCrashed')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${flag('sessionExpired')} OR ${
+  return `COALESCE((${flag('renderTimeout')} OR ${flag('rendererCrashed')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${flag('sessionExpired')} OR ${flag('fileReadFailure')} OR ${
     // LEGACY READER (see `isLegacyRenderTimeout`): delete with it.
     `${doc} ->> 'title' = '${RENDER_TIMEOUT_TITLE}' OR ${doc} ->> 'message' LIKE '${RENDER_TIMEOUT_MESSAGE_PREFIX}%'`
   } OR ${
@@ -792,6 +800,7 @@ export class CardError extends Error implements SerializedError {
   awaitingIndex?: true;
   gatewayFailure?: true;
   sessionExpired?: true;
+  fileReadFailure?: true;
   // Structured detail about what the error concerns, for a caller that acts on
   // it rather than reading the message.
   meta?: Record<string, unknown>;

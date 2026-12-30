@@ -15,6 +15,8 @@ export type ConstantValue =
 
 // The value a literal expression gives, or undefined when any part of it
 // isn't a literal: a call, a name, a spread, a hole or a computed key.
+// Arithmetic on numbers, such as `24 * 60 * 60`, is a literal when it gives a
+// finite number.
 export function literalValue(node: t.Node): ConstantValue | undefined {
   node = unwrap(node);
   switch (node.type) {
@@ -33,6 +35,16 @@ export function literalValue(node: t.Node): ConstantValue | undefined {
       return node.operator === '-' && argument.type === 'NumericLiteral'
         ? -argument.value
         : undefined;
+    }
+    case 'BinaryExpression': {
+      let left = literalValue(node.left);
+      let right = literalValue(node.right);
+      let compute = ARITHMETIC[node.operator];
+      if (!compute || typeof left !== 'number' || typeof right !== 'number') {
+        return undefined;
+      }
+      let value = compute(left, right);
+      return Number.isFinite(value) ? value : undefined;
     }
     case 'ArrayExpression': {
       let items: ConstantValue[] = [];
@@ -71,6 +83,16 @@ export function literalValue(node: t.Node): ConstantValue | undefined {
       return undefined;
   }
 }
+
+const ARITHMETIC: Partial<
+  Record<t.BinaryExpression['operator'], (a: number, b: number) => number>
+> = {
+  '+': (a, b) => a + b,
+  '-': (a, b) => a - b,
+  '*': (a, b) => a * b,
+  '/': (a, b) => a / b,
+  '%': (a, b) => a % b,
+};
 
 // The array methods that change nothing and don't return the array itself,
 // with what their result can hold: the array's items in a new array, one item,

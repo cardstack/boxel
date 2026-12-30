@@ -19,6 +19,7 @@ export type ReasonCode =
   | TranslatorReasonCode
   | 'import-cycle'
   | 'class-name-hidden'
+  | 'reads-getter'
   | 'table-changed';
 
 const REFERENCE =
@@ -65,6 +66,10 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
     "This operation isn't a static property, or part of its declaration comes from a call, a spread, an import or another expression. Declare it as `@operation static name = { … }`. Write each value out, take it as a parameter with `params(…)`, or keep it in a constant above the class.",
   'platform-name-not-static':
     "This code gives one of the card API's functions another name, passes it on, wraps it or reaches it with a computed key. Call the function itself wherever it is needed. To shorten its name, rename it in the import.",
+  'platform-name-not-imported':
+    "This field or operation gets `field`, `operation` or its field call from somewhere other than the card API's own module, such as a module of this realm that re-exports it. Import it directly from `@cardstack/base/card-api`, or `@cardstack/base/operations` for `operation`.",
+  'compiled-decorator':
+    'This class is compiled output: its fields are applied in `static { … }` blocks rather than declared with `@field`. Replace the file with its source, where each field is written as `@field name = contains(Type)`.',
   'bxl-options':
     "This formula has an option other than `as`, or an `as` that names a class it can't use. Remove every option but `as`, and export the field definition that `as` names. Before you remove `schema`, change each quoted field name to PascalCase, as in `TaxRate`, or it becomes text.",
   'non-realm-definition':
@@ -119,7 +124,7 @@ const TRANSLATOR_MESSAGES: Record<
   'has-parameters':
     "This computed field's function declares parameters, and it is called with none. Remove them, and read the card's fields in a BXL formula.",
   'this-escape':
-    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`.",
+    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`, and for the name of its realm, `realmName`.",
   'computed-member':
     "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':
@@ -134,6 +139,8 @@ const TRANSLATOR_MESSAGES: Record<
     "This computed field calls a function from a module that imports this one, directly or through others. As a BXL helper it might not exist yet when this class is defined. Move the function to a module that doesn't import this one, or write the value here as a BXL formula.",
   'class-name-hidden':
     'This computed field builds a value of a class that has the same name as the class expression around the field, so a formula here would name the wrong one. Rename the class expression.',
+  'reads-getter':
+    "This code reads a getter, a method or a property that isn't a field, on this card or on one it reaches. A formula reads only fields, so it would get null there. Make it a computed field with a formula of its own, or write what it gives into this one.",
   'table-changed':
     'This code changes a list or object that a computed field reads, or uses it in a way that could, such as returning it, or passing it to a function or a template. A formula would hold a copy that misses the change, so the field is still JavaScript. Only read the list or object here, or write the field as a BXL formula.',
   'missing-argument':

@@ -98,6 +98,9 @@ export interface SubdomainAvailabilityResult {
   // Validation message when the subdomain is rejected (e.g. punycode); absent
   // when the name is simply already taken.
   error?: string;
+  // Names the caller's own workspace that holds the name; absent when someone
+  // else holds it.
+  reason?: string;
 }
 
 export interface ClaimedDomain {

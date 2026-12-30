@@ -192,8 +192,7 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
 
 const BOXEL_API_WRITE_ROUTES: readonly OAuthRoute[] = [
   ...BOXEL_API_READ_ROUTES,
-  // Realm writes. A write that would change what the realm's policy admits
-  // is refused in the realm whatever route carries it (§1.6).
+  // Realm writes, `realm.json` and the realm's policy card included (§1.6).
   realm('POST', '/_atomic', SupportedMimeType.JSONAPI),
   realm('POST', '/_operations', SupportedMimeType.BoxelOperations),
   realm('POST', '/_operations', SupportedMimeType.JSONAPI),
@@ -303,7 +302,7 @@ const MCP: OAuthResourceDefinition = {
       // call through `/mcp` runs within Boxel: one that would send a request
       // to an outside service (`callApi`) is refused.
       description:
-        'Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer.',
+        "Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer. It can also change who can open a workspace, including letting in people who aren't signed in.",
       label: 'Change',
       caution: true,
       routes: MCP_ROUTES,
@@ -319,7 +318,7 @@ const BOXEL_API: OAuthResourceDefinition = {
   description:
     'Lets the app work in your Boxel account as you do: read and change your workspaces and their files.',
   coverage:
-    'This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys or your password, and covers who can open a workspace only if you let it sign in as you.',
+    "This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys or your password, and adds or removes a workspace's members only if you let it sign in as you.",
   scopes: [
     {
       name: 'boxel:read',
@@ -333,7 +332,7 @@ const BOXEL_API: OAuthResourceDefinition = {
     {
       name: 'boxel:write',
       description:
-        'Create and change cards and files, and create, publish, archive and delete workspaces you own or administer.',
+        "Create and change cards and files, and create, publish, archive and delete workspaces you own or administer. It can also change who can open a workspace through its rules, including letting in people who aren't signed in.",
       label: 'Change',
       caution: true,
       routes: BOXEL_API_WRITE_ROUTES,

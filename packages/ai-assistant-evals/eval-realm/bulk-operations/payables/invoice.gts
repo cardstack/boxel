@@ -5,6 +5,7 @@ import enumField from '@cardstack/base/enum';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 import { Vendor } from './vendor.gts';
+import { bxl, jq } from '@cardstack/bxl';
 
 export const InvoiceStatusField = markDefinition(
   enumField(StringField, {
@@ -25,8 +26,8 @@ export class Invoice extends CardDef {
   @field dueDate = contains(DateField);
   @field status = contains(InvoiceStatusField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Invoice) {
-      return this.invoiceNumber ?? 'Untitled invoice';
-    },
+    computeVia: bxl(
+      jq`if .invoiceNumber == null then "Untitled invoice" else .invoiceNumber end`,
+    ),
   });
 }

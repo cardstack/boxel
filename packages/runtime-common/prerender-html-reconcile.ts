@@ -183,13 +183,15 @@ function transientRenderFailureStampedSQL(alias: string): string {
 // tests: a transient render error in any form a writer has recorded, or one of
 // the diagnostics a published rendering keeps for a capture, stale-shell or
 // gateway failure. Each arm tests its own condition on top, so this only has to
-// admit every row an arm can match. It is frozen rather than built from
-// `transientRenderErrorSQL` because its text must stay the predicate of
-// `prerendered_html_retry_lanes_index` (migration
-// `add-prerender-reconcile-indexes`) for the planner to use that index. The
-// error flags are compared to `'true'`, which is how writers store them, rather
-// than tested for presence: the planner guesses `IS NOT NULL` on an expression
-// matches nearly every row, and would then scan the table instead.
+// admit every row an arm can match. `fileReadFailure` is left out: a writer
+// that records one also stamps the row, and the stamped lane retries it. The
+// predicate is frozen rather than built from `transientRenderErrorSQL` because
+// its text must stay the predicate of `prerendered_html_retry_lanes_index`
+// (migration `add-prerender-reconcile-indexes`) for the planner to use that
+// index. The error flags are compared to `'true'`, which is how writers store
+// them, rather than tested for presence: the planner guesses `IS NOT NULL` on
+// an expression matches nearly every row, and would then scan the table
+// instead.
 function retryLaneMarkerSQL(alias: string): string {
   let doc = `${alias}.error_doc`;
   let diagnostics = `${alias}.diagnostics`;

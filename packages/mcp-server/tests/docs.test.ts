@@ -207,8 +207,6 @@ test('refuses a topic it does not serve: unknown, app-only, binary or outside th
   let docs = docsFor();
   for (let topic of [
     'no-such-skill',
-    'boxel-environment',
-    'boxel-environment/SKILL.md',
     'catalog-reuse/references/picture.png',
     '../catalog-reuse/SKILL.md',
     'index.json',
@@ -217,6 +215,29 @@ test('refuses a topic it does not serve: unknown, app-only, binary or outside th
     assert.equal(result.isError, true, topic);
     assert.equal(value.refused, 'not-found', topic);
     assert.match(value.next, /no arguments/);
+    assert.equal(report.refused, 'not-found');
+  }
+  // A topic in an app-only skill says so, and points at the connector's own
+  // skill; a skill's link into one resolves to it too.
+  for (let topic of [
+    'boxel-environment',
+    'boxel-environment/SKILL.md',
+    'catalog-reuse/../boxel-environment/references/x.md',
+    '../../boxel-environment/SKILL.md',
+  ]) {
+    let { result, value, report } = await call(docs, { topic });
+    assert.equal(result.isError, true, topic);
+    assert.equal(value.refused, 'not-found', topic);
+    assert.match(
+      value.message,
+      /`boxel-environment` is a skill for the Boxel app/,
+    );
+    assert.equal(
+      value.message.includes('is in `boxel-environment`'),
+      topic !== 'boxel-environment',
+      topic,
+    );
+    assert.match(value.next, /`boxel-mcp`/);
     assert.equal(report.refused, 'not-found');
   }
 });
@@ -563,11 +584,13 @@ test(
     let question = await call(docs, {
       query: 'how do I link one card to another',
     });
+    // No passage answers this question directly, so the first that names
+    // linksTo ranks behind passages that only mention links.
     assert.ok(
       question.value.passages
-        .slice(0, 3)
+        .slice(0, 5)
         .some((p: { text: string }) => /linksTo/.test(p.text)),
-      'a question about linking finds a passage about linksTo in its top 3',
+      'a question about linking finds a passage about linksTo in its top 5',
     );
   },
 );

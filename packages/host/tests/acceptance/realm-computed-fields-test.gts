@@ -1,4 +1,11 @@
-import { click, find, findAll, waitFor, waitUntil } from '@ember/test-helpers';
+import {
+  click,
+  find,
+  findAll,
+  settled,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 
 import { module, test } from 'qunit';
 
@@ -60,8 +67,14 @@ function plant(rest: Partial<Definition>): Definition {
   };
 }
 
+// With a comment for each leftover a person can fix, unless `rest` says
+// otherwise.
 function reportOf(rest: Partial<CodemodReport> = {}): CodemodReport {
   return {
+    commentCount: [
+      ...(rest.definitions ?? []).flatMap(({ left }) => left),
+      ...(rest.outsideDefinitions ?? []),
+    ].filter(({ needsPerson }) => needsPerson).length,
     releasedAt: '2027-01-01T00:00:00.000Z',
     reportedAt: '2027-01-02T00:00:00.000Z',
     convertsAfter: null,
@@ -94,7 +107,9 @@ const CONVERSION: NonNullable<CodemodReport['conversion']> = {
 
 module('Acceptance | realm config | Computed fields', function (hooks) {
   let answer: { status: number; report?: CodemodReport };
+  let reads: number;
   let realSetInterval = window.setInterval;
+  let realClearInterval = window.clearInterval;
 
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
@@ -105,6 +120,7 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
   });
 
   hooks.beforeEach(async function () {
+    reads = 0;
     await withCachedRealmSetup(async () =>
       setupAcceptanceTestRealm({
         mockMatrixUtils,
@@ -119,8 +135,9 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     );
     registerRealmServerRoute({
       path: ROUTE,
-      handler: async (_req, url) =>
-        new Response(
+      handler: async (_req, url) => {
+        reads++;
+        return new Response(
           JSON.stringify(
             answer.report
               ? {
@@ -133,13 +150,16 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
               : { errors: [] },
           ),
           { status: answer.status },
-        ),
+        );
+      },
     });
   });
 
   hooks.afterEach(function () {
     unregisterRealmServerRoute(ROUTE);
     window.setInterval = realSetInterval;
+    window.clearInterval = realClearInterval;
+    delete (document as any).visibilityState;
   });
 
   async function visitConfig(
@@ -155,15 +175,31 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
 
   // Runs the page's one-minute intervals, the section's among them, on demand.
   function captureMinutes(): { passMinute: () => void } {
-    let ticks: (() => void)[] = [];
+    let ticks = new Map<number, () => void>();
     window.setInterval = ((tick: () => void, ms?: number) => {
       if (ms === 60_000) {
-        ticks.push(tick);
-        return 0;
+        let id = -1 - ticks.size;
+        ticks.set(id, tick);
+        return id;
       }
       return realSetInterval.call(window, tick, ms);
     }) as typeof window.setInterval;
+    window.clearInterval = ((id?: number) => {
+      if (id !== undefined && ticks.has(id)) {
+        ticks.set(id, () => {});
+      } else {
+        realClearInterval.call(window, id);
+      }
+    }) as typeof window.clearInterval;
     return { passMinute: () => ticks.forEach((tick) => tick()) };
+  }
+
+  function showPage(visibilityState: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
   }
 
   function placesIn(part: string) {
@@ -348,6 +384,38 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
       .containsText('1 place waiting on code elsewhere');
   });
 
+  test('the verdict counts the comments in the code, not the rows', async function (assert) {
+    let shared = { code: 'helper-call', because: { module: RATES } } as const;
+    await visitConfig(
+      reportOf({
+        conversion: CONVERSION,
+        commentCount: 2,
+        definitions: [
+          plant({
+            left: [
+              left('price', shared),
+              left('total', shared),
+              left('tax', shared),
+              left('age'),
+              left('age', { code: 'comparator' }),
+            ],
+          }),
+        ],
+      }),
+    );
+
+    assert
+      .dom('[data-test-codemod-verdict=warning]')
+      .containsText('2 places in the code need a change from you');
+    assert.deepEqual(placesIn('[data-test-codemod-to-change]'), [
+      'Plant.price',
+      'Plant.total',
+      'Plant.tax',
+      'Plant.age',
+      'Plant.age',
+    ]);
+  });
+
   test('when every field waits on code elsewhere, the section promises no comment', async function (assert) {
     await visitConfig(
       reportOf({
@@ -389,6 +457,9 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
       .dom('[data-test-codemod-verdict=warning]')
       .containsText('1 place in the code needs a change from you');
     assert.deepEqual(placesIn('[data-test-codemod-to-change]'), ['Plant.age']);
+    assert
+      .dom('[data-test-codemod-to-change]')
+      .containsText('A comment starting with @boxel-codemod');
     assert.deepEqual(placesIn('[data-test-codemod-rewritten]'), [
       'Plant.title',
     ]);
@@ -396,6 +467,26 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     assert
       .dom('[data-test-codemod-undo-command]')
       .containsText(`boxel realm revert aaaa1111 --realm ${testRealmURL}`);
+  });
+
+  test('after the conversion, with only files Boxel can’t read left, the section promises no comment', async function (assert) {
+    await visitConfig(
+      reportOf({
+        conversion: CONVERSION,
+        unread: [
+          {
+            module: `${testRealmURL}broken.gts`,
+            why: 'parse-error',
+            line: 3,
+          },
+        ],
+      }),
+    );
+
+    assert.deepEqual(placesIn('[data-test-codemod-to-change]'), ['broken.gts']);
+    assert
+      .dom('[data-test-codemod-to-change]')
+      .doesNotContainText('@boxel-codemod');
   });
 
   test('after the conversion, with nothing left', async function (assert) {
@@ -476,6 +567,42 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     assert.dom('[data-test-codemod-to-rewrite]').doesNotExist();
   });
 
+  test('a hidden page reads nothing until it shows again', async function (assert) {
+    let { passMinute } = captureMinutes();
+    await visitConfig(
+      reportOf({ definitions: [plant({ converts: [converts('title')] })] }),
+    );
+    let before = reads;
+    answer = { status: 200, report: reportOf({ conversion: CONVERSION }) };
+
+    showPage('hidden');
+    passMinute();
+    await settled();
+    assert.strictEqual(reads, before);
+
+    showPage('visible');
+    await waitFor('[data-test-codemod-rewritten]');
+    assert.strictEqual(reads, before + 1);
+  });
+
+  for (let [status, viewer, reading] of [
+    [403, 'a viewer who does not administer the realm', 'stops'],
+    [404, 'an administrator before the release', 'goes on'],
+  ] as const) {
+    test(`for ${viewer}, the reading ${reading}`, async function (assert) {
+      let { passMinute } = captureMinutes();
+      await visitConfig(undefined, { status });
+      await waitUntil(() => reads > 0);
+      await settled();
+      let before = reads;
+
+      passMinute();
+      await settled();
+
+      assert.strictEqual(reads, before + (status === 403 ? 0 : 1));
+    });
+  }
+
   test('a long list shows its first rows until its reader asks for all', async function (assert) {
     await visitConfig(
       reportOf({
@@ -486,10 +613,32 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     );
     assert.strictEqual(placesIn('[data-test-codemod-to-change]').length, 10);
 
+    assert
+      .dom('[data-test-codemod-show-all]')
+      .containsText('Show all 12')
+      .hasAria('expanded', 'false');
+    let list = find('[data-test-codemod-show-all]')!.getAttribute(
+      'aria-controls',
+    );
+    assert.strictEqual(
+      findAll(`[id="${list}"] [data-test-codemod-place]`).length,
+      10,
+      'the button names the list it controls',
+    );
+
     await click('[data-test-codemod-show-all]');
 
     assert.strictEqual(placesIn('[data-test-codemod-to-change]').length, 12);
-    assert.dom('[data-test-codemod-show-all]').doesNotExist();
+    assert
+      .dom('[data-test-codemod-show-all]')
+      .containsText('Show fewer')
+      .hasAria('expanded', 'true')
+      .isFocused();
+
+    await click('[data-test-codemod-show-all]');
+
+    assert.strictEqual(placesIn('[data-test-codemod-to-change]').length, 10);
+    assert.dom('[data-test-codemod-show-all]').isFocused();
   });
 
   test('a failed read keeps the report and offers another try', async function (assert) {

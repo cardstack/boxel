@@ -188,6 +188,10 @@ export interface InstanceEntry {
   // so operators can retrospectively answer "why did this instance
   // take N seconds on the last reindex?".
   diagnostics?: Diagnostics;
+  // The `version` of the producer that visited the file (see
+  // `IndexVisitProducer`), persisted to `boxel_index.indexer_version`. Absent
+  // or null when the browser visited it, or nothing did.
+  indexerVersion?: string | null;
 }
 
 export interface IndexErrorEntry {
@@ -200,6 +204,8 @@ export interface IndexErrorEntry {
   // same payload is also copied into `error_doc.diagnostics` at
   // write time so the UI read path keeps working unchanged.
   diagnostics?: Diagnostics;
+  // See InstanceEntry.indexerVersion: the producer whose visit failed.
+  indexerVersion?: string | null;
 }
 
 export type InstanceErrorIndexEntry = IndexErrorEntry & {
@@ -247,6 +253,8 @@ export interface FileEntry {
   markdown?: string;
   // See InstanceEntry.diagnostics.
   diagnostics?: Diagnostics;
+  // See InstanceEntry.indexerVersion.
+  indexerVersion?: string | null;
 }
 
 // One prerendered_html row's declared-capture state, as
@@ -815,6 +823,9 @@ export class Batch {
   // The buffered rows' approximate size (see `approximateSize`), checked
   // against `WRITE_BUFFER_FLUSH_BYTES`.
   #writeBufferBytes = 0;
+  // The flush under way, if any, and those waiting behind it (see
+  // `flushWriteBuffer`). Never rejects.
+  #flushing: Promise<void> = Promise.resolve();
   // Monotonic counter behind `diagnostics.writeSeq`, reset alongside
   // `#currentInvalidationId` so the two stamps always describe the same
   // fan-out. Advanced where a row enters the write path (`bufferEntry` /
@@ -1595,11 +1606,11 @@ export class Batch {
   // can start the next file's render while these rows drain. The URL joins
   // `#invalidations` synchronously — the swap in `done()`, the resume marker,
   // and the dependency-error skip all key off it, so buffering must not defer
-  // that — while the physical upsert is held until `flushWriteBuffer`. The one
-  // mid-pass reader of buffered rows, dependency-error bookkeeping via
-  // `getDependencyRows`, flushes the buffer first when it queries a
-  // still-buffered URL, so a dependent never reads a stale row for a
-  // dependency written earlier in the same pass.
+  // that — while the physical upsert is held until `flushWriteBuffer`. The
+  // mid-pass readers of staged rows, dependency-error bookkeeping via
+  // `getDependencyRows` and a live pass's linked-card reader, flush the buffer
+  // first when they query a still-buffered URL (`flushRowsOf`), so a dependent
+  // never reads a stale row for a dependency written earlier in the same pass.
   async bufferEntry(url: URL, entry: SearchIndexEntry): Promise<void> {
     if (this.#prerenderHtmlOnly) {
       throw new Error(
@@ -1639,11 +1650,30 @@ export class Batch {
   // turning one round-trip per row into a handful per drain. In fused mode
   // (SQLite) each row also lands its HTML half on the `prerendered_html`
   // channel, so the proven per-row path runs instead.
+  //
+  // A visit's linked-card reads can ask for a flush while the rows of the visit
+  // before it are being buffered, so flushes run one at a time, each on the
+  // rows the buffer holds when it starts, and a row buffered meanwhile stays
+  // for the next.
   async flushWriteBuffer(): Promise<void> {
+    let flush = this.#flushing.then(() => this.#flushBufferedRows());
+    this.#flushing = flush.catch(() => undefined);
+    await flush;
+  }
+
+  // Lands the buffered rows of any of `urls` in `boxel_index_pending`, with the
+  // rest of the buffer, and leaves the buffer alone when it holds none of them.
+  async flushRowsOf(urls: string[]): Promise<void> {
+    if (urls.some((url) => this.#writeBufferUrls.has(url))) {
+      await this.flushWriteBuffer();
+    }
+  }
+
+  async #flushBufferedRows(): Promise<void> {
     if (this.#writeBuffer.length === 0) {
       return;
     }
-    let buffered = this.#writeBuffer;
+    let buffered = [...this.#writeBuffer];
     let start = Date.now();
     try {
       if (this.#splitPrerenderHtml) {
@@ -1689,9 +1719,14 @@ export class Batch {
       // surfaces there and aborts the batch before any swap — rather than
       // dropping the buffered rows while their URLs stay in the invalidation
       // set, which would let the swap promote tombstones or stale rows.
-      this.#writeBuffer = [];
-      this.#writeBufferUrls.clear();
-      this.#writeBufferBytes = 0;
+      this.#writeBuffer = this.#writeBuffer.slice(buffered.length);
+      this.#writeBufferUrls = new Set(
+        this.#writeBuffer.map(({ url }) => url.href),
+      );
+      this.#writeBufferBytes = this.#writeBuffer.reduce(
+        (bytes, { entry }) => bytes + approximateSize(entry),
+        0,
+      );
     } finally {
       this.#writeMs += Date.now() - start;
     }
@@ -2092,21 +2127,25 @@ export class Batch {
             : (errorEntry?.error ?? entry.error),
           has_error: !withholdFailure,
           // Restated after `...production`, which carries the previous row's
-          // whole shape — its generation included — and would otherwise win
-          // over the one assigned below, since `entryPayload` is spread last.
+          // whole shape — its producer's stamp included — and would otherwise
+          // win over the one assigned below, since `entryPayload` is spread
+          // last.
           //
           // Which of the two is right depends on whose content this row ends
           // up serving, and the two error paths differ. A withheld failure
-          // republishes the last good render untouched, so the row still shows
-          // that bundle's work and keeps its generation: restamping it with
-          // this render's would claim the withheld attempt produced content it
-          // did not. A published error is this render's own output, so it
-          // takes this render's generation — and that is the case a repair
-          // most needs to find, which carrying the previous number forward
+          // republishes the last good content untouched, so the row still
+          // shows the work of the producer that made it and keeps its stamp:
+          // restamping it with this visit's would claim the withheld attempt
+          // produced content it did not. A published error is this visit's own
+          // output, so it takes this visit's stamp — and that is the case a
+          // repair most needs to find, which carrying the previous one forward
           // would hide.
-          host_shell_generation: withholdFailure
-            ? (production.host_shell_generation ?? null)
-            : (diagnostics.warmedHostShellGeneration ?? null),
+          ...(withholdFailure
+            ? {
+                host_shell_generation: production.host_shell_generation ?? null,
+                indexer_version: production.indexer_version ?? null,
+              }
+            : producerStamp(entry, diagnostics)),
           diagnostics: diagnostics,
         };
         break;
@@ -2120,16 +2159,7 @@ export class Batch {
       url: href,
       file_alias: trimExecutableExtension(rri(url.href)).replace(/\.json$/, ''),
       generation: this.#provisionalGeneration,
-      // The host bundle that rendered this row, as an ordering rather than the
-      // hash beside it in `diagnostics`. Promoted out of the jsonb into its own
-      // indexed column because the query it exists for — every row below the
-      // shell now being served — is a range scan over the largest table here,
-      // and a jsonb extract has no index to walk.
-      //
-      // `null` when the render reported no number, which is unknown rather than
-      // old. `< current` excludes null, so such a row stays out of a repair
-      // instead of being swept into the first one that runs.
-      host_shell_generation: diagnostics.warmedHostShellGeneration ?? null,
+      ...producerStamp(entry, diagnostics),
       realm_url: this.realmURL.href,
       is_deleted: false,
       indexed_at: Date.now(),
@@ -5698,18 +5728,12 @@ export class Batch {
     }
 
     let uniqueUrls = [...new Set(urls)];
-    // Dependency-error bookkeeping is the only mid-pass reader of this pass's
-    // own writes. Flush the write-behind buffer when this query would touch a
+    // Flush the write-behind buffer when this query would touch a
     // still-buffered URL so the dependent sees the dependency's row. The check
     // matches on the same URL strings the SQL below binds into `url IN (...)`,
     // so it flushes exactly when the query could otherwise miss a held row —
     // and skips the flush (preserving batching) when it wouldn't.
-    if (
-      this.#writeBuffer.length > 0 &&
-      uniqueUrls.some((url) => this.#writeBufferUrls.has(url))
-    ) {
-      await this.flushWriteBuffer();
-    }
+    await this.flushRowsOf(uniqueUrls);
     // SQLite has a lower parameter limit than Postgres. Chunk URL lookups to
     // keep IN-clause parameter counts within safe bounds for both adapters.
     let urlBatchSize = this.#dbAdapter.kind === 'sqlite' ? 900 : 5000;
@@ -6662,6 +6686,29 @@ function approximateSize(row: unknown): number {
 interface PreparedIndexRow {
   preparedEntry: Record<string, unknown>;
   htmlEntry: PrerenderedHtmlEntry | PrerenderedHtmlErrorEntry;
+}
+
+// Which producer made a row's content: the host bundle that rendered it, or the
+// version of the Node indexer that computed it. Each has its own indexed column
+// because the query it exists for — every row an outgoing deploy made — reads
+// the largest table here, and a jsonb extract has no index to walk.
+//
+// `host_shell_generation` is the bundle's ordering, not the hash beside it in
+// `diagnostics`. It is `null` when the render reported no number, which is
+// unknown rather than old: `< current` excludes null, so such a row stays out
+// of a repair instead of being swept into the first one that runs. It is also
+// `null` on every row Node computed, even when the same pass rendered the
+// row's HTML in a tab and so reported a generation.
+function producerStamp(
+  { indexerVersion }: SearchIndexEntry,
+  { warmedHostShellGeneration }: Diagnostics,
+): Pick<BoxelIndexTable, 'host_shell_generation' | 'indexer_version'> {
+  return indexerVersion != null
+    ? { host_shell_generation: null, indexer_version: indexerVersion }
+    : {
+        host_shell_generation: warmedHostShellGeneration ?? null,
+        indexer_version: null,
+      };
 }
 
 // Return a copy of `obj` with its keys in `keys` order, so a batch of rows

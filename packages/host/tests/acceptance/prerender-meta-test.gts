@@ -7,6 +7,7 @@ import { module, test } from 'qunit';
 
 import {
   baseRealmRRI,
+  baseRRI,
   diffDoc,
   type FileExtractResponse,
   type FusedIndexMeta,
@@ -250,6 +251,56 @@ module('Acceptance | prerender | meta', function (hooks) {
               'pets.2': {
                 links: {
                   self: '../Pet/paper',
+                },
+              },
+            },
+            meta: {
+              adoptsFrom: {
+                module: '../person',
+                name: 'Person',
+              },
+            },
+          },
+        },
+        'pet-alias.gts': `
+          import { Pet } from './pet';
+          export default Pet;
+        `,
+        'Pet/alias.json': {
+          data: {
+            attributes: { name: 'Alias' },
+            meta: { adoptsFrom: { module: '../pet-alias', name: 'default' } },
+          },
+        },
+        'Tag/first.json': {
+          data: {
+            attributes: { name: 'First' },
+            meta: { adoptsFrom: { module: baseRRI('tag'), name: 'default' } },
+          },
+        },
+        'Person/first.json': {
+          data: {
+            attributes: { name: 'first' },
+            relationships: { 'pets.0': { links: { self: '../Pet/alias' } } },
+            meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+          },
+        },
+        'Person/second.json': {
+          data: {
+            attributes: { name: 'second' },
+            relationships: { 'pets.0': { links: { self: '../Pet/alias' } } },
+            meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+          },
+        },
+        'Person/solo.json': {
+          data: {
+            attributes: {
+              name: 'Solo',
+            },
+            relationships: {
+              friend: {
+                links: {
+                  self: `${testRealmURL}Person/solo`,
                 },
               },
             },
@@ -865,6 +916,76 @@ module('Acceptance | prerender | meta', function (hooks) {
       [...(standaloneDeps ?? [])].sort(),
       'fused extract deps are set-equal to the standalone extract deps',
     );
+  });
+
+  test('a card depends on the module a linked card names, loaded already or not', async function (assert) {
+    let depsOf = async (path: string, clearCache: boolean, nonce: number) => {
+      await visit(
+        customRenderPath(
+          `${testRealmURL}${path}`,
+          { ...(clearCache ? { clearCache: true } : {}), cardRender: true },
+          nonce,
+        ) + '/meta',
+      );
+      let { value } = await capturePrerenderResult('textContent');
+      return (JSON.parse(value) as PrerenderMeta).deps ?? [];
+    };
+    let alias = `${testRealmURL}pet-alias`;
+    assert.true(
+      (await depsOf('Person/first.json', true, 1)).includes(alias),
+      'when the link loads the card',
+    );
+    assert.true(
+      (await depsOf('Person/second.json', false, 2)).includes(alias),
+      'when an earlier render has loaded it',
+    );
+  });
+
+  test('the first card a loader renders does not depend on what the host loads for itself', async function (assert) {
+    await visit(
+      customRenderPath(
+        `${testRealmURL}Tag/first.json`,
+        { clearCache: true, cardRender: true },
+        1,
+      ) + '/meta',
+    );
+    let { value } = await capturePrerenderResult('textContent');
+    let { deps }: PrerenderMeta = JSON.parse(value);
+    assert.deepEqual([...(deps ?? [])].sort(), [
+      '@cardstack/base/searchable',
+      '@cardstack/base/tag',
+    ]);
+  });
+
+  test('neither row of a card in a realm with a prefix depends on its own file', async function (assert) {
+    let { virtualNetwork } = getService('network');
+    virtualNetwork.addRealmMapping('@test-realm/prefixed/', testRealmURL);
+    let stored = (list: string[] | null | undefined) =>
+      virtualNetwork.unresolveURLs([...(list ?? [])]);
+
+    // Hassan links to other cards only, and Solo links to itself.
+    for (let [nonce, card] of ['Person/hassan', 'Person/solo'].entries()) {
+      let own = rri(`@test-realm/prefixed/${card}.json`);
+      await visit(
+        customRenderPath(
+          `${testRealmURL}${card}.json`,
+          { clearCache: true, cardRender: true, fileExtract: true },
+          nonce,
+        ) + '/meta',
+      );
+      let { value } = await capturePrerenderResult('textContent');
+      let { deps, fileExtract }: FusedIndexMeta = JSON.parse(value);
+
+      assert.true(
+        stored(deps).includes(rri('@test-realm/prefixed/person')),
+        `${card} depends on its module`,
+      );
+      assert.false(stored(deps).includes(own), `${card}'s card row`);
+      assert.false(
+        stored(fileExtract?.deps).includes(own),
+        `${card}'s file row`,
+      );
+    }
   });
 
   // The card branch of the render route builds its model from a caller-supplied

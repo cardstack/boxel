@@ -47,6 +47,10 @@ const REASONS = {
     'An `@operation` must be a static property set to an object literal of plain values, class names (or `() => Name`) and the references `@cardstack/base/operations` exports.',
   'platform-name-not-static':
     "Use this platform function directly where it does its work. Don't assign it to another name, pass it to a function, wrap it or reach it with a computed key.",
+  'platform-name-not-imported':
+    'Import `field`, `contains`, `containsMany`, `linksTo` and `linksToMany` directly from `@cardstack/base/card-api`, and `operation` from `@cardstack/base/operations`, not through another module.',
+  'compiled-decorator':
+    'This is compiled output. Write each field as `@field name = contains(Type)` instead of applying `field` in a static block.',
   'bxl-options':
     "The only option a BXL formula takes is `{ as: SomeField }`, where `SomeField` is a field definition this module exports, or the type of one of the card's own fields.",
   'helper-name-mismatch':

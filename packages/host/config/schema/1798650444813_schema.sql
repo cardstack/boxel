@@ -52,6 +52,7 @@
    host_shell_generation INTEGER,
    source_content_hash TEXT,
    relationship_deps BLOB,
+   indexer_version TEXT,
    PRIMARY KEY ( url, realm_url, type ) 
 );
 
@@ -80,6 +81,7 @@
    job_id INTEGER,
    staging_id TEXT NOT NULL,
    relationship_deps BLOB,
+   indexer_version TEXT,
    PRIMARY KEY ( realm_url, staging_id, url, type ) 
 );
 

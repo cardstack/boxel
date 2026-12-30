@@ -64,7 +64,6 @@ An OAuth sign-in also asks to let the CLI sign in to Boxel as the user (`boxel:s
 
 What a profile signed in with OAuth can't do, and what to tell the user instead:
 
-- Change `realm.json`'s `policy` or `config`, or write a `RealmPolicy` card: the realm refuses the push. The user makes that change in the Boxel app.
 - Keep a `boxel keys` session: each `boxel keys` command opens a browser sign-in.
 - Spend AI credits (the software factory, AI calls through Boxel), unless it signed in with `--allow-ai-credits`.
 - Be copied: the token renews about every 10 minutes and each renewal replaces it, so two copies of `~/.boxel-cli` (another computer, a container, a CI secret) end the connection for both. Sign in separately on each computer.

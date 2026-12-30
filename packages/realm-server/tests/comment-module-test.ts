@@ -35,6 +35,7 @@ const ALL_CODES = [
     ...TRANSLATOR_CODES,
     'import-cycle',
     'class-name-hidden',
+    'reads-getter',
     'table-changed',
   ]),
 ];
@@ -100,10 +101,11 @@ async function runCodemod(files: Record<string, string>) {
   }
   let output: Record<string, string> = {};
   for (let name of Object.keys(files)) {
-    output[name] = await commentModule(
+    let { source } = await commentModule(
       converted.get(REALM + name)!,
       reasons.get(REALM + name) ?? [],
     );
+    output[name] = source;
   }
   return output;
 }
@@ -326,7 +328,10 @@ export class Visit extends CardDef {
       brief(output),
       source.replace('  @field', '  /* reads-clock */\n  @field'),
     );
-    assert.strictEqual(await commentModule(await moduleOf(output), []), source);
+    assert.deepEqual(await commentModule(await moduleOf(output), []), {
+      source,
+      comments: 0,
+    });
   });
 
   test('keeps to its own member, below the directive of the one before', async function (assert) {
@@ -395,7 +400,10 @@ export class Visit extends CardDef {
         .replace('@field b', '/* reads-random */ @field b'),
     );
     assert.strictEqual(await run(output), output);
-    assert.strictEqual(await commentModule(await moduleOf(output), []), source);
+    assert.deepEqual(await commentModule(await moduleOf(output), []), {
+      source,
+      comments: 0,
+    });
   });
 
   test('comments each form of class and statement', async function (assert) {
@@ -414,7 +422,7 @@ export class Visit extends CardDef {
     ]) {
       let source = `${IMPORTS}${statement}\n`;
       let start = source.indexOf('X');
-      let output = await commentModule(await moduleOf(source), [
+      let { source: output } = await commentModule(await moduleOf(source), [
         { code: 'reads-clock', span: { start, end: start + 1 } },
       ]);
       let offset = source.indexOf(statement) + statement.indexOf(at);
@@ -441,7 +449,7 @@ ${ALL_CODES.map(
 ).join('')}<template>{{Icon}}</template>
 `;
     let { ir } = await moduleOf(source);
-    let output = await commentModule(
+    let { source: output } = await commentModule(
       { ir, source },
       ALL_CODES.map((code, i) => ({
         code,
@@ -450,7 +458,10 @@ ${ALL_CODES.map(
     );
     assert.strictEqual(output.match(COMMENT)!.length, ALL_CODES.length);
     assert.deepEqual(await irOf(output), await irOf(source));
-    assert.strictEqual(await commentModule(await moduleOf(output), []), source);
+    assert.deepEqual(await commentModule(await moduleOf(output), []), {
+      source,
+      comments: 0,
+    });
   });
 
   test("leaves a module that doesn't parse as it is", async function (assert) {
