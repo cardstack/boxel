@@ -107,7 +107,7 @@ The bold cell is why a 404 report from a non-reader always warrants a look at th
 
 ### 3. No policy record carries a correlation id or the target URL, and only an `/mcp` call's carry a call id
 
-The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). A call through `/mcp` is joinable too: its `policy-decision`, `policy-snapshot-read`, `policy-search-scope`, `capability-check` and execution records carry `callId`, which its `boxel:mcp` `tool-call` line and its `boxel:procedures` lines carry too (a write's `tool-call` line also names its `writeId`, the client request id its index pass carries). On a `boxel:procedures` line, `outcome: answered` with `gate: deny` is the bold cell above: a caller who may not read the realm, answered not found. Records of calls that didn't come through `/mcp` have none, except those of work an `/mcp` call started and left running, which keep its id. `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
+The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). A call through `/mcp` is joinable too: its `policy-decision`, `policy-snapshot-read`, `policy-search-scope`, `capability-check` and execution records carry `callId`, which its `boxel:mcp` `tool-call` line and its `boxel:procedures` lines carry too (a write's `tool-call` line also names its `writeId`, the client request id its index pass carries). On a `boxel:procedures` line, `outcome: answered` with `gate: deny` is a denial of a caller who may not read the realm, answered not found; the same with `gate: error` is the bold cell above, a predicate that threw. Records of calls that didn't come through `/mcp` have none, except those of work an `/mcp` call started and left running, which keep its id. `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
 
 ### 4. A policy refusal never writes an execution line
 
@@ -468,18 +468,22 @@ So: use the logs to find the realm, the actor, the operation, the grant path and
 
 ## Calls from outside apps
 
-An outside app will call Boxel with an OAuth access token, not a session
-(the `realm-auth` skill). The only resource that accepts one is the
-placeholder `/mcp`, which has no tools, so a request carrying one never
-reaches an operation, and writes nothing here. A resource's controller checks
-the token before any operation gate runs, so a call it refuses (401 `invalid_token`, 403
-`insufficient_scope`) still writes no line on this channel. Look for it on
-`boxel:oauth-provider` as a `resource-refused` event, a JSON line whose
-`reason` says why and whose `message` is the sentence (`token refused: …`),
-so a search for the text still finds it (the `tail-logs` skill). The
-`oauth-provider` skill's Events section lists every event on that channel,
-and the skill says how to trace an app's connection from registration to its
-calls.
+An outside app calls Boxel with an OAuth access token, not a session (the
+`realm-auth` skill). At `/mcp`, each tool call runs realm procedures under a
+call id, so its `policy-decision`, `capability-check` and other records here
+carry the same `callId` as its `tool-call` line on `boxel:mcp` and its
+`boxel:procedures` lines (trap 3). The `mcp-diagnosis` skill starts from the
+tool call and follows it here, with a worked example of a refused read
+traced to its `policy-decision`.
+
+A resource's controller checks the token before any operation gate runs, so
+a call it refuses (401 `invalid_token`, 403 `insufficient_scope`) writes no
+line on this channel. Look for it on `boxel:oauth-provider` as a
+`resource-refused` event, a JSON line whose `reason` says why and whose
+`message` is the sentence (`token refused: …`), so a search for the text
+still finds it (the `tail-logs` skill). The `oauth-provider` skill's Events
+section lists every event on that channel, and the skill says how to trace
+an app's connection from registration to its calls.
 
 ## Related skills
 
@@ -488,6 +492,7 @@ calls.
 - **`call-api`** — a `callApi` refused or answering unexpectedly: which stage refused it, and the `boxel:key-use` line each invocation writes.
 - **`realm-auth`** — a 401, or a 403 with no decision line: tokens, sessions, the ACL itself.
 - **`oauth-provider`** — an outside app's call refused, or its connection failing: the `boxel:oauth-provider` lines.
+- **`mcp-diagnosis`** — a connector's tool call at `/mcp`: its `boxel:mcp` line, and the `callId` that joins it to its procedures and to the records here.
 - **`indexing-diagnostics`** — a policy card that won't index, or a target whose error row makes it unmatchable.
 - **`search-shape-diagnosis`** — the federated search's own line, including `incomplete`, for a search missing rows.
 - **`tail-logs`** / **`aws-access`** — reaching staging and production Loki.
