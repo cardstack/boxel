@@ -705,14 +705,20 @@ class RealmResource {
       );
     }
     this.realmPermissions = undefined;
+    if (this.info) {
+      this.info.isPublic = false;
+    }
     // Drops a refresh that is under way: it may have asked before the
     // permission was removed.
     try {
       await this.refreshInfo();
     } catch (error) {
-      // Another refresh took its place, and reads the realm as it is now.
+      // The permission is gone whether or not the refresh works. A canceled
+      // one was replaced by another, which reads the realm as it is now.
       if (!didCancel(error)) {
-        throw error;
+        log.warn(
+          `Failed to read the info of ${this.realmURL} again after everyone's read permission was removed: ${error}`,
+        );
       }
     }
   }

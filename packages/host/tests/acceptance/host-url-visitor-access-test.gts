@@ -530,5 +530,41 @@ module(
         .doesNotContainText('Every card');
       assert.dom('[data-test-visitor-access-hide]').doesNotExist();
     });
+
+    test('once the other cards are hidden, a failure to read the workspace’s info again isn’t reported as a failure to hide them', async function (assert) {
+      state.fake.isHomePagePublic = true;
+      await giveUserTheirOwnPermissions();
+      await openManager();
+      await click('[data-test-wizard-back]');
+
+      let isPermissionRemoved = false;
+      let failedReads = 0;
+      getService('network').virtualNetwork.mount(
+        async (request) => {
+          if (
+            request.method === 'PATCH' &&
+            request.url === `${testRealmURL}_permissions`
+          ) {
+            isPermissionRemoved = true;
+          }
+          if (isPermissionRemoved && request.url === `${testRealmURL}_info`) {
+            failedReads++;
+            return new Response('Unavailable', { status: 503 });
+          }
+          return null;
+        },
+        { prepend: true },
+      );
+
+      await click('[data-test-visitor-access-hide]');
+      await click('[data-test-visitor-access-confirm-hide-button]');
+      assert.true(failedReads > 0, 'reading the info again failed');
+      assert.dom('[data-test-visitor-access-save-error]').doesNotExist();
+      assert
+        .dom('[data-test-visitor-access-state]')
+        .containsText('Visitors can see your home page')
+        .doesNotContainText('Every card');
+      assert.dom('[data-test-visitor-access-hide]').doesNotExist();
+    });
   },
 );
