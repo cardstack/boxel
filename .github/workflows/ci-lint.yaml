@@ -168,14 +168,15 @@ jobs:
         # Codex caches an installed plugin under its manifest's version and
         # skips reinstalling while that version is unchanged, so a skill change
         # without a higher version leaves Codex users on the old copy. It
-        # compares against the base the run saw, so two open PRs that raise the
-        # same version both pass; re-run it after main moves.
+        # compares the merge commit CI tests with that merge's first parent,
+        # the main it merged into. A re-run tests the same merge, so after
+        # main moves, update the branch from main to check against it.
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MANIFEST: packages/mcp-server/plugin/.codex-plugin/plugin.json
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+          BASE_SHA=$(git rev-parse HEAD^1)
           if git diff --quiet "$BASE_SHA" HEAD -- packages/mcp-server/plugin/skills; then
             echo "The boxel-mcp skills are unchanged."
             exit 0
