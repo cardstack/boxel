@@ -259,6 +259,11 @@ function isKnownVersion(verdict: StoredVerdict, indexerVersion: string) {
 // the translation's outcome included, changed since. An entry that holds an
 // error, or no definitions, says nothing of that, so its verdicts are current
 // when they were checked against that very entry.
+//
+// A `mismatch` is never current: what differs can be the tab's side, whose
+// changes no hash here covers. During a deploy the tab can also read modules
+// that an outgoing realm server compiled. Passed over, the definition would
+// stay untrusted after both sides agree.
 export function verdictsAreCurrent(
   node: ModuleEntry,
   verdicts: Map<string, StoredVerdict>,
@@ -284,6 +289,7 @@ export function verdictsAreCurrent(
     // Those of exports only the tab's entry has too.
     [...verdicts.values()].every(
       (verdict) =>
+        verdict.verdict !== 'mismatch' &&
         verdict.sourceHash === sourceHash &&
         verdict.platformHash === platformHash,
     )

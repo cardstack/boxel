@@ -1712,7 +1712,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a `searchable` that differs is a mismatch', async function (assert) {
+    test('a `searchable` that differs is a mismatch until the tab agrees', async function (assert) {
       onRendered = (_url, response) => withoutSearchable(response);
       await deleteTabRow(`${clinic}visit.gts`);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
@@ -1736,14 +1736,17 @@ module(basename(import.meta.filename), function (hooks) {
         'it names the Node entry it is about',
       );
 
-      let count = rendered.length;
+      onRendered = undefined;
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.strictEqual(
-        rendered.length,
-        count,
-        'a later job passes over the module',
+        (await verdicts(clinic))[0].verdict,
+        'match',
+        'a later job checks it again, though neither the module nor Node’s definition changed',
       );
-      assert.deepEqual(await verdicts(clinic), [visit]);
+      assert.deepEqual(await trust(`${clinic}visit.gts`, 'Visit'), {
+        trusted: true,
+        due: false,
+      });
     });
 
     test('a definition that no longer matches after an edit loses its trust', async function (assert) {

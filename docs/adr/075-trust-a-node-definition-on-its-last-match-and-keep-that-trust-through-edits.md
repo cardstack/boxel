@@ -80,7 +80,8 @@ rollback keeps the trust of the version that was checked.
 ### 1.6. The shadow builds in a tab only what it can learn from
 
 The shadow MUST pass over a module whose verdicts all hold for its Node entry,
-without a tab build. It MUST keep a module's verdicts while neither side can
+without a tab build. A `mismatch` MUST NOT count as holding: the shadow MUST
+check its module again when a job next reaches it. It MUST keep a module's verdicts while neither side can
 build the module. Before a `match` counts for a module that reaches another
 realm, a tab MUST build the module from the current modules of every realm.
 
@@ -100,7 +101,11 @@ A deploy that changes the base realm's modules makes every definition reaching
 them due a check, since the tab may now build them differently, without taking
 the trust away. A deploy that changes only host code a tab builds with changes
 no hash, so the shadow compares such a definition again only after its sources
-change.
+change, unless its verdict is a `mismatch`. That one is checked by every job
+that reaches it, since the tab's side may be what differed. A deploy replaces
+the shadow's worker before the realm server that compiles modules for a tab, so
+a check in between can find a difference that is gone minutes later. The cost
+is a few tab builds for each mismatch, at the shadow's priority.
 
 The `modules` table is a cache: a realm server start, the post-deployment step
 and a full reindex clear it. Verdicts tied to its rows would stop applying each
