@@ -2872,7 +2872,7 @@ class RunTelemetryEmbedded extends Component<typeof RunTelemetry> {
       }
       .rt-kpi-row {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
         gap: 12px;
       }
       .rt-kpi {
@@ -2910,6 +2910,17 @@ class RunTelemetryEmbedded extends Component<typeof RunTelemetry> {
         grid-template-columns: 120px 1fr 68px 52px;
         align-items: center;
         gap: 12px;
+      }
+      /* no room for the bar beside its label and figures: it goes below */
+      @container embedded-card (width < 30rem) {
+        .rt-phase-row {
+          grid-template-columns: 1fr auto 52px;
+          row-gap: 4px;
+        }
+        .rt-phase-track {
+          grid-row: 2;
+          grid-column: 1 / -1;
+        }
       }
       .rt-phase-label {
         font-size: 11px;

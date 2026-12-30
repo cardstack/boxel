@@ -2825,9 +2825,11 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
       });
     }
 
+    // Saved columns can predate an option, so check the columns themselves.
+    let columnKeys = new Set(baseColumns.map((c) => c.key));
     let hasOrphan = cards.some((card) => {
       let v = (card as any)[fieldName];
-      return !v || !optionKeys.has(v);
+      return !v || !columnKeys.has(v);
     });
 
     if (!hasOrphan || this.activeGroupBy === 'status') return baseColumns;
@@ -3880,4 +3882,15 @@ export class IssueTracker extends KanbanBoard {
 
   static edit = IssueTrackerEdit;
   static isolated = IssueTrackerIsolated;
+}
+
+// What still stands between this issue and being worked on, by the scheduler's
+// rule: only a finished blocker stops counting. A blocker that can't be loaded
+// is undefined here and still counts.
+export function openBlockers(
+  issue: Issue | null | undefined,
+): (Issue | undefined)[] {
+  return (issue?.blockedBy ?? []).filter(
+    (blocker) => blocker?.status !== 'done',
+  );
 }

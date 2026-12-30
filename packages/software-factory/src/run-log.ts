@@ -231,6 +231,23 @@ const FEED_NOISE_KINDS = new Set(['status', 'iteration']);
 /** How many of the most-recent legacy entries a migration carries forward. */
 const MIGRATION_KEEP_RECENT = 60;
 
+/** The slug a run's cards are filed under: the brief URL's last segment. */
+export function runSlugForBriefUrl(briefUrl: string): string {
+  // Last NONEMPTY path segment: a trailing slash (common for --repo-url)
+  // must not yield an empty slug, or every such run writes Runs/.json
+  // and successive runs overwrite each other's history.
+  return (
+    (
+      briefUrl
+        .split('/')
+        .filter((segment) => segment.length > 0)
+        .pop() ?? ''
+    )
+      .replace(/\.json$/i, '')
+      .toLowerCase() || 'factory-run'
+  );
+}
+
 export class RunLogWriter {
   private opts: RunLogWriterOptions;
   /** The small RunLog "index" card: masthead, status, and milestone counters. */

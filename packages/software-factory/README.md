@@ -135,7 +135,7 @@ Other useful flags: `--no-phase-split` (single combined turn per issue), `--no-r
 [issue-loop] Outer loop finished: outcome=all_issues_done
 ```
 
-A live run log (`Runs/<slug>` in the control realm) narrates the same run inside Boxel — design screenshots, validation results, and scheduler notes as they happen.
+A live run log (`Runs/<slug>` in the control realm) narrates the same run inside Boxel — design screenshots, validation results, and scheduler notes as they happen. A control realm the factory creates opens to a dashboard with the run's progress, board, run log, and telemetry; a realm that already existed keeps its home page.
 
 ### What lands where
 
@@ -143,6 +143,7 @@ Control realm (with the split):
 
 | Path                      | What it is                                                       |
 | ------------------------- | ---------------------------------------------------------------- |
+| `index.json`              | The run's home page: progress, board, run log, telemetry         |
 | `Projects/`               | Project card with objective, scope, success criteria             |
 | `Issues/`                 | Seeds, implementation issues, defects, hardening + polish issues |
 | `Boards/`                 | The kanban IssueTracker                                          |

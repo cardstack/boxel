@@ -1454,7 +1454,7 @@ export function runTests() {
           });
         });
 
-        test('seven issue-type columns are rendered and cards appear in the correct column', async function (assert) {
+        test('all twelve issue-type columns are rendered and cards appear in the correct column', async function (assert) {
           await visitOperatorMode({
             stacks: [[{ id: boardId, format: 'isolated' }]],
           });
@@ -1462,7 +1462,7 @@ export function runTests() {
 
           assert
             .dom('[data-kanban-column]')
-            .exists({ count: 7 }, 'exactly 7 issue type columns rendered');
+            .exists({ count: 12 }, 'exactly 12 issue type columns rendered');
           assert.dom('[data-kanban-column="bootstrap"]').exists();
           assert.dom('[data-kanban-column="feature"]').exists();
           assert.dom('[data-kanban-column="adjustment"]').exists();
@@ -1470,12 +1470,60 @@ export function runTests() {
           assert.dom('[data-kanban-column="task"]').exists();
           assert.dom('[data-kanban-column="research"]').exists();
           assert.dom('[data-kanban-column="infrastructure"]').exists();
+          assert.dom('[data-kanban-column="analysis"]').exists();
+          assert.dom('[data-kanban-column="design"]').exists();
+          assert.dom('[data-kanban-column="hardening"]').exists();
+          assert.dom('[data-kanban-column="enhancement"]').exists();
+          assert.dom('[data-kanban-column="defect"]').exists();
           assert
             .dom('[data-kanban-column="feature"] [data-test-issue-id]')
             .hasText('IT-1', 'IT-1 is in the feature column');
           assert
             .dom('[data-kanban-column="bug"] [data-test-issue-id]')
             .hasText('IT-2', 'IT-2 is in the bug column');
+        });
+      });
+
+      module('groupBy=issueType with saved columns', function (hooks) {
+        hooks.beforeEach(async function () {
+          await setupAcceptanceTestRealm({
+            realmURL: testRealmURL,
+            mockMatrixUtils,
+            contents: {
+              ...SYSTEM_CARD_FIXTURE_CONTENTS,
+              ...makeProject(),
+              ...makeIssueWithFields(
+                'IT-1',
+                { status: 'backlog', issueType: 'design' },
+                'Issues/issue-design.json',
+              ),
+              ...makeBoard(
+                ['bootstrap', 'feature'].map((key, i) => ({
+                  key,
+                  label: key,
+                  color: null,
+                  wipLimit: null,
+                  collapsed: false,
+                  sortOrder: i + 1,
+                })),
+                'issueType',
+              ),
+            },
+          });
+        });
+
+        test('an issue whose type has no saved column is Uncategorized, not in the first column', async function (assert) {
+          await visitOperatorMode({
+            stacks: [[{ id: boardId, format: 'isolated' }]],
+          });
+          await waitFor('[data-test-issue-id]');
+
+          assert
+            .dom('[data-kanban-column="uncategorized"] [data-test-issue-id]')
+            .hasText('IT-1');
+          assert
+            .dom('[data-kanban-column="bootstrap"] [data-test-issue-id]')
+            .doesNotExist();
         });
       });
 
