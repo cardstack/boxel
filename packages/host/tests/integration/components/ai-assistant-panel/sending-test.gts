@@ -961,7 +961,10 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
     );
   });
 
-  test('a send a reload interrupted offers Retry even above a reply that arrived during it', async function (assert) {
+  // Renders the panel with a reply from the assistant, then restores a send
+  // that a reload cut off before Matrix got it. It was made before the reply
+  // landed, so it keeps its place above it. Returns the room id.
+  async function restoreInterruptedSendAboveReply(body: string) {
     window.localStorage.removeItem(AiAssistantPendingSends);
 
     setCardInOperatorModeState(`${testRealmURL}Person/fadhlan`);
@@ -972,8 +975,6 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
     );
     let roomId = await openAiAssistant();
 
-    // The assistant's reply landed while the message was still being
-    // prepared; the reload then cut the send off before Matrix got it.
     mockMatrixUtils.simulateRemoteMessage(
       roomId,
       '@aibot:localhost',
@@ -983,7 +984,7 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
         format: 'org.matrix.custom.html',
         isStreamingFinished: true,
       },
-      { origin_server_ts: new Date(2024, 8, 20).getTime() },
+      { origin_server_ts: new Date(2024, 8, 18, 23, 30).getTime() },
     );
     await waitFor('[data-test-message-idx="0"]');
 
@@ -993,10 +994,10 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
         [roomId]: [
           {
             clientGeneratedId: 'interrupted-by-reload-cgi',
-            body: 'Sent just before the reload',
+            body,
             attachedCardIds: [],
             attachedFiles: [],
-            createdAt: new Date(2024, 8, 19, 12).getTime(),
+            createdAt: new Date(2024, 8, 18, 23).getTime(),
             status: 'sending',
           },
         ],
@@ -1007,10 +1008,17 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
       matrixService as unknown as { hydratedPendingSendRooms: Set<string> }
     ).hydratedPendingSendRooms.delete(roomId);
     matrixService.ensurePendingSendsHydrated(roomId);
+    await waitFor('[data-test-message-idx="1"]');
+    return roomId;
+  }
+
+  test('a send a reload interrupted offers Retry even above a reply that arrived during it', async function (assert) {
+    let roomId = await restoreInterruptedSendAboveReply(
+      'Sent just before the reload',
+    );
 
     // The failed message keeps its place above the reply, and still offers
     // Retry there: it blocks the composer, so it must say so.
-    await waitFor('[data-test-message-idx="1"]');
     assert
       .dom('[data-test-message-idx="0"]')
       .containsText('Sent just before the reload');
@@ -1029,9 +1037,19 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
     await click(
       '[data-test-message-idx="0"] [data-test-alert-action-button="Retry"]',
     );
-    await waitFor('[data-test-user-message]:not(.is-pending)');
+    await waitFor('[data-test-message-idx="1"] [data-test-user-message]');
     await settled();
 
+    assert
+      .dom('[data-test-message-idx="1"]')
+      .containsText(
+        'Sent just before the reload',
+        'the delivered message is now after the reply',
+      );
+    assert
+      .dom('[data-test-user-message]')
+      .exists({ count: 1 }, 'the server copy replaced the restored one');
+    assert.dom('[data-test-alert-action-button="Retry"]').doesNotExist();
     assert
       .dom('[data-test-send-message-btn]')
       .isEnabled('the composer sends again once the retry lands');
@@ -1039,6 +1057,32 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
       window.localStorage.getItem(AiAssistantPendingSends) ?? '{}',
     );
     assert.notOk(stored[roomId]?.length, 'the persisted entry is gone');
+  });
+
+  test('a retry that fails again above a later reply shows only its own error', async function (assert) {
+    await restoreInterruptedSendAboveReply(
+      'Restored message with a SENDING_DELAY_THEN_FAILURE',
+    );
+
+    await click(
+      '[data-test-message-idx="0"] [data-test-alert-action-button="Retry"]',
+    );
+    // SENDING_DELAY_THEN_FAILURE waits a second before it fails
+    await waitFor(
+      '[data-test-message-idx="0"] [data-test-alert-action-button="Retry"]',
+      { timeout: 5000 },
+    );
+    await settled();
+
+    assert
+      .dom('[data-test-message-idx="0"]')
+      .containsText('Failed to send', 'the failed message says why');
+    assert
+      .dom('[data-test-room]')
+      .doesNotContainText(
+        'There was an error sending your message',
+        'no second, generic error below the reply',
+      );
   });
 
   test('persisted entry stays until matrix finalizes the send', async function (assert) {
