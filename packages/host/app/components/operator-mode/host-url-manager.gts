@@ -605,7 +605,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           <DanglingRoutingWarning @rules={{this.danglingRules}} />
           {{#if this.homePage}}
             {{#unless this.canMount}}
-              <HostURLHomePageProblem @homePage={{this.homePage}} />
+              <HostURLHomePageProblem @homePage={{this.homePage}}>
+                Go back a step to make it public.
+              </HostURLHomePageProblem>
             {{/unless}}
           {{/if}}
           {{#if this.isMountedAnywhere}}
@@ -850,13 +852,14 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       }
       .url {
         --pretui-link-ink: var(--foreground);
-        overflow-wrap: anywhere;
+        min-width: 0;
+        overflow-wrap: break-word;
       }
       .explain {
         --pretui-tooltip-measure: 20rem;
       }
       .confirm-text {
-        margin: 0 0 var(--boxel-sp-xs);
+        margin-bottom: var(--boxel-sp-xs);
         overflow-wrap: break-word;
       }
     </style>

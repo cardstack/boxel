@@ -438,7 +438,9 @@ module('Acceptance | host URL manager', function (hooks) {
     await openManager();
     assert.dom('[data-test-visitor-access-save]').exists();
     await click('[data-test-wizard-next]');
-    assert.dom('[data-test-home-page-not-viewable]').exists();
+    assert
+      .dom('[data-test-home-page-not-viewable]')
+      .containsText('Go back a step to make it public.');
     assert
       .dom('[data-test-unloadable-modules]')
       .containsText(`${testRealmURL}home`);

@@ -11,6 +11,10 @@ interface Signature {
   Args: {
     homePage: HostURLHomePage;
   };
+  Blocks: {
+    // What the owner can do about it, when a policy can fix it.
+    default: [];
+  };
 }
 
 const HostURLHomePageProblem: TemplateOnlyComponent<Signature> = <template>
@@ -37,6 +41,7 @@ const HostURLHomePageProblem: TemplateOnlyComponent<Signature> = <template>
           {{/each}}
         </ul>
       {{/if}}
+      {{yield}}
     {{/if}}
   </Alert>
 

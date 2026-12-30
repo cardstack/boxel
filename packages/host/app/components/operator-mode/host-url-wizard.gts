@@ -176,6 +176,15 @@ export default class HostURLWizard extends Component<Signature> {
     ];
   }
 
+  // Making the home page public is then what the step is for, so Next steps back.
+  private get isNextSecondary() {
+    return (
+      this.step === ACCESS_STEP &&
+      this.args.isMounted &&
+      !this.isHomePageViewable
+    );
+  }
+
   private goToStep = (step: number) => {
     this.step = step;
   };
@@ -446,8 +455,8 @@ export default class HostURLWizard extends Component<Signature> {
             {{/unless}}
             <Button
               class='next'
-              @tone='primary'
-              @appearance='accent'
+              @tone={{if this.isNextSecondary 'neutral' 'primary'}}
+              @appearance={{if this.isNextSecondary 'outlined' 'accent'}}
               aria-disabled={{if wizard.canAdvance 'false' 'true'}}
               {{on 'click' wizard.next}}
               data-test-wizard-next
