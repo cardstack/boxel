@@ -292,6 +292,30 @@ module('Acceptance | prerender | meta', function (hooks) {
             meta: { adoptsFrom: { module: '../person', name: 'Person' } },
           },
         },
+        'student.gts': `
+          import { Person } from './person';
+          export class Student extends Person {}
+        `,
+        'Person/student.json': {
+          data: {
+            attributes: { name: 'Student' },
+            meta: { adoptsFrom: { module: '../student', name: 'Student' } },
+          },
+        },
+        'Person/third.json': {
+          data: {
+            attributes: { name: 'third' },
+            relationships: { friend: { links: { self: './student' } } },
+            meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+          },
+        },
+        'Person/fourth.json': {
+          data: {
+            attributes: { name: 'fourth' },
+            relationships: { friend: { links: { self: './student' } } },
+            meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+          },
+        },
         'Person/solo.json': {
           data: {
             attributes: {
@@ -918,18 +942,19 @@ module('Acceptance | prerender | meta', function (hooks) {
     );
   });
 
+  async function depsOf(path: string, clearCache: boolean, nonce: number) {
+    await visit(
+      customRenderPath(
+        `${testRealmURL}${path}`,
+        { ...(clearCache ? { clearCache: true } : {}), cardRender: true },
+        nonce,
+      ) + '/meta',
+    );
+    let { value } = await capturePrerenderResult('textContent');
+    return (JSON.parse(value) as PrerenderMeta).deps ?? [];
+  }
+
   test('a card depends on the module a linked card names, loaded already or not', async function (assert) {
-    let depsOf = async (path: string, clearCache: boolean, nonce: number) => {
-      await visit(
-        customRenderPath(
-          `${testRealmURL}${path}`,
-          { ...(clearCache ? { clearCache: true } : {}), cardRender: true },
-          nonce,
-        ) + '/meta',
-      );
-      let { value } = await capturePrerenderResult('textContent');
-      return (JSON.parse(value) as PrerenderMeta).deps ?? [];
-    };
     let alias = `${testRealmURL}pet-alias`;
     assert.true(
       (await depsOf('Person/first.json', true, 1)).includes(alias),
@@ -937,6 +962,18 @@ module('Acceptance | prerender | meta', function (hooks) {
     );
     assert.true(
       (await depsOf('Person/second.json', false, 2)).includes(alias),
+      'when an earlier render has loaded it',
+    );
+  });
+
+  test('a card depends on the type of a card only its search doc reads, loaded already or not', async function (assert) {
+    let student = `${testRealmURL}student`;
+    assert.true(
+      (await depsOf('Person/third.json', true, 1)).includes(student),
+      'when the search doc loads the card',
+    );
+    assert.true(
+      (await depsOf('Person/fourth.json', false, 2)).includes(student),
       'when an earlier render has loaded it',
     );
   });
