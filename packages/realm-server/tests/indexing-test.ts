@@ -22,6 +22,7 @@ import type {
   DefinitionLookup,
   ExecuteOptions,
   Expression,
+  LooseCardResource,
   LooseSingleCardDocument,
   Query,
   Prerenderer,
@@ -3089,6 +3090,127 @@ module(basename(import.meta.filename), function () {
           realm.realmIndexUpdater.stats.instancesIndexed,
           1,
           'indexed updated instance',
+        );
+      });
+
+      test('renaming the realm, or deleting its config, indexes the cards that read its name, with the new one', async function (assert) {
+        let instance = (
+          name: string,
+          relationships: Record<string, { links: { self: string } }> = {},
+        ) =>
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: {},
+              relationships,
+              meta: { adoptsFrom: { module: './branch', name } },
+            },
+          });
+        let config = (name: string) =>
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { cardInfo: { name } },
+              meta: {
+                adoptsFrom: {
+                  module: '@cardstack/base/realm-config',
+                  name: 'RealmConfig',
+                },
+              },
+            },
+          });
+        await realm.writeMany(
+          new Map([
+            ['realm.json', config('Harbor')],
+            [
+              'branch.gts',
+              `
+              import { contains, field, linksTo, realmInfo, CardDef, Component, StringField } from "@cardstack/base/card-api";
+              import { bxl } from "@cardstack/bxl";
+              export class Branch extends CardDef {
+                @field office = contains(StringField, { computeVia: bxl\`realmName() & " office"\` });
+              }
+              export class Tour extends CardDef {
+                @field stop = linksTo(() => Branch);
+                @field stopName = contains(StringField, { computeVia: bxl\`Stop.Office\` });
+                @field stopRealm = contains(StringField, { computeVia: bxl\`Stop | realmName()\` });
+              }
+              export class Sign extends CardDef {
+                static isolated = class Isolated extends Component<typeof this> {
+                  get name() { return this.args.model[realmInfo]?.name; }
+                  <template>Welcome to {{this.name}}</template>
+                };
+              }
+            `,
+            ],
+            ['east.json', instance('Branch')],
+            [
+              'tour.json',
+              instance('Tour', { stop: { links: { self: './east' } } }),
+            ],
+            ['sign.json', instance('Sign')],
+          ]),
+        );
+        let rowOf = async (file: string) => {
+          let [row] = (await testDbAdapter.execute(
+            `SELECT pristine_doc, generation FROM boxel_index WHERE url = '${testRealm}${file}' AND type = 'instance'`,
+            {
+              coerceTypes: { pristine_doc: 'JSON' },
+            },
+          )) as unknown as {
+            pristine_doc: LooseCardResource;
+            generation: number;
+          }[];
+          return {
+            attributes: row.pristine_doc.attributes!,
+            generation: Number(row.generation),
+          };
+        };
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.office,
+          'Harbor office',
+        );
+        let sign = await rowOf('sign.json');
+        await settlePrerenderHtmlJobs(testDbAdapter, testRealm);
+        let signHTML = await prerenderedHtmlRowFor(
+          testDbAdapter,
+          `${testRealm}sign.json`,
+        );
+        assert.true(
+          signHTML!.isolated_html!.includes('Welcome to Harbor'),
+          'the template reads the name',
+        );
+        assert.false(
+          signHTML!.deps!.includes(`${testRealm}realm.json`),
+          'a template’s read of the name is not a dependency',
+        );
+
+        await realm.write('realm.json', config('Airport'));
+
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.office,
+          'Airport office',
+        );
+        let { stopName, stopRealm } = (await rowOf('tour.json')).attributes;
+        assert.deepEqual(
+          { stopName, stopRealm },
+          { stopName: 'Airport office', stopRealm: 'Airport' },
+        );
+        assert.strictEqual(
+          (await rowOf('sign.json')).generation,
+          sign.generation,
+          'a card whose computed fields don’t read the name isn’t indexed again',
+        );
+
+        await realm.delete('realm.json');
+
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.office,
+          'Unnamed Workspace office',
+        );
+        assert.strictEqual(
+          (await rowOf('tour.json')).attributes.stopRealm,
+          'Unnamed Workspace',
         );
       });
 
@@ -6176,6 +6298,21 @@ module(basename(import.meta.filename), function () {
           replacement.length,
           'the file meta document carries the size of the bytes on disk',
         );
+      });
+
+      test('a realm.json changed outside the realm is read again once its caches are invalidated', async function (assert) {
+        // As the file watcher and a peer instance's notification do, before any
+        // index pass.
+        let nameAfterChange = async (name: string) => {
+          await adapter.write(
+            'realm.json',
+            JSON.stringify({ data: { attributes: { cardInfo: { name } } } }),
+          );
+          realm.invalidateCache('realm.json');
+          return (await realm.getRealmInfo()).name;
+        };
+        assert.strictEqual(await nameAfterChange('Harbor'), 'Harbor');
+        assert.strictEqual(await nameAfterChange('Airport'), 'Airport');
       });
 
       test('can incrementally index deleted instance', async function (assert) {
