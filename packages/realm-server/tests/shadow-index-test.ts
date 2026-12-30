@@ -939,6 +939,44 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('two error rows that match are no match of the definition, and mend no card', async function (assert) {
+      let unloadable = `${testRealm}unloadable.json`;
+      let doc = personDoc('Nobody');
+      doc.data.meta.adoptsFrom.name = 'Missing';
+      await realm.write('unloadable.json', JSON.stringify(doc));
+      let [check] = await checkRowsOf(unloadable);
+      assert.strictEqual(check.verdict, 'match');
+      assert.strictEqual(check.definition, null);
+      assert.strictEqual(
+        (await readRowHistory(dbAdapter, [`${testRealm}person/Missing`])).size,
+        0,
+        'a type neither indexer can load has no history',
+      );
+
+      await setInSearchDoc(mango, 'instance', 'firstName', 'Someone');
+      await checkRowsOf(mango);
+      let failed = await historyOf(Person);
+      assert.strictEqual(failed.failingCard?.url, mango);
+      await realm.delete('person.gts');
+      await dbAdapter.execute(`delete from shadow_index`);
+      [check] = await checkRowsOf(mango);
+      assert.strictEqual(check.verdict, 'match');
+      assert.deepEqual(await historyOf(Person), failed);
+    });
+
+    test('a card that fails once it is of another type is a failure of the new type', async function (assert) {
+      await realm.write('mango.json', JSON.stringify(cardOf('Oversized')));
+      let [check] = await checkRowsOf(mango);
+      assert.strictEqual(check.verdict, 'mismatch');
+      let Oversized = `${testRealm}formulas/Oversized`;
+      assert.strictEqual((await historyOf(Oversized)).failingCard?.url, mango);
+      assert.strictEqual(
+        (await readRowHistory(dbAdapter, [Person])).size,
+        0,
+        'and none of the old one',
+      );
+    });
+
     test('a job still running while its realm is deleted waits for the deletion, and records nothing', async function (assert) {
       await setInSearchDoc(mango, 'instance', 'firstName', 'Someone');
       await checkRowsOf(mango);
@@ -1001,6 +1039,16 @@ module(basename(import.meta.filename), function (hooks) {
       let { failingCard, lastFailure } = await historyOf(Person);
       assert.strictEqual(failingCard, null);
       assert.strictEqual(lastFailure?.url, mango, 'the failure is still known');
+
+      await checkRowsOf(pair);
+      assert.deepEqual(
+        await dbAdapter.execute(
+          `select url from shadow_failing_cards where url = $1`,
+          { bind: [vangogh] },
+        ),
+        [],
+        'the next job forgets a deleted card',
+      );
     });
 
     test('a history covers every realm that holds the definition’s cards, from before it was kept', async function (assert) {

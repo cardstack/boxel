@@ -2178,6 +2178,26 @@ module(basename(import.meta.filename), function () {
           )
         )[0]?.current_generation as number | undefined;
 
+        await dbAdapter.execute(
+          `INSERT INTO shadow_row_history (definition, first_checked_at) VALUES ($1, 1), ($2, 1)`,
+          {
+            bind: [
+              `${publishedRealmURL}person/Person`,
+              `${sourceRealmUrlString}person/Person`,
+            ],
+          },
+        );
+        await dbAdapter.execute(
+          `INSERT INTO shadow_failing_cards (realm_url, url, definition, failed_at) VALUES ($1, $2, $3, 1)`,
+          {
+            bind: [
+              publishedRealmURL,
+              `${publishedRealmURL}mango.json`,
+              `${publishedRealmURL}person/Person`,
+            ],
+          },
+        );
+
         // Now unpublish the realm
         let unpublishResponse = await request
           .post('/_unpublish-realm')
@@ -2266,6 +2286,17 @@ module(basename(import.meta.filename), function () {
             `Entry ${entry.url} should be marked as deleted (tombstone)`,
           );
         }
+
+        assert.deepEqual(
+          await dbAdapter.execute(`SELECT definition FROM shadow_row_history`),
+          [{ definition: `${sourceRealmUrlString}person/Person` }],
+          'the history of the unpublished definitions is gone, and the source’s is kept',
+        );
+        assert.deepEqual(
+          await dbAdapter.execute(`SELECT url FROM shadow_failing_cards`),
+          [],
+          'and so are its failing cards',
+        );
 
         // Verify that source realm info no longer includes lastPublishedAt
         let sourceRealmInfoResponse = await request

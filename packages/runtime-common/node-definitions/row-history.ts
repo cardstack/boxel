@@ -7,8 +7,12 @@ import { param, query } from '../expression.ts';
 // none are added for a card that Node indexes.
 //
 // Only a check that compared rows counts: a match, or a failure, which is a
-// mismatch or a timeout. A superseded or rejected one counts neither way.
-// Times are epoch milliseconds.
+// mismatch or a timeout. A superseded or rejected one counts neither way, nor
+// does a match of two error rows. Times are epoch milliseconds.
+//
+// A card with no check that counts leaves no trace here, so a history with no
+// failing card doesn't say that every card of the definition was compared. A
+// reader that needs that has to count the definition's cards in `boxel_index`.
 export interface RowHistory {
   // The first check that counts.
   firstCheckedAt: number;
@@ -16,8 +20,8 @@ export interface RowHistory {
   lastFailure: RowFailure | null;
   // A card whose latest check that counts failed, however long ago: the one
   // that failed last, when there are several. Null when there is none. A card
-  // that has been deleted, or is of another type now, isn't one. The row of a
-  // card the browser never rendered has no type, so it says nothing of that.
+  // that has been deleted, or is of another type now, isn't one. An error row
+  // says nothing of that: it has no type, or the type of the last good row.
   failingCard: RowFailure | null;
 }
 
@@ -46,7 +50,8 @@ export async function readRowHistory(
               SELECT 1 FROM boxel_index i
                WHERE i.url = c.url AND i.realm_url = c.realm_url
                  AND i.is_deleted IS NOT TRUE
-                 AND coalesce(i.types->>0, c.definition) = c.definition)
+                 AND (i.has_error
+                      OR coalesce(i.types->>0, c.definition) = c.definition))
           ORDER BY c.failed_at DESC, c.url LIMIT 1
        ) f ON true
       WHERE h.definition IN (SELECT jsonb_array_elements_text(`,
@@ -87,4 +92,25 @@ function failureOf(
   indexerVersion: string | null,
 ): RowFailure | null {
   return url === null ? null : { url, at: Number(at), indexerVersion };
+}
+
+// Deletes a realm's failing cards that it no longer has. It locks the realm's
+// registry row first, for the reason `recordChecks` does.
+export async function deleteFailuresOfMissingCards(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    `WITH realm AS MATERIALIZED (
+     SELECT url FROM realm_registry WHERE url =`,
+    param(realmURL),
+    `FOR KEY SHARE
+     )
+     DELETE FROM shadow_failing_cards f USING realm
+      WHERE f.realm_url = realm.url
+        AND NOT EXISTS (
+          SELECT 1 FROM boxel_index i
+           WHERE i.url = f.url AND i.realm_url = f.realm_url
+             AND i.is_deleted IS NOT TRUE)`,
+  ]);
 }

@@ -51,6 +51,7 @@ import {
   type UntrustedReason,
 } from '../node-definitions/definition-trust.ts';
 import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
+import { deleteFailuresOfMissingCards } from '../node-definitions/row-history.ts';
 import type {
   NodeVisitSettings,
   RowCheck,
@@ -274,6 +275,7 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = (taskArgs) =>
     if (nodeDefinitions) {
       await nodeDefinitions.deleteOtherVersions(realmURL);
       await deleteVerdictsOfMissingModules(dbAdapter, realmURL);
+      await deleteFailuresOfMissingCards(dbAdapter, realmURL);
     }
 
     await query(dbAdapter, [
@@ -690,7 +692,8 @@ async function recordChecks({
               THEN excluded.last_failed_version ELSE h.last_failed_version END
      ), mended AS (
      DELETE FROM shadow_failing_cards f USING checked c
-      WHERE c.matched AND f.realm_url = c.realm_url AND f.url = c.url
+      WHERE c.matched AND c.definition IS NOT NULL
+        AND f.realm_url = c.realm_url AND f.url = c.url
      )
      INSERT INTO shadow_failing_cards
        (realm_url, url, definition, failed_at, indexer_version)

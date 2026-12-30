@@ -133,4 +133,32 @@ module(basename(import.meta.filename), function (hooks) {
     await backfill();
     assert.deepEqual(await tables(), expected, 'running it again is harmless');
   });
+
+  test('run again after a rollback, it adds the checks made meanwhile and keeps what has expired', async function (assert) {
+    await recordChecks([
+      ['a/', 'mended', 100, 'match', 'm/Person'],
+      ['a/', 'mended', 150, 'mismatch', 'm/Person'],
+      ['a/', 'failing', 160, 'mismatch', 'm/Pet'],
+      ['a/', 'expired', 170, 'mismatch', 'm/Pet'],
+    ]);
+    await backfill();
+    await dbAdapter.execute(`delete from shadow_index`);
+    await recordChecks([
+      ['a/', 'mended', 9000, 'match', 'm/Person'],
+      ['a/', 'failing', 9100, 'timeout', 'm/Pet'],
+      // Two error rows that match are of no definition.
+      ['a/', 'expired', 9200, 'match', null],
+    ]);
+    await backfill();
+    assert.deepEqual(await tables(), {
+      history: [
+        ['m/Person', 100, 9000, 150, 'a/mended', 'v150'],
+        ['m/Pet', 160, null, 9100, 'a/failing', 'v9100'],
+      ],
+      failing: [
+        ['a/expired', 'm/Pet', 170, 'v170'],
+        ['a/failing', 'm/Pet', 9100, 'v9100'],
+      ],
+    });
+  });
 });

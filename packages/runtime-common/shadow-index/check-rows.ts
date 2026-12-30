@@ -116,7 +116,7 @@ export interface RowCheck {
   // The exported definitions the visit used.
   definitions: ResolvedCodeRef[];
   // The card's own type, or the file's when it isn't a card. Null when neither
-  // the committed row nor the visit has one.
+  // the committed row nor the visit has one, and for two error rows that match.
   type: string | null;
 }
 
@@ -292,9 +292,25 @@ function checkOf(
         : []),
     ],
     definitions: result?.definitions ?? [],
-    // The row of a card the browser never rendered has no types.
-    type: row.types?.[0] ?? cardTypeOf(result) ?? null,
+    type: typeOf(row, verdict, result),
   };
+}
+
+// The type a check is of. The visit's goes first for an error row, which has no
+// types when the browser never rendered the card, and otherwise those of the
+// card's last good row, which can be of another type. Two error rows that match
+// say nothing of how the type's rows compare, so that check is of none.
+function typeOf(
+  row: CommittedIndexRow,
+  verdict: RowCheck['verdict'],
+  result: Visited['result'],
+): string | null {
+  if (!row.has_error) {
+    return row.types?.[0] ?? cardTypeOf(result) ?? null;
+  }
+  return verdict === 'match'
+    ? null
+    : (cardTypeOf(result) ?? row.types?.[0] ?? null);
 }
 
 // The type a visit found its card to have.

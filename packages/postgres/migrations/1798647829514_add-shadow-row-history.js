@@ -17,10 +17,14 @@ exports.shorthands = undefined;
 // - `last_failed_url` and `last_failed_version` are the card and the
 //   `indexer_version` of that failure.
 //
+// A history lasts through edits to its module, and through the module being
+// deleted and made again while the realm lives. It goes with the realm.
+//
 // `shadow_failing_cards` has one row per card whose latest check that counts
-// failed, however long ago. The next match on the card deletes it. Deleting the
-// card doesn't, nor does changing its type, so a reader counts a row only while
-// the card has a live `boxel_index` row that names no other type.
+// failed, however long ago. The next match on the card deletes it. Changing the
+// card's type doesn't, and once the card is deleted its row stays until the
+// realm's next shadow job, so a reader counts a row only while the card has a
+// live `boxel_index` row that names no other type.
 exports.up = (pgm) => {
   pgm.createTable('shadow_row_history', {
     definition: { type: 'varchar', primaryKey: true },
