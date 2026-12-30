@@ -187,6 +187,14 @@ function assertScrollsToEnd(assert: Assert, selector: string) {
   );
 }
 
+// The run card scrolls, so it takes the tab stop from the panel around it.
+function assertRunCardIsOnlyTabStop(assert: Assert) {
+  assert.dom('[data-test-dashboard-panel]').doesNotHaveAttribute('tabindex');
+  assert
+    .dom('[data-test-dashboard-run-card]')
+    .hasAttribute('tabindex', '0', 'the run card is the tab stop');
+}
+
 // The realm-index card under test. Pass `board`/`cardsGrid: false` to omit the
 // link and exercise the empty states, or `name` to set the card's own name.
 function makeRealmIndex(
@@ -415,16 +423,21 @@ export function runTests() {
         assert
           .dom('[data-test-run-widget] [data-test-run-card-embedded]')
           .exists({ count: 2 });
+        assert
+          .dom('[data-test-dashboard-panel]')
+          .hasAttribute('tabindex', '0', 'the Overview panel is a tab stop');
 
         await click('[data-test-pretui-tab="run-log"]');
         await waitFor('[data-test-run-card-isolated]');
         assert.dom('[data-test-run-card-isolated]').hasText('Test run log');
         assertScrollsToEnd(assert, '[data-test-run-card-isolated]');
+        assertRunCardIsOnlyTabStop(assert);
 
         await click('[data-test-pretui-tab="telemetry"]');
         await waitFor('[data-test-run-card-isolated]');
         assert.dom('[data-test-run-card-isolated]').hasText('Test telemetry');
         assertScrollsToEnd(assert, '[data-test-run-card-isolated]');
+        assertRunCardIsOnlyTabStop(assert);
       });
     });
 

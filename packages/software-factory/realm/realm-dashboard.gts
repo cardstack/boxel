@@ -137,6 +137,7 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
         id={{this.panelId}}
         aria-labelledby={{tabIdFor this.panelId this.activeTabId}}
         tabindex={{if this.panelIsTabStop '0'}}
+        data-test-dashboard-panel
       >
         {{#if (eq this.activeTabId 'overview')}}
           <Overview
@@ -162,10 +163,11 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
             <@fields.runLog
               class='run-card'
               role='region'
-              aria-label='Run log'
+              aria-label='Run Log'
               tabindex='0'
               @format='isolated'
               @displayContainer={{false}}
+              data-test-dashboard-run-card
             />
           </div>
         {{else if (eq this.activeTabId 'telemetry')}}
@@ -177,6 +179,7 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
               tabindex='0'
               @format='isolated'
               @displayContainer={{false}}
+              data-test-dashboard-run-card
             />
           </div>
         {{else}}
