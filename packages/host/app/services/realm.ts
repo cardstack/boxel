@@ -705,7 +705,16 @@ class RealmResource {
       );
     }
     this.realmPermissions = undefined;
-    await this.fetchInfo();
+    // Drops a refresh that is under way: it may have asked before the
+    // permission was removed.
+    try {
+      await this.refreshInfo();
+    } catch (error) {
+      // Another refresh took its place, and reads the realm as it is now.
+      if (!didCancel(error)) {
+        throw error;
+      }
+    }
   }
 
   async fetchPrivateDependencyReport(opts?: {

@@ -3,13 +3,13 @@ import { click, waitFor } from '@ember/test-helpers';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import { realmPolicyRef } from '@cardstack/runtime-common';
+import { insertPermissions, realmPolicyRef } from '@cardstack/runtime-common';
 import {
   ANONYMOUS_VISITOR,
   VISITOR_RULE_SOURCE,
 } from '@cardstack/runtime-common/visitor-rules';
 
-import { realmConfigCardJSON, testRealmURL } from '../helpers';
+import { getDbAdapter, realmConfigCardJSON, testRealmURL } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
 import {
   HOME_PAGE_RULES,
@@ -43,6 +43,14 @@ async function openAccessStep() {
   await openManager();
   await click('[data-test-wizard-next]');
   await waitFor('[data-test-visitor-access]');
+}
+
+// The test realm's user reads it by the same permission as everyone until they
+// have their own.
+async function giveUserTheirOwnPermissions() {
+  await insertPermissions(await getDbAdapter(), new URL(testRealmURL), {
+    '@testuser:localhost': ['read', 'write', 'realm-owner'],
+  });
 }
 
 // Rules written by hand, which the wizard leaves alone. One carries a rate
@@ -227,8 +235,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
 
   test('when everyone can read the workspace, hides every card but the home page once the user confirms', async function (assert) {
     fake.isHomePagePublic = true;
-    // The test realm's user reads it by the same permission as everyone, so
-    // only its effect on the realm's info is faked.
+    await giveUserTheirOwnPermissions();
     let realmService = getService('realm') as any;
     let revokePublicRead = realmService.revokePublicRead;
     let rulesAtRevoke: unknown;
@@ -236,7 +243,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       rulesAtRevoke = (await readRealmJSON('policy.json'))?.data.attributes
         .rules;
       fake.hiddenCards = ['About us'];
-      realmService.realms.get(realmURL).info.isPublic = false;
+      await revokePublicRead.call(realmService, realmURL);
     };
     try {
       await openManager();
@@ -502,6 +509,26 @@ module(
         undefined,
         'no second policy card is made',
       );
+    });
+
+    // The workspace names its policy card already, so nothing but the hiding
+    // itself makes the app read the workspace's info again.
+    test('hiding every card but the home page shows at once that not everyone can read the workspace', async function (assert) {
+      state.fake.isHomePagePublic = true;
+      await giveUserTheirOwnPermissions();
+      await openManager();
+      await click('[data-test-wizard-back]');
+      assert
+        .dom('[data-test-visitor-access-state]')
+        .containsText('Every card in the workspace is public');
+
+      await click('[data-test-visitor-access-hide]');
+      await click('[data-test-visitor-access-confirm-hide-button]');
+      assert
+        .dom('[data-test-visitor-access-state]')
+        .containsText('Visitors can see your home page.')
+        .doesNotContainText('Every card');
+      assert.dom('[data-test-visitor-access-hide]').doesNotExist();
     });
   },
 );
