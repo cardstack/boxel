@@ -3,7 +3,7 @@ const { module, test } = QUnit;
 import type { SuperTest, Test } from 'supertest';
 import supertest from 'supertest';
 import fsExtra from 'fs-extra';
-const { ensureDirSync, copySync, removeSync, utimesSync } = fsExtra;
+const { ensureDirSync, copySync, unlinkSync, utimesSync } = fsExtra;
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
@@ -165,6 +165,14 @@ module(basename(import.meta.filename), function () {
         save = save.set('Authorization', `Bearer ${session}`);
       }
       return await save.send(JSON.stringify(NOTE));
+    }
+
+    async function copyFileRecords() {
+      let rows = (await dbAdapter.execute(
+        `SELECT file_path FROM realm_file_meta WHERE realm_url = $1`,
+        { bind: [copyURL] },
+      )) as { file_path: string }[];
+      return rows.map(({ file_path }) => file_path);
     }
 
     async function copyPermissions() {
@@ -352,11 +360,9 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(saved.status, 201, saved.text);
       // As if saved a while after the publish.
       let later = new Date(Date.now() + 60_000);
-      let savedPath = join(
-        copyPath,
-        `${(saved.body.data.id as string).slice(copyURL.length)}.json`,
-      );
-      utimesSync(savedPath, later, later);
+      let savedFile = `${(saved.body.data.id as string).slice(copyURL.length)}.json`;
+      utimesSync(join(copyPath, savedFile), later, later);
+      assert.true((await copyFileRecords()).includes(savedFile));
 
       let refused = await publish({ refuseIfEdited: true });
       assert.strictEqual(refused.status, 409, refused.text);
@@ -364,6 +370,10 @@ module(basename(import.meta.filename), function () {
 
       let replaced = await publish();
       assert.strictEqual(replaced.status, 202, replaced.text);
+      assert.false(
+        (await copyFileRecords()).includes(savedFile),
+        'the replaced card leaves no record that would have indexing wait for its file',
+      );
       let afterwards = await publish({ refuseIfEdited: true });
       assert.strictEqual(
         afterwards.status,
@@ -371,7 +381,8 @@ module(basename(import.meta.filename), function () {
         `the publish replaced the edits: ${afterwards.text}`,
       );
 
-      removeSync(join(copyPath, 'index.json'));
+      // Not a file the realm indexes, so no pass waits for it to come back.
+      unlinkSync(join(copyPath, '.gitkeep'));
       utimesSync(copyPath, later, later);
       let afterDelete = await publish({ refuseIfEdited: true });
       assert.strictEqual(

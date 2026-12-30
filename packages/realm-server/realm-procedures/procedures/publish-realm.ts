@@ -70,7 +70,7 @@ import {
 } from '@cardstack/runtime-common/matrix-client';
 import { enqueueReindexRealmJob } from '@cardstack/runtime-common/jobs/reindex-realm';
 import { upsertPublishedRealmInRegistry } from '../../lib/realm-registry-writes.ts';
-import { removeTranspiledModulesOfMissingFiles } from '../../handlers/realm-destruction-utils.ts';
+import { removeRecordsOfMissingFiles } from '../../handlers/realm-destruction-utils.ts';
 
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
@@ -987,7 +987,7 @@ async function publish(
       // would keep their cached rows + generation counters until
       // their own next invalidation arrived.
       await definitionLookup.clearRealmDefinitions(publishedRealmURL);
-      await removeTranspiledModulesOfMissingFiles({
+      await removeRecordsOfMissingFiles({
         dbAdapter,
         realmURL: publishedRealmURL,
         realmPath: publishedRealmPath,
