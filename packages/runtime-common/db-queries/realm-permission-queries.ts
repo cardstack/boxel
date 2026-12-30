@@ -657,25 +657,43 @@ export async function admitPublishedRealmEditor(
     realm_owner: boolean;
   }[];
 
-  let ungranted = rows.filter(({ write }) => !write).map(({ url }) => url);
+  // What makes the user an editor may have been taken away since the read, so
+  // each grant is made only where it still holds.
   let granted = new Set<string>();
-  if (ungranted.length > 0) {
-    // The registry row is locked while the grant is written, so an unpublish
-    // running meanwhile either waits and then removes the grant with the
-    // copy's other rows, or has removed the copy, which is then given none.
+  let ungranted = rows.filter(({ write }) => !write);
+  let owned = ungranted.filter(({ realm_owner }) => realm_owner);
+  if (owned.length > 0) {
+    let grantedRows = (await query(dbAdapter, [
+      `UPDATE realm_user_permissions SET read = true, write = true
+       WHERE realm_owner = true AND username =`,
+      param(userId),
+      `AND realm_url IN (`,
+      ...separatedByCommas(owned.map(({ url }) => [param(url)])),
+      `) RETURNING realm_url`,
+    ] as Expression)) as { realm_url: string }[];
+    grantedRows.forEach(({ realm_url }) => granted.add(realm_url));
+  }
+  let administered = ungranted.filter(({ realm_owner }) => !realm_owner);
+  if (administered.length > 0) {
+    // Both rows are locked while the grant is written. An unpublish, or a
+    // removal of the user's `write` on the source, that runs meanwhile either
+    // waits and then removes the grant (`removeCopyEditor`), or has already
+    // happened, and then nothing is granted.
     let grantedRows = (await query(dbAdapter, [
       `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
-       SELECT url,`,
+       SELECT rr.url, source.username, true, true, false
+       FROM realm_registry rr
+       JOIN realm_user_permissions source ON source.realm_url = rr.source_url
+       WHERE rr.kind = 'published' AND source.write = true AND source.username =`,
       param(userId),
-      `, true, true, false FROM realm_registry
-       WHERE kind = 'published' AND url IN (`,
-      ...separatedByCommas(ungranted.map((url) => [param(url)])),
-      `) FOR SHARE
+      `AND rr.url IN (`,
+      ...separatedByCommas(administered.map(({ url }) => [param(url)])),
+      `) FOR SHARE OF rr, source
        ON CONFLICT ON CONSTRAINT realm_user_permissions_pkey
        DO UPDATE SET read = true, write = true
        RETURNING realm_url`,
     ] as Expression)) as { realm_url: string }[];
-    granted = new Set(grantedRows.map(({ realm_url }) => realm_url));
+    grantedRows.forEach(({ realm_url }) => granted.add(realm_url));
   }
 
   return rows

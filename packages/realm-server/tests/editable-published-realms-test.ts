@@ -7,10 +7,12 @@ const { ensureDirSync, copySync, unlinkSync, utimesSync } = fsExtra;
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
+  admitPublishedRealmEditor,
   archiveRealm,
   DEFAULT_PERMISSIONS,
   insertPermissions,
   PUBLISHED_COPY_EDITED,
+  type DBAdapter,
   type QueuePublisher,
   type QueueRunner,
   type RealmPermissions,
@@ -258,6 +260,39 @@ module(basename(import.meta.filename), function () {
         assert.deepEqual(await editableCopies(user), [], user);
       }
       assert.strictEqual((await editableCopies(publisher)).length, 1);
+    });
+
+    test('someone who stops administering the source while the copy is being listed to them gets no write', async function (assert) {
+      let published = await publish();
+      assert.strictEqual(published.status, 202, published.text);
+
+      // Removes them once the listing has read who administers the source.
+      let removed = false;
+      let adapter = new Proxy<DBAdapter>(dbAdapter, {
+        get(target, property) {
+          let value = Reflect.get(target, property, target);
+          if (property !== 'execute') {
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+          return async (...args: Parameters<DBAdapter['execute']>) => {
+            let result = await target.execute(...args);
+            if (!removed) {
+              removed = true;
+              await setSourcePermissions({ [administrator]: [] });
+            }
+            return result;
+          };
+        },
+      });
+      let listed = await admitPublishedRealmEditor(
+        adapter,
+        administrator,
+        'localhost',
+      );
+
+      assert.true(removed, 'they were removed during the listing');
+      assert.deepEqual(listed, []);
+      assert.deepEqual(await copyWriters(), []);
     });
 
     test('a publish to an address where the realm itself is served is refused, and makes no copy', async function (assert) {
