@@ -203,15 +203,15 @@
       ]
     },
     "probe/probe.css": {
-      "bytes": 4068,
+      "bytes": 4091,
       "sources": [
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/61b4d1b6a4.css"
+          "module": "components/75f15e8f39.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/75f15e8f39.css"
+          "module": "components/78b63d105a.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -240,7 +240,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/accordion.gts",
-          "sha256": "1211b96f5edfa399aa3644fd16f927894474363483f11dcf2159a1df60515aaa",
+          "sha256": "cb2a1478d9162fde1dbeaca529b4aaeb76555146667ee6cdf3bfa2c621038e7e",
           "size": 2783
         },
         {

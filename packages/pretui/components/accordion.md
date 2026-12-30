@@ -54,6 +54,8 @@ A caller can set these properties on the accordion or any ancestor:
 | `--pretui-accordion-trigger-padding-block`  | `--boxel-sp-xs`     |
 | `--pretui-accordion-trigger-padding-inline` | `0`                 |
 
+Motion is the kit's: `--pretui-dur-snap` (default `180ms`) and `--pretui-ease-snap` (default `ease`) time the panel and the chevron.
+
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
 ## React ecosystem

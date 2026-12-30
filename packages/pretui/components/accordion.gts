@@ -120,6 +120,7 @@ class AccordionItem extends Component<AccordionItemSignature> {
           color: inherit;
           font: inherit;
           letter-spacing: inherit;
+          overflow-wrap: anywhere;
           text-align: start;
           cursor: pointer;
         }

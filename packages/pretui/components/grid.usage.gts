@@ -47,7 +47,7 @@ class GridUsage extends Component {
   <template>
     <FreestyleUsage
       @name='Grid'
-      @description="Collection layout over the fitted-format spec table: an auto-fill CSS grid whose column width and row height come from @size, with a one-column list mode. Each item arrives with a curried cell container that clamps the tile to the format's dimensions."
+      @description="Collection layout over the fitted-format spec table: an auto-fill CSS grid whose column width and row height come from @size, with a one-column list mode. Each item arrives with a Cell that sizes the tile to the format."
       @source={{this.usage}}
     >
       <:example>
@@ -96,7 +96,7 @@ class GridUsage extends Component {
           @onInput={{this.setFullWidthItem}}
         />
         <Args.Yield
-          @description='Yields (item, Cell) per entry — render tile content inside the curried Cell container.'
+          @description='Yields (item, Cell) per entry — render tile content inside the Cell.'
           @hideControls={{true}}
         />
       </:api>
