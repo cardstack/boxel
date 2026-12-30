@@ -15576,11 +15576,38 @@ export class Realm {
       // any other path reads the instance first — with the other row as the
       // fallback either way, so an extensionless file (`LICENSE`) still
       // resolves.
+      //
+      // A caller who isn't signed in to a realm with a host URL is served a
+      // card's declared capture only as the card's publicly readable
+      // prerender drew it, while that prerender is current, and never the
+      // realm's own, which can show linked cards they may not read (ADR 062
+      // §1.2). A file's captures draw only the file's own bytes, so they are
+      // served as they are. Which capture such a realm's URL answers then
+      // depends on the caller, so its responses vary on the credential, as a
+      // signed-in caller's do anywhere.
       let rawFileURL = this.paths.fileURL(instanceLocalPath);
       let manifestLookupStart = Date.now();
+      let visitorEpoch: number | undefined;
+      if (!requestContext.authenticatedUser) {
+        let { hosted, epoch } = await readHostedAndEpoch(
+          this.#dbAdapter,
+          this.url,
+        );
+        visitorEpoch = hosted ? epoch : undefined;
+      }
+      let variesByReader =
+        Boolean(requestContext.authenticatedUser) || visitorEpoch !== undefined;
+      let varyOn = variesByReader ? ['Authorization'] : undefined;
       let readInstance = async () => {
         let row =
-          await this.#realmIndexQueryEngine.liveInstanceCaptures(instanceURL);
+          visitorEpoch !== undefined
+            ? await this.#realmIndexQueryEngine.livePubliclyReadableInstanceCaptures(
+                instanceURL,
+                visitorEpoch,
+              )
+            : await this.#realmIndexQueryEngine.liveInstanceCaptures(
+                instanceURL,
+              );
         return row && ({ kind: 'instance', ...row } as const);
       };
       let readFileRow = async () => {
@@ -15600,6 +15627,7 @@ export class Realm {
       // up a source URL the ledger never held.
       let manifestEntry: CaptureManifestEntry | undefined;
       let manifestSourceURL = instanceURL.href;
+      let drawnAsVisitor = false;
       for (let read of reads) {
         let row = await read();
         if (!row) {
@@ -15609,12 +15637,14 @@ export class Realm {
         if (entry) {
           manifestEntry = entry;
           manifestSourceURL = captureLedgerSourceURL(row.url, row.kind);
+          drawnAsVisitor =
+            row.kind === 'instance' && visitorEpoch !== undefined;
           break;
         }
       }
       let manifestLookupMs = Date.now() - manifestLookupStart;
       if (!manifestEntry) {
-        return mediaCacheMissResponse({ requestContext });
+        return mediaCacheMissResponse({ requestContext, varyOn });
       }
       // The manifest names both the capture identity (`specHash`) and the
       // exact artifact (`objectKey`), and the lookup pins both — so what
@@ -15631,9 +15661,10 @@ export class Realm {
         sourceURL: manifestSourceURL,
         captureSpecHash: manifestEntry.specHash,
         objectKey: manifestEntry.objectKey,
+        ...(drawnAsVisitor ? { servedTo: ANONYMOUS_RENDER } : {}),
       });
       if (!entry) {
-        return mediaCacheMissResponse({ requestContext });
+        return mediaCacheMissResponse({ requestContext, varyOn });
       }
       let perf: CaptureServePerf = {
         requestStart,
@@ -15651,6 +15682,7 @@ export class Realm {
         entry,
         mediaCacheAdapter: this.#mediaCacheAdapter,
         dbAdapter: this.#dbAdapter,
+        variesByReader,
         disposition,
         declaredFilename: manifestEntry.filename,
       });

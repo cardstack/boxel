@@ -40,6 +40,8 @@ import {
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
+import { colorCoverage } from './helpers/png.ts';
 
 // Pages served on host URLs, from three realms:
 // - Governed: only its owner may read it, and its policy, in the Org realm,
@@ -184,6 +186,41 @@ const THROWER_MODULE = `
   }
 `;
 
+// A card whose isolated template draws a magenta block where it links to a
+// card, and whose declared `poster` capture is a picture of that template,
+// so the picture shows whether the render that drew it could read the link.
+const POSTER_MODULE = `
+  import { contains, field, linksTo, CardDef, Component, type CaptureSpec } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  export class Poster extends CardDef {
+    @field headline = contains(StringField);
+    @field memo = linksTo(() => CardDef);
+    static isolated = class Isolated extends Component<typeof this> {
+      <template>
+        <div class="poster">
+          {{#if @model.memo}}<div class="memo"></div>{{/if}}
+        </div>
+        <style scoped>
+          .poster {
+            width: 100vw;
+            height: 100vh;
+            background: rgb(255, 255, 255);
+          }
+          .memo {
+            width: 100%;
+            height: 50%;
+            background: rgb(255, 0, 254);
+          }
+        </style>
+      </template>
+    };
+    static captures: Record<string, CaptureSpec> = {
+      poster: { format: 'isolated', width: 200, height: 100, useAsThumbnail: true },
+    };
+  }
+`;
+const MAGENTA: [number, number, number] = [255, 0, 254];
+
 const MEMBER_MODULE = `
   import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
@@ -314,6 +351,9 @@ function hostConfig(html: string): Record<string, any> {
 }
 
 module(basename(import.meta.filename), function (hooks) {
+  // One store for the whole module: the template database's ledger rows name
+  // objects its build stored.
+  let mediaCacheAdapter = new FakeMediaCacheAdapter();
   let realms: Realm[] = [];
   let server: Server;
   let request: SuperTest<Test>;
@@ -431,6 +471,16 @@ module(basename(import.meta.filename), function (hooks) {
             }),
             'thrower.gts': THROWER_MODULE,
             'throws.json': card('./thrower', 'Thrower', {}),
+            'poster.gts': POSTER_MODULE,
+            // Links to a card in the Org realm, which visitors may not read.
+            'poster.json': JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { headline: 'Poster' },
+                relationships: { memo: { links: { self: `${ORG}memo` } } },
+                meta: { adoptsFrom: { module: './poster', name: 'Poster' } },
+              },
+            }),
             // A card that fails to render: its module is not in the realm.
             'broken.json': card('./no-such-module', 'Missing', {}),
           },
@@ -460,6 +510,7 @@ module(basename(import.meta.filename), function (hooks) {
       publisher,
       runner,
       matrixURL,
+      mediaCacheAdapter,
     });
     server = result.testRealmHttpServer;
     request = supertest(server);
@@ -1316,6 +1367,108 @@ module(basename(import.meta.filename), function (hooks) {
     let unhosted = await read();
     assert.strictEqual(unhosted.status, 200, unhosted.text);
     assert.true(markup(unhosted.text).includes('Realm markup'));
+  });
+
+  // Asks for a capture until it answers 200, as the render jobs that draw it
+  // run in the background.
+  async function captureOnceServed(
+    path: string,
+    { host, authorization }: { host?: string; authorization?: string } = {},
+  ) {
+    let deadline = Date.now() + 60_000;
+    for (;;) {
+      let req = request.get(path);
+      if (host) req = req.set('Host', host);
+      if (authorization) req = req.set('Authorization', authorization);
+      let response = await req;
+      if (response.status === 200 || Date.now() > deadline) {
+        return response;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+
+  // How much of a served capture is the poster's magenta block, read from
+  // the bytes its ETag names.
+  function magentaCoverage(etag: string | undefined) {
+    let bytes = mediaCacheAdapter.objects.get((etag ?? '').replace(/"/g, ''));
+    if (!bytes) {
+      throw new Error(`the store holds no capture named by ETag ${etag}`);
+    }
+    return colorCoverage(Buffer.from(bytes).toString('base64'), MAGENTA);
+  }
+
+  function ownerOfOpen() {
+    return `Bearer ${createJWT(realms.find((realm) => realm.url === OPEN)!, OWNER, ['read', 'write', 'realm-owner'])}`;
+  }
+
+  const POSTER_CAPTURE = `${new URL(OPEN).pathname}_capture/poster?name=poster`;
+
+  test("a page's og:image is its card's capture drawn as a visitor, which leaves out the linked cards they may not read, while a signed-in reader is served the realm's own", async function (assert) {
+    let response = await pageOnceRendered('/poster', OPEN_HOST, (text) =>
+      text.includes('og:image'),
+    );
+    let ogImage = attr(
+      response.text,
+      /<meta property="og:image"[^>]*>/,
+      'content',
+    );
+    assert.true(
+      Boolean(ogImage?.includes('_capture/poster?name=poster')),
+      `the page's og:image is the card's poster capture: ${ogImage}`,
+    );
+    let url = new URL(ogImage!);
+    let visitor = await captureOnceServed(`${url.pathname}${url.search}`, {
+      host: url.host,
+    });
+    assert.strictEqual(visitor.status, 200, 'a visitor is served a capture');
+    assert.strictEqual(
+      magentaCoverage(visitor.headers.etag),
+      0,
+      'the picture a visitor gets leaves out the card they may not read',
+    );
+    assert.true(
+      /\bAuthorization\b/.test(visitor.headers.vary ?? ''),
+      'a shared cache keys the picture on the credential',
+    );
+
+    let owner = await captureOnceServed(POSTER_CAPTURE, {
+      authorization: ownerOfOpen(),
+    });
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.true(
+      magentaCoverage(owner.headers.etag) > 0.2,
+      "the realm's own picture, which a signed-in reader gets, shows it",
+    );
+  });
+
+  test("a visitor is served no capture of a card once the realm's epoch moves, and the realm's own once it has no host URL", async function (assert) {
+    let visitor = await captureOnceServed(POSTER_CAPTURE);
+    assert.strictEqual(visitor.status, 200, 'a visitor is served a capture');
+    assert.strictEqual(magentaCoverage(visitor.headers.etag), 0);
+
+    await bumpPubliclyReadablePrerenderEpoch(db, OPEN);
+    let after = await request.get(POSTER_CAPTURE);
+    assert.strictEqual(
+      after.status,
+      404,
+      'the picture drawn before the move is not served',
+    );
+    let owner = await request
+      .get(POSTER_CAPTURE)
+      .set('Authorization', ownerOfOpen());
+    assert.strictEqual(owner.status, 200, 'a signed-in reader still is');
+    assert.true(magentaCoverage(owner.headers.etag) > 0.2);
+
+    // A realm with no host URL draws nothing as a visitor, so such a caller
+    // is served the realm's own picture.
+    await query(db, [
+      `DELETE FROM realm_host_urls WHERE realm_id =`,
+      param(await realmIdFor(OPEN)),
+    ]);
+    let unhosted = await request.get(POSTER_CAPTURE);
+    assert.strictEqual(unhosted.status, 200, unhosted.text);
+    assert.true(magentaCoverage(unhosted.headers.etag) > 0.2);
   });
 
   test("a file's page on a host URL is served no stored markup, since only the realm's own rendering of it exists", async function (assert) {

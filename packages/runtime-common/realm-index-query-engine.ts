@@ -1192,6 +1192,18 @@ export class RealmIndexQueryEngine {
     return await this.#indexQueryEngine.liveFileCaptures(url, opts);
   }
 
+  async livePubliclyReadableInstanceCaptures(
+    url: URL,
+    epoch: number,
+    opts?: QueryOptions,
+  ): Promise<{ url: string; manifest: CaptureManifest | null } | undefined> {
+    return await this.#indexQueryEngine.livePubliclyReadableInstanceCaptures(
+      url,
+      epoch,
+      opts,
+    );
+  }
+
   async file(url: URL, opts?: QueryOptions): Promise<IndexedFile | undefined> {
     return await this.#indexQueryEngine.getFile(url, opts);
   }

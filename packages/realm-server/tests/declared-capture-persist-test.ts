@@ -12,6 +12,7 @@ import {
   declaredCaptureSpecHash,
   logger,
   query,
+  REALM_AUTHORITY_RENDER,
   shouldCarryForwardDeclaredEntry,
   type CaptureManifest,
 } from '@cardstack/runtime-common';
@@ -111,6 +112,7 @@ module(basename(import.meta.filename), function (hooks) {
       realmURL,
       sourceURL,
       sourceGeneration: args.sourceGeneration ?? 7,
+      renderedAs: REALM_AUTHORITY_RENDER,
       contentHash: args.contentHash,
       jobInfo,
       log,

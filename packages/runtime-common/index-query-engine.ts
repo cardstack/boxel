@@ -890,13 +890,31 @@ export class IndexQueryEngine {
     return await this.#liveRowCaptures(url, 'file', opts);
   }
 
+  // The twin of `liveInstanceCaptures` for a caller who isn't signed in to a
+  // realm with a host URL: the declared captures its publicly readable
+  // prerender drew, while that prerender is current under the realm's
+  // `epoch`. A live instance with no such prerender has a null manifest.
+  async livePubliclyReadableInstanceCaptures(
+    url: URL,
+    epoch: number,
+    opts?: GetEntryOptions,
+  ): Promise<{ url: string; manifest: CaptureManifest | null } | undefined> {
+    return await this.#liveRowCaptures(
+      url,
+      'instance',
+      opts,
+      publiclyReadablePrerenderColumn('ph', 'captures', epoch),
+    );
+  }
+
   async #liveRowCaptures(
     url: URL,
     type: 'instance' | 'file',
     opts?: GetEntryOptions,
+    capturesColumn = 'ph.captures',
   ): Promise<{ url: string; manifest: CaptureManifest | null } | undefined> {
     let rows = (await this.#query([
-      'SELECT i.url AS url, ph.captures AS captures',
+      `SELECT i.url AS url, ${capturesColumn} AS captures`,
       `FROM ${tableFromOpts(opts)} AS i ${prerenderedJoin(opts)}`,
       'WHERE',
       ...this.#liveRowConditions(url, type),

@@ -41,6 +41,7 @@ import {
 } from '../index.ts';
 import { recordedContentMetaFor } from '../file-meta.ts';
 import {
+  ANONYMOUS_RENDER,
   putMedia,
   REALM_AUTHORITY_RENDER,
   type MediaCacheAdapter,
@@ -968,6 +969,7 @@ export async function persistDeclaredCaptures({
   realmURL,
   sourceURL,
   sourceGeneration,
+  renderedAs,
   contentHash,
   jobInfo,
   log,
@@ -981,6 +983,9 @@ export async function persistDeclaredCaptures({
   realmURL: URL;
   sourceURL: string;
   sourceGeneration: number;
+  // Whose view the render drew: the realm's own (`REALM_AUTHORITY_RENDER`),
+  // or a visitor's who isn't signed in (`ANONYMOUS_RENDER`).
+  renderedAs: string;
   contentHash: string | undefined;
   jobInfo: JobInfo;
   log: ReturnType<typeof logger>;
@@ -1042,9 +1047,7 @@ export async function persistDeclaredCaptures({
         sourceURL,
         captureSpecHash: entry.specHash,
         sourceGeneration,
-        // Declared captures are drawn by the realm's own render, which every
-        // reader of the card is served.
-        renderedAs: REALM_AUTHORITY_RENDER,
+        renderedAs,
         sourceContentHash:
           entry.keyBy === 'file-content' ? (contentHash ?? null) : null,
         lane: 'declared',
@@ -1396,6 +1399,11 @@ async function visitForPrerenderedHtml({
               // live index row's — the one the `_capture/` serving gate
               // resolves a capture under.
               sourceGeneration: batch.htmlRowGeneration(fileURL, 'instance'),
+              // Drawn with the realm's own access, so served to every reader
+              // of the card but a caller who isn't signed in to a realm with a
+              // host URL, who is served the captures the publicly readable
+              // prerender below draws.
+              renderedAs: REALM_AUTHORITY_RENDER,
               contentHash,
               jobInfo,
               log,
@@ -1434,6 +1442,26 @@ async function visitForPrerenderedHtml({
           jobPriority,
           cardSource,
           reader,
+          persistCaptures:
+            runCaptures && dbAdapter && mediaCacheAdapter
+              ? (result) =>
+                  persistDeclaredCaptures({
+                    result,
+                    priorManifest: null,
+                    dbAdapter,
+                    mediaCacheAdapter,
+                    realmURL,
+                    sourceURL: captureLedgerSourceURL(fileURL, 'instance'),
+                    sourceGeneration: batch.htmlRowGeneration(
+                      fileURL,
+                      'instance',
+                    ),
+                    renderedAs: ANONYMOUS_RENDER,
+                    contentHash: undefined,
+                    jobInfo,
+                    log,
+                  })
+              : undefined,
           renderOptions: {
             cardRender: true,
             // The visitor's tab keeps the modules it loaded from one render to
@@ -1510,6 +1538,9 @@ async function visitForPrerenderedHtml({
             realmURL,
             sourceURL: captureLedgerSourceURL(fileURL, 'file'),
             sourceGeneration: batch.htmlRowGeneration(fileURL, 'file'),
+            // A file's captures draw the file's own bytes, so they are served
+            // to every reader of the file.
+            renderedAs: REALM_AUTHORITY_RENDER,
             contentHash,
             jobInfo,
             log,
@@ -1814,6 +1845,10 @@ async function publiclyReadablePrerenderOnError({
 // visitor: a link to a card they may not read, or whose code they may not load,
 // is an empty spot in both. A card whose own code they may not load gets no
 // copy.
+//
+// The card's declared captures are drawn in the same render, so a picture of
+// the card, such as the page's `og:image`, leaves out what its markup leaves
+// out. A caller who isn't signed in is served only these (ADR 062 §1.2).
 async function renderPubliclyReadablePrerender({
   url,
   realmURL,
@@ -1825,6 +1860,7 @@ async function renderPubliclyReadablePrerender({
   jobPriority,
   cardSource,
   reader,
+  persistCaptures,
   renderOptions,
   log,
 }: {
@@ -1838,6 +1874,11 @@ async function renderPubliclyReadablePrerender({
   jobPriority?: number;
   cardSource: ReturnType<typeof cardSourceForVisit>;
   reader: Reader;
+  // Set when the pass can persist captures: stores the card's declared
+  // captures the render drew, as a visitor's view of the card.
+  persistCaptures?: (
+    result: DeclaredCaptureVisitResult | undefined,
+  ) => ReturnType<typeof persistDeclaredCaptures>;
   renderOptions: RenderRouteOptions;
   log: ReturnType<typeof logger>;
 }): Promise<PubliclyReadablePrerender> {
@@ -1881,6 +1922,11 @@ async function renderPubliclyReadablePrerender({
       },
       ...(jobPriority !== undefined ? { priority: jobPriority } : {}),
       jobId: `${jobInfo.jobId}.${jobInfo.reservationId}`,
+      // The card's declared captures, drawn on the same tab as such a
+      // visitor sees the card. No prior capture is carried forward: one
+      // drawn by an earlier render may show what such a visitor could read
+      // then and can't now.
+      ...(persistCaptures ? { captures: {} } : {}),
     });
   } catch (e) {
     log.warn(
@@ -1913,6 +1959,7 @@ async function renderPubliclyReadablePrerender({
       },
     };
   }
+  let captures = await persistCaptures?.(card.captures);
   return {
     status: 'rendered',
     isolatedHtml: card.isolatedHTML,
@@ -1921,6 +1968,10 @@ async function renderPubliclyReadablePrerender({
     embeddedHtml: card.embeddedHTML,
     fittedHtml: card.fittedHTML,
     deps: card.deps ?? [],
+    captures: captures?.manifest ?? null,
+    ...(captures && captures.errors.length > 0
+      ? { diagnostics: { captureErrors: captures.errors } }
+      : {}),
   };
 }
 

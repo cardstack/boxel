@@ -32,21 +32,25 @@ read takes it out of service at once.
 ### 1.1. A second set, beside the first
 
 A realm with a host URL MUST render each card a second time with no session,
-in every stored format, and store it on the card's `prerendered_html` row
-beside the realm's own rendering, which stays as it is. A card a caller who
-isn't signed in may not read, or whose own class or a class it descends from
-they may not load, MUST get no publicly readable prerender. A file has none
-either, since its rendering can draw the cards it links to, so a caller who
-isn't signed in gets no markup for a file (§1.2). A realm without a host URL
-SHOULD NOT render one.
+in every stored format and with each capture the card declares, and store it
+on the card's `prerendered_html` row beside the realm's own rendering, which
+stays as it is. A card a caller who isn't signed in may not read, or whose own
+class or a class it descends from they may not load, MUST get no publicly
+readable prerender. A file has none either, since its rendering can draw the
+cards it links to, so a caller who isn't signed in gets no markup for a file
+(§1.2). A realm without a host URL SHOULD NOT render one.
 
 ### 1.2. Callers who aren't signed in get only the publicly readable prerender
 
 A host URL page, and a search or read by a caller who isn't signed in in a
 realm with a host URL, MUST serve markup only from the publicly readable
 prerender. Where it holds no current rendering of a card, the caller MUST get
-no markup for that card, never the realm's own. A host URL page whose card's
-own code such a caller may not load MUST answer as not found.
+no markup for that card, never the realm's own. A card's declared capture MUST
+be served to such a caller only as the publicly readable prerender drew it,
+and only while that prerender is current (§1.3). A file's declared captures
+draw only the file's own bytes, so they MAY be served to such a caller as the
+realm drew them. A host URL page whose card's own code such a caller may not
+load MUST answer as not found.
 
 ### 1.3. A change to what may be read retires the whole set
 
@@ -120,6 +124,9 @@ once, at the cost of pages rendering in the browser until the sweep catches up.
    URL, only readable cards, every stored format; a response to a caller who
    isn't signed in drops the linked cards they can't read.
 2. `packages/runtime-common/publicly-readable-prerender.ts`.
+3. Matic Jurglic, 2026-12-30: for a realm with a host URL, a caller who isn't
+   signed in only ever gets a capture drawn as such a visitor, such as a
+   page's `og:image`, and the owner's own view doesn't change.
 
 ## 5. Remediation
 
