@@ -18,6 +18,11 @@ export class FakeRealm {
   // How many of the next `/_atomic` requests apply their writes and then fail
   // with a network error, as when the response is lost on the way back.
   unansweredAtomicWrites = 0;
+  // Refusals the next `/_atomic` requests answer with, one each, writing
+  // nothing: a 503 with `Retry-After: 0`, as a realm turns away a write that
+  // waited too long behind module passes, whose error carries
+  // `meta.modulesWritten` when `modulesWritten` is set.
+  readonly turnedAwayAtomicWrites: { modulesWritten?: boolean }[] = [];
   // Files whose body the realm answers with a 500.
   readonly unreadable = new Set<string>();
   // Answers `_lint` for one module, given how its request was made.
@@ -134,6 +139,29 @@ export class FakeRealm {
     }
 
     if (relativePath === '_atomic') {
+      const turnedAway = this.turnedAwayAtomicWrites.shift();
+      if (turnedAway) {
+        return Response.json(
+          {
+            errors: [
+              {
+                status: 503,
+                title: 'Service Unavailable',
+                detail:
+                  'The write waited too long for indexing; retry shortly.',
+                meta: {
+                  code: 'staging-wait-timeout',
+                  retryAfterSeconds: 0,
+                  ...(turnedAway.modulesWritten
+                    ? { modulesWritten: true }
+                    : {}),
+                },
+              },
+            ],
+          },
+          { status: 503, headers: { 'Retry-After': '0' } },
+        );
+      }
       return this.atomic(String(init?.body));
     }
 

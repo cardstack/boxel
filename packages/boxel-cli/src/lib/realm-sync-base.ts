@@ -159,6 +159,68 @@ const REMOTE_CONCURRENCY = 10;
 export const ATOMIC_BATCH_SIZE = 500;
 const MODULE_EXTENSIONS = /\.(gts|ts|gjs|js)$/;
 
+// How an /_atomic request the realm turned away for now (a 503 with
+// `Retry-After`, such as a write that waited past the realm's staging wait
+// limit behind earlier module passes) is sent again: after the interval the
+// realm names, capped at five seconds, at most three times, as the host app
+// sends a write the realm refuses the same way. The realm can hold each send
+// for its whole staging wait limit before turning it away, so a batch it keeps
+// turning away is reported after four such holds and up to fifteen seconds of
+// waiting.
+const MAX_UNAVAILABLE_RETRIES = 3;
+const MAX_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
+
+// Sends an /_atomic request, and sends it again when the realm turns it away
+// for now, within the limits above. The realm answers that way having written
+// nothing, except a batch whose modules landed before its cards were refused,
+// which says so in an error's `meta.modulesWritten`. That one is answered as
+// it is: sending it again could overwrite a module someone changed meanwhile.
+async function sendRetryingUnavailable(
+  send: () => Promise<Response>,
+): Promise<Response> {
+  for (let retriesSent = 0; ; retriesSent++) {
+    const response = await send();
+    const retryAfter = response.headers.get('Retry-After');
+    if (
+      response.status !== 503 ||
+      retryAfter === null ||
+      retriesSent >= MAX_UNAVAILABLE_RETRIES ||
+      (await wrotePartOfIt(response))
+    ) {
+      return response;
+    }
+    // An HTTP-date or otherwise unreadable `Retry-After` counts as a second.
+    let seconds = Number(retryAfter);
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      seconds = 1;
+    }
+    seconds = Math.min(seconds, MAX_UNAVAILABLE_RETRY_AFTER_SECONDS);
+    // Ends the response so its connection is free for the next send.
+    await response.body?.cancel();
+    console.log(
+      `  The realm is busy (503); sending the batch again in ${seconds}s`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+  }
+}
+
+// Whether a refused write says part of it was written (`meta.modulesWritten`
+// on one of its errors), read from a copy so the caller can still read the
+// response. A body that is not a JSON:API errors document says nothing.
+async function wrotePartOfIt(response: Response): Promise<boolean> {
+  try {
+    const doc = (await response.clone().json()) as {
+      errors?: { meta?: { modulesWritten?: unknown } }[];
+    };
+    return (
+      Array.isArray(doc?.errors) &&
+      doc.errors.some((error) => error?.meta?.modulesWritten === true)
+    );
+  } catch {
+    return false;
+  }
+}
+
 // Directories that should always be skipped during local file traversal,
 // regardless of .gitignore / .boxelignore content.
 const ALWAYS_IGNORED_DIRS = new Set(['node_modules']);
@@ -814,8 +876,9 @@ export abstract class RealmSyncBase {
     return { succeeded, unanswered: [], failed: [] };
   }
 
-  // POST one batch to /_atomic and decode the result. `fatal` is set when
-  // the server rejected the whole batch (non-201) — callers map that to a
+  // POST one batch to /_atomic and decode the result. A batch the realm turns
+  // away for now is sent again (see `sendRetryingUnavailable`). `fatal` is set
+  // when the server rejected the whole batch (non-201) — callers map that to a
   // top-level error message; `failed` carries the per-operation errors the
   // server returned alongside. `unanswered` means the request got no
   // response at all, so the batch may or may not have been written.
@@ -853,18 +916,20 @@ export abstract class RealmSyncBase {
     try {
       response = await sendConfirmingPolicyAudit(
         (confirmation) =>
-          this.authenticator.authedRealmFetch(url, {
-            method: 'POST',
-            headers: this.writeHeaders(
-              {
-                ...confirmation,
-                'Content-Type': 'application/vnd.api+json',
-                Accept: 'application/vnd.api+json',
-              },
-              final,
-            ),
-            body: JSON.stringify({ 'atomic:operations': operations }),
-          }),
+          sendRetryingUnavailable(() =>
+            this.authenticator.authedRealmFetch(url, {
+              method: 'POST',
+              headers: this.writeHeaders(
+                {
+                  ...confirmation,
+                  'Content-Type': 'application/vnd.api+json',
+                  Accept: 'application/vnd.api+json',
+                },
+                final,
+              ),
+              body: JSON.stringify({ 'atomic:operations': operations }),
+            }),
+          ),
         this.options.confirmPolicyAudit,
       );
     } catch (err) {
