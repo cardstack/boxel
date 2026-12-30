@@ -150,6 +150,13 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | An exported BXL helper (§1.8)                                                                                                                                                | Read                                                                                                                                  |
 | Anything else: functions, constants, components, templates                                                                                                                   | Ignored                                                                                                                               |
 
+An export whose value is a call to a function that declares a class that
+extends something, or calls `enumField`, is a class built by a function,
+wherever that function's module is. The parser MUST record each exported
+call and each such function, and the resolver MUST follow the call to decide,
+since the parser never follows an import. An exported call to any other
+function is a constant and is ignored.
+
 ### 1.6. Class members
 
 | Member                                                                                                                       | Kind                                          |

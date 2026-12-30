@@ -1925,6 +1925,38 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
+    test('an export a factory builds rejects its definition, rather than going missing', async function (assert) {
+      await edit(
+        'status-field.gts',
+        `
+          import { FieldDef } from "@cardstack/base/card-api";
+          export function statusField(options: string[]) {
+            return class Status extends FieldDef {
+              static displayName = "Status";
+              static options = options;
+            };
+          }
+        `,
+      );
+      await edit(
+        'job.gts',
+        `
+          import { statusField } from "./status-field";
+          export const JobStatus = statusField(["open", "done"]);
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}job.gts`);
+
+      let job = (await verdicts(clinic)).find((v) => v.name === 'JobStatus');
+      assert.strictEqual(job?.verdict, 'rejected');
+      assert.deepEqual(job?.reasons, ['class-factory']);
+      assert.deepEqual(
+        job?.differences,
+        [{ code: 'code-ref', path: 'codeRef' }],
+        'the tab builds it too, but has no export name for it without markDefinition',
+      );
+    });
+
     test('an icon its module does not export is no icon, as it is in a tab, and the definition matches', async function (assert) {
       await edit(
         'caption.gts',

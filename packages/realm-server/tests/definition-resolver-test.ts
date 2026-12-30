@@ -2308,6 +2308,76 @@ export class G extends CardDef { static icon = NotFound; }
       );
     });
 
+    test('rejects an export a factory builds, and what imports it, but not a call to an ordinary function', async function (assert) {
+      let cards = `
+${CARD_API}
+import { statusField, label } from './status';
+import * as status from './status';
+export const TicketStatus = statusField(['open']);
+export const Plain = label('x');
+export const Namespaced = status.statusField(['closed']);
+`;
+      let files = {
+        'cards.gts': cards,
+        'status.gts': `
+${CARD_API}
+export function statusField(options: string[]) {
+  return class Status extends StringField {
+    static options = options;
+  };
+}
+export function label(text: string) {
+  return text;
+}
+`,
+        'uses.gts': `
+${CARD_API}
+import { TicketStatus } from './cards';
+export class Ticket extends CardDef {
+  @field status = contains(TicketStatus);
+}
+export class Rush extends TicketStatus {}
+`,
+      };
+      assert.deepEqual(
+        Object.keys(await resolveAll(files, 'cards.gts')).sort(),
+        ['Namespaced', 'TicketStatus'],
+        'a call to a function that builds no class is not a definition',
+      );
+      let reasons = async (file: string, name: string) =>
+        reasonsOf(await resolveOne(files, file, name)).map((r) => ({
+          code: r.code as string,
+          field: r.field,
+          module: r.module as string,
+          text: textAt(cards, r),
+        }));
+      let built = {
+        code: 'class-factory',
+        module: `${REALM}cards`,
+        text: "TicketStatus = statusField(['open'])",
+      };
+      assert.deepEqual(await reasons('cards.gts', 'TicketStatus'), [
+        { ...built, field: undefined },
+      ]);
+      assert.deepEqual(await reasons('cards.gts', 'Namespaced'), [
+        {
+          ...built,
+          field: undefined,
+          text: "Namespaced = status.statusField(['closed'])",
+        },
+      ]);
+      assert.deepEqual(
+        await reasons('uses.gts', 'Ticket'),
+        [{ ...built, field: 'status' }],
+        'a field whose type it is',
+      );
+      assert.deepEqual(
+        await reasons('uses.gts', 'Rush'),
+        [{ ...built, field: undefined }],
+        'a class that extends it',
+      );
+    });
+
     test('rejects a member whose field decorator a realm module re-exports, unless a nearer class declares it', async function (assert) {
       let files = {
         'cards.gts': `

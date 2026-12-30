@@ -236,12 +236,25 @@ function endReason(
   field: string | undefined,
   reasons: ReasonList,
 ) {
-  if (end !== 'non-realm' && end !== 'other') {
-    // An `extends` the parser couldn't read is a marker already.
-    return;
-  }
   let last = classes.length - 1;
   let { ir, cls } = classes[last];
+  if (end === 'unread') {
+    // An `extends` the parser couldn't read is a marker already, unless the
+    // resolver made the class for an export a function builds.
+    let marker = cls.extends as Unread;
+    if (!ir.unread.some((m) => isMarker(marker, m))) {
+      reasons.add(ir, {
+        code: marker.reason,
+        field,
+        at: last === 0 && field === undefined ? undefined : refs[last],
+        span: marker.span,
+      });
+    }
+    return;
+  }
+  if (end !== 'non-realm' && end !== 'other') {
+    return;
+  }
   reasons.add(ir, {
     code: codeOf(end),
     field,

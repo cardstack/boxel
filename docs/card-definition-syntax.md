@@ -314,22 +314,30 @@ export class Ticket extends withTimestamps(CardDef) {
 
 ### `class-factory`
 
-A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name. A parent or a field's type follows the same rule, so it can't be a function, a constant that holds a class, or a class that extends no card or field class.
+A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name. An export whose value is a call to a function that declares a class or calls `enumField` is rejected, with or without `markDefinition` around the call. A parent or a field's type follows the same rule, so it can't be a function, a constant that holds a class, or a class that extends no card or field class.
 
 **Allowed**
 
 ```ts
-export const Status = markDefinition(
-  enumField(StringField, { options: ['open', 'closed'] }),
-);
+export const Status = enumField(StringField, { options: ['open', 'closed'] });
 ```
 
 **Rejected**
 
 ```ts
+// status-field.gts
+export function statusField(options: string[]) {
+  return class Status extends FieldDef {
+    static options = options;
+  };
+}
+```
+
+```ts
+// example.gts
 import { statusField } from './status-field';
 
-export const Status = markDefinition(statusField(['open', 'closed']));
+export const Status = statusField(['open', 'closed']);
 ```
 
 **Rejected**

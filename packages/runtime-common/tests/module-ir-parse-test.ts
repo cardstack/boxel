@@ -101,6 +101,8 @@ function moduleIR(
     ],
     classes: rest.classes ?? [],
     helpers: rest.helpers ?? [],
+    built: rest.built ?? [],
+    factories: rest.factories ?? [],
     icons: rest.icons ?? {},
     unread: rest.unread ?? [],
     ...(rest.parseError ? { parseError: rest.parseError } : {}),
@@ -628,6 +630,76 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
       );
       assert.deepEqual(ir.classes, []);
     },
+
+  'records exported calls and the functions that build a class': async (
+    assert,
+  ) => {
+    let source = `import { FieldDef } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+import { statusField } from './status';
+import * as fields from './fields';
+
+export function tierField(options: string[]) {
+  return class TierField extends FieldDef {
+    static options = options;
+  };
+}
+const kindField = (options: string[]) =>
+  enumField(StringField, { options });
+function plain() {
+  class Inner {}
+  return new Inner();
+}
+export const Tier = tierField(['gold']);
+export const Kind = (kindField(['a']) as typeof FieldDef);
+export const Status = statusField({ options: [] });
+const Size = fields.sizeField();
+export { Size };
+export default plain();
+const Private = tierField(['hidden']);
+export const value = globalThis.compute();
+`;
+    let ir = await parseModuleIR('https://realm/factories.gts', source);
+    assert.deepEqual(ir.factories, ['tierField', 'kindField']);
+    assert.deepEqual(
+      ir.built.map(({ local, callee, span }) => [
+        local,
+        callee,
+        source.slice(span.start, span.end),
+      ]),
+      [
+        [
+          'Tier',
+          { kind: 'local', name: 'tierField' },
+          "Tier = tierField(['gold'])",
+        ],
+        [
+          'Kind',
+          { kind: 'local', name: 'kindField' },
+          "Kind = (kindField(['a']) as typeof FieldDef)",
+        ],
+        [
+          'Status',
+          { kind: 'import', specifier: './status', imported: 'statusField' },
+          'Status = statusField({ options: [] })',
+        ],
+        [
+          'Size',
+          { kind: 'namespace', specifier: './fields', member: 'sizeField' },
+          'Size = fields.sizeField()',
+        ],
+        ['default', { kind: 'local', name: 'plain' }, 'plain()'],
+      ],
+      'a binding no export holds, and a call to a global, are left out',
+    );
+    assert.deepEqual(ir.classes, [], 'none is read as a class');
+    assert.deepEqual(
+      ir.unread.map(({ reason }) => reason),
+      ['platform-name-not-static'],
+      'none has a marker but the enumField a function calls',
+    );
+  },
 
   'reads extends through a namespace import': async (assert) => {
     let source = `import * as api from '${BASE_URL}card-api';

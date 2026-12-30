@@ -23,6 +23,14 @@ export interface ModuleIR {
   classes: ClassIR[];
   // Exported BXL `def` literals.
   helpers: HelperIR[];
+  // Each export whose value is a call to a function the module names, other
+  // than `enumField` and `markDefinition`, as `export const Status =
+  // statusField(…)`. Whether it is a definition depends on the function,
+  // which may be in another module, so the resolver decides (`factories`).
+  built: { local: string; callee: Ref; span: Span }[];
+  // The module-level functions whose body declares a class that extends
+  // something or calls `enumField`, any of which may return a definition.
+  factories: string[];
   // Local name → lifted SVG markup, for each template-literal icon a class in
   // the module names or the module exports.
   icons: Record<string, string>;

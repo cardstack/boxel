@@ -183,6 +183,9 @@ type ModuleLookups = Pick<
 export class ClassGraph {
   #context: ModuleLookups;
   #modules = new Map<string, Promise<ModuleIR | 'missing' | 'non-realm'>>();
+  // The classes `#local` makes for exports a function builds, by module and
+  // name, so each is one class however it is reached.
+  #built = new Map<string, ClassIR>();
   // The authored source of each realm module read.
   #sources = new Map<string, string>();
   #lineages = new Map<ClassIR, Promise<Lineage>>();
@@ -288,7 +291,7 @@ export class ClassGraph {
   // What a reference written in `from` names.
   async resolve(ref: Ref, from: ModuleIR): Promise<Target> {
     if (ref.kind === 'local') {
-      return localTarget(ref.name, from);
+      return await this.#local(ref.name, from);
     }
     let ir = await this.#import(ref.specifier, from, false);
     if (!ir) {
@@ -353,8 +356,60 @@ export class ClassGraph {
   async findExport(ir: ModuleIR, name: string): Promise<Target | undefined> {
     let found = await this.#findDeclaration(ir, name, false);
     return found?.kind === 'declared'
-      ? localTarget(found.local, found.ir, found.exported)
+      ? await this.#local(found.local, found.ir, found.exported)
       : found;
+  }
+
+  // As `localTarget`, but an export that a call to a function builds is a
+  // class when that function builds a class: one whose `extends` is a
+  // `class-factory` marker, so whatever reaches it is rejected rather than
+  // left out (ADR 066 §1.5).
+  async #local(local: string, ir: ModuleIR, exported?: string) {
+    let target = localTarget(local, ir, exported);
+    if (target.kind !== 'other' || target.helper) {
+      return target;
+    }
+    let built = ir.built.find((b) => b.local === local);
+    if (!built || !(await this.#isFactory(built.callee, ir))) {
+      return target;
+    }
+    let key = `${moduleOf(ir)} ${local}`;
+    let cls = this.#built.get(key);
+    if (!cls) {
+      cls = {
+        local,
+        form: 'class',
+        extends: { kind: 'unread', reason: 'class-factory', span: built.span },
+        fields: [],
+        operations: [],
+        overrides: [],
+        span: built.span,
+      };
+      this.#built.set(key, cls);
+    }
+    return { kind: 'class' as const, ir, cls };
+  }
+
+  // Whether the function a call names is one its module records as building
+  // a class. One the resolver can't find, such as a package's, isn't.
+  async #isFactory(callee: Ref, from: ModuleIR): Promise<boolean> {
+    if (callee.kind === 'local') {
+      return from.factories.includes(callee.name);
+    }
+    try {
+      let source = await this.#import(callee.specifier, from, false);
+      let found =
+        source &&
+        (await this.#findDeclaration(source, exportNamedBy(callee), false));
+      return (
+        found?.kind === 'declared' && found.ir.factories.includes(found.local)
+      );
+    } catch (error) {
+      if (error instanceof ResolutionFailure) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async #findDeclaration(

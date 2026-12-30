@@ -116,6 +116,8 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
       loads: [],
       classes: [],
       helpers: [],
+      built: [],
+      factories: [],
       icons: {},
       unread: [],
       parseError,
@@ -138,6 +140,8 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
     }),
     classes: reader.classes,
     helpers: reader.helpers,
+    built: reader.built,
+    factories: reader.factories,
     icons: reader.icons,
     unread: reader.unread.sort(
       (a, b) => a.span.start - b.span.start || a.span.end - b.span.end,
@@ -313,8 +317,11 @@ class ModuleReader {
   exports: ExportEntry[] = [];
   classes: ClassIR[] = [];
   helpers: HelperIR[] = [];
+  built: ModuleIR['built'] = [];
+  factories: string[] = [];
   icons: Record<string, string> = {};
   unread: Unread[] = [];
+  #topLevel: Set<string>;
   #importsByLocal = new Map<string, ImportBinding>();
   // Local name → the name its own declaration exports it under.
   #declaredExports = new Map<string, string>();
@@ -345,10 +352,11 @@ class ModuleReader {
         this.#readImport(statement);
       }
     }
+    this.#topLevel = topLevelNames(program);
     this.#platform = new PlatformNames(
       this.imports,
       baseModuleURL,
-      topLevelNames(program),
+      this.#topLevel,
     );
     // Class declarations are hoisted and a class may extend a binding
     // declared below it, so every class-bound name is known before any
@@ -388,6 +396,13 @@ class ModuleReader {
         ...rest,
       };
     });
+    let exported = new Set(
+      this.exports.flatMap((e) => ('local' in e ? [e.local] : [])),
+    );
+    this.built = this.built.filter(({ local }) => exported.has(local));
+    this.factories = factoriesOf(programPath, (node) =>
+      this.#isEnumField(node),
+    );
     this.#readHelpers();
     this.#liftIcons(programPath);
     // A use inside a form that already has a marker isn't reported again:
@@ -700,8 +715,9 @@ class ModuleReader {
   // can depend on and still be read. A class expression gets the same marker,
   // but is read as a declaration is: its parent says whether it is a
   // definition at all, since a component may be written as one too. Any other
-  // call is ordinary code and passed over quietly, since the compiler
-  // requires `markDefinition` around every export built by a call.
+  // call is recorded in `built` when the module exports it, without a marker:
+  // only the function it calls, which may be in another module, says whether
+  // it built a class.
   #readBuilt(expression: t.Node, local: string, span: Span) {
     if (expression.type === 'ClassExpression') {
       // A class with no `extends` is never a definition (see #readClass).
@@ -728,7 +744,27 @@ class ModuleReader {
     }
     if (this.#isEnumField(expression)) {
       this.#readEnumField(expression, local, span);
+      return;
     }
+    let callee = this.#calleeOf(expression.callee);
+    if (callee) {
+      this.built.push({ local, callee, span });
+    }
+  }
+
+  // The function a call names: an import, a member of a namespace import, or
+  // a module-level binding.
+  #calleeOf(node: t.Node): Ref | undefined {
+    let callee = unwrap(node);
+    if (
+      callee.type === 'Identifier' &&
+      !this.#importsByLocal.has(callee.name)
+    ) {
+      return this.#topLevel.has(callee.name)
+        ? { kind: 'local', name: callee.name }
+        : undefined;
+    }
+    return this.#refOf(callee);
   }
 
   // `contains(enumField(Base, { … }))`, with or without `markDefinition(…)`
@@ -1000,6 +1036,57 @@ function exportedLocalNames(program: t.Program): Set<string> {
 }
 
 // The names the module declares at its top level, exported or not.
+// The module-level functions, declared or bound to a function expression,
+// whose body declares a class that extends something or calls `enumField`.
+function factoriesOf(
+  program: NodePath<t.Program>,
+  isEnumField: (node: t.Node) => boolean,
+): string[] {
+  let factories: string[] = [];
+  let consider = (name: string, fn: NodePath) => {
+    let builds = false;
+    fn.traverse({
+      Class(path) {
+        if (path.node.superClass) {
+          builds = true;
+          path.stop();
+        }
+      },
+      CallExpression(path) {
+        if (isEnumField(path.node)) {
+          builds = true;
+          path.stop();
+        }
+      },
+    });
+    if (builds) {
+      factories.push(name);
+    }
+  };
+  for (let statement of program.get('body')) {
+    let declaration: NodePath =
+      statement.isExportNamedDeclaration() ||
+      statement.isExportDefaultDeclaration()
+        ? (statement.get('declaration') as NodePath)
+        : statement;
+    if (declaration.isFunctionDeclaration() && declaration.node.id) {
+      consider(declaration.node.id.name, declaration);
+    } else if (declaration.isVariableDeclaration()) {
+      for (let declarator of declaration.get('declarations')) {
+        let id = declarator.node.id;
+        let init = declarator.get('init');
+        if (
+          id.type === 'Identifier' &&
+          (init.isArrowFunctionExpression() || init.isFunctionExpression())
+        ) {
+          consider(id.name, init);
+        }
+      }
+    }
+  }
+  return factories;
+}
+
 function topLevelNames(program: t.Program): Set<string> {
   let names = new Set<string>();
   for (let statement of program.body) {
