@@ -11,7 +11,6 @@ import {
   linksTo,
   linksToMany,
   StringField,
-  realmInfo,
 } from '@cardstack/base/card-api';
 import { CardsGrid } from '@cardstack/base/cards-grid';
 import setBackgroundImage from '@cardstack/base/helpers/set-background-image';
@@ -28,9 +27,10 @@ import { EmptyState } from './empty-state.gts';
 import {
   Issue,
   IssueTracker,
-  openBlockers,
   Project,
+  helper_openBlockers,
 } from './issue-tracker.gts';
+import { bxl, jq } from '@cardstack/bxl';
 
 interface TabEmptyStateSignature {
   Element: HTMLDivElement;
@@ -285,11 +285,9 @@ export class RealmDashboard extends CardDef {
   static prefersWideFormat = true;
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: RealmDashboard) {
-      return this.cardInfo.name?.trim()
-        ? this.cardInfo.name
-        : this[realmInfo]?.name;
-    },
+    computeVia: bxl(
+      jq`if js_truthy(js_trim(.cardInfo.name)) then .cardInfo.name else realmName end`,
+    ),
   });
   @field cardsGrid = linksTo(() => CardsGrid);
   @field board = linksTo(() => IssueTracker);
@@ -304,9 +302,7 @@ export class RealmDashboard extends CardDef {
   // isn't carried into the field graph — but reading it here (through the model)
   // loads the instance onto this card's own field.
   @field project = linksTo(() => Project, {
-    computeVia: function (this: RealmDashboard) {
-      return this.board?.project;
-    },
+    computeVia: bxl(jq`.board.project`),
   });
 
   // Filtered/sorted projections of the board's issues, materialized as computed
@@ -314,27 +310,15 @@ export class RealmDashboard extends CardDef {
   // the instances here (via the model) loads them, which the nested
   // `<@fields.board.project.issues>` path can't do on its own.
   @field blockedIssues = linksToMany(() => Issue, {
-    computeVia: function (this: RealmDashboard) {
-      let issues = this.board?.project?.issues ?? [];
-      return issues.filter(
-        (issue) =>
-          issue?.status === 'blocked' ||
-          (issue?.status !== 'done' && openBlockers(issue).length > 0),
-      );
-    },
+    computeVia: bxl.with({ helper_openBlockers })(
+      jq`(if .board.project.issues == null then [] else .board.project.issues end) as $issues | [$issues[] as $issue | if (($issue.status == "blocked") or (($issue.status != "done") and js_lt(0; js_length(helper_openBlockers($issue))))) then $issue else empty end]`,
+    ),
   });
 
   @field recentIssues = linksToMany(() => Issue, {
-    computeVia: function (this: RealmDashboard) {
-      let issues = this.board?.project?.issues ?? [];
-      return [...issues]
-        .sort((a, b) => {
-          let aTime = a?.updatedAt ? new Date(a.updatedAt).getTime() : 0;
-          let bTime = b?.updatedAt ? new Date(b.updatedAt).getTime() : 0;
-          return bTime - aTime;
-        })
-        .slice(0, 8);
-    },
+    computeVia: bxl(
+      jq`(if .board.project.issues == null then [] else .board.project.issues end) as $issues | js_slice(((js_spread($issues)) as $list | js_sort($list; [$list[] as $a | [if js_truthy($a.updatedAt) then js_get_time(js_date($a.updatedAt)) else 0 end]]; "b - a")); 0; 8)`,
+    ),
   });
 
   static isolated = RealmDashboardIsolated;

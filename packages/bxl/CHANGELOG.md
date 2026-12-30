@@ -261,6 +261,14 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- `analyzeBxlFormula` follows `js_index` to the element it picks, so
+  `js_index(.items; 0).price` reads `items.price`. It gave only `items`.
+
+- `js_spread`, `js_sort` and the other list builtins keep a query-backed
+  list's cards readable. Such a field returns a tracked array, whose iterator
+  handed the builtins raw cards, so every field a formula then read from one
+  was `null`: sorting a query's cards by date left them in the query's order.
+
 - A mutation program runs on a card whose source holds `null` for an item of
   a list of compound values. The item reads as an object with no values, as a
   `null` compound field does, and stays `null` in the source unless the program

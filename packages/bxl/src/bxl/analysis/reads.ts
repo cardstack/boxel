@@ -1133,6 +1133,17 @@ class ReadAnalysis {
           this.#deeper(value),
         );
       }
+      case 'js_index/2': {
+        const value = arg(0);
+        const key = arg(1);
+        if (key.paths.length > 0 || key.computed) {
+          // Unlike a jq path, it takes a key that isn't known as naming one
+          // entry, never as a list to search for.
+          this.#readWhole(key);
+          return this.#join(this.#entry(value), this.#literal);
+        }
+        return this.#lookup(value, key);
+      }
       case 'js_slice/2':
       case 'js_slice/3':
         for (let i = 1; i < args.length; i++) {
