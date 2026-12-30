@@ -20,6 +20,16 @@ export interface BoxelIndexTable {
   //
   // A write stamp. Nothing that decides row liveness may read it.
   host_shell_generation: number | null;
+  // Which version of the Node indexer computed this row's content, so what an
+  // older version computed can be found after a deploy. It doesn't cover the
+  // code that turns that content into a row (see `indexer-version.ts`). `null`
+  // means the browser rendered the row, or it holds an error recorded without a
+  // visit of its file. A deleted row keeps the version it had, so a search for
+  // old rows leaves out `is_deleted`. A row has at most one of this and
+  // `host_shell_generation`: no host renders what Node computes.
+  //
+  // A write stamp. Nothing that decides row liveness may read it.
+  indexer_version: string | null;
   realm_url: string;
   type: 'instance' | 'file';
   has_error: boolean | null;

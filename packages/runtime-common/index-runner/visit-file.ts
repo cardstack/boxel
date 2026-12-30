@@ -118,6 +118,12 @@ export interface IndexVisitRenderResult extends IndexVisitOutput {
   // Present when the file parsed as a card resource — drives the extra
   // `instance` row.
   parsedCardResource: LooseCardResource | undefined;
+  // The `version` of the producer that made this result, which both of the
+  // visit's rows carry. One value, because one producer makes both halves. A
+  // result that takes its card half and its file half from different producers
+  // needs a version for each, and each half's own `diagnostics`, which hold the
+  // browser's `warmedHostShellGeneration`.
+  indexerVersion: string | null;
 }
 
 interface RouteIndexVisitCallbacks {
@@ -128,6 +134,7 @@ interface RouteIndexVisitCallbacks {
     resource: LooseCardResource;
     renderResult: NonNullable<RenderVisitResponse['card']>;
     diagnostics?: Diagnostics;
+    indexerVersion: string | null;
   }): Promise<void>;
   indexFileWithResults(args: {
     path: LocalPath;
@@ -140,6 +147,7 @@ interface RouteIndexVisitCallbacks {
     extractResult?: RenderVisitResponse['fileExtract'];
     renderResult?: RenderVisitResponse['fileRender'];
     diagnostics?: Diagnostics;
+    indexerVersion: string | null;
   }): Promise<void>;
 }
 
@@ -664,6 +672,7 @@ export async function produceIndexVisit({
     resourceCreatedAt: fileRead.resourceCreatedAt,
     isModule: fileRead.isModule,
     parsedCardResource: fileRead.parsedCardResource,
+    indexerVersion: producer.version,
   };
 }
 
@@ -687,6 +696,7 @@ export async function routeIndexVisitResult(
     fileRender,
     pageUnusableError,
     diagnostics,
+    indexerVersion,
   } = result;
 
   // Route card result when we parsed a card resource. If the visits
@@ -725,6 +735,7 @@ export async function routeIndexVisitResult(
       resource: parsedCardResource,
       renderResult: cardResult,
       diagnostics,
+      indexerVersion,
     });
   }
 
@@ -764,6 +775,7 @@ export async function routeIndexVisitResult(
     extractResult,
     renderResult: fileRender,
     diagnostics,
+    indexerVersion,
   });
 }
 
