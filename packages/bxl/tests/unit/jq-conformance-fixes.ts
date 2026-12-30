@@ -3,8 +3,12 @@ import { runNativeJq, type NativeRuntimeLimits } from '../../src/index.ts';
 
 // Each expectation below is jq 1.7.1's answer.
 
-function outputs(program: string, input: unknown = null): unknown[] {
-  return runNativeJq(program, input).outputs;
+function outputs(
+  program: string,
+  input: unknown = null,
+  runtimeLimits?: NativeRuntimeLimits,
+): unknown[] {
+  return runNativeJq(program, input, { runtimeLimits }).outputs;
 }
 
 function attempt(
@@ -24,6 +28,10 @@ function attempt(
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+// For a test of another limit whose program runs long enough that a busy
+// machine could take it past the default `maxMillis`.
+const STOPPED_CLOCK: NativeRuntimeLimits = { clock: () => 0 };
 
 // 1. Object lookups must not see Object.prototype.
 deepStrictEqual(outputs('{"a":1} | .["toString"] | type'), ['null']);
@@ -96,7 +104,7 @@ ok(
 // 5. The millisecond limit measures the configured clock, not host load.
 const heavy = '[range(30000)] | length';
 deepStrictEqual(
-  attempt(heavy, null, { maxMillis: 1, clock: () => 0 }).outputs,
+  outputs(heavy, null, { maxMillis: 1, clock: () => 0 }),
   [30000],
   'a clock that does not advance never trips the wall-clock limit',
 );
@@ -108,7 +116,7 @@ const tripped = attempt(heavy, null, {
 ok(tripped.error, 'an advancing clock still enforces maxMillis');
 ok(/maxMillis|runtime limit/.test(message(tripped.error)));
 deepStrictEqual(
-  attempt(heavy, null, { maxMillis: 60_000, clock: 'cpu' }).outputs,
+  outputs(heavy, null, { maxMillis: 60_000, clock: 'cpu' }),
   [30000],
   'the cpu clock runs a step-bounded program',
 );
@@ -116,11 +124,11 @@ deepStrictEqual(
 // The allocation limit caps each value, not the sum of every value a run
 // makes, so building a value step by step costs only its final size.
 deepStrictEqual(
-  attempt(
+  outputs(
     'reduce range(0; 2000) as $i ({}; . + {($i | tostring): $i}) | length',
     null,
-    { maxAllocation: 200_000 },
-  ).outputs,
+    { ...STOPPED_CLOCK, maxAllocation: 200_000 },
+  ),
   [2000],
   'an object grown key by key fits a limit far below the sum of its versions',
 );
@@ -187,7 +195,7 @@ const spacedOut = sentence.replace(/ /g, ' \t  ').repeat(120);
 // jq defines `gsub` as a loop over its matches, which can take longer than
 // the default `maxMillis` at this size, so this case gets a larger clock.
 deepStrictEqual(
-  attempt('gsub("\\\\s+"; " ")', spacedOut, { maxMillis: 10_000 }).outputs,
+  outputs('gsub("\\\\s+"; " ")', spacedOut, { maxMillis: 10_000 }),
   [sentence.repeat(120)],
   'gsub over ~7,400 characters with 840 matches',
 );
@@ -325,7 +333,7 @@ for (const recursive of [
   '(def f: f; f)?',
   'def f(x): if x >= 5000 then x else f(x + 1) end; f(0)',
 ]) {
-  const { error } = attempt(recursive, 0);
+  const { error } = attempt(recursive, 0, STOPPED_CLOCK);
   ok(
     /exceeded the 50 call depth runtime limit/.test(message(error)),
     `${recursive} stops at the call-depth limit, not ${message(error)}`,
@@ -342,21 +350,23 @@ for (const readable of [
   'DEF f(x): IF(ISBLANK(x), 0, IF(x <= 0, 0, MAX(x, 1) + f(x - 1))); f(.)',
   'DEF f(x): IFS(ISBLANK(x), 0, x <= 0, 0, TRUE, f(x - 1) + 1); f(.)',
 ]) {
+  const shallow = attempt(readable, 45, STOPPED_CLOCK, true);
   deepStrictEqual(
-    attempt(readable, 45, undefined, true).outputs?.length,
+    shallow.outputs?.length,
     1,
-    `${readable} recurses 45 deep`,
+    `${readable} recurses 45 deep, not ${message(shallow.error)}`,
   );
-  const { error } = attempt(readable, 5000, undefined, true);
+  const { error } = attempt(readable, 5000, STOPPED_CLOCK, true);
   ok(
     /exceeded the 50 call depth runtime limit/.test(message(error)),
     `${readable} stops at the call-depth limit, not ${message(error)}`,
   );
 }
 deepStrictEqual(
-  attempt('def f: if . <= 0 then 0 else (. - 1 | f) + 1 end; f', 90, {
+  outputs('def f: if . <= 0 then 0 else (. - 1 | f) + 1 end; f', 90, {
+    ...STOPPED_CLOCK,
     maxDepth: 100,
-  }).outputs,
+  }),
   [90],
   'a host can raise maxDepth',
 );
