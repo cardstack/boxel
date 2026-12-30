@@ -324,6 +324,7 @@ module(basename(import.meta.filename), function (hooks) {
       },
       fields: { converted: 1, left: 1 },
       reasons: { 'reads-clock': 1 },
+      comments: 1,
     });
     assert.deepEqual(
       report.files

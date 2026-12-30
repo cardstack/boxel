@@ -469,7 +469,7 @@ module(basename(import.meta.filename), function () {
     let request: SuperTest<Test>;
     let dbAdapter: PgAdapter;
     let defaultToken: RealmServerTokenClaim;
-    const ownerUserId = 'matrix-owner-id';
+    const ownerUserId = '@matrix-owner-id:localhost';
     const sourceRealmURL = 'https://test-realm.example/owner/my-realm/';
 
     async function stop() {
