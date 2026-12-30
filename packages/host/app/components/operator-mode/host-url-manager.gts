@@ -18,7 +18,10 @@ import { not } from '@cardstack/pretui/helpers';
 import { restartableTask, task, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
-import { ensureTrailingSlash } from '@cardstack/runtime-common';
+import {
+  ensureTrailingSlash,
+  legacyWorkspaceName,
+} from '@cardstack/runtime-common';
 import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/constants';
 import type {
   HostURL,
@@ -63,7 +66,7 @@ const HOME_PAGE_RECHECK_ATTEMPTS = 20;
 // marks one canonical and unmounts them. A host URL serves the realm live, so
 // there is nothing to publish and no progress to show. Sites published with v1
 // are copies: the dialog lists them with one action, Remove, and offers to
-// take over their address.
+// take over their address, which keeps the copy's files as a private workspace.
 
 interface ContentArgs {
   realmURL: string;
@@ -208,6 +211,20 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     );
   }
 
+  // Whether the realm already serves the v1 site's address, so visitors never
+  // get the copy. A takeover that stopped partway leaves it so, and taking the
+  // address over again finishes it.
+  private isReplaced = (url: string) =>
+    this.isMounted(url) && Boolean(this.legacySiteAt(url)?.canTakeOver);
+
+  private removeV1Site = async (url: string) => {
+    if (this.isReplaced(url)) {
+      await this.hostUrlService.takeOverLegacyAddress(this.args.realmURL, url);
+    } else {
+      await this.args.removeV1Site(url);
+    }
+  };
+
   // The addresses the realm can be mounted at, and isn't yet.
   private get mountTargets(): MountTarget[] {
     let targets: MountTarget[] = [];
@@ -317,7 +334,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   });
 
   // Serves the realm at the address of a site it published with v1, and
-  // deletes that copy. The address keeps working meanwhile.
+  // unpublishes that copy, whose files are kept as a private workspace. The
+  // address keeps working meanwhile.
   private takeOverTask = task(async ({ url, legacySite }: MountTarget) => {
     if (!legacySite) {
       return;
@@ -331,7 +349,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         );
         this.toasts.show({
           title: `${displayURL(url)} now serves ${this.args.realmName}`,
-          message: 'The legacy workspace is deleted.',
+          message: `The legacy workspace is now private: “${legacyWorkspaceName(this.args.realmName)}”.`,
           tone: 'success',
         });
         this.focusMountedList();
@@ -782,7 +800,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           {{#if this.removableV1Sites.length}}
             <HostURLLegacySites
               @urls={{this.removableV1Sites}}
-              @remove={{@removeV1Site}}
+              @isReplaced={{this.isReplaced}}
+              @keptName={{legacyWorkspaceName @realmName}}
+              @remove={{this.removeV1Site}}
             />
           {{/if}}
         </:address>

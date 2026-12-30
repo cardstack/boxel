@@ -542,10 +542,11 @@ export interface TakeOverLegacyAddressInput {
 
 // Takes over the address of a site the realm published with v1, with
 // `POST /_host-urls/take-over-legacy-address`: the realm is served there, and
-// the copy is deleted once every server process serves the address from the
-// realm, which takes about half a minute. The server refuses when the realm
-// can't take over the address, or when a visitor who is not signed in can't
-// view the realm's home page, and then changes nothing.
+// the copy is unpublished once every server process serves the address from the
+// realm, which takes about half a minute. The copy's files are kept as a
+// workspace that only the caller can open (`legacyWorkspaceName`). The server
+// refuses when the realm can't take over the address, or when a visitor who is
+// not signed in can't view the realm's home page, and then changes nothing.
 export const takeOverLegacyAddress: RealmOperation<
   TakeOverLegacyAddressInput,
   HostURL

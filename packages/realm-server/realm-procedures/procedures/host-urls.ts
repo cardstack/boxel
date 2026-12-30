@@ -2,7 +2,8 @@
 // whether the realm can be mounted (`checkHostURLHomePage`), mounting,
 // updating and unmounting one (`mountHostURL`, `updateHostURL`,
 // `unmountHostURL`), and taking over the address of a site the realm
-// published with v1 (`takeOverLegacyAddress`). The work of `/_host-urls`,
+// published with v1 (`takeOverLegacyAddress`), whose files it keeps as a
+// workspace. The work of `/_host-urls`,
 // which the routes' adapters (`handlers/handle-host-urls.ts`) and any caller
 // in the process call alike.
 //
@@ -47,6 +48,10 @@ import {
   hostURLOfRow,
   hostURLsLockKey,
 } from '../../lib/realm-host-urls.ts';
+import {
+  keepPublishedCopy,
+  type KeepPublishedCopyDeps,
+} from '../../lib/keep-published-copy.ts';
 import { renderAgainAfterHostURLChange } from '../../lib/host-url-rerender.ts';
 import { endConnectionsForHostURL } from '../../lib/boxel-connect.ts';
 import type {
@@ -66,11 +71,7 @@ import type {
 } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
 import { conflict, notFound, unprocessable } from '../work-refusals.ts';
-import {
-  publishedRealmRow,
-  removePublishedRealm,
-  type PublishedRealmRow,
-} from './unpublish-realm.ts';
+import { publishedRealmRow, removePublishedRealm } from './unpublish-realm.ts';
 
 const log = logger('realm-server:host-urls');
 
@@ -203,7 +204,7 @@ type ChangeReads = Pick<
 type MountReads = ChangeReads &
   Pick<RealmServerDeps, 'hostURLDomains' | 'matrixServerName'>;
 type UpdateReads = ChangeReads & Pick<RealmServerDeps, 'connectEnabled'>;
-type TakeOverReads = MountReads & Pick<RealmServerDeps, 'realmsRootPath'>;
+type TakeOverReads = MountReads & KeepPublishedCopyDeps;
 
 type Cleared = ServerClearance<AdmittedRequester<'user'>>;
 
@@ -447,9 +448,10 @@ async function mountHostURLRun(
 }
 
 // Takes over the address of a site the realm published with v1, a legacy
-// address, so the realm itself is served there and the copy is deleted. The
-// address must not go offline on the way, and a refused or failed takeover
-// leaves the copy serving:
+// address, so the realm itself is served there. The copy is unpublished, and
+// its files are kept as a workspace that only the caller can open. The address
+// must not go offline on the way, and a refused takeover leaves the copy
+// serving:
 //
 // 1. Every check a mount makes runs first, and a refusal changes nothing: the
 //    address must be one the realm could be mounted at, and a visitor who
@@ -459,13 +461,14 @@ async function mountHostURLRun(
 //    the address is routed by its host URL before any realm is looked up
 //    (ADR 033 §1.2), so from then on a process that knows the host URL serves
 //    the realm there, and one that doesn't still serves the copy.
-// 3. The copy is deleted only once every process knows the host URL: after
+// 3. The copy is left alone until every process knows the host URL: after
 //    the time a process trusts a cached lookup of a host without hearing of a
 //    change (`HostURLResolver.ttlMs`), which covers a process that missed the
-//    announcement.
+//    announcement. An edit can reach the copy until then, so its files are
+//    kept only now (`keepPublishedCopy`), and the copy is deleted after that.
 //
-// A takeover that stops after step 2 leaves the copy behind the host URL,
-// and a second takeover of the same address deletes it.
+// A takeover that stops after step 2 leaves the copy, with its edits, behind
+// the host URL, and a second takeover of the same address finishes the work.
 async function takeOverLegacyAddressRun(
   { publishedRealmURL }: TakeOverLegacyAddressInput,
   clearance: Cleared,
@@ -586,17 +589,24 @@ async function takeOverLegacyAddressRun(
       `${published.url} does not resolve to ${realm.url} after its host URL was stored, so its published copy is kept`,
     );
   }
-  // Read again: a takeover or an unpublish that ran meanwhile may have
-  // deleted the copy.
-  let copy: PublishedRealmRow | undefined = await publishedRealmRow(
-    dbAdapter,
-    published.url,
-  );
-  if (copy) {
+  // One takeover at a time, so that two calls don't keep the copy twice.
+  await dbAdapter.withWriteLock(`takeover:${published.url}`, async () => {
+    // Read again: a takeover or an unpublish that ran meanwhile may have
+    // deleted the copy.
+    let copy = await publishedRealmRow(dbAdapter, published.url);
+    if (!copy) {
+      return;
+    }
+    let { name } = await mounted.getRealmInfo();
+    await keepPublishedCopy(
+      copy,
+      { owner: realm.administrator, sourceName: name },
+      deps,
+    );
     await removePublishedRealm(copy, deps);
     // The realm's info lists its published copies, so the apps read it again.
     await tellAppsHostURLsChanged(realm.url, reconciler);
-  }
+  });
   return { mounted: hostURLOf(row, realm.url, deps.serverURL) };
 }
 

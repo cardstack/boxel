@@ -9,6 +9,7 @@ import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Input as PretInput } from '@cardstack/pretui/components/input';
 
+import { legacyWorkspaceName } from '@cardstack/runtime-common';
 import type {
   HostURLKind,
   LegacySite,
@@ -25,8 +26,9 @@ import { displayURL } from '@cardstack/host/utils/host-urls';
 // name.
 //
 // A site the workspace published with v1 can be served at one of those
-// addresses. Its copy then blocks the mount, and the owner can download the
-// copy, or delete it and use the address for the workspace.
+// addresses. Its copy then blocks the mount, and the owner can unpublish the
+// copy and use the address for the workspace. The copy's files are kept as a
+// private workspace.
 
 export interface MountTarget {
   kind: HostURLKind;
@@ -51,7 +53,8 @@ interface Signature {
     onMount: (url: string) => void;
     // Claims the site name and mounts the workspace at `url`.
     onClaim: (url: string) => void;
-    // Deletes the target's v1 site and serves the workspace at its address.
+    // Unpublishes the target's v1 site and serves the workspace at its
+    // address.
     onTakeOver: (target: MountTarget) => void;
   };
 }
@@ -61,11 +64,16 @@ export default class HostURLMountTargets extends Component<Signature> {
   @service declare private realmServer: RealmServerService;
 
   @tracked private siteName = '';
-  // The v1 site whose deletion waits for the user to confirm it.
+  // The v1 site whose unpublishing waits for the user to confirm it.
   @tracked private confirming: string | undefined;
 
   private get siteNameURL() {
     return `https://${this.siteName.trim()}.${this.args.siteDomain}/`;
+  }
+
+  // What the workspace that keeps the v1 site's files is named.
+  private get keptName() {
+    return legacyWorkspaceName(this.args.realmName);
   }
 
   private get isBlocked() {
@@ -162,10 +170,10 @@ export default class HostURLMountTargets extends Component<Signature> {
                 <Alert
                   class='wide'
                   @tone='warning'
-                  @title='Delete the legacy workspace and use this address?'
+                  @title='Unpublish the legacy workspace?'
                   role='group'
                   aria-label={{concat
-                    'Delete the legacy workspace at '
+                    'Unpublish the legacy workspace at '
                     (displayURL site.url)
                   }}
                   tabindex='-1'
@@ -173,25 +181,27 @@ export default class HostURLMountTargets extends Component<Signature> {
                   data-test-confirm-take-over={{target.kind}}
                 >
                   <:default>
-                    The legacy workspace and any edits made in it are deleted.
+                    Visitors to this address will see
                     {{@realmName}}
-                    takes over the address. This can’t be undone.
+                    as it is now. The legacy workspace becomes “{{this.keptName}}”,
+                    a private workspace only you can open.
                   </:default>
                   <:action>
                     <Button
+                      @tone='neutral'
                       @appearance='plain'
                       @size='sm'
                       {{on 'click' this.cancelTakeOver}}
                       data-test-cancel-take-over
                     >Cancel</Button>
                     <Button
-                      @tone='danger'
+                      @tone='primary'
                       @appearance='accent'
                       @size='sm'
                       @disabled={{this.isBlocked}}
                       {{on 'click' (fn this.takeOver target)}}
                       data-test-confirm-take-over-button
-                    >Delete and use this address</Button>
+                    >Unpublish</Button>
                   </:action>
                 </Alert>
               {{else}}
@@ -203,35 +213,36 @@ export default class HostURLMountTargets extends Component<Signature> {
                 >
                   <:default>
                     {{#if site.canTakeOver}}
-                      To use the address here, delete the legacy workspace,
-                      including any edits made in it. Your site keeps working
-                      while the address moves.
+                      Unpublish it to use the address here. Your site keeps
+                      working while the address moves, and the legacy workspace
+                      is kept as a private one, “{{this.keptName}}”.
                     {{else}}
                       The address can’t be moved here. To use it, remove the
                       legacy workspace first.
                     {{/if}}
                   </:default>
                   <:action>
-                    <div class='legacy-actions'>
+                    {{#if site.canTakeOver}}
                       <Button
+                        class='take-over'
+                        @tone='primary'
+                        @appearance='accent'
+                        @size='sm'
+                        @disabled={{this.isBlocked}}
+                        data-take-over
+                        {{on 'click' (fn this.askToTakeOver site)}}
+                        data-test-take-over
+                      >Unpublish and use this address</Button>
+                    {{else}}
+                      <Button
+                        class='download'
+                        @tone='neutral'
                         @appearance='outlined'
                         @size='sm'
                         {{on 'click' (fn this.download site)}}
                         data-test-download-legacy-site
                       >Download a copy</Button>
-                      {{#if site.canTakeOver}}
-                        <Button
-                          class='take-over'
-                          @tone='danger'
-                          @appearance='outlined'
-                          @size='sm'
-                          @disabled={{this.isBlocked}}
-                          data-take-over
-                          {{on 'click' (fn this.askToTakeOver site)}}
-                          data-test-take-over
-                        >Delete legacy workspace and use this address</Button>
-                      {{/if}}
-                    </div>
+                    {{/if}}
                   </:action>
                 </Alert>
               {{/if}}
@@ -310,14 +321,13 @@ export default class HostURLMountTargets extends Component<Signature> {
         flex: 1 1 100%;
         min-width: 0;
       }
-      .legacy-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--boxel-sp-2xs);
-      }
       /* Its label is longer than a narrow dialog is wide. */
       .take-over {
         white-space: normal;
+      }
+      /* Stands out from the alert's tint. */
+      .download {
+        --pretui-button-secondary-bg: var(--background);
       }
       .row-error {
         color: var(--destructive-ink);

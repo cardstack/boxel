@@ -131,8 +131,9 @@ export default class HostURLService extends Service {
   }
 
   // Serves the realm at the address of a site it published with v1, and
-  // deletes that copy. Reads the list again also after a refusal: a takeover
-  // that stopped partway keeps the host URL it stored.
+  // unpublishes that copy, whose files the server keeps as a private workspace.
+  // Reads the list again also after a refusal: a takeover that stopped partway
+  // keeps the host URL it stored.
   async takeOverLegacyAddress(realmURL: string, publishedRealmURL: string) {
     try {
       await this.realmServer.takeOverLegacyAddress(realmURL, publishedRealmURL);

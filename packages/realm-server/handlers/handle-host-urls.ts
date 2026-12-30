@@ -73,7 +73,8 @@ import {
 //   POST   /_host-urls/take-over-legacy-address
 //                                         mount the realm at the address of a
 //                                         site it published with v1, and
-//                                         delete the site's copy
+//                                         unpublish the site, keeping its files
+//                                         as a workspace of the caller's
 //   PATCH  /_host-urls/:id                mark a host URL canonical, or turn
 //                                         its Connect switch on or off
 //   DELETE /_host-urls/:id                unmount: remove a host URL
@@ -218,9 +219,9 @@ export function handleMountHostURL(server: RealmServerDeps): Handler {
 
 // `POST /_host-urls/take-over-legacy-address`: mount the realm the body names
 // at the address of the site it names, which that realm published with v1,
-// and delete the site's copy. The body is a `legacy-address-takeover` resource
-// with the attributes `realmURL` and `publishedRealmURL`; the answer is the
-// host URL, as a mount's is.
+// and unpublish the site, keeping its files as a workspace of the caller's. The
+// body is a `legacy-address-takeover` resource with the attributes `realmURL`
+// and `publishedRealmURL`; the answer is the host URL, as a mount's is.
 export function handleTakeOverLegacyAddress(server: RealmServerDeps): Handler {
   let codec: ServeCodec<
     TakeOverLegacyAddressInput,

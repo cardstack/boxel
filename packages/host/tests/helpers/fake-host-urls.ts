@@ -127,19 +127,23 @@ export class FakeHostURLs {
         homePageRules: isForeign ? [] : HOME_PAGE_RULES,
       };
     });
-    // A takeover serves the realm at the site's address and deletes the copy.
+    // A takeover serves the realm at the site's address and unpublishes the
+    // copy. One of an address the realm already has only unpublishes it.
     stub('takeOverLegacyAddress', async (realmURL: string, url: string) => {
       this.calls.push(`take over ${url}`);
       if (this.refusal) {
         throw new HostURLRequestError(422, this.refusal);
       }
-      let hostURL: FakeHostURL = {
-        id: `host-url-${this.#nextId++}`,
-        url,
-        kind: 'boxel-space',
-        isCanonical: this.hostURLs.length === 0,
-      };
-      this.hostURLs.push(hostURL);
+      let hostURL = this.hostURLs.find((h) => h.url === url);
+      if (!hostURL) {
+        hostURL = {
+          id: `host-url-${this.#nextId++}`,
+          url,
+          kind: 'boxel-space',
+          isCanonical: this.hostURLs.length === 0,
+        };
+        this.hostURLs.push(hostURL);
+      }
       this.legacySites = this.legacySites.filter((site) => site.url !== url);
       return { realmURL, ...hostURL };
     });

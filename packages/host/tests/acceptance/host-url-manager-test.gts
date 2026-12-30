@@ -450,7 +450,7 @@ module('Acceptance | host URL manager', function (hooks) {
       .isEnabled('the workspace can still be taken off the web');
   });
 
-  test('when a legacy workspace uses the address, deletes it and takes over the address once the user confirms', async function (assert) {
+  test('when a legacy workspace uses the address, unpublishes it and takes over the address once the user confirms', async function (assert) {
     fake.legacySites = [{ url: SPACE_URL, canTakeOver: true }];
     await openManager();
     assert
@@ -458,8 +458,7 @@ module('Acceptance | host URL manager', function (hooks) {
       .doesNotExist('the address can’t be mounted while the copy uses it');
     assert
       .dom('[data-test-legacy-site-blocks="boxel-space"]')
-      .containsText('including any edits made in it');
-    assert.dom('[data-test-download-legacy-site]').exists();
+      .containsText('(legacy published site)”');
 
     await click('[data-test-take-over]');
     assert
@@ -479,7 +478,39 @@ module('Acceptance | host URL manager', function (hooks) {
     assert.dom('[data-test-legacy-site-blocks]').doesNotExist();
     assert
       .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
-      .containsText('The legacy workspace is deleted.');
+      .containsText('The legacy workspace is now private');
+  });
+
+  test('unpublishes a legacy workspace left at an address the workspace is already mounted at', async function (assert) {
+    fake.hostURLs = [
+      { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
+    ];
+    fake.legacySites = [{ url: SPACE_URL, canTakeOver: true }];
+    let realmService = getService('realm') as RealmService;
+    await realmService.ensureRealmMeta(testRealmURL);
+    let resource = (realmService as any).realms.get(testRealmURL);
+    let previousInfo = resource.info;
+    resource.info = new TrackedObject({
+      ...previousInfo,
+      lastPublishedAt: { [SPACE_URL]: String(TEST_CLOCK_INSTANT) },
+    });
+    try {
+      await openManager();
+      await click(`[data-test-remove-v1-site="${SPACE_URL}"]`);
+      assert
+        .dom(`[data-test-confirm-remove-v1-site="${SPACE_URL}"]`)
+        .containsText('(legacy published site)”');
+      await click('[data-test-confirm-remove-v1-site-button]');
+      await waitFor(`[data-test-v1-site="${SPACE_URL}"]`, { count: 0 });
+      assert.deepEqual(
+        fake.calls,
+        [`take over ${SPACE_URL}`],
+        'its files are kept, not deleted',
+      );
+      assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
+    } finally {
+      resource.info = previousInfo;
+    }
   });
 
   test('shows why an address could not be taken over, and still offers it', async function (assert) {

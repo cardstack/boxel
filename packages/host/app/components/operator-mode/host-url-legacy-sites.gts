@@ -12,12 +12,17 @@ import { task } from 'ember-concurrency';
 import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
 import { displayURL } from '@cardstack/host/utils/host-urls';
 
-// The sites a workspace published with v1, each with one action: Remove, once
-// the user confirms it.
+// The sites a workspace published with v1, each with one action, once the user
+// confirms it: Remove, or Unpublish for a site the workspace has replaced at
+// its address, which keeps the site's files as a private workspace.
 
 interface Signature {
   Args: {
     urls: string[];
+    // Whether the workspace itself answers at the site's address.
+    isReplaced: (url: string) => boolean;
+    // What the workspace that keeps a replaced site's files is named.
+    keptName: string;
     remove: (url: string) => Promise<void>;
   };
 }
@@ -88,7 +93,7 @@ export default class HostURLLegacySites extends Component<Signature> {
               data-remove
               {{on 'click' (fn this.ask url)}}
               data-test-remove-v1-site={{url}}
-            >Remove</Button>
+            >{{if (@isReplaced url) 'Unpublish' 'Remove'}}</Button>
             {{#let (this.errorFor url) as |error|}}
               {{#if error}}
                 <p
@@ -102,21 +107,35 @@ export default class HostURLLegacySites extends Component<Signature> {
               <Alert
                 class='confirm'
                 @tone='warning'
-                @title='Remove this site?'
+                @title={{if
+                  (@isReplaced url)
+                  'Unpublish this site?'
+                  'Remove this site?'
+                }}
                 role='group'
-                aria-label={{concat 'Remove ' (displayURL url)}}
+                aria-label={{concat
+                  (if (@isReplaced url) 'Unpublish ' 'Remove ')
+                  (displayURL url)
+                }}
                 tabindex='-1'
                 {{focusOnInsert}}
                 data-test-confirm-remove-v1-site={{url}}
               >
                 <:default>
-                  The copy at
-                  {{displayURL url}}
-                  and any edits made in it are deleted, and the address stops
-                  serving it. This can’t be undone.
+                  {{#if (@isReplaced url)}}
+                    Visitors already see this workspace at
+                    {{displayURL url}}. The legacy workspace becomes “{{@keptName}}”,
+                    a private workspace only you can open.
+                  {{else}}
+                    The copy at
+                    {{displayURL url}}
+                    and any edits made in it are deleted, and the address stops
+                    serving it. This can’t be undone.
+                  {{/if}}
                 </:default>
                 <:action>
                   <Button
+                    @tone='neutral'
                     @appearance='plain'
                     @size='sm'
                     @disabled={{this.removeTask.isRunning}}
@@ -124,13 +143,13 @@ export default class HostURLLegacySites extends Component<Signature> {
                     data-test-cancel-remove-v1-site
                   >Cancel</Button>
                   <Button
-                    @tone='danger'
+                    @tone={{if (@isReplaced url) 'primary' 'danger'}}
                     @appearance='accent'
                     @size='sm'
                     @busy={{this.removeTask.isRunning}}
                     {{on 'click' (fn this.confirm url)}}
                     data-test-confirm-remove-v1-site-button
-                  >Remove</Button>
+                  >{{if (@isReplaced url) 'Unpublish' 'Remove'}}</Button>
                 </:action>
               </Alert>
             {{/if}}

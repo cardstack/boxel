@@ -31,6 +31,7 @@ scope:
   - packages/realm-server/handlers/handle-editable-published-realms.ts
   - packages/realm-server/realm-procedures/procedures/editable-published-realms.ts
   - packages/realm-server/realm-procedures/procedures/unpublish-realm.ts
+  - packages/realm-server/lib/keep-published-copy.ts
   - packages/realm-server/lib/visitor-access.ts
   - packages/realm-server/realm-procedures/procedures/visitor-access.ts
   - packages/host/app/utils/visitor-access-policy.ts
@@ -192,6 +193,12 @@ unpublishing it, by deleting its source realm, or by giving the source a host
 URL at its address (§1.3). It MUST NOT remove a copy, or turn one into a host
 URL, on its own.
 
+When a source takes over its copy's address, the realm server MUST keep the
+copy's files, with every edit made while the copy still answered there, as a
+workspace that only the administrator who asked can open. The workspace MUST
+NOT take the copy's policy. The copy MUST NOT be removed before that workspace
+exists, and the address MUST answer throughout.
+
 A copy's editors are its first publisher and every administrator of its source
 realm (ADR 024 §1.3). They MUST be able to write the copy, through a
 permission row of their own there. An administrator who stops being one MUST
@@ -306,6 +313,12 @@ to edit and to remove. The copy has the same name and the same cards as its
 source, so a list that showed both side by side would lead users to edit the
 wrong one, and an edit to a copy is public at once.
 
+An administrator who gives the source the copy's address wants the address, and
+may not know that the copy holds edits its source lacks. Deleting it then would
+lose work with no way back. Its policy opens cards on a public site, so a kept
+workspace that took it could be read by others. The price is one more workspace
+in the administrator's list, which they can delete.
+
 The home page is the one page a site can't do without: a realm whose home page is
 closed can't be mounted (§1.6). Which other cards belong on the site only its
 administrator knows. Opening them on the administrator's behalf can't be put
@@ -333,6 +346,10 @@ a published post, and nobody is told.
 - **Turn each legacy copy into an ordinary workspace.** Renders, the indexer
   and policy sessions leave published realms out by their registry kind, and
   every reader of the copy would find it in their own workspace list.
+- **Delete a copy when its source takes over its address.** It leaves nothing to
+  clean up, but edits made only in the copy are lost for good.
+- **Leave the copy in place behind the host URL.** Nothing is copied, but nobody
+  can open the copy, and the host URL can't be removed while it exists (§1.3).
 - **Make everything the home page leads to public.** A site with several pages
   works at once. But a card meant for signed-in users is public until somebody
   notices, and the rule its administrator then writes for it has no effect.
