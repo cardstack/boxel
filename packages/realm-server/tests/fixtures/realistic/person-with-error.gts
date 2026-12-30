@@ -5,6 +5,7 @@ import {
   contains,
   StringField,
 } from '@cardstack/base/card-api';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class PersonCard extends CardDef {
   static displayName = 'Person';
@@ -14,9 +15,7 @@ export class PersonCard extends CardDef {
     description: 'Name of the person',
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: PersonCard) {
-      return this.name;
-    },
+    computeVia: bxl(jq`.name`),
   });
 
   static isolated = class Isolated extends Component<typeof this> {

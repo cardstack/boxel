@@ -932,9 +932,8 @@ function stepWriteIndexWalk(walk: WriteIndexWalk): number[] {
       walk.failed ??= { jobId: id, message: rejectionMessage(id, row.result) };
       continue;
     }
-    let toJobId = handedOffTo(row.result);
-    if (toJobId !== undefined) {
-      next.push(toJobId);
+    next.push(...indexJobsLeftBy(row.result));
+    if (handedOffTo(row.result) !== undefined) {
       continue;
     }
     walk.jobIds.push(id);
@@ -946,16 +945,26 @@ function stepWriteIndexWalk(walk: WriteIndexWalk): number[] {
         walk.urls.add(url);
       }
     }
-    let { dependentsJobId, followUpJobId } = (
-      isObjectLike(result.phaseTimings) ? result.phaseTimings : {}
-    ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
-    for (let leftTo of [dependentsJobId, followUpJobId]) {
-      if (typeof leftTo === 'number') {
-        next.push(leftTo);
-      }
-    }
   }
   return [...new Set(next)].filter((id) => !walk.seen.has(id));
+}
+
+// The index jobs a finished one left work to, from its result: the job it
+// handed its own to, or its dependents and follow-up jobs.
+export function indexJobsLeftBy(result: PgPrimitive): number[] {
+  let toJobId = handedOffTo(result);
+  if (toJobId !== undefined) {
+    return [toJobId];
+  }
+  let phaseTimings = isObjectLike(result)
+    ? (result as Record<string, unknown>).phaseTimings
+    : undefined;
+  let { dependentsJobId, followUpJobId } = (
+    isObjectLike(phaseTimings) ? phaseTimings : {}
+  ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
+  return [dependentsJobId, followUpJobId].filter(
+    (id): id is number => typeof id === 'number',
+  );
 }
 
 // The message a rejected job's result carries: a worker's thrown error

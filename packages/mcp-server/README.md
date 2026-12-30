@@ -402,9 +402,12 @@ The caller passed to the handler goes to `toolCall` unchanged, so whoever
 mounts the handler can name the caller there. The realm server writes each
 record as a `tool-call` line on its `boxel:mcp` log channel, naming the client
 and, by pseudonym, the user and the grant
-(`packages/realm-server/lib/mcp-telemetry.ts`). A request the realm server
-refuses before the handler reads it, such as a body over its size limit, isn't
-a tool call the handler sees, and so has no line. The channel also has a
+(`packages/realm-server/lib/mcp-telemetry.ts`). The line also carries the
+call's `callId`, which the lines of the procedures the call runs
+(`boxel:procedures`) and the policy gate's records (`boxel:operations`) carry
+too, for a write as for a read; a write's line also names its writeId. A
+request the realm server refuses before the handler reads it, such as a body
+over its size limit, isn't a tool call the handler sees, and so has no line. The channel also has a
 `rate-limited` line for each call a connection's rate bucket refused, or whose
 bucket couldn't be read, and a `prerender-pool-use` line for each call that
 took from a bucket for the prerender pool.

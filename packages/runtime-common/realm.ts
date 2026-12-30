@@ -631,6 +631,7 @@ import {
   oauthRequester,
   refusalOf,
   refusalOfThrown,
+  refusalOfWork,
   requesterOf,
   sealRefusal,
   runRequester,
@@ -682,6 +683,10 @@ import {
   type Executed,
   type LimitsStep,
 } from './realm-procedures/contract.ts';
+import {
+  currentCallId,
+  type ProcedureCallFacts,
+} from './realm-procedures/call-telemetry.ts';
 import {
   clearRealmCall,
   type RealmClearHost,
@@ -1615,6 +1620,27 @@ function decisionEntryOf(request: Request): DecisionEntry {
     call: `${request.method} ${maskLoggedURL(request.url)}`,
     accept: request.headers.get('accept'),
   };
+}
+
+// How the decision's log lines name a call through `/mcp`: the procedure it
+// runs, the URL it names with any token masked, and the id the call's other
+// lines share, where it has one.
+function mcpCallLabel(
+  procedure: string,
+  url: string,
+  callId: string | undefined,
+): string {
+  let label = `MCP ${procedure} ${maskLoggedURL(url)}`;
+  return callId === undefined ? label : `${label} (call ${callId})`;
+}
+
+// A call as the decision's log lines describe it: as its entry names it, with
+// the media type it accepts where it has one, which a call through `/mcp`
+// never does.
+function describedCall(entry: DecisionEntry): string {
+  return entry.accept === null
+    ? entry.call
+    : `${entry.call} (accept: ${entry.accept})`;
 }
 
 // Opt-in signal a card-writing caller sets to say "don't block my write on the
@@ -3628,17 +3654,32 @@ export interface RealmFileRewrite {
   baseContentHash: string;
 }
 
-// What a platform rewrite did with each file it was given. Every file is in
-// exactly one of the lists.
+// A file a platform rewrite was computed from and doesn't change, with the hash
+// of the content it held then.
+export interface RealmFileReliedOn {
+  path: LocalPath;
+  contentHash: string;
+}
+
+export interface RealmRewriteOptions {
+  // Put on the rewrite's revision.
+  correlationId?: string;
+  // Any of these that has changed is a conflict, as a file to rewrite is.
+  reliesOn?: RealmFileReliedOn[];
+}
+
+// What a platform rewrite did with the files it was given. The files of one
+// rewrite can rely on each other, so when any of them conflicts none is
+// stored, and `written` is empty.
 export interface RealmRewriteResult {
   // Stored by this rewrite.
   written: { path: LocalPath; contentHash: string }[];
   // Already held the content the rewrite would have stored, as every file
   // does when a rewrite that landed is sent again.
   alreadyApplied: LocalPath[];
-  // Left as they are, because the file no longer holds the content the
-  // rewrite was computed from. `contentHash` is what it holds now, or null
-  // when it is gone.
+  // The files that no longer hold the content the rewrite was computed from,
+  // those it only relies on included.
+  // `contentHash` is what the file holds now, or null when it is gone.
   conflicts: { path: LocalPath; contentHash: string | null }[];
 }
 
@@ -5821,6 +5862,9 @@ export class Realm {
   #compileLog = logger('realm:transpile');
   #updateItems: UpdateItem[] = [];
   #flushUpdateEvents: Promise<void> | undefined;
+  // Set when the realm is unmounted. The file watcher's changes still queued
+  // then are dropped, since nothing serves the realm any more.
+  #unsubscribed = false;
   #recentWrites: Map<string, number> = new Map();
   #realmSecretSeed: string;
   #disableModuleCaching = false;
@@ -5982,6 +6026,22 @@ export class Realm {
   #batchRefusals = new WeakSet<Refusal>();
   // What the realm's procedures read of it (`#hostForProcedures`).
   #procedureHost: RealmProcedureHost;
+  // What each procedure call's line says of it: every call is about this
+  // realm, its clearance says how Clear admitted it, and a refusal class the
+  // work throws is the refusal `#execute` answers. A caller the ACL
+  // declined runs only where the realm's policy may admit them; one who
+  // isn't signed in carries the caller the policy admitted.
+  #procedureCallFacts: ProcedureCallFacts<Clearance, RealmTarget> = {
+    realm: () => this.url,
+    admittedAs: (clearance) =>
+      clearance.anonymousCaller
+        ? 'anonymous'
+        : typeof clearance.coarse === 'object'
+          ? 'policy'
+          : 'allowed',
+    // As `#execute` answers it.
+    refusalOfThrown: refusalOfWork,
+  };
   // When the card+json read of each request began, for its serve-time line
   // (see `#cardReadInput`).
   #cardReadStarts = new WeakMap<Request, number>();
@@ -8111,10 +8171,14 @@ export class Realm {
   // records it as a revision of its own.
   //
   // Each file is compared, under the write locks, with the content the caller
-  // computed its rewrite from. A file that has changed since is left alone and
-  // named in the result, and the rest are committed. The bytes are stored as
-  // given: no card is serialized again, so a card document has to arrive in
-  // the 2-space form a realm stores (ADR 035 §1.1).
+  // computed its rewrite from. When one has changed since, nothing is written
+  // and the result names it: a rewritten file can import what another file of
+  // the rewrite adds. The bytes are stored as given: no card is serialized
+  // again, so a card document has to arrive in the 2-space form a realm stores
+  // (ADR 035 §1.1).
+  //
+  // `correlationId` goes on the rewrite's revision, so the caller can find it
+  // in the realm's history once realm-historian has recorded it.
   //
   // It returns once the files are durable and their index pass is queued. The
   // pass runs at the system tier in `boxel-system`'s own lanes, so it never
@@ -8142,21 +8206,25 @@ export class Realm {
   // both, for the one procedure that calls it (`rewriteRealmFiles`). A rewrite
   // that can't be made as asked is refused with a `CardError` before anything
   // is written.
-  async rewriteFiles(files: RealmFileRewrite[]): Promise<RealmRewriteResult> {
-    this.#assertRewritable(files);
+  async rewriteFiles(
+    files: RealmFileRewrite[],
+    { correlationId, reliesOn = [] }: RealmRewriteOptions = {},
+  ): Promise<RealmRewriteResult> {
+    this.#assertRewritable(files, reliesOn);
+    let contentAt = async (path: LocalPath) =>
+      (await readFileAsText(path, (p) => this.#adapter.openFile(p)))?.content;
+    let hashOf = (content: string | undefined) =>
+      content === undefined ? null : computeContentHash(content);
     let result = await this.#withFileWriteLocksAfterDrain(
-      files.map(({ path }) => path),
+      [...files, ...reliesOn].map(({ path }) => path),
       () => false,
       async (releaseLocks) => {
         let writes = new Map<LocalPath, string>();
         let alreadyApplied: LocalPath[] = [];
         let conflicts: RealmRewriteResult['conflicts'] = [];
         for (let { path, content, baseContentHash } of files) {
-          let stored = (
-            await readFileAsText(path, (p) => this.#adapter.openFile(p))
-          )?.content;
-          let contentHash =
-            stored === undefined ? null : computeContentHash(stored);
+          let stored = await contentAt(path);
+          let contentHash = hashOf(stored);
           if (stored === content) {
             alreadyApplied.push(path);
           } else if (contentHash !== baseContentHash) {
@@ -8165,13 +8233,26 @@ export class Realm {
             writes.set(path, content);
           }
         }
-        if (writes.size === 0) {
+        // One that landed whole already isn't undone by a later change to what
+        // it was computed from.
+        if (writes.size > 0) {
+          for (let { path, contentHash: readAs } of reliesOn) {
+            let contentHash = hashOf(await contentAt(path));
+            if (contentHash !== readAs) {
+              conflicts.push({ path, contentHash });
+            }
+          }
+        }
+        if (writes.size === 0 || conflicts.length > 0) {
           return { written: [], alreadyApplied, conflicts };
         }
         let results = await this._batchWriteUnlocked(writes, {
           initiatingUser: SYSTEM_AUTHOR,
           requestActor: null,
-          history: { channel: 'system' },
+          history: {
+            channel: 'system',
+            ...(correlationId ? { correlationId } : {}),
+          },
           indexPriority: systemInitiatedIndexPriority(this.url),
           broadcastRealmEvents: false,
           waitForIndex: false,
@@ -8227,7 +8308,10 @@ export class Realm {
   // Refuses a rewrite no attempt could make, before it takes a lock: checked
   // file by file as the commit writes, a file over the size limit would leave
   // the files ahead of it written.
-  #assertRewritable(files: RealmFileRewrite[]): void {
+  #assertRewritable(
+    files: RealmFileRewrite[],
+    reliesOn: RealmFileReliedOn[],
+  ): void {
     let refuse = (detail: string): never => {
       throw new CardError(detail, {
         status: 422,
@@ -8235,7 +8319,7 @@ export class Realm {
       });
     };
     let seen = new Set<LocalPath>();
-    for (let { path, content } of files) {
+    for (let { path } of [...files, ...reliesOn]) {
       if (seen.has(path)) {
         refuse(`${path} is named more than once`);
       }
@@ -8244,6 +8328,8 @@ export class Realm {
       if (!this.paths.inRealm(url) || this.paths.local(url) !== path) {
         refuse(`${path} is not a path in ${this.url}`);
       }
+    }
+    for (let { path, content } of files) {
       let reserved = reservedWriteDestination(path);
       if (reserved) {
         refuse(reserved);
@@ -13266,11 +13352,12 @@ export class Realm {
       'mcp',
       this.#clearHost(
         {
-          // How the decision's log lines name an `/mcp` call: the operation
-          // and the URL it names. It has no `HEAD` and no media type.
+          // How the decision's log lines name an `/mcp` call: the operation,
+          // the URL it names and the id its other lines share. It has no
+          // `HEAD` and no media type.
           label: {
             method: 'MCP',
-            call: `MCP ${descriptor.name} ${maskLoggedURL(target.url)}`,
+            call: mcpCallLabel(descriptor.name, target.url, currentCallId()),
             accept: null,
           },
           automation: false,
@@ -17564,7 +17651,7 @@ export class Realm {
     requiredPermission: RequiredPermission,
     warnRefusal: (message: string) => void,
   ): Promise<Declined | undefined> {
-    let described = `${entry.call} (accept: ${entry.accept})`;
+    let described = describedCall(entry);
     // Every caller has applied the ceiling before asking here, at this level,
     // so this is not reached. It asserts that rather than deciding again: an
     // ask that skipped the ceiling fails as a fault, never with the ACL's yes.
@@ -26575,6 +26662,7 @@ export class Realm {
             this.#clearMcpCall(requester, descriptor, target, state)),
         limits,
         this.#procedureHost,
+        this.#procedureCallFacts,
       );
     } catch (e) {
       if (e instanceof ClearFailed || !state.context) {
@@ -29160,7 +29248,16 @@ export class Realm {
             `failed to mint a loader epoch for ${this.url} after an external edit to ${tracked.url.href}; its index pass's definition phase drops its definitions again before other writes stage: ${stringifyErrorForLog(err)}`,
           );
         }
-        await this.#definitionLookup.invalidate(tracked.url.href);
+        // Caught like the mint above: the watcher doesn't await this
+        // callback, so a rejection here would end the process.
+        try {
+          await this.#definitionLookup.invalidate(tracked.url.href);
+        } catch (err: unknown) {
+          this.#modulesWithStaleDefinitions.add(tracked.url.href);
+          this.#log.error(
+            `failed to drop the definitions of ${tracked.url.href} after an external edit; its index pass's definition phase drops them again: ${stringifyErrorForLog(err)}`,
+          );
+        }
       }
 
       this.broadcastRealmEvent({
@@ -29185,28 +29282,71 @@ export class Realm {
   }
 
   unsubscribe() {
+    this.#unsubscribed = true;
+    this.#updateItems = [];
     this.#adapter.unsubscribe();
   }
 
-  private async drainUpdates() {
-    await this.#flushUpdateEvents;
-    let itemsDrained: () => void;
-    this.#flushUpdateEvents = new Promise((res) => (itemsDrained = res));
+  // Indexes the file watcher's queued changes, one at a time. The watcher
+  // calls it without awaiting it, so it must never reject: a rejection there
+  // is unhandled and ends the realm server's process, taking every other
+  // realm it serves down too. A change that fails to index is logged against
+  // the realm and the rest go on. A realm deleted while its changes wait,
+  // whose deletion removed the files the watcher reports, drops them.
+  //
+  // Each drain is chained behind the one before it, so `flushUpdateEvents()`
+  // resolves only once every queued change has been indexed.
+  private drainUpdates() {
+    this.#flushUpdateEvents = (
+      this.#flushUpdateEvents ?? Promise.resolve()
+    ).then(() => this.#drainQueuedUpdates());
+  }
+
+  async #drainQueuedUpdates() {
     let items = [...this.#updateItems];
     this.#updateItems = [];
     for (let { operation, url } of items) {
-      this.sendIndexInitiationEvent(url.href);
-      let { invalidations, generation, invalidatedTypes, sharedPass } =
-        await this.updateIndexAndCollectInvalidations([
-          { url, operation: operation === 'removed' ? 'delete' : 'update' },
-        ]);
-      this.broadcastIncrementalInvalidationEvent(invalidations, {
-        generation,
-        invalidatedTypes,
-        passes: [sharedPass],
-      });
+      if (this.#unsubscribed) {
+        break;
+      }
+      try {
+        this.sendIndexInitiationEvent(url.href);
+        let { invalidations, generation, invalidatedTypes, sharedPass } =
+          await this.updateIndexAndCollectInvalidations([
+            { url, operation: operation === 'removed' ? 'delete' : 'update' },
+          ]);
+        this.broadcastIncrementalInvalidationEvent(invalidations, {
+          generation,
+          invalidatedTypes,
+          passes: [sharedPass],
+        });
+      } catch (err: unknown) {
+        if (await this.#wasDeleted()) {
+          this.#log.info(
+            `${this.url} was deleted while the file watcher's changes to it waited to be indexed, so they are dropped`,
+          );
+          this.#updateItems = [];
+          break;
+        }
+        this.#log.error(
+          `failed to index the change to ${url.href} the file watcher reported in ${this.url}: ${stringifyErrorForLog(err)}`,
+        );
+      }
     }
-    itemsDrained!();
+  }
+
+  // Deleting a realm deletes its permission rows, and a realm that exists
+  // always has its owner's. A check that fails counts as not deleted.
+  async #wasDeleted(): Promise<boolean> {
+    try {
+      let permissions = await fetchRealmPermissions(
+        this.#dbAdapter,
+        new URL(this.url),
+      );
+      return Object.keys(permissions).length === 0;
+    } catch {
+      return false;
+    }
   }
 
   private sendIndexInitiationEvent(updatedFile: string) {

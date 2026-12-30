@@ -120,8 +120,15 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // the OAuth ceiling is held to the route's own level: a route that writes
   // no permission and mints nothing, and that the Boxel API's route map
   // admits OAuth callers to, asks for its realm's administrators at `read`
-  // or `write` (ADR 021 §1.6), since no scope reaches `administer`.
+  // or `write` (ADR 021 §1.6), since no scope reaches `administer`. A
+  // connector caller is refused it (ADR 056 §1.5).
   asAdministrator?: true;
+  // A connector caller, whose token is for `/mcp`, is refused, whatever its
+  // scopes, while a Boxel API token is judged as usual (ADR 056 §1.5). A
+  // route that administers a realm or the caller's account, mints a
+  // credential, runs a command, or spends what no `/mcp` scope covers sets
+  // it, unless it sets `asAdministrator`.
+  refusesConnector?: true;
   // For a `realms` target: a realm the caller may not read is carried as
   // reached only through its policy rather than refusing the call, so each
   // realm answers for itself (`UnreadableRealms`). Off by default: the call

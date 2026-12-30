@@ -16,6 +16,8 @@ import { isCardErrorJSONAPI } from '@cardstack/runtime-common/error';
 import type { CardErrorJSONAPI } from '@cardstack/runtime-common/error';
 import type { Loader } from '@cardstack/runtime-common/loader';
 
+import type CapabilitiesService from '@cardstack/host/services/capabilities';
+
 import {
   setupCardLogs,
   setupIntegrationTestRealm,
@@ -190,7 +192,6 @@ interface SentRequest {
 // has to happen before one is sent at all.
 function recordingTransport(opts?: {
   answer?: OperationsAnswer | ((sent: SentRequest) => OperationsAnswer);
-  defaultRealm?: string;
 }): { sent: SentRequest[]; transport: OperationsTransport } {
   let sent: SentRequest[] = [];
   let transport: OperationsTransport = {
@@ -202,9 +203,6 @@ function recordingTransport(opts?: {
         return answer(request);
       }
       return answer ?? { 'atomic:results': [] };
-    },
-    defaultWritableRealm() {
-      return opts?.defaultRealm;
     },
   };
   (globalThis as any)._CARDSTACK_OPERATIONS_TRANSPORT = transport;
@@ -540,14 +538,22 @@ module('Integration | operations invocation', function (hooks) {
       );
     });
 
-    test('the transport lands a create with no realm where the store would', async function (assert) {
-      // What is the host's to answer is where the default comes from; which
-      // realm a batch is then sent to is the client core's, and is covered
-      // where that core is driven directly.
+    test('a class-scoped create that names no realm is refused before any request', async function (assert) {
+      let { Activity } = await loader.import<any>(`${testRealmURL}report`);
+      let { sent } = recordingTransport();
+
+      await assert.rejects(
+        (operations(Activity) as any).create({ headline: 'Lab safety' }),
+        /needs to be told which realm to run in/,
+        'a card can only rely on where a create lands when it says where',
+      );
+      assert.strictEqual(sent.length, 0, 'and nothing was sent');
       assert.strictEqual(
-        getService('operations').defaultWritableRealm(),
-        testRealmURL,
-        'a class-scoped create with no realm lands in the realm this session writes to',
+        (
+          getService('capabilities') as unknown as CapabilitiesService
+        ).canInvoke('create', Activity),
+        undefined,
+        'and whether it may run is not asked of any realm',
       );
     });
 
@@ -698,7 +704,10 @@ module('Integration | operations invocation', function (hooks) {
         'a card named through on() carries its operations by name too',
       );
 
-      let created = await operations(Report).create({ headline: 'From class' });
+      let created = await operations(Report).create(
+        { headline: 'From class' },
+        { realm: testRealmURL },
+      );
       assert.ok(
         created.id.startsWith(testRealmURL),
         `a class-scoped create answers with the minted id: ${created.id}`,

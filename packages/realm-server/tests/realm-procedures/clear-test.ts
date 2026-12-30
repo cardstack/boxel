@@ -56,6 +56,7 @@ import {
 import { setRequester } from '../../middleware/index.ts';
 import {
   anonymousRequester,
+  requesterFromOAuthCaller,
   requesterFromRunToken,
 } from '../../realm-procedures/requester.ts';
 import { setupDB } from '../helpers/index.ts';
@@ -63,9 +64,11 @@ import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
 import { pseudonym } from '../../lib/oauth-provider/events.ts';
 import {
+  MCP_RESOURCE_PATH,
   boxelApiResource,
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../../lib/oauth-provider/resource.ts';
 
 // ============================================================================
 // The realm server's Clear, step by step, with no server mounted: what each
@@ -256,6 +259,19 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           { kind: 'server' },
         ),
         /names a service, but admits worker/,
+      );
+    });
+
+    test('a route that refuses the connector names its caller or one realm', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read'] });
+      await assert.rejects(
+        clearFor(
+          session(user),
+          descriptor('read', 'realms', { refusesConnector: true }),
+          { kind: 'realms', realms: [target.realm] } as Target,
+        ),
+        /refuses the connector, which is judged only for a caller or realm target/,
       );
     });
 
@@ -507,6 +523,48 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   });
 
   module('2. what the credential allows', function () {
+    test('a connector caller is refused a route that asks for administrators or refuses the connector, whatever its scopes, and a Boxel API token is not', async function (assert) {
+      let user = person('a');
+      let own = await realm({ [user]: ['read', 'write', 'realm-owner'] });
+      let caller = {
+        user,
+        userId: uuidv4(),
+        grantId: uuidv4(),
+        clientId: 'some-app',
+        scopes: ['boxel:read', 'boxel:write'],
+        grantCreatedAt: ISSUED_AT,
+      };
+      let mcp = buildRegistry(SERVER).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      )!;
+      let connector = requesterFromOAuthCaller(caller, mcp);
+      let boxelApi = requesterFromOAuthCaller(caller, BOXEL_API);
+
+      for (let d of [
+        descriptor('write', 'realm', { asAdministrator: true }),
+        descriptor('read', 'realm', { refusesConnector: true }),
+        descriptor('write', 'caller', { refusesConnector: true }),
+        descriptor('write', 'caller', {
+          refusesConnector: true,
+          reachesNoRealm: true,
+        }),
+      ]) {
+        let target: Target = d.target === 'realm' ? own : { kind: 'caller' };
+        let refusal = await refused(connector, d, target);
+        assert.strictEqual(refusal.kind, 'final', d.name);
+        assert.deepEqual(refusal.reason, { code: 'forbidden' }, d.name);
+        assert.strictEqual(
+          refusal.message,
+          'this can’t be done through /mcp',
+          d.name,
+        );
+        assert.strictEqual(refusal.effectiveUser, user, d.name);
+        await cleared_(boxelApi, d, target);
+      }
+      // Elsewhere a connector caller is judged as any OAuth caller.
+      await cleared_(connector, descriptor('write', 'realm'), own);
+    });
+
     test('a delegated or realm-bound credential speaks for nobody on a call about its caller', async function (assert) {
       let user = person('a');
       let d = descriptor('read', 'caller');

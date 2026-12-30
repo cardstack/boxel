@@ -45,8 +45,7 @@
       "probe/layers.css",
       "probe/probe.css",
       "probe/probe.html",
-      "probe/probe.js",
-      "probe/rolldown-runtime.js"
+      "probe/probe.js"
     ]
   },
   "files": {
@@ -204,19 +203,15 @@
       ]
     },
     "probe/probe.css": {
-      "bytes": 3753,
+      "bytes": 4091,
       "sources": [
         {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/accordion/749b3ba4ba.css"
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/accordion/item/79d7ef0833.css"
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "components/75f15e8f39.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/ebd676688b.css"
+          "module": "components/78b63d105a.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -225,10 +220,10 @@
       ]
     },
     "probe/probe.html": {
-      "bytes": 1154
+      "bytes": 1025
     },
     "probe/probe.js": {
-      "bytes": 253289,
+      "bytes": 254353,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -243,34 +238,10 @@
           "size": 1069
         },
         {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/accordion/index.gts",
-          "sha256": "9db20a329feaaf6a1b31060f5b7bfe3710014fdef16c3e765a9a2a8faafbdfb8",
-          "size": 642
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/accordion/item/index.gts",
-          "sha256": "7a9aa88ce7d33eb8f5ad9b4e87690069219abf4d47b9d990c94c46ec5c6d0575",
-          "size": 1939
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/helpers/cn.ts",
-          "sha256": "ba62889c8f67906e327d7e799be6d686342d871ead5bb95b730948f41c210776",
-          "size": 327
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/helpers/optional.ts",
-          "sha256": "a2cad5e8c50c377a02a0be99ce0d2a8c405dffbbd9ed4c5939d640b5ddc99974",
-          "size": 127
-        },
-        {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/accordion.gts",
-          "sha256": "3e8b3a90eef32915dbad19964f83f8954cfd2c32273614958ef168b5a550d656",
-          "size": 701
+          "sha256": "cb2a1478d9162fde1dbeaca529b4aaeb76555146667ee6cdf3bfa2c621038e7e",
+          "size": 2783
         },
         {
           "package": "@cardstack/secure-origin",
@@ -286,9 +257,9 @@
           "size": 1165
         },
         {
-          "package": "classnames@2.5.1",
-          "module": "index.js",
-          "size": 1417
+          "package": "@glimmer/component@2.1.1",
+          "module": "dist/index.js",
+          "size": 2375
         },
         {
           "package": "ember-source@6.10.1",
@@ -373,7 +344,7 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/@ember/-internals/views/lib/views/states.js",
-          "size": 1327
+          "size": 1331
         },
         {
           "package": "ember-source@6.10.1",
@@ -578,7 +549,7 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/@glimmer/manager/index.js",
-          "size": 9093
+          "size": 11899
         },
         {
           "package": "ember-source@6.10.1",
@@ -683,12 +654,17 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/shared-chunks/index-DaCZcoCY.js",
-          "size": 61650
+          "size": 61662
         },
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/shared-chunks/is_proxy-DxRbm8wn.js",
           "size": 455
+        },
+        {
+          "package": "ember-source@6.10.1",
+          "module": "dist/packages/shared-chunks/managers-CbMgnSoo.js",
+          "size": 336
         },
         {
           "package": "ember-source@6.10.1",
@@ -737,16 +713,6 @@
         }
       ]
     },
-    "probe/rolldown-runtime.js": {
-      "bytes": 568,
-      "modules": [
-        {
-          "package": "(bundler)",
-          "module": "rolldown/runtime.js",
-          "size": 1124
-        }
-      ]
-    },
     "rolldown-runtime.js": {
       "bytes": 695,
       "modules": [
@@ -768,7 +734,7 @@
       ]
     },
     "shared.css": {
-      "bytes": 23409,
+      "bytes": 23522,
       "sources": [
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -776,11 +742,11 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/bd5579bb2b.css"
+          "module": "components/c19257535b.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/c19257535b.css"
+          "module": "components/cb9d2c68e2.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -796,6 +762,10 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
+          "module": "internal/a3aca84f6e.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
           "module": "internal/f5a4421d9f.css"
         },
         {
@@ -805,7 +775,7 @@
       ]
     },
     "shared.js": {
-      "bytes": 325306,
+      "bytes": 325637,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -832,12 +802,6 @@
           "size": 868
         },
         {
-          "package": "@cardstack/boxel-icons@0.0.0",
-          "module": "dist/@cardstack/boxel-icons/v1/icons/x.js",
-          "sha256": "28a68fc26b1d95e7631859116873c5537ba10a33ff39be3f2ab36d34e57e197a",
-          "size": 771
-        },
-        {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/button.gts",
           "sha256": "88b84b4b9cc6404972a286d1d4379d7e184d74113d50c039c616fe43e73ea731",
@@ -846,13 +810,13 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/cue.gts",
-          "sha256": "4874501c1f13e6cc847e6673752e150432c7fde9721a63fd207975332361c74f",
-          "size": 3057
+          "sha256": "330f82f1cc9bd85aabc8123eddd7f6ee3489797f5046a17e4dfa65e76be53615",
+          "size": 3060
         },
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/field.gts",
-          "sha256": "3f6d6ecbadc18a844e8f8ab187d0ccb4b49ee37726966fa9aa49fcc713b39e72",
+          "sha256": "134021d8b27f75da7aef236c387d313745de54870fdedf42676dc2edd223cc74",
           "size": 5474
         },
         {
@@ -908,6 +872,12 @@
           "module": "internal/text-control.gts",
           "sha256": "919da7b0bc4d62d3024dc240739ec91c0d7f0ce04e3137b576799c2b9c0edbb1",
           "size": 3034
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "internal/warning-triangle.gts",
+          "sha256": "6f01ed038426fe93f91665f063209f1978c67bf0d0a32ff325eb41be7b337056",
+          "size": 1115
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -1924,7 +1894,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 695008,
+      "bytes": 695628,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2033,6 +2003,12 @@
           "module": "dist/@cardstack/boxel-icons/v1/icons/users.js",
           "sha256": "87fc3e2102f257dd9e87f74aa517008cff8668845f8fe0e5556119d4216fee1d",
           "size": 942
+        },
+        {
+          "package": "@cardstack/boxel-icons@0.0.0",
+          "module": "dist/@cardstack/boxel-icons/v1/icons/x.js",
+          "sha256": "28a68fc26b1d95e7631859116873c5537ba10a33ff39be3f2ab36d34e57e197a",
+          "size": 773
         },
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -2283,7 +2259,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "password-managers.gts",
-          "sha256": "9ce423d4182db62782544695e4604f7394368f09460df89768009fe9acb7f33b",
+          "sha256": "4c14de2c5953ccaf7e59b25f745246574b117dc446205031e2623e7c3b021889",
           "size": 463
         },
         {

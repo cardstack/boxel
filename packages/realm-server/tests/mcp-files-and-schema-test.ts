@@ -92,12 +92,11 @@ const PET_MODULE = `
   } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
   import { Person } from "./person";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Pet extends Person {
     @field nickname = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.firstName;
-      },
+      computeVia: bxl(jq\`.firstName\`),
     });
     @field owner = linksTo(Person);
     @field vets = linksToMany(Person);
@@ -174,6 +173,7 @@ function callerOf(user: string): RealmServerMcpCaller {
     scopes: oauthCaller.scopes,
     oauthCaller,
     requester: requesterFromOAuthCaller(oauthCaller, MCP),
+    callId: 'test-call',
   };
 }
 

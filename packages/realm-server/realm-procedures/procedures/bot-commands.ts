@@ -48,11 +48,13 @@ export interface BotCommand {
 
 type Host = Pick<RealmServerDeps, 'dbAdapter'>;
 
+// Adding and deleting a command change the caller's account, which the
+// connector never does.
 export const addBotCommandDescriptor = {
   name: 'addBotCommand',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const listBotCommandsDescriptor = {
@@ -66,7 +68,7 @@ export const deleteBotCommandDescriptor = {
   name: 'deleteBotCommand',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const addBotCommand: ServerProcedure<

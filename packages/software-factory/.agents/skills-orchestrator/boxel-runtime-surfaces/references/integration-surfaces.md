@@ -16,7 +16,7 @@ The Boxel base realm. Always available. Imports live at
 
 | Module                                                                                                                   | Provides                                                                                                                           | Use for                                                                                                  |
 | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `card-api`                                                                                                               | `CardDef`, `FieldDef`, `Component`, `Box`, `field`, `contains`, `containsMany`, `linksTo`, `linksToMany`, `instanceOf`, `realmURL` | Every CardDef and FieldDef in the system.                                                                |
+| `card-api`                                                                                                               | `CardDef`, `FieldDef`, `Component`, `Box`, `field`, `contains`, `containsMany`, `linksTo`, `linksToMany`, `instanceOf`, `realmURL` | Every CardDef and FieldDef in the system. `MenuItemOptions` types the items `[getMenuItems]` returns.    |
 | `string`                                                                                                                 | `StringField`                                                                                                                      | Plain text.                                                                                              |
 | `number`                                                                                                                 | `NumberField`                                                                                                                      | Numeric values.                                                                                          |
 | `boolean`                                                                                                                | `BooleanField`                                                                                                                     | True/false.                                                                                              |
@@ -60,7 +60,7 @@ The shared runtime layer. Available in any `.gts` or `.ts` in the realm.
 | `searchResultsComponent`                                  | Preferred result-list surface for new work — the `<SearchResults>` component, used via `@context.searchResultsComponent` (entry-rooted query built with `searchEntryWireQueryFromQuery`). |
 | `prerenderedCardSearchComponent`                          | Older card-grid surface (via `@context.prerenderedCardSearchComponent`), superseded by `searchResultsComponent`.                                                                          |
 | `searchEntryWireQueryFromQuery`, `SearchEntryWireQuery`   | Build the entry-rooted query that `@context.searchResultsComponent` takes, from an ordinary `Query`.                                                                                      |
-| `getMenuItems`, `GetMenuItemParams`                       | Typed menu construction.                                                                                                                                                                  |
+| `getMenuItems`                                            | Symbol key of a card's menu method. Its types, `GetMenuItemParams` and `MenuItemOptions`, come from `@cardstack/base/card-api`.                                                           |
 | `baseRRI('<module>')`                                     | Canonical base-realm module identifier, in prefix form (`@cardstack/base/<module>`).                                                                                                      |
 | `Query`, `Sort`, `TypedFilter`                            | Query type primitives.                                                                                                                                                                    |
 | `ResolvedCodeRef`                                         | Strongly-typed code references.                                                                                                                                                           |
@@ -211,8 +211,7 @@ What Pret UI has no counterpart for yet; each moves when one lands.
 fitted template; it queries the host's `fitted-card` container), `FilterList`,
 and the kanban placement types and helpers above.
 `/helpers`: `cssVar`, `optional`, `pick`;
-`markdownEscape`; `MenuItemOptions` (the return type of a card's
-`[getMenuItems]`); the formatters `formatDuration`, `formatCountdown`,
+`markdownEscape`; the formatters `formatDuration`, `formatCountdown`,
 `formatList`, `formatNames`, `formatOrdinal`, `formatPeriod` and `formatAge`;
 `formatDateTime`, `formatNumber`, `formatCurrency` and `formatRelativeTime`
 for strings built in JS (templates use the formatting components above);

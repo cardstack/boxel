@@ -2,7 +2,7 @@
 
 A selectable, keyboard-navigable, load-aware row collection: `<ul>`/`<li>` semantics, one tab stop with arrows within, the same `DataSource` selection model **DataTable** uses, and the same loading, empty and error chrome. It is what a **DataTable** becomes when the pane is too narrow for columns — the same rows, one **Item** per `<li>`.
 
-The kit has other things that draw rows, and none of them is this. **Feed** is `role='feed'`: a stream of independently authored articles with PageUp/PageDown paging and no selection. **Grid** wraps boxel-ui's tile container, a layout with no keyboard model. **DataGrid** is a table. **Masonry** is a column-major wall. **Item** is the row atom this component puts inside each `<li>`; it also stands alone. When a row should open into detail, use List's `<:expanded>` rather than **Collapsible** or **Accordion**: their trigger is a `<button>`, so a rich row summary can't go inside it, and their regions stay mounted while closed.
+The kit has other things that draw rows, and none of them is this. **Feed** is `role='feed'`: a stream of independently authored articles with PageUp/PageDown paging and no selection. **Grid** lays out fitted-format tiles, with no keyboard model. **DataGrid** is a table. **Masonry** is a column-major wall. **Item** is the row atom this component puts inside each `<li>`; it also stands alone. When a row should open into detail, use List's `<:expanded>` rather than **Collapsible** or **Accordion**: their trigger is a `<button>`, so a rich row summary can't go inside it, and their regions stay mounted while closed.
 
 ## The contract
 

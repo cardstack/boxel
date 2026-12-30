@@ -1,10 +1,13 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { spawn } from 'node:child_process';
 import {
   appendFile,
+  cp,
   mkdir,
   mkdtemp,
   readdir,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -25,10 +28,12 @@ import {
   type RecorderStep,
 } from '../src/recorder.ts';
 import { Semaphore } from '../src/semaphore.ts';
+import { STALE_READ_ATTEMPTS } from '../src/sweeper.ts';
 import { needsBackfill } from '../src/backfill.ts';
 import { LeaseLostError } from '../src/lease.ts';
 import { expireJournal } from '../src/journal-retention.ts';
 import { DEFAULT_GROUPING_LIMITS } from '../src/grouper.ts';
+import { sweepKind } from '../src/sweeper.ts';
 import { Historian } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
 import {
@@ -46,10 +51,12 @@ import {
 import {
   appendEvent,
   appendEventOn,
+  cachedAsMissing,
   insertRealm,
   setCursor,
   setupTestDatabase,
   sleep,
+  staleReadsAt,
   waitUntil,
   type EventFields,
   type TestRealm,
@@ -62,6 +69,7 @@ import {
 } from '../src/telemetry.ts';
 
 const HOLDER = 'recorder-test-task';
+const RESTORE = join(import.meta.dirname, '..', 'scripts', 'restore.ts');
 const ALICE = '@alice:localhost';
 const BOB = '@bob:localhost';
 const AGENT = 'anthropic/claude-sonnet';
@@ -330,6 +338,25 @@ module('recorder', (hooks) => {
     return row.status as string;
   }
 
+  // Runs `scripts/restore.ts` for the realm as an operator does.
+  async function restore(): Promise<{ code: number | null; log: string }> {
+    let child = spawn(
+      process.execPath,
+      [RESTORE, realm.url, `--historyRoot=${historyRoot}`],
+      {
+        env: { ...process.env, NODE_NO_WARNINGS: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    let log = '';
+    child.stdout.on('data', (chunk) => (log += chunk));
+    child.stderr.on('data', (chunk) => (log += chunk));
+    let code = await new Promise<number | null>((resolve) =>
+      child.once('exit', resolve),
+    );
+    return { code, log };
+  }
+
   async function pathState(): Promise<
     Record<string, { hash: string; size: number; object: string }>
   > {
@@ -516,6 +543,181 @@ module('recorder', (hooks) => {
       cursorSeq: patch.seq,
       head: aiRevision.id,
     });
+  });
+
+  for (let staleReads of [1, STALE_READ_ATTEMPTS]) {
+    test(`an edit replaced by another client while it is read is recorded as superseded, after ${staleReads} stale read(s), and recording goes on`, async (assert) => {
+      let target = recorder();
+      await recordInitial(target);
+      let edit = await event({
+        author: ALICE,
+        channel: 'host',
+        changes: [await put(PATH, '{"v":"alice"}')],
+        occurredAt: at(0),
+      });
+      let aiBytes = Buffer.from('{"v":"ai"}');
+      let patch = await event({
+        author: ALICE,
+        channel: 'ai-assistant',
+        agent: AGENT,
+        room: ROOM,
+        correlationId: 'tool-call-1',
+        changes: [
+          {
+            path: PATH,
+            status: 'M',
+            contentHash: computeContentHash(aiBytes),
+            size: aiBytes.byteLength,
+          },
+        ],
+        occurredAt: at(300),
+      });
+      // Another realm-server task renames the AI's write over the file
+      // capture has open, so reading the user's edit fails with ESTALE.
+      let full = join(realmDir, PATH);
+      let restore = staleReadsAt(full, staleReads, async () => {
+        await writeFile(`${full}.renamed`, aiBytes);
+        await rename(`${full}.renamed`, full);
+      });
+      try {
+        await feed(target, [edit, patch], T0 + 300 + quietPeriodMs);
+      } finally {
+        restore();
+      }
+
+      assert.deepEqual(fatals, [], 'the realm does not stall');
+      let revisions = await history();
+      assert.strictEqual(revisions.length, 3);
+      let [, userRevision, aiRevision] = revisions;
+      assert.strictEqual(
+        subjectOf(userRevision),
+        'Update Author/jane.json (content not kept)',
+      );
+      assert.strictEqual((await authorOf(userRevision.id)).name, ALICE);
+      assert.deepEqual(userRevision.trailers.superseded, [PATH]);
+      assert.strictEqual(await show(aiRevision.id, PATH), '{"v":"ai"}');
+      assert.deepEqual(aiRevision.trailers.journalSeq, [`${patch.seq}`]);
+      assert.deepEqual(await state(), {
+        cursorSeq: patch.seq,
+        head: aiRevision.id,
+      });
+    });
+  }
+
+  for (let staleParentOpens of [0, 1]) {
+    test(`a recreated path the file system has cached as missing is recorded with its content, under its author, after ${staleParentOpens} stale open(s) of its directory`, async (assert) => {
+      let target = recorder();
+      await recordInitial(target);
+      await rm(join(realmDir, PATH));
+      let deletion = await event({
+        author: BOB,
+        changes: [{ path: PATH, status: 'D' }],
+        occurredAt: at(0),
+      });
+      let recreation = await event({
+        author: ALICE,
+        channel: 'host',
+        changes: [await put(PATH, '{"v":"restored"}', 'A')],
+        occurredAt: at(300),
+      });
+      // The client still trusts the "no such file" it cached when the
+      // deletion was captured.
+      let restore = cachedAsMissing(join(realmDir, PATH), { staleParentOpens });
+      try {
+        await feed(target, [deletion, recreation], T0 + 300 + quietPeriodMs);
+      } finally {
+        restore();
+      }
+
+      let revisions = await history();
+      assert.strictEqual(revisions.length, 3);
+      let [, deletionRevision, recreationRevision] = revisions;
+      assert.strictEqual(
+        subjectOf(deletionRevision),
+        'Delete Author/jane.json',
+      );
+      assert.strictEqual(subjectOf(recreationRevision), 'Add Author/jane.json');
+      assert.strictEqual((await authorOf(recreationRevision.id)).name, ALICE);
+      assert.strictEqual(recreationRevision.trailers.superseded, undefined);
+      assert.strictEqual(
+        await show(recreationRevision.id, PATH),
+        '{"v":"restored"}',
+      );
+    });
+  }
+
+  test('an edit replaced during every read with no newer event records the bytes on disk as unattributed once the maximum age passes, even when the path is then cached as missing', async (assert) => {
+    let target = recorder();
+    await recordInitial(target);
+    let edit = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"alice"}')],
+      occurredAt: at(0),
+    });
+    let restore = staleReadsAt(join(realmDir, PATH), STALE_READ_ATTEMPTS);
+    try {
+      await feed(target, [edit], T0 + quietPeriodMs);
+    } finally {
+      restore();
+    }
+    // By the time the group settles, the client has cached the path as
+    // missing.
+    restore = cachedAsMissing(join(realmDir, PATH));
+    try {
+      await feed(target, [], T0 + maxAgeMs);
+    } finally {
+      restore();
+    }
+
+    assert.deepEqual(fatals, [], 'the realm does not stall');
+    let revisions = await history();
+    assert.strictEqual(revisions.length, 3);
+    let [, userRevision, unattributed] = revisions;
+    assert.strictEqual(
+      subjectOf(userRevision),
+      'Update Author/jane.json (content not kept)',
+    );
+    assert.strictEqual(subjectOf(unattributed), 'Unattributed changes');
+    assert.strictEqual(
+      await show(unattributed.id, PATH),
+      '{"v":"alice"}',
+      'the file on disk is recorded, not deleted',
+    );
+  });
+
+  test('an edit replaced during every read, and again when its group settles, is left as recorded rather than deleted', async (assert) => {
+    let target = recorder();
+    let initial = await recordInitial(target);
+    let edit = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"alice"}')],
+      occurredAt: at(0),
+    });
+    let restore = staleReadsAt(join(realmDir, PATH), 2 * STALE_READ_ATTEMPTS);
+    try {
+      await feed(target, [edit], T0 + quietPeriodMs);
+      await feed(target, [], T0 + maxAgeMs);
+    } finally {
+      restore();
+    }
+
+    assert.deepEqual(fatals, [], 'the realm does not stall');
+    let revisions = await history();
+    assert.strictEqual(revisions.length, 2, 'no unattributed revision');
+    let [initialRevision, userRevision] = revisions;
+    assert.strictEqual(
+      subjectOf(userRevision),
+      'Update Author/jane.json (content not kept)',
+    );
+    assert.strictEqual(
+      await treeOf(userRevision.id),
+      await treeOf(initialRevision.id),
+      'the path keeps what was recorded',
+    );
+    assert.strictEqual(
+      (await pathState())[PATH].hash,
+      initial.changes[0].contentHash,
+    );
   });
 
   test('an append above the size threshold is a size-only entry no later append supersedes', async (assert) => {
@@ -1239,7 +1441,7 @@ module('recorder', (hooks) => {
     assert.strictEqual(again.state, 'stalled', 'a stalled realm stays stalled');
   });
 
-  test('a realm whose repo is in the SHA-1 object format stalls, and nothing is written to the repo', async (assert) => {
+  test('a realm whose repo is in the SHA-1 object format stalls, nothing is written to the repo, and scripts/restore.ts refuses it', async (assert) => {
     execFileSync('git', [
       'init',
       '--quiet',
@@ -1266,6 +1468,11 @@ module('recorder', (hooks) => {
       (await git(gitDir, 'count-objects')).trim(),
       '0 objects, 0 kilobytes',
     );
+
+    let run = await restore();
+    assert.strictEqual(run.code, 1, 'a SHA-1 repo is refused');
+    assert.true(run.log.includes('is a SHA-1 repo'), run.log);
+    assert.strictEqual(await statusOf(), 'stalled');
   });
 
   test('a task that has lost the lease leaves a failing realm unstalled', async (assert) => {
@@ -1281,6 +1488,209 @@ module('recorder', (hooks) => {
     assert.true(fatals[0] instanceof LeaseLostError);
     assert.strictEqual(target.state, 'stopped');
     assert.strictEqual(await statusOf(), 'ok');
+  });
+
+  test('a lost repo stalls only its realm, and the other realms record on', async (assert) => {
+    let io = new Semaphore(4);
+    let target = recorder({ io });
+    await recordInitial(target);
+
+    let otherDir = join(root, 'other-realm');
+    await mkdir(otherDir, { recursive: true });
+    let other = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/other-realm/',
+    });
+    let otherRecorder = new Recorder({
+      db: database.db,
+      realm: { id: other.id, url: other.url, directory: otherDir, shard: 0 },
+      historyRoot,
+      holder: HOLDER,
+      io,
+      onFatal: (error) => fatals.push(error),
+    });
+    recorders.push(otherRecorder);
+
+    await rm(gitDir, { recursive: true, force: true });
+
+    let lost = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"after the loss"}')],
+      occurredAt: at(0),
+    });
+    await writeFile(join(otherDir, 'note.json'), '{"n":1}');
+    let otherWrite = await appendEvent(database.db, other, {
+      author: BOB,
+      changes: [
+        {
+          path: 'note.json',
+          status: 'A',
+          contentHash: computeContentHash('{"n":1}'),
+          size: 7,
+        },
+      ],
+      occurredAt: at(0),
+    });
+    await target.record(lost);
+    await otherRecorder.record(otherWrite);
+    target.tick(T0 + quietPeriodMs);
+    otherRecorder.tick(T0 + quietPeriodMs);
+    await target.settled();
+    await otherRecorder.settled();
+
+    assert.strictEqual(target.state, 'stalled');
+    assert.deepEqual(fatals, [], 'the task carries on');
+    let [row] = await database.db.execute(
+      `SELECT status, stalled_reason FROM realm_history_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    assert.strictEqual(row.status, 'stalled');
+    assert.true(
+      String(row.stalled_reason).length > 0,
+      `the reason is kept (${row.stalled_reason})`,
+    );
+    assert.strictEqual(otherRecorder.state, 'running');
+    let otherGitDir = repoPath(historyRoot, other.id);
+    let [otherRevision] = await readRevisions(otherGitDir, [MAIN_REF]);
+    assert.strictEqual(
+      (
+        await runGit(otherGitDir, ['show', `${otherRevision.id}:note.json`])
+      ).toString(),
+      '{"n":1}',
+      'the other realm recorded its write',
+    );
+    // The stalled recorder had written the write's objects to a directory
+    // that is no longer a repo.
+    await rm(gitDir, { recursive: true, force: true });
+  });
+
+  test('a repo restored from a backup records the events after its HEAD again, once scripts/restore.ts points the state at it', async (assert) => {
+    let target = recorder();
+    await recordInitial(target);
+    let second = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"backed up"}')],
+      occurredAt: at(0),
+    });
+    await feed(target, [second], T0 + quietPeriodMs);
+    let backupHead = await readMain(gitDir);
+    let backup = join(root, 'backup.git');
+    await cp(gitDir, backup, { recursive: true });
+
+    let third = await event({
+      author: BOB,
+      changes: [await put('b.json', '{"b":1}', 'A')],
+      occurredAt: at(60_000),
+    });
+    let fourth = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"lost"}')],
+      occurredAt: at(120_000),
+    });
+    await feed(target, [third], T0 + 60_000 + quietPeriodMs);
+    await feed(target, [fourth], T0 + 120_000 + quietPeriodMs);
+
+    let refused = await restore();
+    assert.strictEqual(refused.code, 1, 'a realm that records is refused');
+    assert.true(refused.log.includes("isn't stalled"), refused.log);
+
+    await rm(gitDir, { recursive: true, force: true });
+    let fifth = await event({
+      author: BOB,
+      changes: [await put(PATH, '{"v":"after the loss"}')],
+      occurredAt: at(180_000),
+    });
+    await feed(target, [fifth], T0 + 180_000 + quietPeriodMs);
+    assert.strictEqual(target.state, 'stalled');
+
+    await rm(gitDir, { recursive: true, force: true });
+    await cp(backup, gitDir, { recursive: true });
+    let run = await restore();
+    assert.strictEqual(run.code, 0, `the script succeeds (log: ${run.log})`);
+    assert.true(run.log.includes('events to record again: 3'), run.log);
+    let [row] = await database.db.execute(
+      `SELECT status, stalled_reason, gap_pending,
+              sweep_requested_at IS NOT NULL AS sweep_requested
+       FROM realm_history_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    assert.deepEqual(
+      { ...row },
+      {
+        status: 'ok',
+        stalled_reason: null,
+        gap_pending: true,
+        sweep_requested: true,
+      },
+    );
+    assert.deepEqual(await state(), {
+      cursorSeq: second.seq,
+      head: backupHead!,
+    });
+    assert.deepEqual(await pathState(), {
+      [PATH]: {
+        hash: computeContentHash('{"v":"backed up"}'),
+        size: '{"v":"backed up"}'.length,
+        object: (
+          await git(gitDir, 'rev-parse', `${backupHead}:${PATH}`)
+        ).trim(),
+      },
+    });
+
+    // A task that takes the realm over reads its events from the cursor.
+    let again = recorder();
+    await feed(again, [third], T0 + 60_000 + quietPeriodMs);
+    await feed(again, [fourth], T0 + 120_000 + quietPeriodMs);
+    await feed(again, [fifth], T0 + 180_000 + quietPeriodMs);
+    assert.strictEqual(again.state, 'running');
+    let head = (await readMain(gitDir))!;
+    assert.strictEqual(await show(head, PATH), '{"v":"after the loss"}');
+    assert.strictEqual(await show(head, 'b.json'), '{"b":1}');
+    let revisions = await history();
+    assert.strictEqual(revisions[1].id, backupHead, 'built on the backup');
+    assert.deepEqual(await coveredSeqs(revisions.slice(2)), [
+      [third.seq],
+      [fourth.seq],
+      [fifth.seq],
+    ]);
+    assert.deepEqual(await state(), { cursorSeq: fifth.seq, head });
+    assert.deepEqual(fatals, []);
+  });
+
+  test('scripts/restore.ts keeps an event with a lower seq that comes after the last one the repo covers', async (assert) => {
+    // Overlapping writes commit out of seq order: `later` takes the lower seq
+    // but commits after `covered`.
+    let later = await event({
+      author: BOB,
+      changes: [await put('b.json', '{"b":1}', 'A')],
+      occurredAt: at(0),
+    });
+    let covered = await event({
+      author: ALICE,
+      changes: [await put('a.json', '{"a":1}', 'A')],
+      occurredAt: at(0),
+    });
+    for (let [appended, xid] of [
+      [covered, '200'],
+      [later, '300'],
+    ] as const) {
+      await database.db.execute(
+        `UPDATE realm_change_events SET xid = $2::xid8 WHERE seq = $1`,
+        { bind: [appended.seq, xid] },
+      );
+      appended.xid = xid;
+    }
+    let target = recorder();
+    await feed(target, [covered], T0 + quietPeriodMs);
+    await target.stop();
+    await database.db.execute(
+      `UPDATE realm_history_state SET status = 'stalled' WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+
+    let run = await restore();
+    assert.strictEqual(run.code, 0, `the script succeeds (log: ${run.log})`);
+    assert.deepEqual(await cursorOf(), { xid: '200', seq: covered.seq });
+    assert.true(run.log.includes('events to record again: 1'), run.log);
   });
 
   test('an event queued while its recorder loads survives the cursor moving under the load', async (assert) => {
@@ -2713,5 +3123,233 @@ module('recording through the historian', (hooks) => {
       '{"v":2}',
     );
     assert.deepEqual(failures, []);
+  });
+
+  // A realm whose repo is lost while the task runs: it is stalled by hand and
+  // the task restarted, so the quiet realm has no recorder, and then
+  // `scripts/restore.ts` points it at a backup taken after its first event.
+  // With `loseNotification`, the task never hears the script's notification,
+  // and a sweep the script asked for starts the realm's recorder first. Every
+  // event must be recorded under its own author either way.
+  async function restoreWhileRunning(
+    assert: Assert,
+    { loseNotification }: { loseNotification: boolean },
+  ): Promise<void> {
+    let realmsRoot = join(root, 'realms');
+    let historyRoot = join(root, 'history');
+    let target = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/restored/',
+      diskId: 'test-user/restored',
+    });
+    let directory = join(realmsRoot, 'test-user', 'restored');
+    await mkdir(directory, { recursive: true });
+    let gitDir = repoPath(historyRoot, target.id);
+    let failures: unknown[] = [];
+    let polled = new Set<string>();
+    let swept = false;
+    setRealmHistorySink((record) => {
+      if (record.kind === 'sample') {
+        polled.add(record.holder);
+      }
+      if (
+        record.kind === 'background' &&
+        record.job === 'sweep' &&
+        record.outcome === 'ran'
+      ) {
+        swept = true;
+      }
+    });
+    let start = (holder: string, { sweeps = false } = {}) => {
+      let db = database.another();
+      if (loseNotification) {
+        let subscribe = db.subscribe.bind(db);
+        db.subscribe = (channel, handler, options) =>
+          subscribe(
+            channel,
+            (notification) => {
+              if (!notification.payload?.startsWith('restore:')) {
+                handler(notification);
+              }
+            },
+            options,
+          );
+      }
+      let task = new Historian({
+        db,
+        historyRoot,
+        realmsRoot,
+        heartbeat: new Heartbeat(),
+        pollMs: 50,
+        lease: {
+          shardCount: 1,
+          taskCount: 1,
+          renewMs: 50,
+          expiryMs: 1000,
+          holder,
+        },
+        recording: {
+          // A sweep's revision waits out the maximum age after its walk,
+          // long enough for a write to land meanwhile.
+          limits: {
+            ...DEFAULT_GROUPING_LIMITS,
+            quietPeriodMs: 100,
+            maxAgeMs: 3000,
+          },
+          clockGraceMs: 0,
+        },
+        ...(sweeps
+          ? {
+              background: {
+                kinds: [
+                  {
+                    ...sweepKind({ db: database.db, pollEveryMs: 50 }),
+                    retryAfterMs: 100,
+                  },
+                ],
+              },
+            }
+          : {}),
+        retention: false,
+      });
+      task.run().catch((error) => failures.push(error));
+      return task;
+    };
+    let write = async (author: string, path: string, content: string) => {
+      await writeFile(join(directory, path), content);
+      return appendEvent(database.db, target, {
+        author,
+        changes: [
+          {
+            path,
+            status: 'A',
+            contentHash: computeContentHash(content),
+            size: content.length,
+          },
+        ],
+      });
+    };
+    let recordedThrough = async (seq: number) =>
+      await waitUntil(
+        async () => {
+          let [row] = await database.db.execute(
+            `SELECT cursor_seq::text AS cursor_seq FROM realm_history_state
+             WHERE realm_id = $1`,
+            { bind: [target.id] },
+          );
+          return Number(row.cursor_seq) === seq;
+        },
+        { timeoutMs: 10_000, what: `event ${seq} to be recorded` },
+      );
+
+    try {
+      historian = start('before-the-loss');
+      let first = await write(ALICE, 'a.json', '{"a":1}');
+      await recordedThrough(first.seq);
+      let backup = join(root, 'backup.git');
+      await cp(gitDir, backup, { recursive: true });
+      let second = await write(BOB, 'b.json', '{"b":1}');
+      await recordedThrough(second.seq);
+      let third = await write(ALICE, 'c.json', '{"c":1}');
+      await recordedThrough(third.seq);
+
+      await historian.stop();
+      await rm(gitDir, { recursive: true, force: true });
+      // Swept just now, so only the sweep the script asks for comes due.
+      await database.db.execute(
+        `UPDATE realm_history_state
+         SET status = 'stalled', stalled_reason = 'repo lost',
+             last_swept_at = now()
+         WHERE realm_id = $1`,
+        { bind: [target.id] },
+      );
+      historian = start('after-the-loss', { sweeps: loseNotification });
+      await waitUntil(() => polled.has('after-the-loss'), {
+        what: 'the restarted task to poll',
+      });
+
+      await cp(backup, gitDir, { recursive: true });
+      if (loseNotification) {
+        // An edit that bypassed the realm server, for the sweep to record.
+        await writeFile(join(directory, 'e.json'), '{"e":1}');
+      }
+      let child = spawn(
+        process.execPath,
+        [RESTORE, target.url, `--historyRoot=${historyRoot}`],
+        {
+          env: { ...process.env, NODE_NO_WARNINGS: '1' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      let log = '';
+      child.stdout.on('data', (chunk) => (log += chunk));
+      child.stderr.on('data', (chunk) => (log += chunk));
+      let code = await new Promise<number | null>((resolve) =>
+        child.once('exit', resolve),
+      );
+      assert.strictEqual(code, 0, `the script succeeds (log: ${log})`);
+      assert.true(log.includes('events to record again: 2'), log);
+
+      if (loseNotification) {
+        // The sweep's walk is over and its revision waits: its recorder holds
+        // the realm when the write lands.
+        await waitUntil(() => swept, { what: 'the sweep to walk the realm' });
+      }
+      let fourth = await write(BOB, 'd.json', '{"d":1}');
+      await recordedThrough(fourth.seq);
+      if (loseNotification) {
+        await waitUntil(
+          async () =>
+            (await git(gitDir, 'ls-tree', '--name-only', MAIN_REF))
+              .split('\n')
+              .includes('e.json'),
+          { timeoutMs: 10_000, what: 'the sweep to record e.json' },
+        );
+      }
+
+      let head = (await readMain(gitDir))!;
+      let revisions = (await readRevisions(gitDir, [head])).reverse();
+      let authors = (
+        await git(gitDir, 'log', '--reverse', '--format=%an', head)
+      )
+        .trim()
+        .split('\n');
+      let described = revisions.map((revision, index) => ({
+        author: authors[index],
+        seqs: (revision.trailers.journalSeq ?? []).map(
+          (value) => parseJournalSeq(value)?.last,
+        ),
+        paths: revision.changedPaths,
+      }));
+      assert.deepEqual(
+        described
+          .filter((revision) => revision.seqs.length > 0)
+          .map(({ author, seqs }) => ({ author, seqs })),
+        [
+          { author: ALICE, seqs: [first.seq] },
+          { author: BOB, seqs: [second.seq] },
+          { author: ALICE, seqs: [third.seq] },
+          { author: BOB, seqs: [fourth.seq] },
+        ],
+        'each event is recorded under its own author',
+      );
+      assert.deepEqual(
+        described
+          .filter((revision) => revision.seqs.length === 0)
+          .map(({ paths }) => paths),
+        loseNotification ? [['e.json']] : [],
+        'only the edit no event covers is recorded without one',
+      );
+      assert.deepEqual(failures, []);
+    } finally {
+      setRealmHistorySink(undefined);
+    }
+  }
+
+  test('a realm restored while the task runs records the events after its restored HEAD before a new write', async (assert) => {
+    await restoreWhileRunning(assert, { loseNotification: false });
+  });
+
+  test("a realm restored while the task runs records the events after its restored HEAD even when the task misses the script's notification and a sweep starts its recorder", async (assert) => {
+    await restoreWhileRunning(assert, { loseNotification: true });
   });
 });

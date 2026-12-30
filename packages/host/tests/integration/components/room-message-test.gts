@@ -29,6 +29,8 @@ import RoomMessage, {
 } from '@cardstack/host/components/matrix/room-message';
 
 import { parseHtmlContent } from '@cardstack/host/lib/formatted-message/utils';
+import type { RoomMember } from '@cardstack/host/lib/matrix-classes/member';
+import { Message } from '@cardstack/host/lib/matrix-classes/message';
 import MessageTool from '@cardstack/host/lib/matrix-classes/message-tool';
 import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
@@ -1285,5 +1287,72 @@ module('Integration | Component | RoomMessage', function (hooks) {
     assert
       .dom(tip)
       .hasAttribute('data-open', 'true', 'keyboard focus shows the full date');
+  });
+
+  test('a javascript: link in a message loses its URL and runs nothing when clicked', async function (assert) {
+    let body =
+      '[click me](javascript:window.__javascriptLinkRan=true) and [docs](https://example.com/docs)';
+    let messageFrom = (author: typeof testUser) =>
+      new Message({
+        roomId: 'unused',
+        author: author as unknown as RoomMember,
+        created: new Date(),
+        updated: new Date(),
+        body,
+        eventId: 'event-js-link',
+        status: null,
+      });
+    let botMessage = messageFrom({
+      userId: aiBotUserId,
+      displayName: 'AI Assistant',
+      name: 'AI Assistant',
+    });
+    let personMessage = messageFrom(testUser);
+
+    for (let message of [botMessage, personMessage]) {
+      let html = [
+        message.bodyHTML,
+        ...message.htmlParts.map((part) => part.content),
+      ].join('\n');
+      assert.false(
+        html.includes('javascript:'),
+        `${message.author.name}'s message HTML has no javascript: URL`,
+      );
+      assert.true(
+        html.includes('href="https://example.com/docs"'),
+        `${message.author.name}'s message keeps its https link`,
+      );
+    }
+
+    // A person's message renders its bodyHTML; a bot reply renders its body
+    // through MarkdownStream. Each is what a reader clicks.
+    for (let message of [botMessage, personMessage]) {
+      let testScenario = await setupTestScenario({
+        isStreaming: false,
+        minutesAgoForCreated: 1,
+        minutesAgoForUpdated: 1,
+        messageContent: body,
+      });
+      (testScenario as any).messages = [message];
+      await renderRoomMessageComponent(testScenario);
+
+      let link = '[data-test-ai-message-content] a:not([href^="https:"])';
+      assert.dom(link).hasText('click me');
+      assert
+        .dom(link)
+        .doesNotHaveAttribute(
+          'href',
+          `${message.author.name}'s rendered link has no URL`,
+        );
+      await click(link);
+      // a javascript: URL runs as a navigation task after the click, not
+      // during it, so give it a turn of the event loop before checking
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.strictEqual(
+        (window as any).__javascriptLinkRan,
+        undefined,
+        `clicking the link in ${message.author.name}'s message ran no script`,
+      );
+    }
   });
 });

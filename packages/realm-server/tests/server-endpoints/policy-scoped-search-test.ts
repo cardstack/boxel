@@ -221,6 +221,7 @@ const CLASSROOM_MODULE = `
   import StringField from "@cardstack/base/string";
   import NumberField from "@cardstack/base/number";
   import { operation } from "@cardstack/base/operations";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Classroom extends CardDef {
     @field title = contains(StringField);
@@ -248,17 +249,13 @@ const CLASSROOM_MODULE = `
 
   export class AssignedClassroom extends Classroom {
     @field ownerId = contains(StringField, {
-      computeVia: function () {
-        return '${PROVIDER_A}';
-      },
+      computeVia: bxl(jq\`"${PROVIDER_A}"\`),
     });
   }
 
   export class ReassignedClassroom extends Classroom {
     @field ownerId = contains(StringField, {
-      computeVia: function () {
-        return '${PROVIDER_A}';
-      },
+      computeVia: bxl(jq\`"${PROVIDER_A}"\`),
     });
   }
 

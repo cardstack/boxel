@@ -63,7 +63,7 @@ export class SwitchUsage extends Component {
           @value={{this.size}}
           @options={{SIZES}}
           @defaultValue='m'
-          @description='Sets the font-size, as on Button; the track and thumb are in em. m is a 30×18px track.'
+          @description='Sets the font-size, as on Button; the track and thumb are in em. m is a 34×20px track.'
           @onInput={{this.setSize}}
         />
         <Args.Bool

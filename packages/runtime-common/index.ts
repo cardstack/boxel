@@ -1040,6 +1040,13 @@ export interface ModuleDefinitionResult {
   moduleURL: string; // node resolution w/o extension
   definition: Definition;
   types: string[];
+  // A Node entry's only: hashes of the sources its build read (the realms' and
+  // the base realm's apart) and of what
+  // definition parity compares, which a verdict records to tell what changed
+  // since the definition was checked (`node-definitions/definition-hashes.ts`).
+  sourceHash?: string;
+  platformHash?: string;
+  definitionHash?: string;
 }
 
 export interface ModulePrerenderModel {
@@ -1458,6 +1465,11 @@ export interface Diagnostics
   // Omitted when nothing was measured (e.g. a resumed row promoted without a
   // fresh visit).
   indexVisitClientMs?: IndexVisitClientTimings;
+  // When the index visit that produced the row began, before it read the file or
+  // any linked card. `indexedAt` can't stand in for it: a buffered row is
+  // stamped when its buffer flushes, up to a hundred visits later. Absent on a
+  // row whose visit gave no output.
+  visitStartedAt?: number;
   // `indexVisitClientMs.read` split into its spans. See
   // `IndexVisitReadTimings`. Omitted when the visit made no read.
   indexVisitReadMs?: IndexVisitReadTimings;

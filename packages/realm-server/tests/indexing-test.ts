@@ -53,6 +53,7 @@ import {
   settlePrerenderHtmlJobs,
   typeForIndexEntry,
 } from './helpers/indexing.ts';
+import { sharesNameWithModule, testRowParity } from './helpers/row-parity.ts';
 import stripScopedCSSAttributes from '@cardstack/runtime-common/helpers/strip-scoped-css-attributes';
 import { basename, join } from 'path';
 import { utimesSync } from 'fs';
@@ -114,17 +115,13 @@ function makeTestRealmFileSystem(): Record<
     'pet-person.gts': `
       import { contains, linksTo, field, CardDef, Component, StringField } from "@cardstack/base/card-api";
       import { Pet } from "./pet";
+      import { bxl, jq } from "@cardstack/bxl";
 
       export class PetPerson extends CardDef {
         @field firstName = contains(StringField);
         @field pet = linksTo(() => Pet, { searchable: true });
         @field nickName = contains(StringField, {
-          computeVia: function (this: Person) {
-            if (this.pet?.firstName) {
-              return this.pet.firstName + "'s buddy";
-            }
-            return 'buddy';
-          },
+          computeVia: bxl(jq\`if js_truthy(.pet.firstName) then js_add(.pet.firstName; "'s buddy") else "buddy" end\`),
         });
       }
     `,
@@ -999,6 +996,15 @@ module(basename(import.meta.filename), function () {
       assert.true(
         indexVisit <= serverMs + renderRpc,
         `indexVisitClientMs.indexVisit (${indexVisit}) is the server render (${serverMs}) plus transport (${renderRpc}) at most`,
+      );
+      // The visit's start, which the row's own write time can't give.
+      let { visitStartedAt, indexedAt } = diagRow!.diagnostics as {
+        visitStartedAt: number;
+        indexedAt: number;
+      };
+      assert.true(
+        visitStartedAt + indexVisit <= indexedAt,
+        `the visit started (${visitStartedAt}) at least its own time (${indexVisit}) before the row was written (${indexedAt})`,
       );
 
       // The model build's four stages ride the same channel. They are the
@@ -1954,10 +1960,38 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    // Last of the tests on this realm: it writes to the realm's permissions.
+    testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
+      knownGaps: {
+        ...Object.fromEntries(
+          ['atom-boom', 'boom', 'embedded-boom', 'fitted-boom'].map((name) => [
+            `${name}.json`,
+            sharesNameWithModule(`${testRealm}${name}`),
+          ]),
+        ),
+        'boom2.json': {
+          why: 'a template that does not compile fails the whole module in the browser, and Node compiles none',
+          differences: [
+            'error_doc (whole column), browser: instance-error 406, Node: none',
+          ],
+        },
+        'random-file.mismatch': {
+          why: 'the extension’s type is one of the realm’s own, as only tests have, and Node does not run its extractor',
+          differences: [
+            'file row error_doc (whole column), browser: instance-error 500, Node: none',
+          ],
+        },
+      },
+      unansweredLinks: {
+        'bad-link.json': ['http://localhost:9000/this-is-a-link-to-nowhere'],
+      },
+    });
+
     module('permissioned realm', function () {
       let testRealm1URL = 'http://127.0.0.1:4447/test/';
       let testRealm2URL = 'http://127.0.0.1:4448/test/';
       let permissionedDbAdapter: PgAdapter;
+      let consumer: Realm;
 
       function setupRealms(
         hooks: NestedHooks,
@@ -2008,8 +2042,9 @@ module(basename(import.meta.filename), function () {
               },
             },
           ],
-          onRealmSetup({ dbAdapter }) {
+          onRealmSetup({ dbAdapter, realms }) {
             permissionedDbAdapter = dbAdapter;
+            consumer = realms[1].realm;
           },
         });
       }
@@ -2044,6 +2079,11 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(instanceRows.length, 1, 'indexed instances');
           assert.strictEqual(rows.length, 3, 'total entries are correct');
         });
+
+        testRowParity(() => ({
+          realm: consumer,
+          dbAdapter: permissionedDbAdapter,
+        }));
       });
 
       module('un-readable realm', function (hooks) {
@@ -2082,6 +2122,23 @@ module(basename(import.meta.filename), function () {
             'no successfully indexed instances',
           );
         });
+
+        testRowParity(
+          () => ({ realm: consumer, dbAdapter: permissionedDbAdapter }),
+          {
+            knownGaps: {
+              'website-1.json': {
+                why: 'a module its realm may not read is missing (404) to Node and unauthorized (401) to the browser, which stops there, and fails the file’s extract too',
+                differences: [
+                  'error_doc (whole column), browser: instance-error 401, Node: instance-error 404',
+                  'deps (whole column) @cardstack/base/card-api, only in Node',
+                  `deps (whole column) ${testRealm1URL}article, only in Node`,
+                  'file row error_doc (whole column), browser: instance-error 401, Node: none',
+                ],
+              },
+            },
+          },
+        );
       });
     });
   });
@@ -6156,14 +6213,13 @@ module(basename(import.meta.filename), function () {
         import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
         import { Person } from "./person";
+        import { bxl, jq } from "@cardstack/bxl";
 
         export class Post extends CardDef {
           @field author = linksTo(Person);
           @field message = contains(StringField);
           @field nickName = contains(StringField, {
-            computeVia: function() {
-              return this.author.firstName + '-poo';
-            }
+            computeVia: bxl(jq\`js_add(.author.firstName; "-poo")\`)
           })
           static isolated = class Isolated extends Component<typeof this> {
             <template>
@@ -6368,13 +6424,12 @@ module(basename(import.meta.filename), function () {
           `
           import { contains, field, Component, CardDef } from "@cardstack/base/card-api";
           import StringField from "@cardstack/base/string";
+          import { bxl, jq } from "@cardstack/bxl";
 
           export class Person extends CardDef {
             @field firstName = contains(StringField);
             @field nickName = contains(StringField, {
-              computeVia: function() {
-                return this.firstName + '-poo';
-              }
+              computeVia: bxl(jq\`js_add(.firstName; "-poo")\`)
             })
             static embedded = class Embedded extends Component<typeof this> {
               <template><@fields.firstName/> (<@fields.nickName/>)</template>
@@ -6486,14 +6541,13 @@ module(basename(import.meta.filename), function () {
         import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
         import { Person } from "./person";
+        import { bxl, jq } from "@cardstack/bxl";
 
         export class Post extends CardDef {
           @field author = linksTo(Person);
           @field message = contains(StringField);
           @field nickName = contains(StringField, {
-            computeVia: function() {
-              return this.author?.firstName + '-poo';
-            }
+            computeVia: bxl(jq\`js_add(.author.firstName; "-poo")\`)
           })
         }
       `,

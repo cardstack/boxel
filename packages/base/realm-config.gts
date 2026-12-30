@@ -86,6 +86,7 @@ import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
 import RealmApiKeys from './realm-api-keys';
 import { HostRoutesEditor, RoutingRuleEditor } from './host-routes-editor';
+import RealmComputedFields from './realm-computed-fields';
 import RealmAutomations, {
   RealmAutomationNotices,
   type Automation,
@@ -226,6 +227,9 @@ export class RoutingRuleField extends FieldDef {
   // left at its position. The default serialization leaves out a link that
   // was never set, so it is added here. Child routes come through this hook
   // too, so the whole tree is compact and every route in it names its link.
+  // The Node indexer stores a route by the same rule without running this code,
+  // so a change here needs the same change to `compactRoute` in
+  // `packages/runtime-common/node-indexer/card-row.ts`.
   static [serialize](
     ...args: Parameters<(typeof FieldDef)[typeof serialize]>
   ): any {
@@ -1723,6 +1727,11 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
             @onNotices={{this.takeNotices}}
             @revealRequest={{this.revealRequest}}
           />
+          <RealmComputedFields
+            @realm={{this.realm}}
+            @context={{@context}}
+            @format='edit'
+          />
         </section>
       {{/if}}
       <footer class='notes-footer'>
@@ -1835,6 +1844,12 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
         @realm={{this.realm}}
         @context={{@context}}
         @createCard={{@createCard}}
+      />
+
+      <RealmComputedFields
+        @realm={{this.realm}}
+        @context={{@context}}
+        @format='isolated'
       />
     </article>
     <style scoped>

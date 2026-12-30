@@ -52,11 +52,13 @@ export interface IncomingWebhook {
 
 type Host = Pick<RealmServerDeps, 'dbAdapter'>;
 
+// Creating, deleting and rotating a webhook change the caller's account and
+// hand out its signing secret, which the connector never does.
 export const createIncomingWebhookDescriptor = {
   name: 'createIncomingWebhook',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const listIncomingWebhooksDescriptor = {
@@ -70,14 +72,14 @@ export const deleteIncomingWebhookDescriptor = {
   name: 'deleteIncomingWebhook',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const rotateIncomingWebhookSecretDescriptor = {
   name: 'rotateIncomingWebhookSecret',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 function generateWebhookPath(): string {

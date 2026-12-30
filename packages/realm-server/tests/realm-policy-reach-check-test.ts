@@ -105,6 +105,7 @@ const CLASSROOM_MODULE = `
   import { RealmConfig } from "@cardstack/base/realm-config";
   import { RealmPolicy } from "@cardstack/catalog/realm-policy/realm-policy";
   import { Guardian, Student } from "./student";
+  import { bxl, jq } from "@cardstack/bxl";
 
   function allClassrooms() {
     return { filter: { type: () => Classroom } };
@@ -114,9 +115,7 @@ const CLASSROOM_MODULE = `
     @field title = contains(StringField);
     @field teacherIds = containsMany(StringField);
     @field headTeacher = contains(StringField, {
-      computeVia: function (this: Classroom) {
-        return this.teacherIds?.[0];
-      },
+      computeVia: bxl(jq\`js_index(.teacherIds; 0)\`),
     });
     @field students = linksToMany(() => Student);
 

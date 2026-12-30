@@ -1,5 +1,6 @@
 import { waitFor, waitUntil } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -82,14 +83,12 @@ module('Acceptance | file def', function (hooks) {
 
       @field instructionsSource = linksTo(MarkdownDef);
       @field instructions = contains(MarkdownField, {
-        computeVia: function (this: SkillPlusMarkdown) {
-          return this.instructionsSource?.content;
-        },
+        computeVia: bxl(jq`.instructionsSource.content`),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: SkillPlusMarkdown) {
-          return this.instructionsSource?.title ?? 'Untitled Skill Plus';
-        },
+        computeVia: bxl(
+          jq`if .instructionsSource.title == null then "Untitled Skill Plus" else .instructionsSource.title end`,
+        ),
       });
 
       static isolated = class Isolated extends Component<typeof this> {

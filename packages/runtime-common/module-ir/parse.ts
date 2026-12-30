@@ -2,6 +2,7 @@ import { parse as babelParse } from '@babel/parser';
 import type { NodePath } from '@babel/traverse';
 import type * as t from '@babel/types';
 
+import { MAX_MODULE_NESTING, nestsDeeperThan } from '../syntax-nesting.ts';
 import { getBabelOptions } from '../babel-options.ts';
 import { computeContentHash } from '../content-hash.ts';
 import {
@@ -62,6 +63,23 @@ function hasTemplates(source: string): boolean {
   return source.includes('<template');
 }
 
+class TooDeep extends Error {}
+
+const TOO_DEEP_MESSAGE = `the module nests more than ${MAX_MODULE_NESTING} levels deep`;
+
+// Whether `ir` is of a module nested past `MAX_MODULE_NESTING`, which may be
+// valid code that only the limit keeps from being read.
+export function isNestedTooDeeply(ir: ModuleIR): boolean {
+  return ir.parseError?.message === TOO_DEEP_MESSAGE;
+}
+
+function isStackOverflow(error: unknown): boolean {
+  return (
+    error instanceof RangeError &&
+    error.message.includes('Maximum call stack size exceeded')
+  );
+}
+
 // `parseModuleIR` for a caller that can't wait, such as an ESLint rule.
 // content-tag must be loaded already (see `contentTagPreprocessor`).
 export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
@@ -73,12 +91,21 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
     if (hasTemplates(source)) {
       js = blankTemplates(source, templates);
     }
-    program = programPath(parseScript(js));
+    let file = parseScript(js);
+    if (nestsDeeperThan(file, MAX_MODULE_NESTING)) {
+      throw new TooDeep();
+    }
+    program = programPath(file);
   } catch (error) {
-    let parseError = parseErrorOf(error, source);
+    // Babel runs out of stack only on a module nested far deeper than the
+    // limit, so a module past it gets the same parse error on any thread.
+    let parseError =
+      error instanceof TooDeep || isStackOverflow(error)
+        ? { message: TOO_DEEP_MESSAGE, span: { start: 0, end: 0 } }
+        : parseErrorOf(error, source);
     if (!parseError) {
-      // Not a syntax error, such as running out of stack on deep nesting:
-      // the result would depend on the machine rather than the bytes.
+      // Not a syntax error: the result would depend on the machine rather
+      // than the bytes.
       throw error;
     }
     return {

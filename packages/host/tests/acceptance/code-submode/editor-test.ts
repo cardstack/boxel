@@ -96,14 +96,13 @@ module('Acceptance | code submode | editor tests', function (hooks) {
           'pet.gts': `
         import { contains, field, Component, CardDef } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
+        import { bxl, jq } from "@cardstack/bxl";
 
         export class Pet extends CardDef {
           static displayName = 'Pet';
           @field name = contains(StringField);
           @field cardTitle = contains(StringField, {
-            computeVia: function (this: Pet) {
-              return this.name;
-            },
+            computeVia: bxl(jq\`.name\`),
           });
           static embedded = class Embedded extends Component<typeof this> {
             <template>
@@ -145,14 +144,13 @@ module('Acceptance | code submode | editor tests', function (hooks) {
           'shipping-info.gts': `
         import { contains, field, Component, FieldDef } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
+        import { bxl, jq } from "@cardstack/bxl";
         export class ShippingInfo extends FieldDef {
           static displayName = 'Shipping Info';
           @field preferredCarrier = contains(StringField);
           @field remarks = contains(StringField);
           @field cardTitle = contains(StringField, {
-            computeVia: function (this: ShippingInfo) {
-              return this.preferredCarrier;
-            },
+            computeVia: bxl(jq\`.preferredCarrier\`),
           });
           static embedded = class Embedded extends Component<typeof this> {
             <template>
@@ -203,6 +201,7 @@ module('Acceptance | code submode | editor tests', function (hooks) {
         import StringField from "@cardstack/base/string";
         import { Pet } from "./pet";
         import { Address } from "./address";
+        import { bxl, jq } from "@cardstack/bxl";
 
         export class Person extends CardDef {
           static displayName = 'Person';
@@ -210,14 +209,10 @@ module('Acceptance | code submode | editor tests', function (hooks) {
           @field pet = linksTo(Pet);
           @field friends = linksToMany(Pet);
           @field firstLetterOfTheName = contains(StringField, {
-            computeVia: function (this: Chain) {
-              return this.firstName[0];
-            },
+            computeVia: bxl(jq\`js_index(.firstName; 0)\`),
           });
           @field cardTitle = contains(StringField, {
-            computeVia: function (this: Person) {
-              return this.firstName;
-            },
+            computeVia: bxl(jq\`.firstName\`),
           });
           @field address = contains(Address);
           static isolated = class Isolated extends Component<typeof this> {
@@ -955,14 +950,13 @@ module('Acceptance | code submode | editor tests', function (hooks) {
     let expected = `
     import { contains, field, Component, CardDef } from "@cardstack/base/card-api";
     import StringField from "@cardstack/base/string";
+    import { bxl, jq } from "@cardstack/bxl";
 
     export class Pet extends CardDef {
       static displayName = 'PetXXX';  // this is the change
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq\`.name\`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>

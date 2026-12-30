@@ -183,12 +183,12 @@ export class ClassGraph {
   #lineages = new Map<ClassIR, Promise<Lineage>>();
   #fields = new Map<ClassIR, Promise<Map<string, ResolvedField>>>();
 
-  // `root` is a module the caller has read already.
-  constructor(context: ModuleLookups, root?: ModuleSource) {
+  // `known` is the modules the caller has read already.
+  constructor(context: ModuleLookups, ...known: ModuleSource[]) {
     this.#context = context;
-    if (root) {
-      this.#modules.set(moduleOf(root.ir), Promise.resolve(root.ir));
-      this.#sources.set(moduleOf(root.ir), root.source);
+    for (let { ir, source } of known) {
+      this.#modules.set(moduleOf(ir), Promise.resolve(ir));
+      this.#sources.set(moduleOf(ir), source);
     }
   }
 

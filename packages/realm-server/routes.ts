@@ -23,13 +23,16 @@ import type { CreateRealmDeps } from './handlers/create-realm.ts';
 import handleCreateRealmRequest from './handlers/handle-create-realm.ts';
 import handleDeleteRealm from './handlers/handle-delete-realm.ts';
 import {
-  handleFetchDisplayName,
-  handleEditWorkspaceList,
+  editWorkspacesCodec,
+  userDisplayNameCodec,
   workspaceListCodec,
 } from './handlers/handle-workspace-list.ts';
 import { serve } from './realm-procedures/http.ts';
 import type { RealmServerDeps } from './realm-procedures/server.ts';
 import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
+import { editWorkspaces } from './realm-procedures/procedures/edit-workspaces.ts';
+import { readUserDisplayName } from './realm-procedures/procedures/user-display-name.ts';
+import { createUser, fetchUser } from './realm-procedures/procedures/user.ts';
 import { capture } from './realm-procedures/procedures/capture.ts';
 import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
 import { visitorAccess } from './realm-procedures/procedures/visitor-access.ts';
@@ -43,8 +46,33 @@ import {
   readDataKeyStatus,
   startReseal,
 } from './realm-procedures/procedures/data-keys.ts';
-import { startCodemodDryRunsCodec } from './handlers/handle-codemod.ts';
-import { startCodemodDryRuns } from './realm-procedures/procedures/codemod.ts';
+import {
+  changeCodemodBatchCodec,
+  startCodemodBatchCodec,
+  startCodemodDryRunsCodec,
+} from './handlers/handle-codemod.ts';
+import {
+  changeCodemodBatch,
+  startCodemodBatch,
+  startCodemodDryRuns,
+} from './realm-procedures/procedures/codemod.ts';
+import {
+  codemodNoticesCodec,
+  codemodReportCodec,
+  dismissCodemodNoticeCodec,
+  releaseCodemodNoticesCodec,
+} from './handlers/handle-codemod-notices.ts';
+import {
+  dismissCodemodNotice,
+  listCodemodNotices,
+  readCodemodReport,
+  releaseCodemodNotices,
+} from './realm-procedures/procedures/codemod-notices.ts';
+import {
+  CODEMOD_NOTICE_DISMISS_PATH,
+  CODEMOD_NOTICES_PATH,
+  CODEMOD_REPORT_PATH,
+} from '@cardstack/runtime-common/codemod-notices';
 import {
   addSystemKeyCodec,
   listSystemKeysCodec,
@@ -74,7 +102,7 @@ import {
   listCatalogRealms,
   listPublicRealms,
 } from './realm-procedures/procedures/realm-lists.ts';
-import handleFetchUserRequest from './handlers/handle-fetch-user.ts';
+import { fetchUserCodec } from './handlers/handle-fetch-user.ts';
 import { stripeWebhookCodec } from './handlers/handle-stripe-webhook.ts';
 import { applyStripeEvent } from './realm-procedures/procedures/stripe-webhook.ts';
 import handlePublishRealm from './handlers/handle-publish-realm.ts';
@@ -101,7 +129,7 @@ import {
 } from './middleware/index.ts';
 import type Koa from 'koa';
 import { checksItself } from './lib/route-guards.ts';
-import handleCreateUserRequest from './handlers/handle-create-user.ts';
+import { createUserCodec } from './handlers/handle-create-user.ts';
 import { clientTelemetryCodec } from './handlers/handle-client-telemetry.ts';
 import { recordClientTelemetry } from './realm-procedures/procedures/client-telemetry.ts';
 import { queueStatusCodec } from './handlers/handle-queue-status.ts';
@@ -119,6 +147,7 @@ import { readHostAppShell } from './realm-procedures/procedures/host-app-shell.t
 import type { ServeIndexHandlers } from './handlers/serve-index.ts';
 import {
   deployAuthorization,
+  homeserverAuthorization,
   identifiesTelemetrySender,
   monitoringAuthorization,
   stripeAuthorization,
@@ -138,8 +167,12 @@ import handleUpsertRealmUserPermission from './handlers/handle-upsert-realm-user
 import handleRemoveRealmUserPermission from './handlers/handle-remove-realm-user-permission.ts';
 import handleRevokeUserSessions from './handlers/handle-revoke-user-sessions.ts';
 import handleHandoffRedeem from './handlers/handle-handoff-token.ts';
-import handleInviteCheck from './handlers/handle-invite-check.ts';
-import handleCreateStripeSessionRequest from './handlers/handle-create-stripe-session.ts';
+import {
+  INVITE_CHECK_UNCONFIGURED,
+  inviteCheckCodec,
+} from './handlers/handle-invite-check.ts';
+import { checkInvite } from './realm-procedures/procedures/invite-check.ts';
+import { handleCreateStripeSessionRequest } from './handlers/handle-create-stripe-session.ts';
 import { requestForwardCodec } from './handlers/handle-request-forward.ts';
 import { requestForward } from './realm-procedures/procedures/request-forward.ts';
 import {
@@ -673,12 +706,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_stripe-session',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateStripeSessionRequest(args),
+    handleCreateStripeSessionRequest(server),
   );
   router.get(
     '/_user',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleFetchUserRequest(args),
+    serve(fetchUser, server, fetchUserCodec),
   );
   router.get(
     '/_user-realms',
@@ -688,17 +721,17 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.patch(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleEditWorkspaceList(args),
+    serve(editWorkspaces, server, editWorkspacesCodec),
   );
   router.get(
     '/_user-display-name',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleFetchDisplayName(args),
+    serve(readUserDisplayName, server, userDisplayNameCodec),
   );
   router.post(
     '/_user',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateUserRequest(args),
+    serve(createUser, server, createUserCodec),
   );
   router.get(
     '/_secure-origin',
@@ -1223,12 +1256,47 @@ export function createRoutes(args: CreateRoutesArgs) {
     serve(startReseal, server, dataKeyResealCodec),
   );
 
-  // Starting the BXL codemod's dry run on one realm or on all of them. Only an
-  // operator token for `codemod` reaches it.
+  // Starting the BXL codemod's dry run on one realm or on all of them, and
+  // starting, pausing, resuming and canceling a batch that applies it. Only an
+  // operator token for `codemod` reaches these.
   router.post(
     '/_codemod/dry-runs',
     operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
     serve(startCodemodDryRuns, server, startCodemodDryRunsCodec),
+  );
+  router.post(
+    '/_codemod/batches',
+    operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
+    serve(startCodemodBatch, server, startCodemodBatchCodec),
+  );
+  router.patch(
+    '/_codemod/batches/open',
+    operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
+    serve(changeCodemodBatch, server, changeCodemodBatchCodec),
+  );
+  // Letting realms' administrators see what the codemod reported, which starts
+  // their notice period. Only an operator token for `codemod` reaches it.
+  router.post(
+    '/_codemod/notice-releases',
+    operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
+    serve(releaseCodemodNotices, server, releaseCodemodNoticesCodec),
+  );
+  // The codemod's report on a realm, and the notices that say there is one,
+  // for the people who administer the realm.
+  router.get(
+    CODEMOD_REPORT_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(readCodemodReport, server, codemodReportCodec),
+  );
+  router.get(
+    CODEMOD_NOTICES_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(listCodemodNotices, server, codemodNoticesCodec),
+  );
+  router.post(
+    CODEMOD_NOTICE_DISMISS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(dismissCodemodNotice, server, dismissCodemodNoticeCodec),
   );
 
   // System keys: the platform's own vendor keys that `_request-forward`
@@ -1386,13 +1454,13 @@ export function createRoutes(args: CreateRoutesArgs) {
     deployAuthorization(args.realmServerSecretSeed),
     serve(runPostDeployment, server, postDeploymentCodec),
   );
-  // Shared-secret authenticated inside the handler, which also answers 503
-  // while no secret is configured.
   router.get(
     '/_invite-check',
-    checksItself('Synapse module secret', handleInviteCheck(args)),
+    homeserverAuthorization(args.matrixModuleSecret, INVITE_CHECK_UNCONFIGURED),
+    serve(checkInvite, server, inviteCheckCodec),
   );
-  // Shared-secret authenticated inside the handler, as `/_invite-check` is.
+  // Authenticated inside the handler by the Synapse module secret, which also
+  // answers 503 while no secret is configured.
   router.post(
     HANDOFF_REDEEM_PATH,
     checksItself('Synapse module secret', handleHandoffRedeem(args)),

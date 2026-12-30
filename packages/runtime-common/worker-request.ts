@@ -1,7 +1,11 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { ensureTrailingSlash } from './paths.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
-import type { RealmFileRewrite, RealmRewriteResult } from './realm.ts';
+import type {
+  RealmFileRewrite,
+  RealmRewriteOptions,
+  RealmRewriteResult,
+} from './realm.ts';
 
 // Shared-secret authentication and wire contract for the realm-server
 // /_worker-request endpoint. A worker container and the realm server hold a
@@ -116,7 +120,7 @@ export type BroadcastRealmEventPayload = RealmEventContent;
 // The rewrite-realm-files request type: rewrite files of one realm on the
 // platform's behalf, as one commit (see `Realm.rewriteFiles`).
 export const REWRITE_REALM_FILES = 'rewrite-realm-files';
-export interface RewriteRealmFilesPayload {
+export interface RewriteRealmFilesPayload extends RealmRewriteOptions {
   realmURL: string;
   files: RealmFileRewrite[];
 }

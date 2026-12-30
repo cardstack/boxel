@@ -43,14 +43,13 @@ const BROKEN = `${POLICY_REALM}Toy/broken`;
 const PET_MODULE = `
   import { contains, field, CardDef } from '@cardstack/base/card-api';
   import StringField from '@cardstack/base/string';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Pet extends CardDef {
     static displayName = 'Pet';
     @field name = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
   }
 
@@ -58,9 +57,7 @@ const PET_MODULE = `
     static displayName = 'Toy';
     @field name = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Toy) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
   }
 `;

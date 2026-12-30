@@ -1,5 +1,6 @@
 import { visit, waitUntil } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -121,9 +122,7 @@ module('Acceptance | prerender | meta', function (hooks) {
       static displayName = 'Pet';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia(this: Pet) {
-          return `${this.name}`;
-        },
+        computeVia: bxl(jq`"\(js_string(.name))"`),
       });
     }
 
@@ -141,14 +140,12 @@ module('Acceptance | prerender | meta', function (hooks) {
       @field pets = linksToMany(() => Pet, { searchable: true });
       @field friend = linksTo(() => Person, { searchable: true });
       @field cardTitle = contains(StringField, {
-        computeVia(this: Person) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       @field numOfPets = contains(StringField, {
-        computeVia(this: Person) {
-          return String(Array.isArray(this.pets) ? this.pets.length : 0);
-        },
+        computeVia: bxl(
+          jq`js_string(if ((.pets | type) == "array") then js_length(.pets) else 0 end)`,
+        ),
       });
     }
 

@@ -38,7 +38,7 @@ import {
   type ToolContext,
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
-import { eq, not, type MenuItemOptions } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/boxel-ui/helpers';
 import { AiBw as AiBwIcon } from '@cardstack/boxel-ui/icons';
 
 import GlimmerComponent from '@glimmer/component';
@@ -60,7 +60,7 @@ import { TrackedObject } from 'tracked-built-ins';
 import GenerateReadmeSpecTool from '@cardstack/boxel-host/commands/generate-readme-spec';
 import PopulateWithSampleDataTool from '@cardstack/boxel-host/commands/populate-with-sample-data';
 import GenerateExampleCardsTool from '@cardstack/boxel-host/commands/generate-example-cards';
-import type { GetMenuItemParams } from './menu-items';
+import type { GetMenuItemParams, MenuItemOptions } from './menu-items';
 import { provide } from 'ember-provide-consume-context';
 import {
   PermissionsContextName,

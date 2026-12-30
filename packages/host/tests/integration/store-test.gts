@@ -289,6 +289,7 @@ module('Integration | Store', function (hooks) {
       @field bestFriend = linksTo(() => Person);
       @field friends = linksToMany(() => Person);
       @field boom = contains(StringField, {
+        // @js-compute-fixture: it throws, and a formula gives null instead of an error
         computeVia: function (this: Person) {
           if (this.hasError) {
             throw new Error('intentional error thrown');

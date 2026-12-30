@@ -1682,12 +1682,394 @@
         "type": "table"
       },
       {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Where the Node indexer spent a card's time, from `shadow_index.node_visit`. `node_p50` and `node_p95` are the whole visit, and the rest are means per card. `file_read`: reading the card's file. `definitions`: looking up definitions and the modules behind them, with `built` of them not ready and built on the way. `evaluation`: running formulas, `formulas` of them; `memo_hits` is the share of computed values that an earlier evaluation answered instead. `links`: reading linked cards and files, `loads` of them not already read by the job. `file_extract`: the file row's extract. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The slowest median comes first.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "cards"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 80
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 108
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 108
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "file_read"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 102
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definitions"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 115
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "evaluation"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 112
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "links"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 88
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "file_extract"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 118
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "built"
+              },
+              "properties": [
+                {
+                  "id": "decimals",
+                  "value": 1
+                },
+                {
+                  "id": "custom.width",
+                  "value": 78
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "formulas"
+              },
+              "properties": [
+                {
+                  "id": "decimals",
+                  "value": 1
+                },
+                {
+                  "id": "custom.width",
+                  "value": 105
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "loads"
+              },
+              "properties": [
+                {
+                  "id": "decimals",
+                  "value": 1
+                },
+                {
+                  "id": "custom.width",
+                  "value": 82
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "memo_hits"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "percentunit"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "custom.width",
+                  "value": 112
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 99
+        },
+        "id": 40,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": []
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, node_visit\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (c.node_visit->>'totalMs')::float8) AS node_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (c.node_visit->>'totalMs')::float8) AS node_p95,\n       avg((c.node_visit->>'fileReadMs')::float8) AS file_read,\n       avg((c.node_visit->>'definitionsMs')::float8) AS definitions,\n       avg((c.node_visit->>'definitionMisses')::float8) AS built,\n       avg((c.node_visit->>'evaluationMs')::float8) AS evaluation,\n       avg((c.node_visit->>'evaluations')::float8) AS formulas,\n       sum((c.node_visit->>'memoHits')::float8)\n         / NULLIF(sum((c.node_visit->>'memoHits')::float8) + sum((c.node_visit->>'evaluations')::float8), 0) AS memo_hits,\n       avg((c.node_visit->>'linksMs')::float8) AS links,\n       avg((c.node_visit->>'linkLoads')::float8) AS loads,\n       avg((c.node_visit->>'fileExtractMs')::float8) AS file_extract\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_visit IS NOT NULL\n GROUP BY 1\n ORDER BY node_p50 DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Node cost breakdown by definition",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "What it costs the Node indexer to extract a file's facts, from `shadow_index.node_visit.fileExtractMs`, by file extension: the median, the 95th percentile, the longest, and the file that took longest. Only files that aren't cards count, whatever their verdict, each at its latest check in the range. A slow extractor shows here first. A file that brings its worker down leaves no check, and so no row. The longest extract comes first.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "extension"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 130
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "files"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 90
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "extract_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 120
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "extract_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 120
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "extract_max"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 120
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 108
+        },
+        "id": 42,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": []
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, node_visit\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT COALESCE(lower(substring(c.url FROM '\\.([^./]+)$')), '(none)') AS extension,\n       count(*) AS files,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (c.node_visit->>'fileExtractMs')::float8) AS extract_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (c.node_visit->>'fileExtractMs')::float8) AS extract_p95,\n       max((c.node_visit->>'fileExtractMs')::float8) AS extract_max,\n       (array_agg(c.url ORDER BY (c.node_visit->>'fileExtractMs')::float8 DESC))[1] AS slowest\n  FROM checks c\n WHERE c.node_visit->>'fileExtractMs' IS NOT NULL\n   AND NOT EXISTS (\n     SELECT 1 FROM boxel_index bi\n      WHERE bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   )\n GROUP BY 1\n ORDER BY extract_max DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Node file extract by file type",
+        "type": "table"
+      },
+      {
         "collapsed": false,
         "gridPos": {
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 99
+          "y": 116
         },
         "id": 22,
         "panels": [],
@@ -1825,7 +2207,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 100
+          "y": 117
         },
         "id": 23,
         "options": {
@@ -1901,7 +2283,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 100
+          "y": 117
         },
         "id": 24,
         "options": {
@@ -1993,7 +2375,7 @@
           "h": 8,
           "w": 24,
           "x": 0,
-          "y": 108
+          "y": 125
         },
         "id": 25,
         "options": {
@@ -2080,7 +2462,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 116
+          "y": 133
         },
         "id": 26,
         "options": {
@@ -2175,7 +2557,7 @@
           "h": 8,
           "w": 15,
           "x": 0,
-          "y": 125
+          "y": 142
         },
         "id": 27,
         "options": {
@@ -2287,7 +2669,7 @@
           "h": 8,
           "w": 9,
           "x": 15,
-          "y": 125
+          "y": 142
         },
         "id": 28,
         "options": {
@@ -2326,12 +2708,131 @@
         "type": "table"
       },
       {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Computed fields whose formula went over a limit in the Node indexer, from `shadow_index.failed_fields`. `budget` is what ran out: `time`, `memory`, `regex` (a pattern too large to compile) or `steps` (too much work or recursion, which is also how a pattern that takes too long to match ends). `limit` is the evaluator's own name for it. Over `time`, the card's verdict is `timeout`. Over another, the field is null in the Node row, and the browser fails the whole card. `field` is the path in the card, with list positions as `*`. Each card counts once, at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "field"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 300
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "budget"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 100
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "limit"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 150
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "last_checked"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "dateTimeAsIso"
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 150
+        },
+        "id": 41,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": []
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, failed_fields, checked_at\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       regexp_replace(f->>'field', '\\[\\d+\\]', '[*]', 'g') AS field,\n       CASE f->>'limit'\n         WHEN 'maxMillis' THEN 'time'\n         WHEN 'maxAllocation' THEN 'memory'\n         WHEN 'maxOutputs' THEN 'memory'\n         WHEN 'maxOutputBytes' THEN 'memory'\n         WHEN 'regexSize' THEN 'regex'\n         ELSE 'steps' END AS budget,\n       f->>'limit' AS \"limit\",\n       count(DISTINCT (c.realm_url, c.url)) AS cards,\n       count(DISTINCT c.realm_url) AS realms,\n       max(c.checked_at) AS last_checked\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n  CROSS JOIN LATERAL jsonb_array_elements(c.failed_fields) AS f\n WHERE f->>'limit' IS NOT NULL\n GROUP BY 1, 2, 3, 4\n ORDER BY cards DESC, definition, field\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Formulas over budget",
+        "type": "table"
+      },
+      {
         "collapsed": false,
         "gridPos": {
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 133
+          "y": 158
         },
         "id": 29,
         "panels": [],
@@ -2343,7 +2844,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Each definition's latest verdict, from `shadow_definitions`, whenever it was checked: the time range doesn't apply. A definition with several reasons counts under each. `rejected` means Node can't build it, so its cards stay on the browser. `current` is how many verdicts are about the Node entry now in `modules`. The others were checked against an entry that is gone, after an edit, a restart or a deploy, so they may be out of date until a shadow job reaches the module again.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Each definition's latest verdict, from `shadow_definitions`, whenever it was checked: the time range doesn't apply. A definition with several reasons counts under each. `rejected` means Node can't build it, so its cards stay on the browser. `current` is how many verdicts hold for a Node entry now in `modules`: one with the hashes the verdict was checked against. A restart or a deploy drops the entries until they are built again, which changes no verdict; an edit leaves a verdict due a check until a shadow job reaches the module.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2376,7 +2877,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 134
+          "y": 159
         },
         "id": 30,
         "options": {
@@ -2407,7 +2908,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT d.verdict,\n       coalesce(r.reason, '(none)') AS reason,\n       count(*) AS definitions,\n       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM modules m\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND m.indexer_version = d.indexer_version AND m.created_at = d.node_built_at)) AS current,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d\n  LEFT JOIN LATERAL jsonb_array_elements_text(d.reasons) AS r(reason) ON true\n WHERE ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 200;",
+            "rawSql": "SELECT d.verdict,\n       coalesce(r.reason, '(none)') AS reason,\n       count(*) AS definitions,\n       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM modules m, jsonb_each(m.definitions) AS e(key, value)\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND right(e.key, length(d.name) + 1) = '/' || d.name\n                  AND e.value->>'sourceHash' = d.source_hash AND e.value->>'definitionHash' = d.definition_hash\n                  AND (coalesce(e.value->'definition'->'translation'->>'status', '') = 'rejected') = (d.verdict = 'rejected'))) AS current,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d\n  LEFT JOIN LATERAL jsonb_array_elements_text(d.reasons) AS r(reason) ON true\n WHERE ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2452,7 +2953,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 134
+          "y": 159
         },
         "id": 31,
         "options": {
@@ -2483,7 +2984,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT diff->>'code' AS code,\n       regexp_replace(diff->>'path', '^fields\\.[^.\\[]+', 'fields.*') AS path,\n       count(DISTINCT (d.realm_url, d.module_url, d.name)) AS definitions,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d, jsonb_array_elements(d.differences) AS diff\n WHERE d.verdict = 'mismatch'\n   AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 50;",
+            "rawSql": "SELECT diff->>'code' AS code,\n       regexp_replace(regexp_replace(diff->>'path', '^fields\\.[^.\\[]+', 'fields.*'), '\\[\\d+\\]', '[*]', 'g') AS path,\n       count(DISTINCT (d.realm_url, d.module_url, d.name)) AS definitions,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d, jsonb_array_elements(d.differences) AS diff\n WHERE d.verdict = 'mismatch'\n   AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 50;",
             "refId": "A"
           }
         ],
@@ -2495,7 +2996,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. A definition with several reasons counts under each. `from_catalog` is how many of them have the cause in a catalog module, their own or one they reach. A copy of a catalog card in another realm isn't counted there: nothing records that it was copied. `current` is how many of the verdicts are about the Node entry now in `modules`. The others were checked against an entry that is gone, after an edit, a restart or a deploy, so they may be out of date until a shadow job reaches the module again.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. A definition with several reasons counts under each. `from_catalog` is how many of them have the cause in a catalog module, their own or one they reach. A copy of a catalog card in another realm isn't counted there: nothing records that it was copied. `current` is how many of the verdicts hold for a Node entry now in `modules`: one with the hashes the verdict was checked against. A restart or a deploy drops the entries until they are built again, which changes no verdict; an edit leaves a verdict due a check until a shadow job reaches the module.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2528,7 +3029,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 142
+          "y": 167
         },
         "id": 32,
         "options": {
@@ -2559,7 +3060,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform,\n         EXISTS (SELECT 1 FROM modules m\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND m.indexer_version = d.indexer_version AND m.created_at = d.node_built_at) AS current\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, r.current, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n), reasons AS (\n  SELECT realm_url, module_url, name, reason->>'code' AS code, bool_or(reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog, bool_or(current) AS current\n    FROM rejected, jsonb_array_elements(reasons) AS reason\n   GROUP BY 1, 2, 3, 4\n)\nSELECT x.code AS reason,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) AS definitions,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) FILTER (WHERE x.current) AS current,\n       count(DISTINCT x.realm_url) AS definition_realms,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) FILTER (WHERE x.from_catalog) AS from_catalog,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM reasons x\n  JOIN held h USING (realm_url, module_url, name)\n GROUP BY 1\n ORDER BY cards DESC, definitions DESC\n LIMIT 200;",
+            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform,\n         EXISTS (SELECT 1 FROM modules m, jsonb_each(m.definitions) AS e(key, value)\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND right(e.key, length(d.name) + 1) = '/' || d.name\n                  AND e.value->>'sourceHash' = d.source_hash AND e.value->>'definitionHash' = d.definition_hash\n                  AND (coalesce(e.value->'definition'->'translation'->>'status', '') = 'rejected') = (d.verdict = 'rejected')) AS current\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, r.current, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n), reasons AS (\n  SELECT realm_url, module_url, name, reason->>'code' AS code, bool_or(reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog, bool_or(current) AS current\n    FROM rejected, jsonb_array_elements(reasons) AS reason\n   GROUP BY 1, 2, 3, 4\n)\nSELECT x.code AS reason,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) AS definitions,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) FILTER (WHERE x.current) AS current,\n       count(DISTINCT x.realm_url) AS definition_realms,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) FILTER (WHERE x.from_catalog) AS from_catalog,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM reasons x\n  JOIN held h USING (realm_url, module_url, name)\n GROUP BY 1\n ORDER BY cards DESC, definitions DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2571,7 +3072,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. `from_catalog` says whether any of its reasons is in a catalog module. `current` is true when the verdict is about the Node entry now in `modules`. The others were checked against an entry that is gone, after an edit, a restart or a deploy, so they may be out of date until a shadow job reaches the module again.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. `from_catalog` says whether any of its reasons is in a catalog module. `current` is true when the verdict holds for a Node entry now in `modules`: one with the hashes the verdict was checked against. A restart or a deploy drops the entries until they are built again, which changes no verdict; an edit leaves a verdict due a check until a shadow job reaches the module.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2604,7 +3105,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 151
+          "y": 176
         },
         "id": 33,
         "options": {
@@ -2635,7 +3136,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform,\n         EXISTS (SELECT 1 FROM modules m\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND m.indexer_version = d.indexer_version AND m.created_at = d.node_built_at) AS current\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, r.current, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n)\nSELECT REGEXP_REPLACE(h.module_url, '^https?://', '') || '/' || h.name AS definition,\n       (SELECT string_agg(DISTINCT reason->>'code', ', ') FROM jsonb_array_elements(h.reasons) AS reason) AS reasons,\n       EXISTS (SELECT 1 FROM jsonb_array_elements(h.reasons) AS reason WHERE reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog,\n       h.current,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM held h\n GROUP BY h.realm_url, h.module_url, h.name, h.reasons, h.current\n ORDER BY cards DESC\n LIMIT 200;",
+            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform,\n         EXISTS (SELECT 1 FROM modules m, jsonb_each(m.definitions) AS e(key, value)\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND right(e.key, length(d.name) + 1) = '/' || d.name\n                  AND e.value->>'sourceHash' = d.source_hash AND e.value->>'definitionHash' = d.definition_hash\n                  AND (coalesce(e.value->'definition'->'translation'->>'status', '') = 'rejected') = (d.verdict = 'rejected')) AS current\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, r.current, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n)\nSELECT REGEXP_REPLACE(h.module_url, '^https?://', '') || '/' || h.name AS definition,\n       (SELECT string_agg(DISTINCT reason->>'code', ', ') FROM jsonb_array_elements(h.reasons) AS reason) AS reasons,\n       EXISTS (SELECT 1 FROM jsonb_array_elements(h.reasons) AS reason WHERE reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog,\n       h.current,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM held h\n GROUP BY h.realm_url, h.module_url, h.name, h.reasons, h.current\n ORDER BY cards DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2648,7 +3149,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 160
+          "y": 185
         },
         "id": 34,
         "panels": [],
@@ -2690,7 +3191,7 @@
           "h": 8,
           "w": 16,
           "x": 0,
-          "y": 161
+          "y": 186
         },
         "id": 35,
         "options": {
@@ -2788,7 +3289,7 @@
           "h": 8,
           "w": 8,
           "x": 16,
-          "y": 161
+          "y": 186
         },
         "id": 36,
         "options": {
@@ -2884,7 +3385,7 @@
           "h": 7,
           "w": 24,
           "x": 0,
-          "y": 169
+          "y": 194
         },
         "id": 37,
         "options": {
@@ -2957,7 +3458,7 @@
           "h": 8,
           "w": 10,
           "x": 0,
-          "y": 176
+          "y": 201
         },
         "id": 38,
         "options": {
@@ -3066,7 +3567,7 @@
           "h": 8,
           "w": 14,
           "x": 10,
-          "y": 176
+          "y": 201
         },
         "id": 39,
         "options": {

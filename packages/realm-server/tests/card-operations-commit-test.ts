@@ -150,6 +150,7 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
       import StringField from "@cardstack/base/string";
       import { operation, params, actor, instance, realmConfig, bxl, linkTo } from "@cardstack/base/operations";
       import { Person } from "./person";
+      import { bxl as formula, jq } from "@cardstack/bxl";
 
       export class ReportComment extends FieldDef {
         @field body = contains(StringField);
@@ -165,9 +166,7 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         @field owner = linksTo(() => Person, { searchable: true });
         @field auditor = linksTo(() => Person);
         @field slug = contains(StringField, {
-          computeVia: function (this: ExternalReport) {
-            return (this.headline ?? '').toLowerCase().split(' ').join('-');
-          },
+          computeVia: formula(jq\`js_join(js_split(js_lower(if .headline == null then "" else .headline end); " "); "-")\`),
         });
 
         @operation static escalate = {

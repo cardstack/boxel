@@ -413,7 +413,8 @@ class CardInfoEditor extends GlimmerComponent<EditSignature> {
       .thumbnail-picker-placeholder {
         position: absolute;
         top: 0;
-        left: var(--boxel-sp-sm);
+        /* the text inset of Pret UI's Input, its border included */
+        left: 0.625rem;
         right: 2.5rem;
         height: 100%;
         display: flex;

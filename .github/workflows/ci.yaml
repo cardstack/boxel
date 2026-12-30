@@ -104,6 +104,8 @@ jobs:
               - *shared
             count-js-definitions:
               - 'scripts/count-js-definitions/**'
+              # its reader of the realms' files
+              - 'scripts/prod-realm-files.mts'
               # its psql reader
               - 'scripts/measure-boxel-ui-usage/psql.mts'
               # The serializer registry is read from runtime-common, and
@@ -270,6 +272,9 @@ jobs:
               # (`lib/mcp-docs.ts`).
               - '.claude-plugin/marketplace.json'
               - 'packages/boxel-cli/scripts/boxel-skills.mts'
+              # `scripts/codemod-bxl.ts` signs in to a local realm server with
+              # the CLI's profile, through most of these modules.
+              - 'packages/boxel-cli/src/lib/**'
               - 'packages/postgres/**'
               - 'packages/pretui/**'
               - 'packages/realm-historian/**'

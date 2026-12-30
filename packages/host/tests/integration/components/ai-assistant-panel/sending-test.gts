@@ -11,6 +11,7 @@ import GlimmerComponent from '@glimmer/component';
 
 import { CardDef, Component, contains, field } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import window from 'ember-window-mock';
@@ -85,14 +86,10 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
       static displayName = 'Person';
       @field firstName = contains(StringField);
       @field firstLetterOfTheName = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName[0];
-        },
+        computeVia: bxl(jq`js_index(.firstName; 0)`),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>

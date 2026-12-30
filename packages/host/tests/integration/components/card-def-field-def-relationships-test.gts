@@ -12,6 +12,7 @@ import {
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -300,11 +301,9 @@ module('Integration | CardDef-FieldDef relationships test', function (hooks) {
       @field fullName = contains(StringField);
       @field guestCount = contains(NumberField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: PersonField) {
-          return this.guestCount
-            ? `${this.fullName} + ${this.guestCount}`
-            : this.fullName;
-        },
+        computeVia: bxl(
+          jq`if js_truthy(.guestCount) then "\(js_string(.fullName)) + \(js_string(.guestCount))" else .fullName end`,
+        ),
       });
     }
 
@@ -400,7 +399,7 @@ module('Integration | CardDef-FieldDef relationships test', function (hooks) {
   test('computed contains field renders embedded in edit format', async function (assert) {
     class ContactCard extends CardDef {
       @field name = contains(StringField, {
-        computeVia: () => 'Marcelius Wilde',
+        computeVia: bxl(jq`"Marcelius Wilde"`),
       });
     }
 
@@ -539,9 +538,7 @@ module('Integration | CardDef-FieldDef relationships test', function (hooks) {
       static displayName = 'Country';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia(this: Country) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
     }
     class Trips extends FieldDef {

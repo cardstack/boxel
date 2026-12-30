@@ -88,6 +88,7 @@ async function execute<I, O, H extends Partial<RealmProcedureHost>>(
     admit(cleared),
     noLimits,
     host,
+    { realm: () => REALM, admittedAs: () => 'allowed' },
   );
   return { executed, cleared };
 }

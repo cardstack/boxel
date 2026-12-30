@@ -5263,6 +5263,7 @@ module(basename(import.meta.filename), function () {
             'auth-proxy.gts': `
               import { contains, field, CardDef, linksTo, Component } from "@cardstack/base/card-api";
               import StringField from "@cardstack/base/string";
+              import { bxl, jq } from "@cardstack/bxl";
               // define a local stand-in type so the consumer realm doesn't need to import provider modules
               export class RemoteArticle extends CardDef {
                 @field title = contains(StringField);
@@ -5270,9 +5271,7 @@ module(basename(import.meta.filename), function () {
               export class AuthProxy extends CardDef {
                 @field linkedArticle = linksTo(RemoteArticle);
                 @field articleTitle = contains(StringField, {
-                  computeVia(this: AuthProxy) {
-                    return this.linkedArticle?.title;
-                  },
+                  computeVia: bxl(jq\`.linkedArticle.title\`),
                 });
                 static isolated = class extends Component<typeof this> {
                   <template>
@@ -5831,6 +5830,7 @@ module(basename(import.meta.filename), function () {
               query: { filter: { eq: { name: "Beta" } } },
             });
             @field leadName = contains(StringField, {
+              // @js-compute-fixture: throws without the query's rows, where a formula gives null
               computeVia: function (this: Lead) {
                 return this.people[0].name;
               },
@@ -10860,13 +10860,12 @@ module(basename(import.meta.filename), function () {
           import { CardDef, field, contains, linksTo, Component } from '@cardstack/base/card-api';
           import StringField from '@cardstack/base/string';
           import { Detail } from '${childRealmURL}detail';
+          import { bxl, jq } from '@cardstack/bxl';
           export class ChildConfig extends CardDef {
             static displayName = 'Child Config';
             @field detail = linksTo(Detail);
             @field derivedInfo = contains(StringField, {
-              computeVia: function () {
-                try { return this.detail?.info ?? null; } catch(e) { return null; }
-              },
+              computeVia: bxl(jq\`if .detail.info == null then null else .detail.info end\`),
             });
             static isolated = class extends Component<typeof this> {
               <template><div data-test-child><@fields.detail /><span>{{@model.derivedInfo}}</span></div></template>
@@ -11113,6 +11112,7 @@ module(basename(import.meta.filename), function () {
                 static displayName = "Owner";
                 @field friend = linksTo(Person);
                 @field friendName = contains(StringField, {
+                  // @js-compute-fixture: throws when its link is broken, where a formula gives null
                   computeVia: function() {
                     return this.friend.name;
                   }

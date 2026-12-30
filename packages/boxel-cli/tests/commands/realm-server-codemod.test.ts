@@ -1,7 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import jwt from 'jsonwebtoken';
 
-import { startCodemodDryRuns } from '../../src/commands/realm-server/codemod.js';
+import {
+  changeCodemodBatch,
+  releaseCodemodNotices,
+  startCodemodBatch,
+  startCodemodDryRuns,
+} from '../../src/commands/realm-server/codemod.js';
 
 const SEED = 'a realm secret seed for tests';
 
@@ -35,6 +40,68 @@ describe('boxel realm-server codemod', () => {
       });
     },
   );
+
+  it('starts a batch and changes the open one', async () => {
+    let requests: unknown[] = [];
+    let options = {
+      realmServerUrl: 'https://realms.example.test',
+      realmSecretSeed: SEED,
+      fetch: (async (url: string, init: RequestInit) => {
+        requests.push([init.method, url, JSON.parse(init.body as string)]);
+        return Response.json({});
+      }) as unknown as typeof globalThis.fetch,
+    };
+
+    await startCodemodBatch({
+      ...options,
+      realms: { next: 10 },
+      atOnce: 2,
+      waiveNotice: true,
+    });
+    await startCodemodBatch({
+      ...options,
+      realms: { realmURLs: ['https://realms.example.test/a/b/'] },
+      includeReverted: true,
+    });
+    await changeCodemodBatch({ ...options, action: 'pause' });
+
+    let batches = 'https://realms.example.test/_codemod/batches';
+    expect(requests).toEqual([
+      ['POST', batches, { next: 10, atOnce: 2, waiveNotice: true }],
+      [
+        'POST',
+        batches,
+        {
+          realmURLs: ['https://realms.example.test/a/b/'],
+          includeReverted: true,
+        },
+      ],
+      ['PATCH', `${batches}/open`, { action: 'pause' }],
+    ]);
+  });
+
+  it('asks the realm server to release notices with an operator token for codemod', async () => {
+    let request: { url: string; init: RequestInit } | undefined;
+    let answer = await releaseCodemodNotices({
+      realmServerUrl: 'https://realms.example.test',
+      realmSecretSeed: SEED,
+      realms: { all: true },
+      fetch: (async (url: string, init: RequestInit) => {
+        request = { url, init };
+        return Response.json({ released: 2, alreadyReleased: 1 });
+      }) as unknown as typeof globalThis.fetch,
+    });
+
+    expect(answer).toEqual({ released: 2, alreadyReleased: 1 });
+    expect(request!.url).toBe(
+      'https://realms.example.test/_codemod/notice-releases',
+    );
+    expect(JSON.parse(request!.init.body as string)).toEqual({ all: true });
+    let token = new Headers(request!.init.headers)
+      .get('Authorization')!
+      .replace(/^Bearer /, '');
+    expect(jwt.verify(token, SEED)).toMatchObject({ operator: 'codemod' });
+  });
 
   it('reports a refused call with its status', async () => {
     await expect(

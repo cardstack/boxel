@@ -124,8 +124,8 @@ const SERVER_PROBES: ServerProbe[] = [
     contentType: SupportedMimeType.JSON,
     body: 'not json',
   },
-  // The samples of the routes a user's own token reaches behind
-  // `jwtMiddleware` alone, with a read and a write scope over OAuth.
+  // The routes an OAuth scope maps that Clear admits a user to, at read and
+  // at write.
   {
     label: 'GET /_user-display-name (read)',
     lands: 'GET /_user-display-name',
@@ -138,6 +138,35 @@ const SERVER_PROBES: ServerProbe[] = [
     lands: 'PATCH /_user-realms',
     method: 'PATCH',
     path: '/_user-realms',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  // The sample of the routes the Boxel API maps at write whose procedure
+  // refuses an `/mcp` caller (`refusesConnector`).
+  {
+    label: 'POST /_boxel-claimed-domains (write, refuses the connector)',
+    lands: 'POST /_boxel-claimed-domains',
+    method: 'POST',
+    path: '/_boxel-claimed-domains',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: 'not json',
+  },
+  // The routes no OAuth scope maps that Clear admits a user to, at read and
+  // at write.
+  {
+    label: 'GET /_user (read, no OAuth scope maps it)',
+    lands: 'GET /_user',
+    method: 'GET',
+    path: '/_user',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    label: 'POST /_user (write, no OAuth scope maps it)',
+    lands: 'POST /_user',
+    method: 'POST',
+    path: '/_user',
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
@@ -313,6 +342,22 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSON,
   },
   {
+    label: 'POST /_codemod/batches',
+    lands: 'POST /_codemod/batches',
+    method: 'POST',
+    path: '/_codemod/batches',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'PATCH /_codemod/batches/open',
+    lands: 'PATCH /_codemod/batches/open',
+    method: 'PATCH',
+    path: '/_codemod/batches/open',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: `GET ${PLATFORM_SECRETS_PATH}`,
     lands: `GET ${PLATFORM_SECRETS_PATH}`,
     method: 'GET',
@@ -399,6 +444,14 @@ const SERVER_PROBES: ServerProbe[] = [
     lands: 'GET /_invite-check',
     method: 'GET',
     path: '/_invite-check',
+  },
+  {
+    label: 'POST /_handoff-redeem',
+    lands: 'POST /_handoff-redeem',
+    method: 'POST',
+    path: '/_handoff-redeem',
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
   },
   {
     label: 'POST /_worker-request',
@@ -561,6 +614,26 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
   },
   {
+    // The realm's administrators, whom Clear admits at read. None of the
+    // realms has a report, so each of them is answered 404.
+    label: 'GET /_codemod-report (administrators, read)',
+    lands: 'GET /_codemod-report',
+    method: 'GET',
+    path: '/_codemod-report?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The realm is read from the body, and its administrators are admitted at
+    // write.
+    label: 'POST /_codemod-notices/dismiss (administrators, write)',
+    lands: 'POST /_codemod-notices/dismiss',
+    method: 'POST',
+    path: '/_codemod-notices/dismiss',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: (realmURL) => JSON.stringify({ realm: realmURL, version: 'any' }),
+  },
+  {
     label: 'QUERY /_federated-info',
     lands: '* /_federated-info',
     method: 'QUERY',
@@ -717,19 +790,48 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
     });
   }
 
-  test('POST /_create-realm is cleared as its procedure’s descriptor declares', async function (assert) {
+  test('each route served from a procedure is cleared as its descriptor declares', async function (assert) {
     let { realmServer } = matrix.current();
-    let route = realmServer.routeFor('POST', '/_create-realm');
-    let options = route?.guards.find(
-      ({ guard }) => guard === 'cleared',
-    )?.options;
+    for (let [method, path, level] of [
+      ['POST', '/_create-realm', 'write'],
+      ['POST', '/_run-command', 'write'],
+      ['GET', '/_user', 'read'],
+      ['POST', '/_user', 'write'],
+      ['GET', '/_user-display-name', 'read'],
+      ['PATCH', '/_user-realms', 'write'],
+      ['POST', '/_stripe-session', 'write'],
+    ] as const) {
+      let route = realmServer.routeFor(method, path);
+      let options = route?.guards.find(
+        ({ guard }) => guard === 'cleared',
+      )?.options;
+      assert.deepEqual(
+        {
+          level: options?.level,
+          target: options?.target,
+          callers: options?.callers,
+        },
+        { level, target: 'caller', callers: 'user' },
+        `${method} ${path}`,
+      );
+    }
+    let inviteCheck = realmServer
+      .routeFor('GET', '/_invite-check')
+      ?.guards.find(({ guard }) => guard === 'cleared')?.options;
     assert.deepEqual(
       {
-        level: options?.level,
-        target: options?.target,
-        callers: options?.callers,
+        level: inviteCheck?.level,
+        target: inviteCheck?.target,
+        callers: inviteCheck?.callers,
+        service: inviteCheck?.service,
       },
-      { level: 'write', target: 'caller', callers: 'user' },
+      {
+        level: 'read',
+        target: 'server',
+        callers: 'service',
+        service: { name: 'homeserver' },
+      },
+      'GET /_invite-check',
     );
   });
 
