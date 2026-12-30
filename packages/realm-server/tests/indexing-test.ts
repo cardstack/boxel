@@ -53,7 +53,7 @@ import {
   settlePrerenderHtmlJobs,
   typeForIndexEntry,
 } from './helpers/indexing.ts';
-import { sharesNameWithModule, testRowParity } from './helpers/row-parity.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import stripScopedCSSAttributes from '@cardstack/runtime-common/helpers/strip-scoped-css-attributes';
 import { basename, join } from 'path';
 import { utimesSync } from 'fs';
@@ -1963,12 +1963,6 @@ module(basename(import.meta.filename), function () {
     // Last of the tests on this realm: it writes to the realm's permissions.
     testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
       knownGaps: {
-        ...Object.fromEntries(
-          ['atom-boom', 'boom', 'embedded-boom', 'fitted-boom'].map((name) => [
-            `${name}.json`,
-            sharesNameWithModule(`${testRealm}${name}`),
-          ]),
-        ),
         'boom2.json': {
           why: 'a template that does not compile fails the whole module in the browser, and Node compiles none',
           differences: [

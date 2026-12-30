@@ -43,16 +43,6 @@ export interface KnownGap {
   differences: string[];
 }
 
-// For a card whose file has the name of its type's module, such as
-// `home.json` beside `home.gts`. `module` is the module's URL without its
-// extension.
-export function sharesNameWithModule(module: string): KnownGap {
-  return {
-    why: 'the browser takes the module for the card itself and leaves it out of the deps, by which an edit to a module finds the cards to index again; Node has the dep',
-    differences: [`deps (whole column) ${module}, only in Node`],
-  };
-}
-
 export interface RealmRowParityOptions {
   // The files to compare, by path in the realm. Defaults to every file the
   // realm's index has a live row for.
