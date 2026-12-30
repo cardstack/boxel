@@ -372,15 +372,15 @@ export class Button extends Component<ButtonSignature> {
             );
           }
         }
-        /* A trigger keeps a fill while its popup is open, hovered or not.
-           aria-expanded alone would also match disclosure buttons, whose
-           content can stay open for good. BoxelDropdown's triggers have no
-           aria-haspopup, so data-ebd-id identifies those. */
+        /* A trigger keeps a fill while its popup is open. aria-expanded alone
+           would also match disclosure buttons, whose content can stay open
+           for good. BoxelDropdown's triggers have no aria-haspopup, so
+           data-ebd-id identifies those. */
         .pretui-btn[aria-expanded='true']:is(
             [aria-haspopup],
             [data-ebd-id]
           ):not(:disabled, [aria-disabled='true']) {
-          background: var(
+          background-color: var(
             --pretui-button-bg-hover,
             var(
               --pretui-btn-surface-open,
@@ -395,6 +395,22 @@ export class Button extends Component<ButtonSignature> {
             --pretui-button-fg-hover,
             var(--pretui-btn-text-hover, var(--pretui-btn-text, inherit))
           );
+        }
+        /* the hover fill wins over the open one; an appearance with no hover
+           fill, such as outlined, keeps its open fill under the pointer */
+        @media (hover: hover) {
+          .pretui-btn[aria-expanded='true']:is(
+              [aria-haspopup],
+              [data-ebd-id]
+            ):hover:not(:disabled, [aria-disabled='true']) {
+            background-color: var(
+              --pretui-button-bg-hover,
+              var(
+                --pretui-btn-surface-hover,
+                var(--pretui-btn-surface-open, transparent)
+              )
+            );
+          }
         }
         .pretui-btn:active:not(:disabled, [aria-disabled='true']) {
           transform: translateY(0.5px);
