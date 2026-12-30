@@ -600,7 +600,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
       }
 
-      test('below the handler, a card write and a batch holding one write are refused on every realm: at Clear by the read ceiling without the policy, or, sent as a read, by the batch', async function (assert) {
+      test('below the handler, a card write and a batch holding one write are refused on every realm: at Clear by the read ceiling without the policy, or, sent as a read, before a grant is evaluated for the write', async function (assert) {
         let { caller, access } = seam(APP_USER, ['boxel:read']);
         for (let kind of KINDS) {
           let card = cardURLOf(kind);
@@ -640,14 +640,14 @@ module(basename(import.meta.filename), function (hooks) {
             `${kind}: the policy was never consulted for a batch sent as a write`,
           );
 
-          // Sent as a read, the batch is cleared at read, and the batch
-          // itself refuses the entry that writes. It resolves every entry,
-          // through the policy gate for a caller the ACL declines, before it
-          // looks at what an entry does, so on the policy realm the write's
-          // grant is evaluated, once, even though the write is then refused.
-          // §8.3 test 3 asks that the policy not be consulted for this write,
-          // so that one extra grant is a known gap. Closing it makes the
-          // policy realm's count match the others.
+          // Sent as a read, the batch is cleared at read, and the entry that
+          // writes is refused before any grant is evaluated for it, so the
+          // batch costs what its read costs. A realm whose ACL admits the
+          // caller says the batch should travel as a write. The policy
+          // realm's ACL declines them, so it says only that the write is not
+          // permitted, whether or not its policy grants it: the granted
+          // `update` and the ungranted `delete` get the same answer.
+          let remove = { op: 'invoke', 'boxel:name': 'delete', href: card };
           let beforeRead = consulted(kind);
           let readAlone = await send('read', [read]);
           assert.false(
@@ -661,16 +661,24 @@ module(basename(import.meta.filename), function (hooks) {
           let asRead = await send('read', [read, update]);
           assert.strictEqual(
             isRealmRefusal(asRead) ? asRead.refused : 'saved',
-            'invalid-input',
+            kind === 'policy' ? 'not-found' : 'invalid-input',
             `${kind}: a batch sent as a read refuses its write`,
           );
           assert.strictEqual(
             consulted(kind).predicateEvaluations -
               beforeBoth.predicateEvaluations,
-            readCost + (kind === 'policy' ? 1 : 0),
-            kind === 'policy'
-              ? 'policy: the write the batch refused had its grant evaluated once (a known gap)'
-              : `${kind}: a realm whose ACL admits the caller never asks the policy`,
+            readCost,
+            `${kind}: no grant is evaluated for the write the batch refuses`,
+          );
+          let removing = await send('read', [read, remove]);
+          let answer = (result: unknown) =>
+            isRealmRefusal(result)
+              ? { refused: result.refused, reason: result.reason }
+              : 'saved';
+          assert.deepEqual(
+            answer(removing),
+            answer(asRead),
+            `${kind}: a delete the batch refuses gets the update's answer`,
           );
           assert.strictEqual(
             await storedPerson(kind),
