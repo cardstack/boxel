@@ -486,13 +486,14 @@ async function checkAndRecordRows(
   // Loaded when a job needs it: it brings the module parser, and it can't be
   // evaluated before the package's index, which loads this file.
   let { checkRows } = await import('../shadow-index/check-rows.ts');
+  let overHTTP = taskArgs.getReader(fetch, realmURL);
   let context: RowCheckContext = {
     dbAdapter,
     virtualNetwork,
     realmURL,
     realmUserId: owner,
     fetch,
-    reader: taskArgs.getReader(fetch, realmURL),
+    reader: (await taskArgs.readFromDisk?.(realmURL, overHTTP)) ?? overHTTP,
     realmInfo: await fetchRealmInfo(fetch, realmURL),
     nodeDefinitions,
     settings,

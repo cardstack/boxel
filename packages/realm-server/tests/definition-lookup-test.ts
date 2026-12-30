@@ -4495,9 +4495,6 @@ module(basename(import.meta.filename), function () {
             ? { content: files[path], lastModified: 0, path }
             : undefined;
         },
-        readStream: () => {
-          throw new Error('reader should not stream in this test');
-        },
         mtimes: async () =>
           Object.fromEntries(
             Object.keys(files).map((path) => [`${realmURL}${path}`, 1]),
@@ -4578,9 +4575,6 @@ module(basename(import.meta.filename), function () {
       // signal, so the novel-`.json` disk fallback stays untaken.
       let unusedReader: Reader = {
         readFile: () => {
-          throw new Error('reader should not be consulted in this test');
-        },
-        readStream: () => {
           throw new Error('reader should not be consulted in this test');
         },
         mtimes: () => {
@@ -4689,9 +4683,6 @@ module(basename(import.meta.filename), function () {
       let dottedModule = `${realmURL}components/accordion.usage`;
       let unusedReader: Reader = {
         readFile: () => {
-          throw new Error('reader should not be consulted in this test');
-        },
-        readStream: () => {
           throw new Error('reader should not be consulted in this test');
         },
         mtimes: () => {

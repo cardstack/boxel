@@ -25,6 +25,7 @@ import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
 import sinon from 'sinon';
+import { readFromDisk } from '../lib/disk-reader.ts';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import {
   realmSecretSeed,
@@ -486,6 +487,7 @@ module(basename(import.meta.filename), function (hooks) {
     hooks.beforeEach(async function () {
       onFetch = undefined;
       displayNameInTab = undefined;
+      realmsRootPath = undefined;
       // A deployed realm server's database lists the base realm. The test
       // stack's base realm is in another database.
       await insertPermissions(dbAdapter, new URL(baseRealm.url), {
@@ -553,6 +555,9 @@ module(basename(import.meta.filename), function (hooks) {
       } as Partial<Prerenderer> as Prerenderer;
     }
 
+    // Set for a worker that has the volume the realms' files sit on.
+    let realmsRootPath: string | undefined;
+
     async function checkRowsOf(...urls: string[]): Promise<RowCheckRow[]> {
       await publisher.publish<unknown>({
         jobType: 'shadow_index',
@@ -572,6 +577,9 @@ module(basename(import.meta.filename), function (hooks) {
         nodeVisitSettings: {
           iconsURL: process.env.ICONS_URL ?? 'http://localhost:4206',
         },
+        readFromDisk: realmsRootPath
+          ? readFromDisk({ dbAdapter, realmsRootPath })
+          : undefined,
         createNodeDefinitions: ({ getAuthedFetch }) =>
           makeNodeDefinitions(async (args) => {
             let authedFetch = await getAuthedFetch(args);
@@ -675,6 +683,61 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(event.differences, ['search_doc firstName']);
       assert.notOk(/Secret|Van Gogh/.test(JSON.stringify(events())));
       assert.strictEqual(await boxelIndexFingerprint(), before);
+    });
+
+    // The requests for a file made while `run` runs.
+    async function requestsFor(
+      url: string,
+      run: () => Promise<void>,
+    ): Promise<number> {
+      let requests = 0;
+      let count = async (request: Request) => {
+        if (request.url === url) {
+          requests++;
+        }
+        return null;
+      };
+      virtualNetwork.mount(count, { prepend: true });
+      try {
+        await run();
+      } finally {
+        virtualNetwork.unmount(count);
+      }
+      return requests;
+    }
+
+    test('a visit reads its file once, whether or not the realm recorded a hash of it', async function (assert) {
+      for (let recorded of [true, false]) {
+        if (!recorded) {
+          await dbAdapter.execute(
+            `update realm_file_meta set content_hash = null, content_size = null
+              where realm_url = $1`,
+            { bind: [realm.url] },
+          );
+        }
+        let requests = await requestsFor(mango, async () => {
+          let [row] = await checkRowsOf(mango);
+          assert.strictEqual(row.verdict, 'match');
+          assert.strictEqual(row.node_visit!.diskReadMs, undefined);
+        });
+        assert.strictEqual(requests, 1, `with a recorded hash: ${recorded}`);
+      }
+    });
+
+    test('a worker with the realms’ volume reads the files it visits there', async function (assert) {
+      await dbAdapter.execute(
+        `insert into realm_registry (url, kind, disk_id, owner_username)
+         values ($1, 'bootstrap', $2, 'node-test_realm')
+         on conflict (url) do update set kind = 'bootstrap', disk_id = $2`,
+        { bind: [realm.url, realmPath] },
+      );
+      realmsRootPath = realmPath;
+      let requests = await requestsFor(mango, async () => {
+        let [row] = await checkRowsOf(mango);
+        assert.strictEqual(row.verdict, 'match');
+        assert.true(row.node_visit!.diskReadMs! >= 0);
+      });
+      assert.strictEqual(requests, 0);
     });
 
     test('a job whose files all have no row completes', async function (assert) {

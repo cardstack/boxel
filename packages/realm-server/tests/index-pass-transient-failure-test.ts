@@ -136,9 +136,6 @@ function reader(): Reader {
         path: name,
       };
     },
-    async readStream() {
-      return undefined;
-    },
     async mtimes() {
       return {};
     },

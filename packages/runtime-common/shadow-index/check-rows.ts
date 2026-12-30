@@ -354,6 +354,7 @@ class RowVisitor {
           recordedCreatedAt: async () => undefined,
         },
         jobInfo,
+        keepBytes: true,
         ...quiet,
       });
     } catch (error) {
@@ -378,7 +379,6 @@ class RowVisitor {
       realmURL: new URL(realmURL),
       fileRead,
       claimedAt,
-      reader,
       definitions: nodeDefinitions.lookup,
       links: this.#links,
       jobInfo,
