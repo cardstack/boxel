@@ -146,9 +146,9 @@ export default class HostURLLegacySites extends Component<Signature> {
         gap: var(--boxel-sp-xs);
       }
       .section-title {
-        font-size: var(--boxel-font-size);
+        font-size: var(--boxel-font-size-sm);
         font-weight: 600;
-        line-height: var(--boxel-line-height);
+        line-height: var(--boxel-line-height-sm);
       }
       .muted {
         color: var(--muted-foreground);
@@ -163,9 +163,10 @@ export default class HostURLLegacySites extends Component<Signature> {
         padding: 0;
         list-style: none;
       }
+      /* In a narrow dialog the button goes under the address. */
       .row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
+        display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--boxel-sp-xs) var(--boxel-sp);
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
@@ -174,11 +175,14 @@ export default class HostURLLegacySites extends Component<Signature> {
       }
       .url {
         --pretui-link-ink: var(--foreground);
+        flex: 1 1 14rem;
+        min-width: 0;
         overflow-wrap: break-word;
       }
       .confirm,
       .row-error {
-        grid-column: 1 / -1;
+        flex: 1 1 100%;
+        min-width: 0;
       }
       .row-error {
         color: var(--destructive-ink);

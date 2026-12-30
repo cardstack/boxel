@@ -804,9 +804,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         outline: none;
       }
       .section-title {
-        font-size: var(--boxel-font-size);
+        font-size: var(--boxel-font-size-sm);
         font-weight: 600;
-        line-height: var(--boxel-line-height);
+        line-height: var(--boxel-line-height-sm);
       }
       .rows {
         display: flex;
@@ -816,9 +816,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         padding: 0;
         list-style: none;
       }
+      /* In a narrow dialog the buttons go under the address. */
       .row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
+        display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--boxel-sp-xs) var(--boxel-sp);
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
@@ -827,6 +828,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       }
       .row-main {
         display: flex;
+        flex: 1 1 14rem;
         flex-wrap: wrap;
         align-items: center;
         gap: var(--boxel-sp-xs);
@@ -835,10 +837,13 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       .row-actions {
         display: flex;
         gap: var(--boxel-sp-xs);
-        justify-content: flex-end;
+      }
+      .confirm,
+      .row-error {
+        flex: 1 1 100%;
+        min-width: 0;
       }
       .row-error {
-        grid-column: 1 / -1;
         color: var(--destructive-ink);
         font-size: var(--boxel-font-size-sm);
         line-height: var(--boxel-line-height-sm);
@@ -849,9 +854,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       }
       .explain {
         --pretui-tooltip-measure: 20rem;
-      }
-      .confirm {
-        grid-column: 1 / -1;
       }
       .confirm-text {
         margin: 0 0 var(--boxel-sp-xs);
