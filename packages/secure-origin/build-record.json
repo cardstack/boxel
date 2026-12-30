@@ -1559,10 +1559,6 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/1fb3f482b5.css"
-        },
-        {
-          "package": "@cardstack/pretui@0.0.0",
           "module": "components/346341db8e.css"
         },
         {
@@ -1596,6 +1592,10 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/b640b40f8a.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "components/be421e5ef7.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2179,7 +2179,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/chip.gts",
-          "sha256": "38b202e7be252ed52370f89d08ad1ed69d855a34ba64e32c70b626023cc94894",
+          "sha256": "c0b01dfa2aa03811de4247c8594f2d7d1f8298fb020c3473436127a1a7c83636",
           "size": 1365
         },
         {

@@ -196,7 +196,6 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
     <style scoped>
       @layer PretComponent {
         .pretui-error-summary {
-          --pretui-issue-hue: var(--pretui-issue-error, var(--destructive));
           display: grid;
           gap: var(--space-3, 8px);
           padding: var(--space-4, 11px) var(--space-4, 11px)
@@ -204,13 +203,13 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
           border-radius: var(--radius-surface, 10px);
           background: color-mix(
             in oklch,
-            var(--pretui-issue-hue) var(--pretui-chip-mix, 10%),
+            var(--destructive) var(--pretui-chip-mix, 10%),
             var(--card)
           );
           box-shadow: var(
             --pretui-shadow-card,
             0 0 0 1px
-              color-mix(in oklch, var(--pretui-issue-hue) 28%, var(--border))
+              color-mix(in oklch, var(--destructive) 28%, var(--border))
           );
           font-size: var(--text-ui-md, 12.5px);
           letter-spacing: var(--track-ui, 0.01em);

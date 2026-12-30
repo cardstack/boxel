@@ -109,11 +109,11 @@ export class FieldError extends Component<FieldErrorSignature> {
           min-width: 0;
         }
         .pretui-field-error[data-severity='warning'] {
-          --pretui-issue-hue: var(--pretui-issue-warning, var(--warning, var(--boxel-warning)));
+          --pretui-issue-hue: var(--warning, var(--boxel-warning));
           --_issue-ink: var(--warning-ink);
         }
         .pretui-field-error[data-severity='info'] {
-          --pretui-issue-hue: var(--pretui-issue-info, var(--pretui-info, var(--boxel-blue)));
+          --pretui-issue-hue: var(--pretui-info, var(--boxel-blue));
           --_issue-ink: var(--info-ink);
         }
         .pretui-field-error-glyph {

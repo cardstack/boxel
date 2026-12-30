@@ -381,7 +381,7 @@ export class FormSection
           min-width: 0;
         }
         .pretui-formsection-badge {
-          --pretui-issue-hue: var(--pretui-issue-error, var(--destructive));
+          --pretui-issue-hue: var(--destructive);
           flex: none;
           padding: 0 6px;
           border-radius: 4px;
@@ -401,7 +401,7 @@ export class FormSection
             color-mix(in oklch, var(--pretui-issue-hue) 28%, var(--border));
         }
         .pretui-formsection-badge[data-severity='warning'] {
-          --pretui-issue-hue: var(--pretui-issue-warning, var(--warning, var(--boxel-warning)));
+          --pretui-issue-hue: var(--warning, var(--boxel-warning));
           color: var(--warning-ink);
         }
         .pretui-formsection-actions {

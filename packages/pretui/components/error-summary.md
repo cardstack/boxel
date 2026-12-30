@@ -53,8 +53,8 @@ Gaps:
 
 ## Theming
 
-`--destructive` over `--card` for the panel's tint, and with `--border` for its ring; `--destructive-ink` for the icon, heading and error rows, `--warning-ink` and `--info-ink` for the advisory rows, and `--muted-foreground` for the intro, plus **Token**'s tokens when rule provenance is shown.
+`--destructive` over `--card` for the panel's tint, and with `--border` for its ring; `--destructive-ink` for the icon, heading and error rows, `--warning-ink` and `--info-ink` for the advisory rows, and `--muted-foreground` for the intro. The "no field on this form" badge takes `--inset`, `--muted-foreground` and `--font-mono`, and focus takes `--ring`.
 
-Severity is carried by a glyph and a hue, as in **Alert**, so a field message, a summary row and a banner about the same thing read as one system. A theme that retunes those hues must retune them in all three places or the correspondence breaks — and because severity is conveyed by glyph _and_ hue, it survives WCAG 1.4.1 even if a theme's hues collapse.
+A row's color is its only severity mark, and it is the same ink as that severity's field message, so a theme that sets `--destructive-ink`, `--warning-ink` or `--info-ink` recolors both. With `@showAdvisory`, blocking and advisory rows therefore differ by color alone, which fails WCAG 1.4.1.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
