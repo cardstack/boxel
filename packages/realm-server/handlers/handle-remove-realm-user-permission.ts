@@ -3,11 +3,11 @@ import {
   fetchRealmPermissions,
   insertPermissions,
   logger,
+  namedRealmUsers,
   param,
   query,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
-import { REALMS_LIST_UPDATED_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import {
   sendResponseForBadRequest,
   setContextResponse,
@@ -26,10 +26,8 @@ import {
   resolveAdminCreds,
 } from '../synapse.ts';
 import { withWorkspaceListLock } from '../lib/workspace-list.ts';
-import {
-  dropCachesOfEveryoneGrant,
-  usersAffectedByGrant,
-} from '../lib/everyone-grant.ts';
+import { dropCachesOfEveryoneGrant } from '../lib/everyone-grant.ts';
+import { notifyRealmsListUpdated } from './archive-realm-utils.ts';
 
 const log = logger('realm-server');
 
@@ -155,15 +153,13 @@ export default function handleRemoveRealmUserPermission({
     // signal, so the realm leaves the workspace chooser without a reload.
     // Best-effort: a delivery failure must not fail the removal, and
     // `sendEvent` is a no-op when the user has no session room.
-    for (let userToNotify of usersAffectedByGrant(user, currentPermissions)) {
-      try {
-        await sendEvent(userToNotify, REALMS_LIST_UPDATED_EVENT_TYPE);
-      } catch (e: any) {
-        log.warn(
-          `[grafana-remove-realm-user-permission] failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} to ${userToNotify}: ${e?.message ?? String(e)}`,
-        );
-      }
-    }
+    // A change to the `*` row moves the realm's events between its event room
+    // and session rooms, so every user the realm names asks again which room
+    // to listen in.
+    await notifyRealmsListUpdated(
+      sendEvent,
+      isEveryone ? namedRealmUsers(currentPermissions) : [user],
+    );
 
     // A legacy session lists its workspaces from the user's matrix
     // `app.boxel.realms` account_data, so the realm is taken out of that list

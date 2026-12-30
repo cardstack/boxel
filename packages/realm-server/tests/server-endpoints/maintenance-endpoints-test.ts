@@ -32,6 +32,7 @@ import {
   matrixRegistrationSecret,
   matrixURL,
   realmSecretSeed,
+  realmServerTestMatrix,
   waitUntil,
 } from '../helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
@@ -47,7 +48,13 @@ import {
   APP_BOXEL_REALMS_EVENT_TYPE,
   APP_BOXEL_REALM_SERVERS_EVENT_TYPE,
 } from '@cardstack/runtime-common';
-import { setupServerEndpointsTest, testRealmURL } from './helpers.ts';
+import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import {
+  createRealmServerSession,
+  receivedRealmsListUpdated,
+  setupServerEndpointsTest,
+  testRealmURL,
+} from './helpers.ts';
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
 
 module(`server-endpoints/${basename(import.meta.filename)}`, function () {
@@ -2634,7 +2641,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
   module(
     'Realm Server Endpoints (realm with a read-only public grant)',
     function (hooks) {
-      let writer = '@op-test-removed-writer:localhost';
+      // An account the test homeserver has, so it can hold a session room.
+      let writer = '@test_realm:localhost';
       let context = setupServerEndpointsTest(hooks, {
         // `'*'` is read-only so a write presents the writer's realm session
         // rather than short-circuiting on a world-write grant.
@@ -2777,6 +2785,61 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
+      function removeEveryoneGrant() {
+        return context.request
+          .post(
+            `/_grafana-remove-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=${encodeURIComponent('*')}`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`);
+      }
+
+      test('removing the * grant tells the users the realm names', async function (assert) {
+        let matrixClient = new MatrixClient({
+          serverName: 'localhost',
+          matrixURL: realmServerTestMatrix.url,
+          username: 'test_realm',
+          seed: realmSecretSeed,
+        });
+        await matrixClient.login();
+        let { sessionRoom } = await createRealmServerSession(
+          matrixClient,
+          context.request,
+        );
+        let { joined_rooms: rooms } = await matrixClient.getJoinedRooms();
+        if (!rooms.includes(sessionRoom)) {
+          await matrixClient.joinRoom(sessionRoom);
+        }
+
+        let removal = await removeEveryoneGrant();
+        assert.strictEqual(removal.status, 200, 'removal HTTP 200');
+        assert.true(
+          await receivedRealmsListUpdated(matrixClient, sessionRoom),
+          'a realms-list-updated event reached the writer’s session room',
+        );
+      });
+
+      // A stored event room the realm server isn't in shows that the removal
+      // brings the realm's room in step with its grants, which forgets it.
+      test('removing the * grant syncs the realm event room', async function (assert) {
+        await insertRealmEventRoom(
+          context.dbAdapter,
+          testRealmURL.href,
+          '!not-a-room:localhost',
+        );
+        let removal = await removeEveryoneGrant();
+        assert.strictEqual(removal.status, 200, 'removal HTTP 200');
+        let storedRoom = async () =>
+          (await fetchRealmEventRoom(context.dbAdapter, testRealmURL.href))
+            .roomId;
+        await waitUntil(async () => !(await storedRoom()), {
+          timeout: 3000,
+          timeoutMessage: 'expected the unusable event room to be forgotten',
+        });
+        assert.notOk(await storedRoom(), 'the room is forgotten');
+      });
+
       test('the * grant of a system realm is not removed', async function (assert) {
         await context.dbAdapter.execute(
           `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
@@ -2784,13 +2847,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
              ON CONFLICT (url) DO UPDATE SET kind = 'bootstrap'`,
           { bind: [testRealmURL.href] },
         );
-        let removal = await context.request
-          .post(
-            `/_grafana-remove-realm-user-permission` +
-              `?realm=${encodeURIComponent(testRealmURL.href)}` +
-              `&user=${encodeURIComponent('*')}`,
-          )
-          .set('Authorization', `Bearer ${grafanaSecret}`);
+        let removal = await removeEveryoneGrant();
         assert.strictEqual(removal.status, 400, 'HTTP 400 status');
         let perms = await fetchRealmPermissions(
           context.dbAdapter,
