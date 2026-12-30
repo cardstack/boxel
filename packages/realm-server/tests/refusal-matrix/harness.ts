@@ -169,7 +169,7 @@ function personCard(firstName: string) {
 
 // The policy realm's own policy: anyone who isn't signed in may read its
 // people, and the stranger may read them, read their source, and change them.
-function policyCard(realmURL: string) {
+export function policyCard(realmURL: string) {
   let targetType = { module: `${realmURL}person`, name: 'Person' };
   return JSON.stringify({
     data: {
