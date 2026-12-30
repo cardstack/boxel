@@ -28963,12 +28963,15 @@ export class Realm {
     let realmConfigCardId = rri(
       this.#virtualNetwork.unresolveURL(realmConfigCardURL.href),
     );
-    let nameIsFromFile = false;
+    let fileDecidesName = false;
     try {
       let cardFilePath: LocalPath = this.paths.local(
         this.paths.fileURL('realm.json'),
       );
       let cardFile = await this.readFileAsText(cardFilePath, undefined);
+      // A realm whose file is gone has no name. Its row still gives the old one
+      // until the pass that deletes it commits.
+      fileDecidesName = !cardFile;
       if (cardFile?.content) {
         let cardDoc = JSON.parse(cardFile.content) as {
           data?: { attributes?: Record<string, unknown> };
@@ -28982,7 +28985,7 @@ export class Realm {
         // pass commits the row of `realm.json`, so the row would give it the
         // old name for good.
         realmInfo.name = realmNameIn(cardDoc);
-        nameIsFromFile = true;
+        fileDecidesName = true;
         if ('backgroundURL' in attrs) {
           realmInfo.backgroundURL =
             typeof attrs.backgroundURL === 'string'
@@ -29040,7 +29043,7 @@ export class Realm {
           unknown
         >;
         let cardInfo = (attrs.cardInfo ?? {}) as Record<string, unknown>;
-        if (!nameIsFromFile && typeof cardInfo.name === 'string') {
+        if (!fileDecidesName && typeof cardInfo.name === 'string') {
           realmInfo.name = cardInfo.name;
         }
         if ('backgroundURL' in attrs) {

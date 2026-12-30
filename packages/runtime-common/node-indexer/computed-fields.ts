@@ -648,10 +648,10 @@ export class ComputedFieldsPass {
     let name: unknown;
     if (read.status === 'found') {
       name = realmNameIn(JSON.parse(read.content));
-    } else if (realm.isIndexingRealm) {
-      name = realmInfo?.name;
     } else if (read.status === 'not-found') {
       name = UNNAMED_REALM;
+    } else if (realm.isIndexingRealm) {
+      name = realmInfo?.name;
     }
     return { name: typeof name === 'string' ? name : null, source };
   }

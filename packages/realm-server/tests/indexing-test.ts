@@ -3093,7 +3093,7 @@ module(basename(import.meta.filename), function () {
         );
       });
 
-      test('renaming the realm indexes the cards that read its name, with the new one', async function (assert) {
+      test('renaming the realm, or deleting its config, indexes the cards that read its name, with the new one', async function (assert) {
         let instance = (
           name: string,
           relationships: Record<string, { links: { self: string } }> = {},
@@ -3125,7 +3125,7 @@ module(basename(import.meta.filename), function () {
             [
               'branch.gts',
               `
-              import { contains, field, linksTo, CardDef, StringField } from "@cardstack/base/card-api";
+              import { contains, field, linksTo, realmInfo, CardDef, Component, StringField } from "@cardstack/base/card-api";
               import { bxl } from "@cardstack/bxl";
               export class Branch extends CardDef {
                 @field office = contains(StringField, { computeVia: bxl\`realmName() & " office"\` });
@@ -3135,7 +3135,12 @@ module(basename(import.meta.filename), function () {
                 @field stopName = contains(StringField, { computeVia: bxl\`Stop.Office\` });
                 @field stopRealm = contains(StringField, { computeVia: bxl\`Stop | realmName()\` });
               }
-              export class Plain extends CardDef {}
+              export class Sign extends CardDef {
+                static isolated = class Isolated extends Component<typeof this> {
+                  get name() { return this.args.model[realmInfo]?.name; }
+                  <template>Welcome to {{this.name}}</template>
+                };
+              }
             `,
             ],
             ['east.json', instance('Branch')],
@@ -3143,7 +3148,7 @@ module(basename(import.meta.filename), function () {
               'tour.json',
               instance('Tour', { stop: { links: { self: './east' } } }),
             ],
-            ['plain.json', instance('Plain')],
+            ['sign.json', instance('Sign')],
           ]),
         );
         let rowOf = async (file: string) => {
@@ -3165,7 +3170,20 @@ module(basename(import.meta.filename), function () {
           (await rowOf('east.json')).attributes.office,
           'Harbor office',
         );
-        let plain = await rowOf('plain.json');
+        let sign = await rowOf('sign.json');
+        await settlePrerenderHtmlJobs(testDbAdapter, testRealm);
+        let signHTML = await prerenderedHtmlRowFor(
+          testDbAdapter,
+          `${testRealm}sign.json`,
+        );
+        assert.true(
+          signHTML!.isolated_html!.includes('Welcome to Harbor'),
+          'the template reads the name',
+        );
+        assert.false(
+          signHTML!.deps!.includes(`${testRealm}realm.json`),
+          'a template’s read of the name is not a dependency',
+        );
 
         await realm.write('realm.json', config('Airport'));
 
@@ -3179,9 +3197,20 @@ module(basename(import.meta.filename), function () {
           { stopName: 'Airport office', stopRealm: 'Airport' },
         );
         assert.strictEqual(
-          (await rowOf('plain.json')).generation,
-          plain.generation,
-          'a card that doesn’t read the name isn’t indexed again',
+          (await rowOf('sign.json')).generation,
+          sign.generation,
+          'a card whose computed fields don’t read the name isn’t indexed again',
+        );
+
+        await realm.delete('realm.json');
+
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.office,
+          'Unnamed Workspace office',
+        );
+        assert.strictEqual(
+          (await rowOf('tour.json')).attributes.stopRealm,
+          'Unnamed Workspace',
         );
       });
 

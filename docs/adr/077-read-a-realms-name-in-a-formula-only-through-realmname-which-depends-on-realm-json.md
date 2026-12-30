@@ -5,9 +5,13 @@ scope:
   - packages/bxl/src/bxl/bridge/card-input-native.ts
   - packages/bxl/src/bxl/bridge/linked-cards.ts
   - packages/base/card-api.gts
+  - packages/host/app/lib/gc-card-store.ts
+  - packages/host/app/routes/render.ts
   - packages/host/app/services/realm.ts
+  - packages/host/app/services/store.ts
   - packages/runtime-common/realm.ts
   - packages/runtime-common/realm-name.ts
+  - packages/runtime-common/index-runner/linked-card-reader.ts
   - packages/runtime-common/node-indexer/computed-fields.ts
 ---
 
@@ -37,8 +41,9 @@ or a tool that reads realm info MUST NOT add it.
 ### 1.3. The file decides the name
 
 Every reader MUST take the name from `realm.json` when it can read the file,
-and not from the file's index row. A prerender tab MUST NOT compute from realm
-info it read in an earlier render scope.
+and not from the file's index row. A realm without the file is unnamed, whatever
+the row says. A prerender tab MUST NOT compute from realm info it read in an
+earlier render scope.
 
 ## 2. Rationale
 
