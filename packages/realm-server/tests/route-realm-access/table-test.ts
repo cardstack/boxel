@@ -20,6 +20,7 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 import type {
   AtomicWriteOperation,
   RealmAccess,
+  RealmAccessCall,
   SearchEntriesInput,
 } from '@cardstack/mcp-server/src/realm-access';
 import type { RealmServerMcpCaller } from '../../lib/mcp-telemetry.ts';
@@ -54,8 +55,8 @@ import {
 } from '../refusal-matrix/harness.ts';
 import { compareCell, normalizer, sideDuring, type Side } from './harness.ts';
 
-// Every route served from a procedure, and the connector's `RealmAccess` call
-// that shares it, answer alike (ADR 055 §1.5, ADR 057 §1.1): for each caller,
+// A route served from a procedure, and the connector's `RealmAccess` call that
+// shares it, answer alike (ADR 055 §1.5, ADR 057 §1.1): for each caller,
 // call and realm, what the route's procedure answered (`Executed`: the result
 // beside the clearance it ran under, or the refusal) equals what the
 // connector's did, before either encodes it (`harness.ts`).
@@ -73,6 +74,44 @@ import { compareCell, normalizer, sideDuring, type Side } from './harness.ts';
 // A write lands under a directory of each side's own, so one side's write
 // never meets the other's, and the directory is named alike when the two
 // are compared.
+
+// Which `RealmAccess` calls the table has rows for, and why each other call
+// has none. A call added to `RealmAccess` fails to compile here until it is
+// given rows or a reason.
+const COVERAGE: Record<RealmAccessCall, 'covered' | { leftOut: string }> = {
+  listWorkspaces: 'covered',
+  searchCards: 'covered',
+  searchEntries: 'covered',
+  readCard: 'covered',
+  readFile: 'covered',
+  listDirectory: 'covered',
+  runOperations: 'covered',
+  atomicWrite: 'covered',
+  writeSource: 'covered',
+  writeBinary: 'covered',
+  deleteCard: 'covered',
+  deleteFile: 'covered',
+  lint: 'covered',
+  checkCapabilities: 'covered',
+  indexingErrors: 'covered',
+  readDefinition: {
+    leftOut:
+      "`GET /_definition` is not in the Boxel API's route map, so it refuses a Boxel API OAuth caller the connector admits (`route-not-mapped`)",
+  },
+  prerenderModule: {
+    leftOut:
+      "`POST /_prerender-module` is not in the Boxel API's route map, so it refuses a Boxel API OAuth caller the connector admits (`route-not-mapped`)",
+  },
+  capture: {
+    leftOut:
+      'each cell renders in a prerender tab, which the realm-server tests of `/_capture` and the `capture` tool cover',
+  },
+  createWorkspace: {
+    leftOut:
+      'each cell creates a realm, which the realm-server tests of `/_create-realm` and the `createWorkspace` tool cover',
+  },
+};
+void COVERAGE;
 
 // The cards the realms hold, by the type their module exports.
 const PERSON = (realm: string) => ({
@@ -288,10 +327,17 @@ module(
               () => access.listDirectory({ url: `${realm}${path}` }, caller),
             );
           }
-          // A text file, a module, and a path holding nothing. The route is
-          // asked past its source cache (`noCache`), which answers a module it
-          // has read before without the read, and which `/mcp` never offers.
-          for (let path of ['sample.md', 'person.gts', 'no-such-file.md']) {
+          // A text file, a module, a card's source (which the policy realm's
+          // `readSource` grant opens to the stranger), and a path holding
+          // nothing. The route is asked past its source cache (`noCache`),
+          // which answers a module it has read before without the read, and
+          // which `/mcp` never offers.
+          for (let path of [
+            'sample.md',
+            'person.gts',
+            'person-1.json',
+            'no-such-file.md',
+          ]) {
             await cell(
               assert,
               at(`readFile ${path}`),
@@ -304,6 +350,34 @@ module(
               () => access.readFile({ url: `${realm}${path}` }, caller),
             );
           }
+          // A read batch through `/_operations`, sent as a `QUERY`.
+          let writeId = `route-realm-access-read-${kind}-${label}`;
+          let operations = [
+            { op: 'invoke', 'boxel:name': 'read', href: `${realm}person-1` },
+          ];
+          await cell(
+            assert,
+            at('runOperations a read'),
+            ['operations.read'],
+            () =>
+              send('QUERY', `${realm}_operations`, {
+                token,
+                accept: SupportedMimeType.BoxelOperations,
+                contentType: SupportedMimeType.BoxelOperations,
+                headers: { 'X-Boxel-Client-Request-Id': writeId },
+                body: JSON.stringify({ 'boxel:operations': operations }),
+              }),
+            () =>
+              access.runOperations(
+                {
+                  realm,
+                  mode: 'read',
+                  body: { 'boxel:operations': operations },
+                  writeId,
+                },
+                caller,
+              ),
+          );
         }
       }
     });
@@ -406,12 +480,22 @@ module(
             href: `${realm}${dir}/missing`,
             data: { attributes: { firstName: 'Updated' } },
           });
+          // An update of the card every realm holds, which the policy realm
+          // lets the stranger make, so its policy decides the write. Both
+          // sides write the card's own value back, so it is unchanged after.
+          let updateHeld = () => ({
+            op: 'invoke',
+            'boxel:name': 'update',
+            href: `${realm}person-1`,
+            data: { attributes: { firstName: 'Mango' } },
+          });
           for (let [batch, operations] of [
             ['a create', (dir: string) => [create(dir)]],
             [
               'a create beside an update of a missing card',
               (dir: string) => [create(dir), updateMissing(dir)],
             ],
+            ['an update of a card the realm holds', () => [updateHeld()]],
           ] as const) {
             let [routeDir, connectorDir] = dirs();
             let writeId = `route-realm-access-${written}`;
@@ -721,6 +805,35 @@ module(
 
     test('checks answer alike', async function (assert) {
       assert.timeout(300_000);
+      // An errored index row in the private realm, so its indexing errors
+      // report holds a finding to compare, not only an empty list.
+      let [row] = (await started.dbAdapter.execute(
+        `SELECT url, type FROM boxel_index
+         WHERE realm_url = $1 AND (is_deleted IS NULL OR is_deleted = FALSE)
+         ORDER BY type, url LIMIT 1`,
+        { bind: [realmURLOf('private')] },
+      )) as { url: string; type: string }[];
+      if (!row) {
+        throw new Error('the private realm has no index row to mark errored');
+      }
+      await started.dbAdapter.execute(
+        `UPDATE boxel_index SET has_error = TRUE, error_doc = $1::jsonb
+         WHERE url = $2 AND type = $3`,
+        {
+          bind: [
+            JSON.stringify({
+              message: 'render failed',
+              status: 500,
+              title: 'RenderError',
+              stack: 'Error: render failed\n    at render',
+              additionalErrors: null,
+            }),
+            row.url,
+            row.type,
+          ],
+        },
+      );
+      let findings = 0;
       for (let kind of REALM_KINDS) {
         let realm = started.realms[kind].url;
         for (let { label, token, caller } of callers) {
@@ -771,17 +884,24 @@ module(
           }
 
           // The realm's indexing errors; the private realm holds one.
-          await cell(
-            assert,
-            at('indexingErrors'),
+          let read = await sideDuring(
             ['indexing-errors.read'],
+            normalizer(),
             () =>
               send('GET', `${realm}_indexing-errors`, {
                 token,
                 accept: SupportedMimeType.JSONAPI,
               }),
-            () => access.indexingErrors({ realm }, caller),
           );
+          compareCell(
+            assert,
+            at('indexingErrors'),
+            read,
+            await sideDuring(['indexing-errors.read'], normalizer(), () =>
+              access.indexingErrors({ realm }, caller),
+            ),
+          );
+          findings += JSON.stringify(read).includes('render failed') ? 1 : 0;
 
           // A source autofix changes, and one the route rejects as empty.
           for (let [shape, source] of [
@@ -806,6 +926,24 @@ module(
             );
           }
         }
+      }
+      assert.ok(findings > 0, 'some indexing errors report holds the finding');
+    });
+
+    // A call about its caller names no realm, so it has a cell per caller.
+    test("the caller's own calls answer alike", async function (assert) {
+      for (let { label, token, caller } of callers) {
+        await cell(
+          assert,
+          `${label} | listWorkspaces`,
+          ['listWorkspaces'],
+          () =>
+            send('GET', new URL('/_user-realms', realmURLOf('private')).href, {
+              token,
+              accept: SupportedMimeType.JSONAPI,
+            }),
+          () => access.listWorkspaces({}, caller),
+        );
       }
     });
 
