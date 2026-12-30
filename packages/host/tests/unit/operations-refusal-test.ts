@@ -2,7 +2,7 @@ import { module, test } from 'qunit';
 
 import { OperationsError } from '@cardstack/runtime-common';
 
-import { refusal } from '@cardstack/host/services/operations';
+import { refusal } from '@cardstack/host/lib/operations-refusal';
 
 function refused(status: number, error: Record<string, unknown>) {
   return new Response(JSON.stringify({ errors: [error] }), {

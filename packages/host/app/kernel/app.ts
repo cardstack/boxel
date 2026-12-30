@@ -30,7 +30,9 @@ import RealmInfoService from '@cardstack/host/services/realm-info-service';
 import RealmServerService from '@cardstack/host/services/realm-server';
 import SessionService from '@cardstack/host/services/session';
 
+import KernelExternalsService from './externals';
 import KernelRoot from './kernel-root';
+import KernelOperationsTransport from './operations-transport';
 import {
   HostModeServiceStandIn,
   MatrixServiceStandIn,
@@ -57,6 +59,11 @@ const modules: Record<string, { default: unknown }> = {
   [`${prefix}/services/message-service`]: { default: MessageService },
   [`${prefix}/services/boxel-connect`]: { default: BoxelConnectService },
   [`${prefix}/services/host-url-service`]: { default: HostURLService },
+  // The kernel's own versions of services the app has: card code's imports
+  // without Matrix and with a stand-in for every app tool, and an operations
+  // transport that refuses writes.
+  [`${prefix}/services/externals`]: { default: KernelExternalsService },
+  [`${prefix}/services/operations`]: { default: KernelOperationsTransport },
   // Inert stand-ins for what the kernel has no use for.
   [`${prefix}/services/matrix-service`]: { default: MatrixServiceStandIn },
   [`${prefix}/services/tool-service`]: { default: ToolServiceStandIn },
@@ -90,6 +97,9 @@ export async function bootKernel(
   await app.boot();
   let instance = app.buildInstance();
   await instance.boot();
+  // Constructing the operations transport registers it where card code looks
+  // for one, so it has to exist before any card renders.
+  instance.lookup('service:operations');
   renderComponent(KernelRoot, {
     into,
     owner: instance,

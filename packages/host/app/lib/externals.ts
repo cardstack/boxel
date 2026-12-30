@@ -52,7 +52,6 @@ import * as glimmerMotionPresence from 'glimmer-motion/presence';
 import * as glimmerMotionReorderGroup from 'glimmer-motion/reorder/group';
 import * as glimmerMotionReorderItem from 'glimmer-motion/reorder/item';
 import * as lodash from 'lodash-es';
-import * as matrixJsSDK from 'matrix-js-sdk';
 import * as rsvp from 'rsvp';
 import * as superFastMD5 from 'super-fast-md5';
 import * as tracked from 'tracked-built-ins';
@@ -76,10 +75,12 @@ import * as realmIcon from '../components/realm-icon';
 import * as pdfjsLoader from '../lib/pdfjs-loader';
 import * as signedCapture from '../lib/signed-capture';
 import * as threeLoader from '../lib/three-loader';
-import { shimHostTools } from '../tools';
 
 import { shimFileExtractors } from './file-extract-shims';
 
+// What card code imports, as every application that renders cards provides
+// it. The Boxel app adds Matrix and its own tools (`app-externals.ts`); the
+// kernel adds a stand-in for each tool instead (`kernel/externals.ts`).
 export function shimExternals(virtualNetwork: VirtualNetwork) {
   // Always shim qunit on the virtual network. In non-test environments (code
   // mode, card rendering), this no-op stub prevents realm cards that co-locate
@@ -229,7 +230,6 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
   virtualNetwork.shimModule('@floating-ui/dom', floatingUiDom);
   virtualNetwork.shimModule('lodash', lodash);
   virtualNetwork.shimModule('lodash-es', lodash);
-  virtualNetwork.shimModule('matrix-js-sdk', matrixJsSDK);
   virtualNetwork.shimModule('rsvp', rsvp);
   virtualNetwork.shimModule('super-fast-md5', superFastMD5);
   virtualNetwork.shimModule('tracked-built-ins', tracked);
@@ -469,8 +469,6 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
     '@cardstack/host/services/store',
     fallbackShim({ default: class {} }),
   );
-
-  shimHostTools(virtualNetwork);
 }
 
 // Shims test-only module IDs into the virtual network as empty fallbacks so

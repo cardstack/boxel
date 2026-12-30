@@ -22,7 +22,6 @@ import config from '@cardstack/host/config/environment';
 
 import { shimBundledBase } from '../lib/bundled-base';
 import { shimBundledPretui } from '../lib/bundled-pretui';
-import { shimExternals } from '../lib/externals';
 import { RequestLimiter } from '../lib/request-limiter';
 import { authErrorEventMiddleware } from '../utils/auth-error-guard';
 import { areSharedSessionsHeld } from '../utils/realm-sessions';
@@ -31,6 +30,7 @@ import { scheduleNativeTimeout } from '../utils/render-timer-stub';
 import { createServerRequestTimingMiddleware } from './client-telemetry';
 
 import type BoxelConnectService from './boxel-connect';
+import type ExternalsService from './externals';
 import type LoaderService from './loader-service';
 import type RealmService from './realm';
 import type SessionService from './session';
@@ -58,6 +58,7 @@ export default class NetworkService extends Service {
   @service declare realm: RealmService;
   @service declare session: SessionService;
   @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
+  @service declare private externals: ExternalsService;
 
   virtualNetwork = this.makeVirtualNetwork();
 
@@ -358,7 +359,7 @@ export default class NetworkService extends Service {
       }
       virtualNetwork.addRealmMapping(prefix, resolvedRealmURL.href);
     }
-    shimExternals(virtualNetwork);
+    this.externals.shim(virtualNetwork);
     shimBundledBase(virtualNetwork);
     shimBundledPretui(virtualNetwork);
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {

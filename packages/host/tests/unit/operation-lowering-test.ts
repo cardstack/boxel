@@ -22,7 +22,7 @@ import {
 } from '@cardstack/runtime-common/card-operations';
 
 import ENV from '@cardstack/host/config/environment';
-import { shimExternals } from '@cardstack/host/lib/externals';
+import { shimAppExternals } from '@cardstack/host/lib/app-externals';
 
 import { testRealmURL } from '../helpers';
 
@@ -67,7 +67,7 @@ module('Unit | operation lowering', function (hooks) {
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${ENV.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });
-    shimExternals(virtualNetwork);
+    shimAppExternals(virtualNetwork);
     let fetch = fetcher(virtualNetwork.fetch, [
       async (req, next) => {
         return (await maybeHandleScopedCSSRequest(req)) || next(req);

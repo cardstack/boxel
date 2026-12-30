@@ -116,6 +116,7 @@ import * as WriteBinaryFileToolModule from './write-binary-file';
 import * as WriteTextFileToolModule from './write-text-file';
 
 import type HostBaseTool from '../lib/host-base-tool';
+import type { HostToolName } from '../lib/host-tool-names';
 
 // Registers a host tool module under its `@cardstack/boxel-host/tools/*`
 // specifier and the pre-rename `@cardstack/boxel-host/commands/*` spelling.
@@ -123,9 +124,12 @@ import type HostBaseTool from '../lib/host-base-tool';
 // frontmatter codeRefs and room-state tool definitions persisted before the
 // command → tool rename resolve through it. functionName hashing already
 // canonicalizes the two spellings to one name (see moduleForFunctionNameHash).
+//
+// `name` is typed against `HOST_TOOL_NAMES`, the list the kernel shims its
+// stand-ins under, so a tool registered here and missing there fails the build.
 function shimHostToolModule(
   virtualNetwork: VirtualNetwork,
-  name: string,
+  name: HostToolName,
   module: object,
 ) {
   virtualNetwork.shimModule(`@cardstack/boxel-host/tools/${name}`, module);
