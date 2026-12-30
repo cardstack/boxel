@@ -298,9 +298,10 @@ export class ClassGraph {
     let name = exportNamedBy(icon);
     let found = await this.#findDeclaration(source, name, true);
     let module = moduleOf(source);
-    if (!found && isPlatformIcon(module)) {
-      // The host's packages throw for a name they don't export. A realm's
-      // module gives undefined.
+    if (!found && module.startsWith('@cardstack/boxel-ui/')) {
+      // The host shims boxel-ui's icons, and its strict namespace throws for
+      // a name the index doesn't export. A boxel-icons module and a realm's
+      // module are loaded as any module is, and give undefined.
       throw new ResolutionFailure(module, `${module} does not export ${name}`);
     }
     return found?.kind === 'declared' ? found.ir.icons[found.local] : undefined;

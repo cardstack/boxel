@@ -1867,6 +1867,27 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('an icon its module does not export is no icon, as it is in a tab, and the definition matches', async function (assert) {
+      await edit(
+        'caption.gts',
+        `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import { CaptionsIcon } from "@cardstack/boxel-icons/captions";
+          export class Caption extends CardDef {
+            static displayName = "Caption";
+            static icon = CaptionsIcon;
+            @field text = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}caption.gts`);
+
+      let caption = (await verdicts(clinic)).find((v) => v.name === 'Caption');
+      assert.strictEqual(caption?.verdict, 'match');
+      assert.deepEqual(caption?.differences, []);
+    });
+
     test('a tab entry that is missing is built at the shadow’s priority', async function (assert) {
       let before = await tabRow(`${clinic}person.gts`);
       await deleteTabRow(`${clinic}person.gts`);
