@@ -15,7 +15,10 @@
 //    An appended change is read only up to the event's `size`, the bytes that
 //    write left. An appended change to a file above the size threshold is not
 //    read: it becomes a size-only entry, from the size and fingerprint the
-//    event carries.
+//    event carries. The read corrects for the NFS client's caches
+//    (`readRealmPath`): a file another write renamed over while it was read
+//    is read again, and a path its event added or modified that reads as
+//    missing is read again once its directories are revalidated.
 // 2. Check. The captured bytes' fingerprint is compared with the event's
 //    `contentHash`. A mismatch means a newer write replaced the path before it
 //    was captured. It is settled when the group closes, since a later event in
@@ -121,7 +124,6 @@
 // whether or not the realm has events in hand, and reaches the queue only
 // through a sweep it asks for.
 
-import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
   CONTENT_HASH_WHOLE_LIMIT_BYTES,
@@ -192,6 +194,7 @@ import { reconcileRealm } from './reconciler.ts';
 import { emitRealmHistory, msSince } from './telemetry.ts';
 import {
   readRealmFile,
+  STALE_READ_ATTEMPTS,
   SWEEP_RETRY_AFTER_MS,
   walkRealm,
   type RecordedPath,
@@ -359,6 +362,9 @@ interface CapturedChange {
   size?: number;
   // Whether that is what the event says its write left.
   matched: boolean;
+  // Whether another write replaced the file during every attempt to read it
+  // (`readRealmPath`), so `entry` says nothing about what the path holds.
+  replaced?: boolean;
   // Wall-clock milliseconds.
   capturedAt: number;
 }
@@ -1107,13 +1113,33 @@ export class Recorder implements ManagedRecorder {
         capturedAt,
       };
     }
-    let bytes = await readRealmFile(
-      join(this.#options.realm.directory, path),
-      appendedBytes,
-    );
-    if (bytes === null) {
+    // A path its event added or modified should be there: one that reads as
+    // missing is read again once its directories are revalidated.
+    let read = await readRealmFile(this.#options.realm.directory, path, {
+      limit: appendedBytes,
+      revalidateMissing: status !== 'D',
+    });
+    if (read.status === 'replaced') {
+      // Another write renamed a newer file over the path during every
+      // attempt, so this write is superseded. The newer write is captured
+      // from its own event, or read again if no event comes
+      // (`#recordUnattributed`).
+      log.warn(
+        `${path} of ${this.#options.realm.url} was replaced during each of ${STALE_READ_ATTEMPTS} reads; recording its write as superseded`,
+      );
+      return {
+        path,
+        status,
+        entry: null,
+        matched: false,
+        replaced: true,
+        capturedAt,
+      };
+    }
+    if (read.status === 'missing') {
       return { path, status, entry: null, matched: status === 'D', capturedAt };
     }
+    let bytes = read.value;
     let fingerprint = computeContentHash(bytes);
     let { id } = await this.#store.writeBlob(bytes);
     return {
@@ -2021,7 +2047,15 @@ export class Recorder implements ManagedRecorder {
     let changes = new Map<string, FileEntry | null>();
     let upserts: PathState[] = [];
     let deletes: string[] = [];
-    for (let { change } of finals) {
+    for (let final of finals) {
+      let change = final.change.replaced
+        ? await this.#readReplaced(final.change)
+        : final.change;
+      if (!change) {
+        // Still replaced on every read: left as recorded, for the path's
+        // next event or the next sweep.
+        continue;
+      }
       changes.set(change.path, change.entry);
       if (change.entry) {
         upserts.push({
@@ -2087,6 +2121,34 @@ export class Recorder implements ManagedRecorder {
     log.info(
       `recorded ${commit} for ${realm.url}: unattributed changes to ${net.length} path(s), superseding writes in ${[...new Set([...named.values()].flat())].join(', ')}`,
     );
+  }
+
+  // What the disk holds at a path whose capture another write replaced
+  // during every read, read again now; undefined when it is replaced again.
+  async #readReplaced(
+    change: CapturedChange,
+  ): Promise<CapturedChange | undefined> {
+    let read = await readRealmFile(this.#options.realm.directory, change.path, {
+      revalidateMissing: change.status !== 'D',
+    });
+    if (read.status === 'replaced') {
+      log.warn(
+        `${change.path} of ${this.#options.realm.url} was replaced during each of ${STALE_READ_ATTEMPTS} reads again; leaving it as recorded`,
+      );
+      return undefined;
+    }
+    if (read.status === 'missing') {
+      return { ...change, entry: null, replaced: false };
+    }
+    let bytes = read.value;
+    let { id } = await this.#store.writeBlob(bytes);
+    return {
+      ...change,
+      entry: { mode: BLOB_MODE, id },
+      fingerprint: computeContentHash(bytes),
+      size: bytes.byteLength,
+      replaced: false,
+    };
   }
 
   // When the realm's recording has been turned back on and its gap not yet

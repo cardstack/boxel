@@ -115,17 +115,13 @@ function makeTestRealmFileSystem(): Record<
     'pet-person.gts': `
       import { contains, linksTo, field, CardDef, Component, StringField } from "@cardstack/base/card-api";
       import { Pet } from "./pet";
+      import { bxl, jq } from "@cardstack/bxl";
 
       export class PetPerson extends CardDef {
         @field firstName = contains(StringField);
         @field pet = linksTo(() => Pet, { searchable: true });
         @field nickName = contains(StringField, {
-          computeVia: function (this: Person) {
-            if (this.pet?.firstName) {
-              return this.pet.firstName + "'s buddy";
-            }
-            return 'buddy';
-          },
+          computeVia: bxl(jq\`if js_truthy(.pet.firstName) then js_add(.pet.firstName; "'s buddy") else "buddy" end\`),
         });
       }
     `,
@@ -6217,14 +6213,13 @@ module(basename(import.meta.filename), function () {
         import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
         import { Person } from "./person";
+        import { bxl, jq } from "@cardstack/bxl";
 
         export class Post extends CardDef {
           @field author = linksTo(Person);
           @field message = contains(StringField);
           @field nickName = contains(StringField, {
-            computeVia: function() {
-              return this.author.firstName + '-poo';
-            }
+            computeVia: bxl(jq\`js_add(.author.firstName; "-poo")\`)
           })
           static isolated = class Isolated extends Component<typeof this> {
             <template>
@@ -6429,13 +6424,12 @@ module(basename(import.meta.filename), function () {
           `
           import { contains, field, Component, CardDef } from "@cardstack/base/card-api";
           import StringField from "@cardstack/base/string";
+          import { bxl, jq } from "@cardstack/bxl";
 
           export class Person extends CardDef {
             @field firstName = contains(StringField);
             @field nickName = contains(StringField, {
-              computeVia: function() {
-                return this.firstName + '-poo';
-              }
+              computeVia: bxl(jq\`js_add(.firstName; "-poo")\`)
             })
             static embedded = class Embedded extends Component<typeof this> {
               <template><@fields.firstName/> (<@fields.nickName/>)</template>
@@ -6547,14 +6541,13 @@ module(basename(import.meta.filename), function () {
         import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
         import { Person } from "./person";
+        import { bxl, jq } from "@cardstack/bxl";
 
         export class Post extends CardDef {
           @field author = linksTo(Person);
           @field message = contains(StringField);
           @field nickName = contains(StringField, {
-            computeVia: function() {
-              return this.author?.firstName + '-poo';
-            }
+            computeVia: bxl(jq\`js_add(.author.firstName; "-poo")\`)
           })
         }
       `,

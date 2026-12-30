@@ -56,6 +56,16 @@ module('Pretui | components/typography', function (hooks) {
     assert.strictEqual(document.querySelector('[data-test-pretui-code]')?.tagName, 'CODE');
   });
 
+  test('Code adds no space before the text that follows it', async function (assert) {
+    await render(<template>
+      <Paragraph>Run <Code>pnpm lint</Code>, then push.</Paragraph>
+    </template>);
+    assert.strictEqual(
+      document.querySelector('[data-test-pretui-paragraph]')?.textContent?.trim(),
+      'Run pnpm lint, then push.',
+    );
+  });
+
   test('Blockquote is a figure with a blockquote and a figcaption', async function (assert) {
     await render(<template>
       <Blockquote @attribution='A. Roaster' @cite='https://example.com/notes'>Roast lighter.</Blockquote>

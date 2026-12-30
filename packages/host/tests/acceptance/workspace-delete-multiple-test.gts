@@ -7,6 +7,7 @@ import {
 } from '@ember/test-helpers';
 
 import { CardsGrid } from '@cardstack/base/cards-grid';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -59,9 +60,7 @@ module('Acceptance | workspace-delete-multiple', function (hooks) {
       @field name = contains(StringField);
       @field species = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
 
       static isolated = class Isolated extends Component<typeof this> {

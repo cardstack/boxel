@@ -1,3 +1,4 @@
+import { bxl, jq } from '@cardstack/bxl';
 import { module, test } from 'qunit';
 
 import {
@@ -145,9 +146,7 @@ module('Unit | host-route-address', function (hooks) {
       // A computed field, which a test reads as if it came from a query the
       // index can't hold, so a `where` through it can't be evaluated.
       @field info = contains(PostInfo, {
-        computeVia: function (this: Post) {
-          return new PostInfo({ status: this.status });
-        },
+        computeVia: bxl(jq`{ status: .status }`, { as: PostInfo }),
       });
     }
     class Tag extends CardDef {

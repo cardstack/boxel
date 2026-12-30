@@ -65,6 +65,7 @@ import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input } from '@cardstack/pretui/components/input';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { ignoredByPasswordManagers } from './components/password-managers';
+import AlertCircleIcon from '@cardstack/boxel-icons/alert-circle';
 import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CircleCheckIcon from '@cardstack/boxel-icons/circle-check';
 import FileSettingsIcon from '@cardstack/boxel-icons/file-settings';
@@ -86,6 +87,7 @@ import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
 import RealmApiKeys from './realm-api-keys';
 import { HostRoutesEditor, RoutingRuleEditor } from './host-routes-editor';
+import RealmComputedFields from './realm-computed-fields';
 import RealmAutomations, {
   RealmAutomationNotices,
   type Automation,
@@ -992,7 +994,11 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
             class='standing-pill in-force'
             data-test-realm-policy-status='in-force'
           >
-            <:iconLeft><CircleCheckIcon class='pill-icon' /></:iconLeft>
+            <:iconLeft><CircleCheckIcon
+                class='pill-icon'
+                width='14'
+                height='14'
+              /></:iconLeft>
             <:default>In force</:default>
           </Pill>
           {{#if this.issues.length}}
@@ -1011,7 +1017,11 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
             class='standing-pill'
             data-test-realm-policy-status='not-in-force'
           >
-            <:iconLeft><AlertTriangleIcon class='pill-icon' /></:iconLeft>
+            <:iconLeft><AlertCircleIcon
+                class='pill-icon'
+                width='14'
+                height='14'
+              /></:iconLeft>
             <:default>Not in force</:default>
           </Pill>
           <p class='standing-note'>
@@ -1033,7 +1043,11 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
             class='standing-pill no-policy'
             data-test-realm-policy-status='unread-pointer'
           >
-            <:iconLeft><AlertTriangleIcon class='pill-icon' /></:iconLeft>
+            <:iconLeft><AlertTriangleIcon
+                class='pill-icon'
+                width='14'
+                height='14'
+              /></:iconLeft>
             <:default>No policy</:default>
           </Pill>
           <p class='standing-note'>
@@ -1072,11 +1086,11 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
       }
       .standing-pill {
+        --boxel-pill-gap: var(--boxel-sp-4xs);
         flex-shrink: 0;
       }
       .pill-icon {
-        width: var(--boxel-icon-xs);
-        height: var(--boxel-icon-xs);
+        stroke-width: 2.5;
       }
       .in-force {
         --boxel-pill-background-color: color-mix(
@@ -1090,11 +1104,11 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
       .no-policy {
         --boxel-pill-background-color: color-mix(
           in oklch,
-          var(--boxel-warning-100) 22%,
+          var(--warning) 22%,
           var(--background, var(--boxel-light))
         );
         --boxel-pill-font-color: var(--foreground, var(--boxel-dark));
-        --boxel-pill-border: 1px solid var(--boxel-warning-200);
+        --boxel-pill-border: 1px solid var(--warning);
       }
       .standing-note {
         margin: 0;
@@ -1726,6 +1740,11 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
             @onNotices={{this.takeNotices}}
             @revealRequest={{this.revealRequest}}
           />
+          <RealmComputedFields
+            @realm={{this.realm}}
+            @context={{@context}}
+            @format='edit'
+          />
         </section>
       {{/if}}
       <footer class='notes-footer'>
@@ -1838,6 +1857,12 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
         @realm={{this.realm}}
         @context={{@context}}
         @createCard={{@createCard}}
+      />
+
+      <RealmComputedFields
+        @realm={{this.realm}}
+        @context={{@context}}
+        @format='isolated'
       />
     </article>
     <style scoped>

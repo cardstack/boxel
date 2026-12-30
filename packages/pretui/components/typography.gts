@@ -247,6 +247,7 @@ export interface CodeSignature {
 /** A fragment of source in running prose. A block of code is CodeBlock. */
 export const Code: TemplateOnlyComponent<CodeSignature> = <template>
   <code class='pretui-code' data-test-pretui-code ...attributes>{{yield}}</code>
+  {{~! No space after the code, so punctuation can follow it. ~}}
   <style scoped>
     @layer PretComponent {
       .pretui-code {

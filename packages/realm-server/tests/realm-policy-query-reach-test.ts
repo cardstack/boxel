@@ -94,6 +94,7 @@ const ROSTER_MODULE = `
   import StringField from "@cardstack/base/string";
   import { operation } from "@cardstack/base/operations";
   import { Student } from "./student";
+  import { bxl, jq } from "@cardstack/bxl";
 
   function allRosters() {
     return {
@@ -110,12 +111,7 @@ const ROSTER_MODULE = `
       // A linked card can still be an empty slot on a render's first pass,
       // before the links it names are loaded; the value the index records is
       // the one the render settles on.
-      computeVia: function (this: Roster) {
-        return (this.students ?? [])
-          .map((student) => student?.name)
-          .filter(Boolean)
-          .join(', ');
-      },
+      computeVia: bxl(jq\`js_join([[(if .students == null then [] else .students end)[] as $student | $student.name][] as $item | if js_truthy($item) then $item else empty end]; ", ")\`),
     });
 
     @operation static listFull = { base: 'query', query: allRosters() };

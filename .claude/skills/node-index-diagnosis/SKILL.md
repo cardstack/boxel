@@ -22,11 +22,14 @@ description: >-
   people who administer a realm and seeing which notices are out, the batches
   that apply it (the `codemod-apply` and `codemod-batch-advance` jobs and the
   `codemod_batches` table), shadow lag (from a pass's commit
-  to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
+  to the shadow's verdict), the `boxel:node-index` log channel, the realm
+  server's Node definition thread pool (its `definition*` fields on the
+  `realm:health` line), and the shadow
   panels of the "Indexing speedup" Grafana dashboard. Answers: is the shadow on
   in this environment and is anything running it; why no shadow rows appear
   for a realm or a card; why shadow jobs pile up; how far behind the shadow
-  is; what verdicts and reasons a realm's cards get and what the browser cost
+  is; how to turn the shadow on or off in staging or production, what to check
+  first and after, and how to roll back; what verdicts and reasons a realm's cards get and what the browser cost
   per card is; why a card's rows mismatched and at which path; which formulas
   go over a time, memory or regex limit; why a definition mismatched the
   browser-built one, or was rejected, and where; which definitions have no
@@ -35,7 +38,8 @@ description: >-
   stands with the codemod, why the codemod left a definition unconverted, how
   to start a dry run, how to start, pause, resume or cancel a batch, why a batch
   paused or left a realm alone, and how to undo one realm's conversion; where a
-  slow Node row spent its time (`shadow_index.node_visit`); how to reproduce and
+  slow Node row spent its time (`shadow_index.node_visit`); whether the realm
+  server's definition pool is saturated; how to reproduce and
   read a row-parity failure in an indexing test ("both indexers give the same
   rows for the fixture"), and what may go in its known-gaps list. For staging and
   production it layers on `aws-access` (AWS session, read-only database over
@@ -70,7 +74,122 @@ For staging and production, read `aws-access` first (the AWS session, the SSM po
 - **Isolation.** The job reads `boxel_index` and `realm_index_commits` and writes only `shadow_index` and, when definition builds are on, `shadow_definitions` and entries in `modules`: Node ones, and the tab ones the cache lacked or that a parity check rebuilt. Those tab entries are the ones every reader uses. A tab build that didn't finish (a timeout, a crash, a 502, 503 or 504) stores nothing, and no error is stored over a good entry, so a reader never gets an error that only the check caused, and one that another process's edit overtakes is discarded. A failed or timed-out job (`jobs.status = 'rejected'`) affects nothing but its own rows.
 - **Retention.** Each job deletes its realm's `shadow_index` rows older than 28 days. `shadow_definitions` has no such window: a definition keeps its latest verdict until it is checked again, and each job deletes its realm's verdicts on modules the realm no longer has. Deleting a realm deletes its rows in both tables and cancels its shadow jobs. A cancelled job that was recording verdicts at that moment can still commit a few rows for the deleted realm; nothing later deletes them, and they are harmless.
 
-Turning the shadow on in an environment takes both halves: `SHADOW_INDEX=true` on the workers, and at least one shadow-index worker. The staging and production start scripts pass `--shadowIndexCount` from `WORKER_SHADOW_INDEX_COUNT` (default 0), so set that in the task definition beside `SHADOW_INDEX`. The worker manager's startup log and readiness JSON (`shadowIndexWorkers`) report the count. **A shadow-index worker takes memory from the indexing workers in its task**: the worker manager divides the task's memory evenly across every worker it starts (`workerHeapLimitMb`), shadow workers included, so one shadow worker added to a task of two cuts each indexing worker's heap by about a third. Raise the task's memory with the count, keeping each worker's heap where it was (`prerender-sizing` has the arithmetic). Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` does both.
+Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` runs the shadow; add `SHADOW_DEFINITIONS=true` for it to compare anything.
+
+## Turn the shadow on or off in an environment
+
+Four Parameter Store values under `/<env>/boxel/` (`staging` or `production`) decide it. The services read them only at startup.
+
+| Parameter                       | Off     | On                    | What it does                                                                                                |
+| ------------------------------- | ------- | --------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `SHADOW_INDEX`                  | `false` | `true`                | Index passes enqueue shadow jobs                                                                            |
+| `SHADOW_DEFINITIONS`            | `false` | `true`                | Shadow-index workers run the Node indexer. Any value but exactly `true` is off                              |
+| `WORKER_SHADOW_INDEX_COUNT`     | `0`     | `1`                   | Shadow-index workers per worker task                                                                        |
+| `PRICING_WORKER_TASK_PROCESSES` | `N`     | `N` + the count above | Splits a worker task's cost among its workers. Left at `N`, automation runs are overcharged for worker time |
+
+**Never delete one of these parameters, even to turn the shadow off.** The task definitions name them, and a task whose definition names a missing parameter can't start. For the same reason, don't revert the infra change that created them.
+
+**Someone with write access to AWS makes the change.** The `boxel-claude-readonly` role can't read or write these parameters or redeploy a service, so an agent prepares the commands, and checks before and after. Turn it on in staging first, and in production only once the checks below hold in staging.
+
+### Check first
+
+1. **The deployed code can run it.** Two checks, and both must pass:
+   - The worker's release limits Sentry's import hook. Without that, every shadow job is `rejected` with `SyntaxError: Unexpected token ':'`. Take the worker's commit SHA from the commands below, run `git fetch origin`, then `git show <sha>:packages/realm-server/instrument.ts | grep registerEsmLoaderHooks`, which must print a line. If the worker runs more than one release, check each.
+   - The database has the columns the row comparison writes: `SELECT count(*) FROM information_schema.columns WHERE table_name = 'shadow_index' AND column_name IN ('definition', 'node_visit', 'failed_fields')` gives 3.
+2. **The task definition passes the settings in.** The three `SHADOW` names must be in the `secrets` of the worker's task definition.
+3. **The worker task has the memory.** The worker manager divides the task's memory evenly across every worker it starts (`workerHeapLimitMb`), shadow workers included, so an added worker shrinks every indexing worker's heap. One shadow worker beside five others was sized at 6144 MiB in staging and 12288 MiB in production. `PRICING_WORKER_TASK_MEMORY_GB` must match it, 6 and 12: the worker's `pricing check passed` log line prints the value. It changes only when someone applies the infra repo's `configs/boxel-realm-server`, and a missed apply gives every process the same wrong price. For more shadow workers, raise the memory in the infra repo's `configs/boxel-worker` first (`prerender-sizing` has the arithmetic).
+4. **A redeploy won't change the code.** No release may be building or deploying, or about to be: staging deploys on every merge to `main`. A forced deployment replaces the one a release is waiting for, so that release fails and skips its remaining services. Compare the images too. A task definition that Terraform registered runs the image tagged `latest`, which a release pushes before it runs its migrations, so a release that then failed or was cancelled leaves `latest` ahead of the running code with nothing in progress. If a definition's image ends in `:latest` and the running image's tags don't include `latest`, stop: a forced deployment would start other code.
+5. **There is traffic to compare with.** Note the "Shadow overhead" panel's numbers for the last few days, and how long renders wait for a prerender tab (`prerender-sizing`).
+
+For each service, this prints its rollout state, its task definition's revision, memory and image, and the tags of each image its tasks run. The tag that is a commit SHA is the running release.
+
+```bash
+ENV=staging; PROFILE=claude-staging   # or production and claude-prod
+for s in worker realm-server prerender-server; do
+  svc=boxel-$s-$ENV
+  echo "== $svc"
+  aws --profile $PROFILE ecs describe-services --cluster $ENV --services $svc \
+    --query 'services[0].deployments[].[status,rolloutState,runningCount,desiredCount]' --output text
+  td=$(aws --profile $PROFILE ecs describe-services --cluster $ENV --services $svc \
+    --query 'services[0].taskDefinition' --output text)
+  aws --profile $PROFILE ecs describe-task-definition --task-definition $td \
+    --query 'taskDefinition.[revision,memory,containerDefinitions[0].image]' --output text
+  if [ $s = worker ]; then
+    aws --profile $PROFILE ecs describe-task-definition --task-definition $td \
+      --query 'taskDefinition.containerDefinitions[0].secrets[?contains(name,`SHADOW`)].name' --output text
+  fi
+  for t in $(aws --profile $PROFILE ecs list-tasks --cluster $ENV --service-name $svc \
+      --query 'taskArns[]' --output text); do
+    aws --profile $PROFILE ecs describe-tasks --cluster $ENV --tasks $t \
+      --query "tasks[0].containers[?name=='boxel-$s'].imageDigest | [0]" --output text
+  done | sort -u | while read -r d; do
+    aws --profile $PROFILE ecr describe-images --repository-name $svc --image-ids imageDigest=$d \
+      --query 'imageDetails[0].imageTags' --output text
+  done
+done
+```
+
+### Turn it on
+
+Run with a profile that can write. Note the old value of `PRICING_WORKER_TASK_PROCESSES` before changing it: the last command raises it from 5 to 6, which is right only for an environment that starts five workers per task.
+
+```bash
+ENV=staging; PROFILE=<your write-capable profile>
+aws --profile $PROFILE ssm get-parameter --name /$ENV/boxel/PRICING_WORKER_TASK_PROCESSES \
+  --query Parameter.Value --output text
+put() { aws --profile $PROFILE ssm put-parameter --name "/$ENV/boxel/$1" --value "$2" --overwrite; }
+put SHADOW_INDEX true
+put SHADOW_DEFINITIONS true
+put WORKER_SHADOW_INDEX_COUNT 1
+put PRICING_WORKER_TASK_PROCESSES 6
+```
+
+Then redeploy the three services that read them. All three read the price:
+
+```bash
+for s in worker realm-server prerender-server; do
+  aws --profile $PROFILE ecs update-service --cluster $ENV --service boxel-$s-$ENV \
+    --force-new-deployment --query 'service.deployments[0].rolloutState' --output text
+done
+```
+
+### Check after
+
+- **The workers started.** Every new worker task logs `All workers have been started`, which comes after its shadow worker is ready, and the worker service's running count holds at its desired count for several minutes. `COMPLETED` alone doesn't show this: ECS can report it for tasks that exit later. **If a shadow-index worker can't start, turn the shadow off at once.** The worker manager then exits, which stops the task's indexing workers too. One cause is a missing `ICONS_URL`, which the worker's error names.
+- **The price is the same everywhere.** Every process logs `pricing check passed` with one new pricing version (`pricing`).
+- **Jobs run, and compare.** "Is the shadow on, and is anything running it?", below. Jobs must be `resolved`, even if new rows appear: a `rejected` job records only the verdicts it reached before it failed, often none, and `jobs.result` has the error. Verdicts of `node-producer-unavailable` mean `SHADOW_DEFINITIONS` isn't `true`.
+- **Only the shadow lane runs them.** Shadow jobs have priority -1, and the workers that reserve them reserve nothing else. This must return no rows:
+
+  ```sql
+  SELECT r.worker_id, array_agg(DISTINCT j.job_type) AS job_types
+    FROM job_reservations r JOIN jobs j ON j.id = r.job_id
+   WHERE r.created_at > now() - interval '1 day'
+   GROUP BY r.worker_id
+  HAVING bool_or(j.job_type = 'shadow_index') AND bool_or(j.job_type <> 'shadow_index');
+  ```
+
+- **Indexing is no slower.** The "Shadow overhead" panel compares incremental passes with the shadow on and off, over a range that spans the switch.
+- **Renders wait no longer for a tab.** Shadow workers ask the prerender server for definitions the cache lacks. Those builds have the lowest priority, but each holds a tab while it runs, and `recommended_prerender_ecs_count` doesn't count them. Expect the most just after the switch, while few definitions have a verdict.
+
+### Turn it off
+
+This is the rollback. It puts the values back and redeploys the same three services. Set `ENV` and `PROFILE` afresh, even in a shell where they are set, or a rollback meant for production can change staging:
+
+```bash
+ENV=<staging or production>; PROFILE=<your write-capable profile for it>
+PROCESSES=<the value you noted before turning it on>
+put() { aws --profile $PROFILE ssm put-parameter --name "/$ENV/boxel/$1" --value "$2" --overwrite; }
+put SHADOW_INDEX false
+put SHADOW_DEFINITIONS false
+put WORKER_SHADOW_INDEX_COUNT 0
+put PRICING_WORKER_TASK_PROCESSES $PROCESSES
+for s in worker realm-server prerender-server; do
+  aws --profile $PROFILE ecs update-service --cluster $ENV --service boxel-$s-$ENV \
+    --force-new-deployment --query 'service.deployments[0].rolloutState' --output text
+done
+```
+
+Jobs still pending stay `unfulfilled`, since nothing else claims them, and run when the shadow is next on. They slow nothing. The verdicts recorded so far stay.
 
 ## The `shadow_index` table
 
@@ -675,7 +794,7 @@ A released realm's administrators each see one notice, with one of these reasons
 | `report-waiting`           | Nothing has been applied, the realm isn't told of a conversion, and a person has something to fix or cards will stop being indexed                                                                  |
 | `converted-with-work-left` | The codemod was applied, and a person has something to fix or cards will stop being indexed                                                                                                         |
 
-There is no notice when none of these holds, when the realm is archived, or for a person whose entry in `notice_dismissals` is the notice's current `version`. The version changes with the reason, the notice period, and anything the notice counts, so a person who dismissed a notice gets another when a dry run finds something else to tell them, and none when it finds the same. `GET /_codemod-notices` lists the caller's notices, and `GET /_codemod-report?realm=<realmURL>` answers the report, without the names of modules in realms the caller can't read. Its `reverted` lists the files somebody put back after a conversion. Someone who doesn't administer the realm gets the same 403 whether or not it has a report. An administrator gets a 404 until the notice is released, and when the last dry run skipped the realm.
+There is no notice when none of these holds, when the realm is archived, or for a person whose entry in `notice_dismissals` is the notice's current `version`. The version changes with the reason, the notice period, and anything the notice counts, so a person who dismissed a notice gets another when a dry run finds something else to tell them, and none when it finds the same. `GET /_codemod-notices` lists the caller's notices, and `GET /_codemod-report?realm=<realmURL>` answers the report, without the names of modules in realms the caller can't read. Its `reverted` lists the files somebody put back after a conversion, `convertsAfter` is the end of the notice period, and `conversion` has the files and fields the newest conversion changed. The realm config's Computed fields section shows the report. Someone who doesn't administer the realm gets the same 403 whether or not it has a report. An administrator gets a 404 until the notice is released, and when the last dry run skipped the realm.
 
 ### Which cards will stop being indexed?
 
@@ -793,6 +912,41 @@ boxel realm revert <previous_revision> --realm <realmURL>
 It restores every file to that revision, so it also undoes what was written since. When the preview lists files the commit didn't change, revert the commit's files one at a time by adding each path after the revision. It needs write access to the realm, so the owner runs it, or someone they gave access to.
 
 A file its owner puts back is listed in `reverted`, within a minute or by the next dry run or conversion, and stays there whatever is written to it afterwards. Only the exact content from before a commit counts: a file whose owner put the JavaScript back by hand, with other changes in the same save, is converted again. A commit with `for_realm` added helpers for that realm's fields. Undo the realm that uses them first, or its fields import what is gone.
+
+## Is the realm server's definition pool saturated?
+
+When the realm server builds a Node definition, it parses each module into its IR, and resolves the module's definitions, on a pool of worker threads rather than its main thread (ADR 074), so one large module can't stall every request. A resolve parses too: formulas, and the JavaScript the translator reads. The pool is apart from the module compile pool, two threads by default (`NODE_DEFINITION_POOL_DEFAULT_THREADS` in `packages/realm-server/lib/node-definition-pool.ts`), each with a 2048 MB heap, a 120 s limit per job counted from when its thread has loaded its code (a thread that hasn't loaded within 60 s is stopped), and an exit after 120 s idle. Workers, the shadow job's among them, parse and resolve in-process and never use it. **Until the realm server reads Node definitions, nothing uses the pool**: its threads never start and its fields read 0.
+
+The realm server's `realm:health` line, every 5 s on `service="realm-server"`, reports the pool:
+
+| Field                      | Meaning                                                                                                                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `definitionThreads=b/t`    | Threads busy / started at the sample. `t` is at most the pool size                                                                                                     |
+| `definitionQueued`         | Jobs (a parse or a resolve) waiting for a thread at the sample                                                                                                         |
+| `definitionQueuedMax`      | The most that waited at once since the last line                                                                                                                       |
+| `definitionWaitMsMax`      | The longest any job that got a thread since the last line had waited for it                                                                                            |
+| `definitionThreadFailures` | Jobs failed since the last line because their thread died, ran out of heap or ran past the limit. One lost thread counts its resolve and every parse running beside it |
+
+A resolve that needs a module parsed parses it on its own thread, beside the resolve waiting for it, so that parse never queues and never shows as a busy thread of its own. That holds even when another build's parse of the same module is already queued: the resolve parses it again rather than wait for a thread it may be holding.
+
+**The pool is saturated** when lines in a row show every thread busy (`definitionThreads=2/2`), `definitionQueued` above 0 and `definitionWaitMsMax` climbing: builds arrive faster than the threads clear them, and each waits longer for a thread than the one before. A single line with a queue is a burst, such as the first requests after a deploy finding the cache empty. A resolve holds its thread while the main thread reads the modules it reaches from their realms, so before blaming the pool, read the same lines' `eventLoopLagMs` and `db*` fields: busy threads with high `dbWaiting` or lag are waiting on reads, and more threads wouldn't help. The pool's size is a constant; each added thread can take another 2 GB.
+
+```bash
+packages/observability/scripts/tail-logs.sh --env staging --service realm-server \
+  --filter 'definitionThreads=' --since 1h --no-follow
+```
+
+The longest wait per replica over time, in Grafana Explore:
+
+```logql
+max by (instance) (max_over_time({service="realm-server", env="$env"}
+  |= "definitionWaitMsMax=" | regexp `definitionWaitMsMax=(?P<waitMs>\d+)`
+  | unwrap waitMs [5m]))
+```
+
+Each job a thread failed logs a warning on the `node-definitions` channel naming the module: `definition thread failed: parsing <url> took longer than 120 s, so its definition thread was stopped`, `… ran out of its definition thread's 2048 MB heap limit`, `the definition thread exited with code <n>`, or `the definition thread did not start within 60 s`. The job fails as a module that couldn't be read does, and the next job starts a new thread. A parse that fails is tried once more; when that fails too, the module's later reads fail at once with the same error for 10 minutes (`FAILED_PARSE_MS` in `packages/runtime-common/node-definitions/node-definitions.ts`), or until its content changes, so one such module costs at most two attempts in that time. Memory follows a module's syntax, not its size, so some files within the realm's 5 MB limit don't parse within 2048 MB. A thread that reaches its limit can, now and then, take the whole process down with V8's `FATAL ERROR: Reached heap limit` instead of failing only its job, so a realm server that restarted right after such a warning likely died of it. The limit holds even when the process starts with `--max-old-space-size`: the pool clears that flag before its first thread starts.
+
+A module that nests syntax more than 1000 levels deep gets the parse error `the module nests more than 1000 levels deep`; a `computeVia` body that nests more than 200 levels is rejected as `too-large`, and a BXL literal whose brackets nest more than 200 deep as `bxl-syntax` (`packages/runtime-common/syntax-nesting.ts`). The limits keep a definition the same whether a thread or the main thread built it, since a thread has four times the main thread's stack; nothing in the base realm or the catalog comes within a tenth of them.
 
 ## The `boxel:node-index` log channel
 

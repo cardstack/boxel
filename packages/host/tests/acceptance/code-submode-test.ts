@@ -143,14 +143,13 @@ const countryCardSource = `
     CardDef,
   } from '@cardstack/base/card-api';
   import StringField from '@cardstack/base/string';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Country extends CardDef {
     static displayName = 'Country';
     @field name = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia(this: Country) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
 
     static embedded = class Embedded extends Component<typeof this> {
@@ -193,15 +192,14 @@ const personCardSource = `
   import { Pet } from "./pet";
   import { Address } from './address';
   import { Trips } from './trips';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     @field pet = linksTo(Pet);
     @field friends = linksToMany(Friend);
@@ -231,14 +229,13 @@ const personCardSource = `
 const petCardSource = `
   import { contains, field, Component, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Pet extends CardDef {
     static displayName = 'Pet';
     @field name = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
     static embedded = class Embedded extends Component<typeof this> {
       <template>
@@ -370,15 +367,14 @@ const inThisFileSource = `
 const friendCardSource = `
   import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Friend extends CardDef {
     static displayName = 'Friend';
     @field name = contains(StringField);
     @field friend = linksTo(() => Friend);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Friend) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
       <template>
@@ -406,8 +402,11 @@ const txtSource = `
 const brokenSource = 'some text to make the code broken' + friendCardSource;
 
 const brokenCountryCardSource = countryCardSource.replace(
-  'return this.name',
-  'return intentionalError(this.name)',
+  'computeVia: bxl(jq`.name`)',
+  `// @js-compute-fixture: it throws, and a formula gives null instead of an error
+      computeVia(this: Country) {
+        return intentionalError(this.name);
+      }`,
 );
 
 const brokenAdoptionInstance = `{
@@ -2634,15 +2633,14 @@ module('Acceptance | code submode tests', function (_hooks) {
         import { Pet } from "./pet";
         import { Address } from './address';
         import { Trips } from './trips';
+        import { bxl, jq } from '@cardstack/bxl';
 
         export class Person extends CardDef {
           static displayName = 'Person';
           @field firstName = contains(StringField);
           @field lastName = contains(StringField);
           @field cardTitle = contains(StringField, {
-            computeVia: function (this: Person) {
-              return [this.firstName, this.lastName].filter(Boolean).join(' ');
-            },
+            computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
           });
           @field pet = linksTo(Pet);
           @field friends = linksToMany(Friend);

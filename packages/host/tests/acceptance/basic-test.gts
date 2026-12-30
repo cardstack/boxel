@@ -1,5 +1,6 @@
 import { click, find, settled, visit, waitFor } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -59,9 +60,9 @@ module('Acceptance | basic tests', function (hooks) {
       @field firstName = contains(StringField);
       @field lastName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return [this.firstName, this.lastName].filter(Boolean).join(' ');
-        },
+        computeVia: bxl(
+          jq`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")`,
+        ),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>

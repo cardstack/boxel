@@ -594,7 +594,7 @@ export class FormField
           --input: var(--destructive-ink);
         }
         .pretui-formfield[data-severity='warning'] {
-          --input: var(--warning, var(--boxel-warning));
+          --input: var(--warning-ink);
           --field: color-mix(in oklch, var(--warning, var(--boxel-warning)) 5%, var(--card));
         }
         /* SLDS `_readonly`: the chrome goes away, the value does not. Distinct

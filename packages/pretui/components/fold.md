@@ -22,7 +22,7 @@ Hybrid controlled/uncontrolled, the kit-wide idiom.
 
 **APG's Disclosure** is the governing pattern and is deliberately minimal: a button with `aria-expanded`, Enter/Space to toggle, and _no_ arrow keys, no roving tabindex, no focus management — the whole keyboard contract is Tab and Enter/Space.
 
-**Radix `Collapsible`** is `Root`/`Trigger`/`Content` with `open`/`onOpenChange`/`disabled` and a `--radix-collapsible-content-height` for animation. **Web Awesome `wa-details`** wraps a real `<details>`/`<summary>` with `open`, `summary`, `name` grouping, `appearance` and `icon-placement`. **Pretui's own Accordion** wraps boxel-ui's grid-rows disclosure engine.
+**Radix `Collapsible`** is `Root`/`Trigger`/`Content` with `open`/`onOpenChange`/`disabled` and a `--radix-collapsible-content-height` for animation. **Web Awesome `wa-details`** wraps a real `<details>`/`<summary>` with `open`, `summary`, `name` grouping, `appearance` and `icon-placement`. **Pretui's own Accordion** animates the same grid-rows track.
 
 So there are now **three disclosure mechanisms in this kit** — `Fold`, `Accordion`, and `FormSection` — and it is worth being clear about why, because it looks like duplication. `Accordion` is a group with a shared open policy; `FormSection` is a fieldset that knows about validation and can open itself; `Fold` is a single containment step with a required receipt and a rail. They are different components, but the _disclosure_ part is written three times, and consolidating that onto one primitive would be a real improvement.
 

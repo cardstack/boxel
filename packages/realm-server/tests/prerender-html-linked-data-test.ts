@@ -50,6 +50,7 @@ const testRealm = new URL('http://127.0.0.1:4445/test/');
 const CARDS_GTS = `
       import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
+      import { bxl, jq } from "@cardstack/bxl";
 
       export class Vendor extends CardDef {
         @field name = contains(StringField);
@@ -72,9 +73,7 @@ const CARDS_GTS = `
       export class VendorTag extends CardDef {
         @field vendor = linksTo(Vendor);
         @field vendorName = contains(StringField, {
-          computeVia: function (this: VendorTag) {
-            return this.vendor?.name;
-          },
+          computeVia: bxl(jq\`.vendor.name\`),
         });
       }
 

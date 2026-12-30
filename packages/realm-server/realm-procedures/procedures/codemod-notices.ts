@@ -35,6 +35,7 @@ import type {
   ServerProcedure,
 } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
+import { noticePeriodMs } from './codemod.ts';
 import { conflict, notFound } from '../work-refusals.ts';
 
 // The same words whether or not the realm has a report.
@@ -95,7 +96,11 @@ export const readCodemodReport: ServerProcedure<
     }
     return {
       realm,
-      report: codemodReport(released, (named) => readable.has(named)),
+      report: codemodReport(
+        released,
+        (named) => readable.has(named),
+        noticePeriodMs(),
+      ),
     };
   },
 );
