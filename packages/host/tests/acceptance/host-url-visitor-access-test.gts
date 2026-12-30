@@ -110,7 +110,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await click('[data-test-visitor-access-save]');
     assert
       .dom('[data-test-visitor-access-state]')
-      .hasText('Visitors can see your home page.');
+      .containsText('Visitors can see your home page.');
     assert.dom('[data-test-visitor-access-save]').doesNotExist();
     assert
       .dom('[data-test-visitor-access]')
@@ -134,7 +134,21 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-host-url-address-step]').exists();
     await click('[data-test-mount="boxel-space"]');
     await waitFor(`[data-test-host-url="${SPACE_URL}"]`);
-    assert.dom('[data-test-host-url-wizard]').doesNotExist();
+
+    await click('[data-test-wizard-back]');
+    assert
+      .dom('[data-test-visitor-access-state]')
+      .containsText('Visitors can see your home page.');
+    await click('[data-test-wizard-back]');
+    assert
+      .dom('[data-test-host-url-how-it-works]')
+      .containsText(
+        SPACE_URL.replace('https://', ''),
+        'the drawing shows the address the workspace has',
+      );
+    await click('[data-test-wizard-next]');
+    await click('[data-test-wizard-next]');
+    assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
   });
 
   test('warns about private cards the home page links to, without stopping, and opens the policy card', async function (assert) {
@@ -188,8 +202,24 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await click('[data-test-wizard-back]');
     assert
       .dom('[data-test-visitor-access-state]')
-      .hasText('Visitors can see your home page.');
+      .containsText('Visitors can see your home page.');
     assert.dom('[data-test-visitor-access-save]').doesNotExist();
+  });
+
+  test('with a public home page that links to private cards, the wizard opens at the warning, before and after a mount', async function (assert) {
+    fake.isHomePagePublic = true;
+    fake.hiddenCards = ['About us'];
+    await openManager();
+    assert.dom('[data-test-visitor-access-hidden-cards]').exists();
+
+    await click('[data-test-wizard-next]');
+    await click('[data-test-mount="boxel-space"]');
+    await waitFor(`[data-test-host-url="${SPACE_URL}"]`);
+    await click('[data-test-host-url-manager] [data-test-close-modal]');
+    await click('[data-test-publish-realm-button]');
+    assert.dom('[data-test-visitor-access-hidden-cards]').exists();
+    await click('[data-test-wizard-next]');
+    assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
   });
 
   test('a workspace given a policy card in the meantime keeps it', async function (assert) {

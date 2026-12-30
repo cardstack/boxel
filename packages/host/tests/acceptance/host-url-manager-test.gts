@@ -46,22 +46,20 @@ module('Acceptance | host URL manager', function (hooks) {
       .dom('[data-test-host-url-manager]')
       .hasAttribute('aria-label', 'Host URLs for Test Workspace B');
     assert
-      .dom('[data-test-host-url-manager-realm]')
+      .dom('[data-test-host-url-manager]')
       .containsText(
-        'Test Workspace B',
+        'Host URLs for Test Workspace B',
         'the dialog shows which realm it is for',
       );
     assert.dom('[data-test-publish-button]').doesNotExist();
     assert.dom('[data-test-last-published-at]').doesNotExist();
     assert.dom('[data-test-publish-progress-status]').doesNotExist();
     assert.dom('[data-test-unlisted-link-checkbox]').doesNotExist();
-    assert
-      .dom('[data-test-host-url-manager-realm]')
-      .containsText('Every card in the workspace is public');
-    assert
-      .dom('[data-test-host-url-wizard]')
-      .doesNotExist('a workspace on the web has no steps left');
     assert.dom('[data-test-home-page-not-viewable]').doesNotExist();
+    await click('[data-test-wizard-back]');
+    assert
+      .dom('[data-test-visitor-access-state]')
+      .containsText('Every card in the workspace is public');
   });
 
   test('with no card open, the Host URLs button is disabled, so it can’t act on a fallback realm', async function (assert) {
@@ -102,6 +100,9 @@ module('Acceptance | host URL manager', function (hooks) {
     await waitFor(`[data-test-host-url="${SPACE_URL}"]`);
 
     assert.deepEqual(fake.calls, [`mount ${SPACE_URL}`]);
+    assert
+      .dom('[data-test-mounted-at]')
+      .isFocused('focus moves to the list when the button is gone');
     assert
       .dom(`[data-test-host-url="${SPACE_URL}"] a`)
       .hasAttribute('href', SPACE_URL);
@@ -280,8 +281,11 @@ module('Acceptance | host URL manager', function (hooks) {
       .containsText('stops serving this workspace at once');
     assert.dom('[data-test-new-canonical-note]').doesNotExist();
     await click('[data-test-confirm-unmount-button]');
-    await waitFor('[data-test-host-url-wizard]');
+    await waitFor(`[data-test-host-url="${SPACE_URL}"]`, { count: 0 });
     assert.deepEqual(fake.calls, ['unmount a']);
+    assert
+      .dom('[data-test-mount="boxel-space"]')
+      .isEnabled('the address can be mounted again');
     assert
       .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
       .containsText('is no longer on the web');
@@ -376,6 +380,7 @@ module('Acceptance | host URL manager', function (hooks) {
       anonymousCanView: false,
     };
     await openManager();
+    await click('[data-test-wizard-next]');
     assert.dom('[data-test-home-page-not-viewable]').exists();
 
     fake.homePage = VIEWABLE;
@@ -414,7 +419,7 @@ module('Acceptance | host URL manager', function (hooks) {
     }
   });
 
-  test('when visitors can’t view the home page of a workspace on the web, says why and blocks another address', async function (assert) {
+  test('when visitors can’t view the home page of a workspace on the web, offers to make it public, says why and blocks another address', async function (assert) {
     fake.hostURLs = [
       {
         id: 'a',
@@ -431,11 +436,16 @@ module('Acceptance | host URL manager', function (hooks) {
       anonymousCanView: false,
     };
     await openManager();
+    assert.dom('[data-test-visitor-access-save]').exists();
+    await click('[data-test-wizard-next]');
     assert.dom('[data-test-home-page-not-viewable]').exists();
     assert
       .dom('[data-test-unloadable-modules]')
       .containsText(`${testRealmURL}home`);
     assert.dom('[data-test-mount="boxel-space"]').isDisabled();
+    assert
+      .dom(`[data-test-unmount-host-url="https://shop.${siteDomain}/"]`)
+      .isEnabled('the workspace can still be taken off the web');
   });
 
   test('when a legacy workspace uses the address, deletes it and takes over the address once the user confirms', async function (assert) {

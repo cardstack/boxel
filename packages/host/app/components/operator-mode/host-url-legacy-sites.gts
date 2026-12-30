@@ -67,7 +67,7 @@ export default class HostURLLegacySites extends Component<Signature> {
 
   <template>
     <section class='section' aria-labelledby='host-urls-v1'>
-      <h3 id='host-urls-v1' class='section-title'>Legacy published workspaces</h3>
+      <h4 id='host-urls-v1' class='section-title'>Legacy published workspaces</h4>
       <p class='muted'>
         These are separate copies at their own addresses. They don’t show
         changes to this workspace.

@@ -28,15 +28,20 @@ import { writeVisitorRules } from '@cardstack/host/utils/visitor-access-policy';
 import HowItWorks from './host-url-wizard/how-it-works';
 
 // The three steps that put a workspace on the web: how it works, whether
-// visitors who aren't signed in can see the home page, and the address. The
-// Host URLs dialog shows it for a workspace with no host URL.
+// visitors who aren't signed in can see the home page, and the address. They
+// stay available once the workspace is mounted, so the owner can go back to
+// any of them.
 //
 // The second step has one check. When visitors can't see the home page, its
 // button writes the policy rules that let them, which the realm server works
 // out (`lib/visitor-access.ts` there). The rules open the home page alone. The
 // step also warns of the cards the page shows that no policy rule names,
 // and leaves them to the owner.
+//
+// The wizard opens at the first step that has something for the owner to do.
 
+const HOW_STEP = 0;
+const ACCESS_STEP = 1;
 const ADDRESS_STEP = 2;
 
 // How many of the hidden cards the warning names.
@@ -47,14 +52,17 @@ interface Signature {
     realmURL: string;
     realmName: string;
     homePage: HostURLHomePage | undefined;
-    // An address the workspace can have, shown in the first step's drawing.
-    exampleAddress: string | undefined;
+    // Whether the workspace has a host URL.
+    isMounted: boolean;
+    // The workspace's address, or one it can have, shown in the first step's
+    // drawing.
+    address: string | undefined;
     // Checks the home page again after a save, until visitors can view it or
     // a short while has passed.
     recheckHomePage: () => Promise<void>;
   };
   Blocks: {
-    // The form that mounts the workspace at an address.
+    // The workspace's host URLs, and the form that mounts it at an address.
     address: [];
   };
 }
@@ -65,7 +73,8 @@ export default class HostURLWizard extends Component<Signature> {
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
 
-  @tracked private step = 0;
+  // Undefined until the wizard knows which step to open at.
+  @tracked private step: number | undefined;
   @tracked private report: VisitorAccessReport | undefined;
   @tracked private loadError: string | undefined;
   @tracked private saveError: string | undefined;
@@ -75,8 +84,9 @@ export default class HostURLWizard extends Component<Signature> {
 
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);
-    // With a public home page, only the address is left.
-    if (this.isHomePageViewable) {
+    if (!this.isHomePageViewable) {
+      this.step = this.args.isMounted ? ACCESS_STEP : HOW_STEP;
+    } else if (!this.canWrite) {
       this.step = ADDRESS_STEP;
     }
     this.loadTask.perform();
@@ -92,6 +102,9 @@ export default class HostURLWizard extends Component<Signature> {
     } catch (error) {
       this.loadError = messageOf(error);
     }
+    // With a public home page, what is left is the hidden cards, when there
+    // are any, and the address.
+    this.step ??= this.hiddenCardCount > 0 ? ACCESS_STEP : ADDRESS_STEP;
   });
 
   private get canWrite() {
@@ -100,6 +113,10 @@ export default class HostURLWizard extends Component<Signature> {
 
   private get isHomePageViewable() {
     return this.args.homePage?.anonymousCanView ?? false;
+  }
+
+  private get everyoneCanRead() {
+    return this.realm.info(this.args.realmURL).isPublic;
   }
 
   private get redirects() {
@@ -135,16 +152,27 @@ export default class HostURLWizard extends Component<Signature> {
       : 'Make your home page public to go on.';
   }
 
+  // A step ahead of the active one shows as done when it is, as every step of a
+  // workspace on the web can be. The last step is never closed to a mounted
+  // workspace, which is unmounted there.
   private get steps(): WizardStep[] {
+    let { step = HOW_STEP, isHomePageViewable } = this;
+    let { isMounted } = this.args;
     return [
       { id: 'how', label: 'How it works' },
       {
         id: 'access',
         label: 'Who can see your site',
-        valid: this.isHomePageViewable,
+        valid: isHomePageViewable || isMounted,
         blockedReason: this.blockedReason,
+        state:
+          isHomePageViewable && step < ACCESS_STEP ? 'complete' : undefined,
       },
-      { id: 'address', label: 'Where it lives' },
+      {
+        id: 'address',
+        label: 'Where it lives',
+        state: isMounted && step < ADDRESS_STEP ? 'complete' : undefined,
+      },
     ];
   }
 
@@ -228,196 +256,206 @@ export default class HostURLWizard extends Component<Signature> {
   }
 
   <template>
-    <Wizard
-      class='wizard'
-      @steps={{this.steps}}
-      @activeIndex={{this.step}}
-      @onStepChange={{this.goToStep}}
-      @label='Steps to put the workspace on the web'
-      @railVariant='track'
-      @hideTitle={{true}}
-      data-test-host-url-wizard
-    >
-      <:step as |step|>
-        {{#if (eq step.id 'how')}}
-          <HowItWorks @realmName={{@realmName}} @address={{@exampleAddress}} />
-        {{else if (eq step.id 'access')}}
-          <div
-            class='access'
-            tabindex='-1'
-            data-access-step
-            data-test-visitor-access
-          >
-            <h3 class='step-title'>Who can see your site</h3>
-            {{#if this.redirects}}
-              {{#if @homePage}}
-                <HostURLHomePageProblem @homePage={{@homePage}} />
-              {{/if}}
-            {{else}}
-              <div
-                class={{cn 'state' is-public=this.isHomePageViewable}}
-                data-test-visitor-access-state
-              >
-                <p role='status'>
-                  {{#if this.isHomePageViewable}}
-                    <Check
-                      class='state-icon'
-                      width='16'
-                      height='16'
-                      aria-hidden='true'
-                    />
-                    <strong>Visitors can see your home page.</strong>
-                  {{else}}
-                    <strong>Visitors can’t see your home page yet.</strong>
-                    {{#if this.isSaved}}
-                      A change can take a minute to reach them.
+    {{#if (eq this.step undefined)}}
+      <p class='muted' data-test-host-url-wizard-loading>Loading…</p>
+    {{else}}
+      <Wizard
+        class='wizard'
+        @steps={{this.steps}}
+        @activeIndex={{this.step}}
+        @onStepChange={{this.goToStep}}
+        @label='Steps to put the workspace on the web'
+        @railVariant='track'
+        @hideTitle={{true}}
+        data-test-host-url-wizard
+      >
+        <:step as |step|>
+          {{#if (eq step.id 'how')}}
+            <HowItWorks @realmName={{@realmName}} @address={{@address}} />
+          {{else if (eq step.id 'access')}}
+            <div
+              class='access'
+              tabindex='-1'
+              data-access-step
+              data-test-visitor-access
+            >
+              <h3 class='step-title'>Who can see your site</h3>
+              {{#if this.redirects}}
+                {{#if @homePage}}
+                  <HostURLHomePageProblem @homePage={{@homePage}} />
+                {{/if}}
+              {{else}}
+                <div
+                  class={{cn 'state' is-public=this.isHomePageViewable}}
+                  data-test-visitor-access-state
+                >
+                  <p role='status'>
+                    {{#if this.isHomePageViewable}}
+                      <Check
+                        class='state-icon'
+                        width='16'
+                        height='16'
+                        aria-hidden='true'
+                      />
+                      <strong>Visitors can see your home page.</strong>
+                      {{#if this.everyoneCanRead}}
+                        Every card in the workspace is public, including new
+                        ones.
+                      {{/if}}
+                    {{else}}
+                      <strong>Visitors can’t see your home page yet.</strong>
+                      {{#if this.isSaved}}
+                        A change can take a minute to reach them.
+                      {{/if}}
                     {{/if}}
-                  {{/if}}
-                </p>
+                  </p>
+                  {{#unless this.isHomePageViewable}}
+                    {{#if this.isSaved}}
+                      <Button
+                        @appearance='outlined'
+                        @busy={{this.recheckTask.isRunning}}
+                        {{on 'click' (perform this.recheckTask)}}
+                        data-test-visitor-access-recheck
+                      >Check again</Button>
+                    {{else if this.canSave}}
+                      <Button
+                        @tone='primary'
+                        @appearance='accent'
+                        @busy={{this.saveTask.isRunning}}
+                        @busyLabel='Saving'
+                        @disabled={{not this.report}}
+                        {{on 'click' (perform this.saveTask)}}
+                        data-test-visitor-access-save
+                      >Make home page public</Button>
+                    {{/if}}
+                  {{/unless}}
+                </div>
+                {{#if this.saveError}}
+                  <p
+                    class='error'
+                    role='alert'
+                    data-test-visitor-access-save-error
+                  >
+                    Couldn’t make your home page public. Try again.
+                    {{this.saveError}}
+                  </p>
+                {{/if}}
+                {{#if this.recheckError}}
+                  <p
+                    class='error'
+                    role='alert'
+                    data-test-visitor-access-recheck-error
+                  >
+                    Couldn’t check your home page.
+                    {{this.recheckError}}
+                  </p>
+                {{/if}}
                 {{#unless this.isHomePageViewable}}
                   {{#if this.isSaved}}
-                    <Button
-                      @appearance='outlined'
-                      @busy={{this.recheckTask.isRunning}}
-                      {{on 'click' (perform this.recheckTask)}}
-                      data-test-visitor-access-recheck
-                    >Check again</Button>
-                  {{else if this.canSave}}
-                    <Button
-                      @tone='primary'
-                      @appearance='accent'
-                      @busy={{this.saveTask.isRunning}}
-                      @busyLabel='Saving'
-                      @disabled={{not this.report}}
-                      {{on 'click' (perform this.saveTask)}}
-                      data-test-visitor-access-save
-                    >Make home page public</Button>
+                    {{#if @homePage}}
+                      <HostURLHomePageProblem @homePage={{@homePage}} />
+                    {{/if}}
+                  {{else if (not this.canWrite)}}
+                    <Alert
+                      @tone='info'
+                      @title='You can’t change what visitors see'
+                      data-test-visitor-access-read-only
+                    >
+                      Ask someone who can edit
+                      {{@realmName}}
+                      to make its home page public.
+                    </Alert>
+                  {{else if this.foreignPolicyCard}}
+                    <Alert
+                      @tone='info'
+                      @title='This workspace’s policy is stored in another workspace'
+                      data-test-visitor-access-foreign-policy
+                    >
+                      Its rules may govern other workspaces too, so this wizard
+                      doesn’t change them. To make your home page public, edit
+                      <code>{{this.foreignPolicyCard}}</code>.
+                    </Alert>
                   {{/if}}
                 {{/unless}}
-              </div>
-              {{#if this.saveError}}
-                <p
-                  class='error'
-                  role='alert'
-                  data-test-visitor-access-save-error
-                >
-                  Couldn’t make your home page public. Try again.
-                  {{this.saveError}}
-                </p>
-              {{/if}}
-              {{#if this.recheckError}}
-                <p
-                  class='error'
-                  role='alert'
-                  data-test-visitor-access-recheck-error
-                >
-                  Couldn’t check your home page.
-                  {{this.recheckError}}
-                </p>
-              {{/if}}
-              {{#unless this.isHomePageViewable}}
-                {{#if this.isSaved}}
-                  {{#if @homePage}}
-                    <HostURLHomePageProblem @homePage={{@homePage}} />
-                  {{/if}}
-                {{else if (not this.canWrite)}}
+                {{#if this.loadError}}
                   <Alert
-                    @tone='info'
-                    @title='You can’t change what visitors see'
-                    data-test-visitor-access-read-only
+                    @tone='danger'
+                    @title='The cards your home page links to could not be loaded'
+                    data-test-visitor-access-load-error
                   >
-                    Ask someone who can edit
-                    {{@realmName}}
-                    to make its home page public.
-                  </Alert>
-                {{else if this.foreignPolicyCard}}
-                  <Alert
-                    @tone='info'
-                    @title='This workspace’s policy is stored in another workspace'
-                    data-test-visitor-access-foreign-policy
-                  >
-                    Its rules may govern other workspaces too, so this wizard
-                    doesn’t change them. To make your home page public, edit
-                    <code>{{this.foreignPolicyCard}}</code>.
-                  </Alert>
-                {{/if}}
-              {{/unless}}
-              {{#if this.loadError}}
-                <Alert
-                  @tone='danger'
-                  @title='The cards your home page links to could not be loaded'
-                  data-test-visitor-access-load-error
-                >
-                  <:default>{{this.loadError}}</:default>
-                  <:action>
-                    <Button
-                      @appearance='outlined'
-                      @size='sm'
-                      {{on 'click' (perform this.loadTask)}}
-                      data-test-visitor-access-retry-load
-                    >Retry</Button>
-                  </:action>
-                </Alert>
-              {{else if this.loadTask.isRunning}}
-                <p class='muted' data-test-visitor-access-loading>Loading…</p>
-              {{else if this.hiddenCardCount}}
-                <Alert
-                  @tone='warning'
-                  @title={{this.warningTitle}}
-                  data-test-visitor-access-hidden-cards
-                >
-                  {{this.warningText}}
-                  {{#if this.policyCard}}
-                    <div class='policy-action'>
+                    <:default>{{this.loadError}}</:default>
+                    <:action>
                       <Button
                         @appearance='outlined'
                         @size='sm'
-                        {{on 'click' this.openPolicyCard}}
-                        data-test-visitor-access-open-policy
-                      >Change in policy card</Button>
-                    </div>
-                  {{/if}}
-                </Alert>
+                        {{on 'click' (perform this.loadTask)}}
+                        data-test-visitor-access-retry-load
+                      >Retry</Button>
+                    </:action>
+                  </Alert>
+                {{else if this.loadTask.isRunning}}
+                  <p class='muted' data-test-visitor-access-loading>Loading…</p>
+                {{else if this.hiddenCardCount}}
+                  <Alert
+                    @tone='warning'
+                    @title={{this.warningTitle}}
+                    data-test-visitor-access-hidden-cards
+                  >
+                    {{this.warningText}}
+                    {{#if this.policyCard}}
+                      <div class='policy-action'>
+                        <Button
+                          @appearance='outlined'
+                          @size='sm'
+                          {{on 'click' this.openPolicyCard}}
+                          data-test-visitor-access-open-policy
+                        >Change in policy card</Button>
+                      </div>
+                    {{/if}}
+                  </Alert>
+                {{/if}}
               {{/if}}
-            {{/if}}
-          </div>
-        {{else}}
-          <div class='access' data-test-host-url-address-step>
-            <h3 class='step-title'>Where it lives</h3>
-            <p class='muted'>Pick an address. You can add more later.</p>
-            {{yield to='address'}}
-          </div>
-        {{/if}}
-      </:step>
-      <:footer as |wizard|>
-        {{#unless wizard.isFirst}}
-          <Button
-            @appearance='outlined'
-            {{on 'click' wizard.back}}
-            data-test-wizard-back
-          >Back</Button>
-        {{/unless}}
-        {{#if wizard.isLast}}
-          <span class='muted'>
-            Your choices so far are saved. Closing keeps them.
-          </span>
-        {{else}}
-          {{#unless (or wizard.canAdvance wizard.refused)}}
-            <span class='muted' data-test-wizard-hint>
-              {{this.blockedReason}}
-            </span>
+            </div>
+          {{else}}
+            <div class='access' data-test-host-url-address-step>
+              <h3 class='step-title'>Where it lives</h3>
+              {{#unless @isMounted}}
+                <p class='muted'>Pick an address. You can add more later.</p>
+              {{/unless}}
+              {{yield to='address'}}
+            </div>
+          {{/if}}
+        </:step>
+        <:footer as |wizard|>
+          {{#unless wizard.isFirst}}
+            <Button
+              @appearance='outlined'
+              {{on 'click' wizard.back}}
+              data-test-wizard-back
+            >Back</Button>
           {{/unless}}
-          <Button
-            class='next'
-            @tone='primary'
-            @appearance='accent'
-            aria-disabled={{if wizard.canAdvance 'false' 'true'}}
-            {{on 'click' wizard.next}}
-            data-test-wizard-next
-          >Next</Button>
-        {{/if}}
-      </:footer>
-    </Wizard>
+          {{#if wizard.isLast}}
+            <span class='muted'>
+              Changes are saved as you make them.
+            </span>
+          {{else}}
+            {{#unless (or wizard.canAdvance wizard.refused)}}
+              <span class='muted' data-test-wizard-hint>
+                {{this.blockedReason}}
+              </span>
+            {{/unless}}
+            <Button
+              class='next'
+              @tone='primary'
+              @appearance='accent'
+              aria-disabled={{if wizard.canAdvance 'false' 'true'}}
+              {{on 'click' wizard.next}}
+              data-test-wizard-next
+            >Next</Button>
+          {{/if}}
+        </:footer>
+      </Wizard>
+    {{/if}}
 
     <style scoped>
       .wizard {

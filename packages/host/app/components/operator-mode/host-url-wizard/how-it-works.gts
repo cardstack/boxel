@@ -7,7 +7,7 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 interface Signature {
   Args: {
     realmName: string;
-    // An address the workspace can have, shown in the drawing.
+    // The workspace's address, or one it can have, shown in the drawing.
     address: string | undefined;
   };
 }
