@@ -937,7 +937,7 @@ export default class ThemeVarField extends FieldDef {
   });
   @field warning = contains(ColorField, {
     description: describeColor(
-      'Warning/caution feedback color. Not standard shadcn: falls back to the fixed Boxel status palette yellow (--boxel-warning) when unset.',
+      'Warning/caution feedback color. Not standard shadcn: falls back to the fixed Boxel status palette amber (--boxel-warning) when unset.',
     ),
   });
   @field warningForeground = contains(ColorField, {
