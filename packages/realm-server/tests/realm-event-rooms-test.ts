@@ -517,7 +517,7 @@ module(basename(import.meta.filename), function () {
     setupPermissionedRealmCached(hooks, {
       fixture: 'blank',
       permissions: {
-        mary: ['read', 'write', 'realm-owner'],
+        '@mary:localhost': ['read', 'write', 'realm-owner'],
         [member]: ['read', 'write'],
       },
       onRealmSetup: ({
@@ -552,7 +552,7 @@ module(basename(import.meta.filename), function () {
         .set('Accept', 'application/vnd.api+json')
         .set(
           'Authorization',
-          `Bearer ${createJWT(testRealm, 'mary', [
+          `Bearer ${createJWT(testRealm, '@mary:localhost', [
             'read',
             'write',
             'realm-owner',

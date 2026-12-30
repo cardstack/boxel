@@ -7,7 +7,7 @@ description: Use when working in Boxel through its MCP connector (the `boxel_*` 
 
 This copy can lag the server. When it differs from the connector's own tool list, or from `boxel_docs` topic `boxel-mcp`, the server wins.
 
-The other Boxel skills teach card JSON, card queries, `.gts` definitions and themes. They show work as `realm.*` calls in a `run-realm-code` script, which only the Boxel app runs. Here, each of those jobs is a tool call.
+The other Boxel skills teach card JSON, card queries, `.gts` definitions and themes. They show work as `realm.*` calls in a `run-realm-code` script, which only the Boxel app runs. Here, each of those jobs is a tool call. This is your surface skill: where another skill says "in the app, …; elsewhere, see your surface skill", do what this skill says.
 
 With a local checkout of the workspace, use the `boxel` CLI; without one, use the connector.
 
@@ -40,15 +40,16 @@ Writing takes a tool that writes. When the connector's tool list has none, this 
 
 [references/runner-map.md](references/runner-map.md) names the tool for each `realm.*` call and how it behaves differently. A script's habits change too:
 
-| In a script                                        | Through the connector                                                                                                                                                                                                  |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A loop that writes one card or file at a time      | One call that writes them all together, so they are saved, or refused, as one: `boxel_create_files`, `boxel_create_cards` or `boxel_update_cards`.                                                                     |
-| Read a card, change it, write it back              | Read it with `boxel_read_card`, and send its `contentVersion` with the change. If someone changed it since, the write is refused rather than overwriting them.                                                         |
-| Search inside the script that writes               | Search first, with `boxel_search_cards` or `search`, and write after you have read the results. Search can miss a card you have just written.                                                                          |
-| Read a whole file to find one part                 | Read only what you need: `boxel_read_card` for a card's fields, `boxel_card_schema` for a type's fields, `fetch` for one file. Lists and searches come in pages; `fetch` cuts a long file to fit and says `truncated`. |
-| Read a card again until it has indexed             | Read it once with the write's writeId as `afterWrite`.                                                                                                                                                                 |
-| Return a value to see it                           | Each tool call answers its own result; nothing carries over between calls but what you pass in.                                                                                                                        |
-| Work in the one workspace the app hands the script | Name the workspace or the URL in each call. `boxel_list_workspaces` lists the ones you can open, and whether you may write there.                                                                                      |
+| In a script                                          | Through the connector                                                                                                                                                                                                             |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A loop that writes one card or file at a time        | One call that writes them all together, so they are saved, or refused, as one: `boxel_create_files`, `boxel_create_cards` or `boxel_update_cards`.                                                                                |
+| Read a card, change it, write it back                | Read it with `boxel_read_card`, and send its `contentVersion` with the change. If someone changed it since, the write is refused rather than overwriting them.                                                                    |
+| Search inside the script that writes                 | Search first, with `boxel_search_cards` or `search`, and write after you have read the results. Search can miss a card you have just written.                                                                                     |
+| Read a whole file to find one part                   | Read only what you need: `boxel_read_card` for a card's fields, `boxel_card_schema` for a type's fields, `fetch` for one file. Lists and searches come in pages; `fetch` cuts a long file to fit and says `truncated`.            |
+| Read a card again until it has indexed               | Read it once with the write's writeId as `afterWrite`.                                                                                                                                                                            |
+| Return a value to see it                             | Each tool call answers its own result; nothing carries over between calls but what you pass in.                                                                                                                                   |
+| Work in the one workspace the app hands the script   | Name the workspace or the URL in each call. `boxel_list_workspaces` lists the ones you can open, and whether you may write there.                                                                                                 |
+| Run in another realm, such as the catalog or Pret UI | Name the realm in the call. A realm's prefix name works as its URL does: `realms: ["@cardstack/catalog/"]` in `boxel_search_cards`, and `fetch` with `@cardstack/pretui/components/<name>.md` for a Pret UI component's write-up. |
 
 ### Runner calls with no tool
 

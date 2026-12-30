@@ -520,9 +520,13 @@ class RealmPusher extends RealmSyncBase {
         }
       }
 
-      // The upload's last request ends the push unless deletes follow it.
+      // The upload's last request ends the push unless deletes follow it. A
+      // batch the realm turns away for now is sent again only while its files
+      // are unchanged on the realm since these mtimes; with --force there are
+      // none, and the push replaces the realm's copies whatever they hold.
       const result = await this.uploadFilesAtomic(filesToUpload, addPaths, {
         final: !remoteDeletes?.plan.length,
+        realmMtimes: comparedMtimes,
       });
       uploadUnanswered = result.unanswered;
 

@@ -1,4 +1,5 @@
 import type * as JSONTypes from 'json-typescript';
+import { findLast } from 'lodash-es';
 
 import type { ConvertedFile } from '../codemod/convert-realm.ts';
 import { mayBeConverted } from '../codemod-notices.ts';
@@ -20,7 +21,7 @@ import {
   enqueueCodemodDryRuns,
   type CodemodDryRunArgs,
 } from '../jobs/codemod-dry-run.ts';
-import { REVERTS_NOT_LISTED } from '../jobs/codemod-batch.ts';
+import { PUT_BACKS_NOT_RECORDED } from '../jobs/codemod-batch.ts';
 import { limiter } from '../limiter.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
@@ -144,6 +145,19 @@ interface Outcome {
   reverted: string[];
 }
 
+interface ChangedFile {
+  path: string;
+  from: string;
+  to: string;
+  // Set while what the file holds comes from before this commit, because
+  // somebody put it back.
+  putBack?: true;
+  // The last write to the file, after this commit and before the codemod's next
+  // one to it, that left what a commit changed the file from or to. `seq` is the
+  // write's place in the change journal.
+  lastWrite?: { contentHash: string; seq: number };
+}
+
 // One commit the codemod made to a realm: an entry of the realm's `applied`.
 export interface AppliedCodemod {
   // The correlation id of the commit's revision.
@@ -158,7 +172,7 @@ export interface AppliedCodemod {
   revision: string | null;
   previousRevision: string | null;
   // The files it changed, with the content hashes it changed them from and to.
-  files: { path: string; from: string; to: string }[];
+  files: ChangedFile[];
   // The fields it converted. `module` is a path.
   fields: {
     module: string;
@@ -183,14 +197,10 @@ export async function dryRunRealm(
   if (!realm) {
     return undefined;
   }
-  let { applied, reverted } = await codemodHistory(
-    taskArgs.dbAdapter,
-    realmURL,
-  );
   if (typeof realm === 'string') {
-    return { skipReason: realm, report: null, reverted };
+    return { skipReason: realm, report: null, reverted: [] };
   }
-  reverted = await realm.revertedFiles(applied, reverted);
+  let reverted = await realm.recordPutBacks();
   let { report } = await realm.convert({ leave: new Set(reverted) });
   return { skipReason: null, report, reverted };
 }
@@ -207,6 +217,144 @@ export async function codemodHistory(
   return row ?? { applied: [], reverted: [] };
 }
 
+// Records which of the codemod's commits to a realm somebody has undone, or
+// brought back, file by file, and answers every file the codemod leaves alone
+// for it, by path. A commit that converts one of them again hides from the
+// journal what was written before it, so this has to come before that commit.
+//
+// A file can be put back without a write the journal has, such as while its
+// realm's history was turned off. `read` holds files as they were read, when
+// the realm had `commits` entries in `applied`, each with the `seq` of the last
+// write the journal had for it by then.
+export async function recordPutBacks(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  read: {
+    files: { path: string; contentHash: string; seq: number }[];
+    commits: number;
+  } = { files: [], commits: 0 },
+): Promise<string[]> {
+  return await dbAdapter.withTransaction(async (txQuery) => {
+    // No commit is recorded while the row is locked.
+    let [row] = (await txQuery([
+      `SELECT applied, applying->'entry' AS applying, reverted
+         FROM realm_codemods WHERE realm_url =`,
+      param(realmURL),
+      'FOR UPDATE',
+    ])) as unknown as {
+      applied: AppliedCodemod[];
+      applying: AppliedCodemod | null;
+      reverted: string[];
+    }[];
+    if (!row) {
+      return [];
+    }
+    let { applied, applying } = row;
+    let journaled = (await txQuery([
+      `SELECT path, content_hash, seq FROM (${PUT_BACKS_NOT_RECORDED}) AS found
+        WHERE realm_url =`,
+      param(realmURL),
+    ])) as { path: string; content_hash: string; seq: number | string }[];
+    let changesTo = (path: string) =>
+      applied.flatMap(({ files }) =>
+        files.filter((file) => file.path === path),
+      );
+    let written = new Set<string>();
+    for (let { path, content_hash, seq } of journaled) {
+      changesTo(path).at(-1)!.lastWrite = {
+        contentHash: content_hash,
+        seq: Number(seq),
+      };
+      written.add(path);
+    }
+    // What the codemod wrote to these since they were read may not be in
+    // `applied` yet.
+    let changedSince = new Set(
+      [...applied.slice(read.commits), ...(applying ? [applying] : [])]
+        .flatMap(({ files }) => files)
+        .map(({ path }) => path),
+    );
+    for (let { path, contentHash, seq } of read.files) {
+      let changes = changesTo(path);
+      let last = changes.at(-1);
+      if (
+        !last ||
+        changedSince.has(path) ||
+        contentHash === (last.lastWrite?.contentHash ?? last.to) ||
+        !changes.some(({ from, to }) => [from, to].includes(contentHash))
+      ) {
+        continue;
+      }
+      let recorded = last.lastWrite?.seq ?? 0;
+      if (written.has(path) && recorded > seq) {
+        continue;
+      }
+      last.lastWrite = { contentHash, seq: Math.max(recorded, seq) };
+      written.add(path);
+    }
+    if (written.size === 0) {
+      return row.reverted;
+    }
+    let reverted = new Set(row.reverted);
+    for (let path of written) {
+      let changes = changesTo(path);
+      let standing = standingChanges(changes);
+      for (let change of changes) {
+        if (standing.has(change)) {
+          delete change.putBack;
+        } else {
+          change.putBack = true;
+        }
+      }
+      if (standing.has(changes.at(-1)!)) {
+        reverted.delete(path);
+      } else {
+        reverted.add(path);
+      }
+    }
+    let paths = [...reverted].sort();
+    await txQuery([
+      'UPDATE realm_codemods SET applied =',
+      param(JSON.stringify(applied)),
+      '::jsonb, reverted =',
+      param(JSON.stringify(paths)),
+      '::jsonb WHERE realm_url =',
+      param(realmURL),
+    ]);
+    return paths;
+  });
+}
+
+// The codemod's changes to a file that what it holds now comes from. `changes`
+// has all of them, oldest first. Each builds on the change the file came from
+// at the time, which isn't the one before it when somebody had put that back.
+function standingChanges(changes: ChangedFile[]): Set<ChangedFile> {
+  let builtOn = new Map<ChangedFile, ChangedFile | undefined>();
+  let current: ChangedFile | undefined;
+  changes.forEach((change, index) => {
+    builtOn.set(change, current);
+    current = change;
+    let written = change.lastWrite?.contentHash;
+    if (written === undefined) {
+      return;
+    }
+    let match = findLast(changes.slice(0, index + 1), ({ from, to }) =>
+      [from, to].includes(written),
+    );
+    // Content one commit wrote and a later one converted counts as written: the
+    // codemod can itself bring a file back to what it once was, by removing a
+    // comment it no longer has a reason for.
+    if (match) {
+      current = match.to === written ? match : builtOn.get(match);
+    }
+  });
+  let standing = new Set<ChangedFile>();
+  for (let change = current; change; change = builtOn.get(change)) {
+    standing.add(change);
+  }
+  return standing;
+}
+
 // A realm the codemod can run over, read as the realm's owner.
 export interface CodemodRealm {
   // Runs the codemod over the realm's files as they are now. `leave` names, by
@@ -219,9 +367,11 @@ export interface CodemodRealm {
   // The content hash of a module as it is now, or undefined when it's gone. It
   // is one of this realm's unless another's URL is given.
   hashOf(path: string, inRealm?: string): Promise<string | undefined>;
-  // `known`, and the files that are back at the content a commit converted them
-  // from, or have been since, whatever they hold now.
-  revertedFiles(applied: AppliedCodemod[], known: string[]): Promise<string[]>;
+  // Records the files that are back at the content a commit converted them from,
+  // or have been since, whatever they hold now, unless what the commit wrote was
+  // restored after that. Answers every file the codemod leaves alone for that,
+  // by path.
+  recordPutBacks(): Promise<string[]>;
   // The URL of the realm a module in a report belongs to, and its path there.
   locate(module: string, realm: string): { realmURL: string; path: string };
 }
@@ -355,36 +505,35 @@ export async function openCodemodRealm(
   return {
     locate,
     hashOf,
-    async revertedFiles(applied, known) {
+    async recordPutBacks() {
+      let { applied } = await codemodHistory(dbAdapter, realmURL);
+      let changed = [
+        ...new Set(applied.flatMap(({ files }) => files.map((f) => f.path))),
+      ];
+      // Before the files are read, so that a write made meanwhile counts as
+      // later than what was read.
       let journaled = (await query(dbAdapter, [
-        `SELECT path FROM (${REVERTS_NOT_LISTED}) AS found WHERE realm_url =`,
+        `SELECT p.path, MAX(p.seq) AS seq FROM realm_change_event_paths p
+           JOIN realm_registry r ON r.id = p.realm_id
+          WHERE p.path IN (SELECT jsonb_array_elements_text(`,
+        param(JSON.stringify(changed)),
+        '::jsonb)) AND r.url =',
         param(realmURL),
-      ])) as { path: string }[];
-      let reverted = new Set([...known, ...journaled.map(({ path }) => path)]);
-      // Later commits replace earlier ones.
-      let last = new Map(
-        applied.flatMap(({ files }) => files).map((file) => [file.path, file]),
-      );
-      let candidates = [...last.values()].filter(
-        ({ path }) => !reverted.has(path),
-      );
-      // A file can be put back without a write the journal has, such as while
-      // its realm's history was turned off.
-      let found = await Promise.all(
-        candidates.map(async ({ path, to }) => {
-          let hash = await hashOf(path);
-          // The codemod can itself bring a file back to what it once was, by
-          // removing a comment it no longer has a reason for.
-          let isReverted =
-            hash !== undefined &&
-            hash !== to &&
-            applied.some(({ files }) =>
-              files.some((file) => file.path === path && file.from === hash),
-            );
-          return isReverted ? [path] : [];
+        'GROUP BY p.path',
+      ])) as { path: string; seq: number | string }[];
+      let seqs = new Map(journaled.map(({ path, seq }) => [path, Number(seq)]));
+      let files = await Promise.all(
+        changed.map(async (path) => {
+          let contentHash = await hashOf(path);
+          return contentHash === undefined
+            ? []
+            : [{ path, contentHash, seq: seqs.get(path) ?? 0 }];
         }),
       );
-      return [...reverted, ...found.flat()].sort();
+      return await recordPutBacks(dbAdapter, realmURL, {
+        files: files.flat(),
+        commits: applied.length,
+      });
     },
     async convert({ leave, canWriteRealm }) {
       let urls = Object.keys(
@@ -482,11 +631,11 @@ function stateOf(
 }
 
 // Replaces what the realm's row says of its last dry run, and leaves what it
-// says was applied. Answers the realm's state, or undefined when nothing was
-// stored: the realm was deleted meanwhile, which leaves nothing to store it on,
-// or the row holds a later reading of the realm, such as one made after a
-// commit. The lock on the realm's registry row waits for a deletion in progress,
-// which would otherwise fail the insert's foreign key.
+// says was applied and put back. Answers the realm's state, or undefined when
+// nothing was stored: the realm was deleted meanwhile, which leaves nothing to
+// store it on, or the row holds a later reading of the realm, such as one made
+// after a commit. The lock on the realm's registry row waits for a deletion in
+// progress, which would otherwise fail the insert's foreign key.
 //
 // A run that finds nothing to convert ends the realm's notice period, so that
 // code written later isn't converted on the strength of a notice about other
@@ -512,11 +661,11 @@ export async function storeDryRun(
     outcome,
     applied.some(({ forRealm }) => !forRealm),
   );
-  let { skipReason, report, reverted } = outcome;
+  let { skipReason, report } = outcome;
   let stored = await query(dbAdapter, [
     `INSERT INTO realm_codemods
        (realm_url, state, skip_reason, report, translator_version, job_id,
-        dry_run_at, reverted)
+        dry_run_at)
      SELECT url,`,
     param(state),
     '::varchar,',
@@ -529,9 +678,7 @@ export async function storeDryRun(
     param(jobId),
     '::integer,',
     param(readAt),
-    '::bigint,',
-    param(JSON.stringify(reverted)),
-    `::jsonb
+    `::bigint
        FROM realm_registry WHERE url =`,
     param(realmURL),
     `FOR KEY SHARE
@@ -542,7 +689,6 @@ export async function storeDryRun(
        translator_version = EXCLUDED.translator_version,
        job_id = EXCLUDED.job_id,
        dry_run_at = EXCLUDED.dry_run_at,
-       reverted = EXCLUDED.reverted,
        notice_released_at = CASE WHEN`,
     param(report !== null && !mayBeConverted(report)),
     `::boolean AND realm_codemods.applying IS NULL AND NOT EXISTS (
