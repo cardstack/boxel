@@ -33,11 +33,11 @@ lease and exits 0.
 ## Deploying
 
 realm-historian runs as its own ECS service, `boxel-realm-historian-<env>`,
-from the image `Dockerfile` builds, staging only for now. The image installs
-the package's dependencies and runs it unbuilt. `scripts/start-staging.sh` and
-`scripts/start-production.sh` start it against the realm server's EFS file
-system, mounted at `/persistent`: realms under `/persistent/realms` (and
-bootstrap realms at their own paths), history under
+in staging and production, from the image `Dockerfile` builds. The image
+installs the package's dependencies and runs it unbuilt.
+`scripts/start-staging.sh` and `scripts/start-production.sh` start it against
+the realm server's EFS file system, mounted at `/persistent`: realms under
+`/persistent/realms` (and bootstrap realms at their own paths), history under
 `/persistent/realm-history`, with `/health` on port 4214 for the container
 health check.
 
