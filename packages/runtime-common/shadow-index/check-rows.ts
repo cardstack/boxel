@@ -569,11 +569,12 @@ class RowComparer {
     );
     let modules = new Set([...staticGraph, ...schema]);
     for (let dep of browserDeps) {
-      // A card in another realm is spelled as a module is. A module that no
-      // realm serves is a package's.
+      // A card in another realm is spelled as a module is. What no realm here
+      // serves is a package's module, unless the card links to it.
       if (
         !modules.has(dep) &&
         !dep.endsWith('.json') &&
+        !files.includes(dep) &&
         (await this.#definitions.lookupModule(rri(dep))) !== 'missing'
       ) {
         modules.add(dep);

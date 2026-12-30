@@ -297,6 +297,31 @@ module('Unit | runtime dependency tracker', function (hooks) {
     );
   });
 
+  test('keeps the module that shares its name with the root', async function (assert) {
+    beginRuntimeDependencyTrackingSession({
+      sessionKey: 'root-named-as-its-module',
+      rootURL: 'https://example.com/boom.json',
+      rootKind: 'instance',
+    });
+
+    await withRuntimeDependencyTrackingContext(
+      {
+        mode: 'non-query',
+        source: 'test:root-named-as-its-module',
+        consumer: 'https://example.com/boom.json',
+        consumerKind: 'instance',
+      },
+      async () => {
+        trackRuntimeInstanceDependency('https://example.com/boom');
+        trackRuntimeModuleDependency('https://example.com/boom.gts');
+      },
+    );
+
+    assert.deepEqual(snapshotRuntimeDependencies().deps, [
+      'https://example.com/boom',
+    ]);
+  });
+
   test('explicit dependency contexts remain isolated across overlapping async work', async function (assert) {
     beginRuntimeDependencyTrackingSession({
       sessionKey: 'explicit-overlap-contexts',

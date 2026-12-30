@@ -386,7 +386,9 @@ export class RuntimeDependencyTracker {
     let unscopedDeps: string[] = [];
 
     for (let [dep, record] of this.#nodes) {
-      if (this.#rootCandidates.has(dep)) {
+      // A module can have the root's name without its extension, as `boom.gts`
+      // has beside `boom.json`, and the root depends on it like on any other.
+      if (this.#rootCandidates.has(dep) && !record.kinds.has('module')) {
         continue;
       }
 

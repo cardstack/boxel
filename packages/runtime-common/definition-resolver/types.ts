@@ -106,7 +106,7 @@ export interface ComputedField {
 // through the base realm's JavaScript has no taint.
 export interface Taint {
   reason: 'reads-query-field' | 'unresolved-read';
-  // The query field, or the shortest path that can't be resolved, from the
+  // The shortest path that can't be resolved, or else the query field, from the
   // card whose field is tainted. It isn't among `reads` when the formula gets
   // to it through another computed field or inside a value it reads whole.
   path: string;

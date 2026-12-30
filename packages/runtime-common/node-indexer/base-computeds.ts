@@ -524,12 +524,11 @@ function absoluteModule(module: string, base: string | undefined): string {
 // How a card or compound value gives its own `getFields`, without card-api.
 const GET_FIELDS = Symbol.for('cardstack.getFields');
 
-// The fields of the compound values that CSS variables are written from, in the
-// order their classes declare them, which is the order the browser writes them
-// in. A stored definition doesn't keep it: Postgres orders the keys of a
-// `jsonb` object itself.
-const declaredOrder = [
-  // `ThemeTypographyField`
+// The fields of each compound value that CSS variables are written from, in the
+// order its class declares them, which is the order the browser writes them in.
+// A stored definition doesn't keep it: Postgres orders the keys of a `jsonb`
+// object itself.
+const themeTypographyFields = [
   'heading',
   'sectionHeading',
   'subheading',
@@ -537,20 +536,23 @@ const declaredOrder = [
   'caption',
   'label',
   'eyebrow',
-  // `TypographyField`
+];
+const typographyFields = [
   'fontFamily',
   'fontSize',
   'fontWeight',
   'lineHeight',
   'letterSpacing',
   'sampleText',
-  // `BrandFunctionalPalette`
+];
+const brandFunctionalPaletteFields = [
   'primary',
   'secondary',
   'accent',
   'light',
   'dark',
-  // `BrandLogo`
+];
+const brandLogoFields = [
   'primaryMarkClearanceRatio',
   'primaryMarkMinHeight',
   'primaryMark1',
@@ -567,15 +569,15 @@ const declaredOrder = [
 ];
 
 // The fields of a compound value that aren't computed, with their values, as
-// card-api's `getFields` names them. Those a subclass adds come last, as they
-// do there. Empty for a value that isn't compound.
-function storedEntries(value: any): [string, any][] {
-  let rank = (name: string) => {
-    let index = declaredOrder.indexOf(name);
-    return index === -1 ? declaredOrder.length : index;
-  };
+// card-api's `getFields` names them. Empty for a value that isn't compound.
+// Those a subclass adds come before the `declared` ones, as they do there. The
+// order among them isn't known, nor that the subclass declares one again.
+function storedEntries(
+  value: any,
+  declared: readonly string[] = [],
+): [string, any][] {
   return Object.keys(value?.[GET_FIELDS]?.(value) ?? {})
-    .sort((a, b) => rank(a) - rank(b))
+    .sort((a, b) => declared.indexOf(a) - declared.indexOf(b))
     .map((name) => [name, value[name]]);
 }
 
@@ -592,16 +594,17 @@ function themeRules(variables: object | undefined): CssRuleMap {
 function typographyVariables(
   typography: object | undefined,
 ): (CssVariableEntry & { name: string })[] {
-  return storedEntries(typography).flatMap(([slot, style]) =>
-    storedEntries(style)
-      .filter(([name, value]) => value && name !== 'sampleText')
-      .map(([name, value]) => ({
-        name: buildCssVariableName(
-          `${slot}${name.charAt(0).toUpperCase()}${name.slice(1)}`,
-          { prefix: 'theme' },
-        ),
-        value,
-      })),
+  return storedEntries(typography, themeTypographyFields).flatMap(
+    ([slot, style]) =>
+      storedEntries(style, typographyFields)
+        .filter(([name, value]) => value && name !== 'sampleText')
+        .map(([name, value]) => ({
+          name: buildCssVariableName(
+            `${slot}${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+            { prefix: 'theme' },
+          ),
+          value,
+        })),
   );
 }
 
@@ -630,7 +633,7 @@ const darkToBrandVariableMapping: Record<string, string> = {
 function brandGuideCssVariables(self: any): string {
   let brandRules = brandRuleMap(self);
   let darkBrandRules = brandRuleMap(self, { darkMode: true });
-  let markMap = brandRulesOf(self.markUsage);
+  let markMap = brandRulesOf(self.markUsage, brandLogoFields);
   let toUrlValue = (url?: string) => (url ? `url(${url})` : undefined);
   let aliases = (dark: boolean) =>
     new Map(
@@ -674,9 +677,12 @@ function brandGuideCssVariables(self: any): string {
 }
 
 // `cssRuleMap` of `BrandFunctionalPalette` and of `BrandLogo`.
-function brandRulesOf(value: object | undefined): CssRuleMap {
+function brandRulesOf(
+  value: object | undefined,
+  declared: readonly string[],
+): CssRuleMap {
   return entriesToCssRuleMap(
-    storedEntries(value).map(([name, entry]) => ({
+    storedEntries(value, declared).map(([name, entry]) => ({
       name: buildCssVariableName(name, { prefix: 'brand' }),
       value: entry,
     })),
@@ -698,7 +704,10 @@ function brandRuleMap(
   opts?: { darkMode: true },
 ): CssRuleMap | undefined {
   let brandRules: CssRuleMap = new Map();
-  appendRules(brandRulesOf(self.functionalPalette), brandRules);
+  appendRules(
+    brandRulesOf(self.functionalPalette, brandFunctionalPaletteFields),
+    brandRules,
+  );
   if (self.brandColorPalette?.length) {
     for (let [name, value] of entriesToCssRuleMap(self.brandColorPalette)) {
       if (name && value) {
@@ -710,7 +719,7 @@ function brandRuleMap(
     entriesToCssRuleMap(typographyVariables(self.typography)),
     brandRules,
   );
-  for (let [name, value] of brandRulesOf(self.markUsage)) {
+  for (let [name, value] of brandRulesOf(self.markUsage, brandLogoFields)) {
     if (name && value && !brandRules.has(name) && !/-(1|2)$/.test(name)) {
       brandRules.set(name, value);
     }
@@ -742,7 +751,10 @@ function calculatedBrandRules(
   let rootRules = themeRules(
     opts?.darkMode ? self.darkModeVariables : self.rootVariables,
   );
-  let functionalRules = brandRulesOf(self.functionalPalette);
+  let functionalRules = brandRulesOf(
+    self.functionalPalette,
+    brandFunctionalPaletteFields,
+  );
   let combinedRules: CssRuleMap = new Map(rootRules);
   let variablesMap = opts?.darkMode
     ? darkToBrandVariableMapping

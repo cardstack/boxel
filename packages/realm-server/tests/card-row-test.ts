@@ -1679,6 +1679,33 @@ export class Game extends CardDef {
     }
   });
 
+  test('leaves out a computed field that names a query and reads a path nothing is known about', async function (assert) {
+    let modules = {
+      'game.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+export class Game extends CardDef {
+  @field nick = contains(StringField);
+  @field home = linksTo(() => Game, { query: { filter: { eq: { nick: 'Home' } } } });
+  get area() { return 'North'; }
+  get zone() { return 'North'; }
+  @field byArea = contains(StringField, {
+    computeVia: function (this: Game) { return this.nick ? this.area : this.home?.nick; },
+  });
+  @field byZone = contains(StringField, {
+    computeVia: function (this: Game) { return this.nick ? this.zone : this.home?.nick; },
+  });
+}
+`,
+    };
+    let { serialized, searchDoc } = await computeCardRow(
+      inputFor('a.json', card('./game', 'Game', { nick: 'Away' }), modules),
+    );
+    for (let name of ['byArea', 'byZone']) {
+      assert.false(name in serialized.data.attributes!, name);
+      assert.false(name in searchDoc, name);
+    }
+  });
+
   test("leaves out the base realm's computed fields that read one that depends on a query", async function (assert) {
     let { attributes } = await cellsOf('computeds/similar.json');
     for (let name of ['styleName', 'cardTitle', 'themeName', 'shout']) {
@@ -1865,6 +1892,43 @@ export class Flags extends CardDef {
     assert.deepEqual(
       names.filter((name) => expected.includes(name)),
       expected,
+    );
+  });
+
+  test('writes the CSS variables of the fields a subclass adds first', async function (assert) {
+    let modules = {
+      'quoting.gts': `
+import { field, contains } from '@cardstack/base/card-api';
+import StructuredTheme from '@cardstack/base/structured-theme';
+import { ThemeTypographyField } from '@cardstack/base/structured-theme-variables';
+import TypographyField from '@cardstack/base/typography';
+class Type extends ThemeTypographyField {
+  @field quote = contains(TypographyField);
+}
+export class Quoting extends StructuredTheme {
+  @field typography = contains(Type);
+}
+`,
+    };
+    let style = { fontFamily: 'Inter' };
+    let { serialized } = await computeCardRow(
+      inputFor(
+        'a.json',
+        card('./quoting', 'Quoting', {
+          typography: { body: style, heading: style, quote: style },
+        }),
+        modules,
+      ),
+    );
+    assert.deepEqual(
+      String(serialized.data.attributes!.cssVariables)
+        .split('.dark')[0]
+        .match(/--theme-\w+-font-family/g),
+      [
+        '--theme-quote-font-family',
+        '--theme-heading-font-family',
+        '--theme-body-font-family',
+      ],
     );
   });
 
