@@ -162,22 +162,23 @@ function is a constant and is ignored.
 
 ### 1.6. Class members
 
-| Member                                                                                                                       | Kind                                          |
-| ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                          | Read                                          |
-| `@field` with any other initializer                                                                                          | Rejecting: `field-initializer`                |
-| A `field` or `operation` decorator, or a field call under `@field`, that isn't imported from its platform module (§1.2)      | Rejecting: `platform-name-not-imported`       |
-| A static block that applies `field` or `operation` as compiled output does, `dt7948.g(this.prototype, "name", [field], …)`   | Rejecting: `compiled-decorator`               |
-| `Type` as an identifier, `ns.Type`, an `enumField(Base, { … })` call (§1.5), or for links a thunk `() => Identifier`         | Read                                          |
-| Any other `Type` expression                                                                                                  | Rejecting: `non-reference-type`               |
-| `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                     | Read; any other: `operation-form`             |
-| `static displayName = 'literal'`                                                                                             | Read; any other: `non-literal-display-name`   |
-| `static icon = Identifier`                                                                                                   | Read; any other: `non-literal-icon`           |
-| `static captures = { name: { … } }`, literal in its names and in each `useAsThumbnail`                                       | Read; any other: `non-literal-captures`       |
-| `[primitive]`, and `static [fieldSerializer] = 'literal'` (ADR 065 §1.2)                                                     | Read; a non-literal: `non-literal-serializer` |
-| A `[fieldSerializer]` name the serializer registry doesn't have (ADR 065 §1.4)                                               | Rejecting: `unknown-serializer`               |
-| Overriding `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]` (ADR 065 §1.5)                              | Rejecting: `serializer-override`              |
-| Templates (`isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and others), methods, getters, other statics | Ignored                                       |
+| Member                                                                                                                     | Kind                                          |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                        | Read                                          |
+| `@field` with any other initializer                                                                                        | Rejecting: `field-initializer`                |
+| A `field` or `operation` decorator, or a field call under `@field`, that isn't imported from its platform module (§1.2)    | Rejecting: `platform-name-not-imported`       |
+| A static block that applies `field` or `operation` as compiled output does, `dt7948.g(this.prototype, "name", [field], …)` | Rejecting: `compiled-decorator`               |
+| `Type` as an identifier, `ns.Type`, an `enumField(Base, { … })` call (§1.5), or for links a thunk `() => Identifier`       | Read                                          |
+| Any other `Type` expression                                                                                                | Rejecting: `non-reference-type`               |
+| `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                   | Read; any other: `operation-form`             |
+| `static displayName = 'literal'`                                                                                           | Read; any other: `non-literal-display-name`   |
+| `static icon = Identifier`                                                                                                 | Read; any other: `non-literal-icon`           |
+| `static captures = { name: { … } }`, literal in its names and in each `useAsThumbnail`                                     | Read; any other: `non-literal-captures`       |
+| `[primitive]`, and `static [fieldSerializer] = 'literal'` (ADR 065 §1.2)                                                   | Read; a non-literal: `non-literal-serializer` |
+| A `[fieldSerializer]` name the serializer registry doesn't have (ADR 065 §1.4)                                             | Rejecting: `unknown-serializer`               |
+| Overriding `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]` (ADR 065 §1.5)                            | Rejecting: `serializer-override`              |
+| Instance methods, getters and plain properties                                                                             | Only the name is read (§1.7)                  |
+| Templates (`isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and others), other statics                 | Ignored                                       |
 
 An `icon` in an `enumField` config is read as `static icon` is.
 
@@ -220,6 +221,13 @@ checks an authored one does (§1.8). Where the function read `undefined`, the
 formula reads `null`, and ADR 069 governs how its value may differ. When the
 function doesn't translate, the definition is rejected with the translator's
 codes (§1.9).
+
+A formula sees only a card's fields, so it reads `null` where the function read
+a getter, a method or a plain property. The resolver MUST reject a definition
+whose translated function reads one, on the card or through the declared types
+of what it links to or contains, with `reads-getter`. It MUST NOT reject one for
+a name no class of the type declares: JavaScript reads `undefined` there and the
+formula `null`, unless the linked card is of a subtype that has the field.
 
 ### 1.8. BXL formulas and helpers
 
@@ -284,6 +292,13 @@ for it. The codes have these owners:
   than name another one, so they are listed in
   `packages/runtime-common/translator/reasons.ts`, not in this ADR or the
   authoring reference. Lint doesn't report them.
+
+Two of the resolver's codes name no form either, so the reference has no entry
+for them and lint doesn't report them. `reads-getter` explains a `js-compute`
+form (§1.7). `missing-export` is for a field whose thunk, as in
+`linksTo(() => Gone)`, names something its module doesn't export. TypeScript
+reports that, and only the definitions with the field fail: the module's others
+MUST build, as they do in the browser.
 
 A code MUST NOT change meaning once it ships, because lint messages, the
 authoring reference, the indexing backlog and the codemod's comments cite it.

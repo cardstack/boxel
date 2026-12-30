@@ -1787,14 +1787,17 @@ import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/
 export class Game extends CardDef {
   @field nick = contains(StringField);
   @field home = linksTo(() => Game, { query: { filter: { eq: { nick: 'Home' } } } });
-  get area() { return 'North'; }
-  get zone() { return 'North'; }
+  @field place = linksTo(() => Place);
   @field byArea = contains(StringField, {
-    computeVia: function (this: Game) { return this.nick ? this.area : this.home?.nick; },
+    computeVia: function (this: Game) { return this.nick ? this.place?.area : this.home?.nick; },
   });
   @field byZone = contains(StringField, {
-    computeVia: function (this: Game) { return this.nick ? this.zone : this.home?.nick; },
+    computeVia: function (this: Game) { return this.nick ? this.place?.zone : this.home?.nick; },
   });
+}
+export class Place extends CardDef {
+  @field area = makeField();
+  @field zone = makeField();
 }
 `,
     };
@@ -1805,6 +1808,56 @@ export class Game extends CardDef {
       assert.false(name in serialized.data.attributes!, name);
       assert.false(name in searchDoc, name);
     }
+  });
+
+  test('reads a name no type declares as nothing, and as a value where the linked card has such a field', async function (assert) {
+    let modules = {
+      'slide.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { bxl, jq } from '@cardstack/bxl';
+export class Slide extends CardDef {
+  @field heading = contains(StringField);
+  @field next = linksTo(() => Slide);
+  @field cardTitle = contains(StringField, {
+    computeVia: function (this: Slide) { return this.cardInfo?.title ?? this.heading ?? 'Untitled'; },
+  });
+  @field onlyUndeclared = contains(StringField, {
+    computeVia: function (this: Slide) { return this.cardInfo?.title; },
+  });
+  @field nextNote = contains(StringField, {
+    computeVia: bxl(jq\`.next.note // "none"\`),
+  });
+}
+export class NotedSlide extends Slide {
+  @field note = contains(StringField);
+}
+`,
+    };
+    let links = linksOf({
+      'noted.json': card('./slide', 'NotedSlide', { note: 'Pause' }),
+      'plain.json': card('./slide', 'Slide'),
+    });
+    let rowOf = (attributes: Record<string, unknown>, next: string) =>
+      computeCardRow({
+        ...inputFor(
+          'a.json',
+          card('./slide', 'Slide', attributes, { next: link(next) }),
+          modules,
+        ),
+        pass: passOf(links, modules),
+      });
+    let { serialized, searchDoc, undefinedReads } = await rowOf(
+      { heading: 'Intro' },
+      './noted',
+    );
+    assert.strictEqual(serialized.data.attributes!.cardTitle, 'Intro');
+    assert.strictEqual(searchDoc.cardTitle, 'Intro');
+    assert.strictEqual(serialized.data.attributes!.nextNote, 'Pause');
+    assert.deepEqual(undefinedReads, ['onlyUndeclared']);
+
+    let bare = await rowOf({}, './plain');
+    assert.strictEqual(bare.serialized.data.attributes!.cardTitle, 'Untitled');
+    assert.strictEqual(bare.serialized.data.attributes!.nextNote, 'none');
   });
 
   test("leaves out the base realm's computed fields that read one that depends on a query", async function (assert) {

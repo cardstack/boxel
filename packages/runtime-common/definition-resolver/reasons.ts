@@ -128,6 +128,23 @@ function hidesMembers({ reason, span }: Unread, { classes }: ModuleIR) {
   );
 }
 
+// Markers in place of a member that may be a field.
+const FIELD_MARKERS = new Set<UnreadReason>([
+  'field-initializer',
+  'platform-name-not-imported',
+  'compiled-decorator',
+]);
+
+// Whether a class may have a field the parser couldn't read, so that a name it
+// doesn't declare can't be taken for one it lacks.
+export function mayHideField({ ir, cls }: ClassNode): boolean {
+  return ir.unread.some(
+    (marker) =>
+      (FIELD_MARKERS.has(marker.reason) && contains(cls.span, marker.span)) ||
+      (hidesMembers(marker, ir) && !inBaseRealm(ir)),
+  );
+}
+
 // Whether a marker in the class `cls` is in a member that one of the classes
 // `nearer` to a definition declares again, which puts it out of the definition's
 // reach. A display name never is: `displayNames` holds every ancestor's own.

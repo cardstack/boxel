@@ -168,10 +168,18 @@ export const resolverReasons = [
 ] as const;
 
 // The rest of the codes are the BXL analysis's, for a formula or a helper it
-// reaches, and the translator's, for a JavaScript body or a function it calls.
+// reaches, and the translator's, for a JavaScript body or a function it calls,
+// but for two that name no form of the supported syntax, so the authoring
+// reference has no entry for them.
 export type RejectCode =
   | UnreadReason
   | TranslatorReasonCode
+  // A JavaScript body that translates reads a getter, a method or a plain
+  // property, where its formula would read `null`
+  | 'reads-getter'
+  // A field's thunk names something its module doesn't export. The browser
+  // builds the module's other definitions and fails on this one.
+  | 'missing-export'
   | (typeof resolverReasons)[number]
   | BxlFormulaViolationCode;
 

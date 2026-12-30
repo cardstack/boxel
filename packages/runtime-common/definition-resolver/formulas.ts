@@ -30,7 +30,8 @@ import {
   type Literal,
   type PassedHelper,
 } from './formula-reasons.ts';
-import { isDefinition, isUnread } from './reasons.ts';
+import { MemberReads } from './member-read.ts';
+import { isDefinition, isUnread, mayHideField } from './reasons.ts';
 import type { ComputedField, ResolvedHelper, Taint } from './types.ts';
 
 // What can be said of a formula from its source and its helpers' alone, so it
@@ -106,10 +107,12 @@ export class HelperTable {
 export class FormulaResolver {
   #graph: ClassGraph;
   #translator: HelperTranslator;
+  #memberReads: MemberReads;
   #formulas = new Map<FormulaIR | Unread, Promise<ReadFormula>>();
 
   constructor(graph: ClassGraph) {
     this.#graph = graph;
+    this.#memberReads = new MemberReads(graph);
     this.#translator = new HelperTranslator(
       (specifier, from) => graph.importedModule(specifier, from),
       [],
@@ -128,7 +131,15 @@ export class FormulaResolver {
     if (!formula) {
       return [];
     }
-    let { reasons, as } = await this.#read(formula, field, ir);
+    let { reasons, analysis, as } = await this.#read(formula, field, ir);
+    // An authored formula reads `null` there in the browser too.
+    if (
+      isUnread(formula) &&
+      analysis &&
+      (await this.#memberReads.readsMember(lineage.classes[0], analysis.reads))
+    ) {
+      reasons = [...reasons, { code: 'reads-getter', ir, span: formula.span }];
+    }
     return as?.kind === 'class' && !canName(as, fields)
       ? [...reasons, { code: 'bxl-options', ir, span: formula.span }]
       : reasons;
@@ -418,10 +429,18 @@ export class FormulaResolver {
         // A primitive's value is plain data, whatever is in it.
         return taint;
       }
-      let resolved: ResolvedField | undefined =
-        from && (await orUnresolved(this.#graph.fields(from)))?.get(name);
+      let fields: Map<string, ResolvedField> | undefined =
+        from && (await orUnresolved(this.#graph.fields(from)));
+      let resolved: ResolvedField | undefined = fields?.get(name);
       if (!resolved) {
-        return unresolved(at);
+        // A name that no class of a type declares reads as `null`, as
+        // JavaScript reads `undefined`. The card at the end of a link may be of
+        // a subtype that has the field, which the run then reads.
+        return fields &&
+          from!.end === 'base-def' &&
+          !from!.classes.some(mayHideField)
+          ? taint
+          : unresolved(at);
       }
       taint = worseTaint(
         taint,

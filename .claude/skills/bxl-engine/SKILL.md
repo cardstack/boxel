@@ -1126,7 +1126,8 @@ it writes is what the shadow measured. It reads and writes no files.
 - **`reads-getter` is a field whose formula would read a class member that isn't
   a field:** a getter, a method or a plain property. JavaScript reads it off the
   card, and a formula sees only fields, so it would give `null` with no error.
-  `MemberReads` (`codemod/member-read.ts`) follows each path the formula reads
+  `MemberReads` (`definition-resolver/member-read.ts`), which the resolver
+  rejects such a definition with too, follows each path the formula reads
   through the declared types: the card's own members, its parents', and those
   of what it links to or contains. A name nothing declares isn't one, since a
   subtype may have a field by that name, and nor is a `static`, a setter or a
