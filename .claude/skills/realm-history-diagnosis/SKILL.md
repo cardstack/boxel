@@ -155,10 +155,22 @@ Recording reaches an environment in this order, and staging finishes every step,
 
 ### Before starting an environment
 
-- realm-historian runs there: `boxel-realm-historian-<env>` exists with one task, its shard lease is held, and its `/health` answers 200. The release workflow deploys it to staging only; the production service is created separately.
+- realm-historian runs there, and the realm server reads its repos. Check each of these; if one fails, the environment isn't ready for any step below:
+
+  ```sh
+  # the service exists and runs one task: expect ACTIVE, 1
+  aws --profile claude-<env> ecs describe-services --cluster <env> \
+    --services boxel-realm-historian-<env> --query 'services[0].[status,runningCount]'
+  # the realm server has REALM_HISTORY_ROOT (/persistent/realm-history): expect it in one of the two lists
+  aws --profile claude-<env> ecs describe-task-definition --task-definition boxel-realm-server-<env> \
+    --query "taskDefinition.containerDefinitions[?name=='boxel-realm-server'] | [0].[environment[].name, secrets[].name]"
+  ```
+
+  The README's lease query, with `$1 = 1`, returns a non-null `holder` for shard 0, and the task logs `holds shard 0`. The `deploy-realm-historian` job in `.github/workflows/deploy-release.yml` runs for the environment (its `if:`), so release deploys keep realm-historian on the same build as the realm server.
+
 - The [alerts](#alerts) are provisioned in the environment and post to its `alarms-<env>-internal` channel. Watch the dashboard as well during every step, since a realm held by its first repack shows a growing backlog for up to about 20 minutes before any alert would fire.
 - Pull a baseline of realm-serving latency and EFS IO for the same hours on an earlier day ([What to watch](#what-to-watch-between-batches)).
-- Agree a window with no release deploys: every release redeploys realm-historian, and a restart throws away a backfill walk in progress (below).
+- Agree a window with no release deploys: a release that deploys realm-historian restarts it, and a restart throws away a backfill walk in progress (below).
 
 ### 1. Staging first, fully
 
