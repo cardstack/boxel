@@ -730,10 +730,13 @@ describe('realm push (integration)', () => {
       .spyOn(profileManager, 'authedRealmFetch')
       .mockImplementation(async (input, init) => {
         let method = init?.method ?? 'GET';
-        if (method === 'POST' || method === 'DELETE') {
+        let headers = new Headers(init?.headers);
+        // A POST that stands in for a QUERY, as a lint is sent, is a read.
+        let isRead = headers.get('X-HTTP-Method-Override') === 'QUERY';
+        if ((method === 'POST' && !isRead) || method === 'DELETE') {
           writes.push({
             method,
-            marker: new Headers(init?.headers).get('X-Boxel-Realm-Events'),
+            marker: headers.get('X-Boxel-Realm-Events'),
           });
         }
         return realFetch(input, init);

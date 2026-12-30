@@ -49,6 +49,14 @@ Where a message appears depends on where the problem is and on what lint can fix
 - With `--json`, each of these problems also has its `code`, its `url` and `fixable`, and the result has the `stage`. At `shadow` the rule is off, so no problem listed doesn't mean there is none. With neither `stage` nor `definitionsNotChecked`, the realm server doesn't have the check: the lines are those after fixing and formatting, and what a fix would repair isn't listed. (`boxel lint` also gives neither for a realm with no modules.)
 - When a file can't be checked as it is, for example because it imports a name twice or doesn't import `field`, `definitionsNotChecked` in the JSON says why, and so does a note on stderr unless a listed message already does. Any of these problems listed for that file are at their lines after fixing and formatting.
 
+`boxel realm push` checks the `.gts` and `.ts` files it is about to upload, and no others. It prints each problem on stderr at its line in the local file, then uploads as usual: a problem never stops a push or changes its exit code. `--dry-run` prints them too.
+
+- It prints the first 20 problems and the total. `boxel lint` lists the rest once the files are uploaded. After a dry run, `boxel file lint` lists those of one local file.
+- When some files can't be checked, or the check runs out of time, a line for each reason says how many files it covers and names the first, and the push goes on. The realm server has 10 seconds to give its first answer, and the whole check has 30.
+- When a file it is about to upload changes on the realm during the check, the push stops before it writes anything, as for any file changed on both sides. A push with `--force` or `--changed-since`, or with no earlier pull or push to compare against, skips that comparison.
+- What a file imports is judged by the modules the realm holds before the push. When both files are in the push, lint the importing one again afterwards.
+- It says nothing when the rule is off or the realm server doesn't have the check.
+
 ### What lint can't tell
 
 The `_lint` endpoint reads the modules a definition's imports lead to as they are saved in their realms. It says nothing of an import when:

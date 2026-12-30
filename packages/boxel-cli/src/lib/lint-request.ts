@@ -64,6 +64,7 @@ export async function requestLint(
   source: string,
   filename: string,
   check?: LintCheck,
+  signal?: AbortSignal,
 ): Promise<LintResult> {
   let lintUrl = `${ensureTrailingSlash(realmUrl)}_lint`;
   if (check) {
@@ -80,6 +81,7 @@ export async function requestLint(
         'X-HTTP-Method-Override': 'QUERY',
       },
       body: source,
+      signal,
     });
 
     if (!response.ok) {
