@@ -151,9 +151,36 @@ jobs:
         run: pnpm run lint
         working-directory: packages/realm-historian
       - name: Lint MCP Server
+        # Includes regenerating the boxel-mcp plugin's generated files (the
+        # skill's call map and the Codex manifest) and failing on any
+        # difference from the committed ones.
         if: ${{ !cancelled() }}
-        run: pnpm run lint
+        run: |
+          pnpm run lint
+          pnpm build:plugin
+          git diff --exit-code -- plugin || (echo "::error::The boxel-mcp plugin's generated files are out of date. Run 'pnpm build:plugin' in packages/mcp-server and commit the result." && exit 1)
         working-directory: packages/mcp-server
+      - name: Check the boxel-mcp Codex manifest version moves with its skills
+        # Codex caches an installed plugin under its manifest's version and
+        # skips reinstalling while that version is unchanged, so a skill change
+        # without a higher version leaves Codex users on the old copy.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MANIFEST: packages/mcp-server/plugin/.codex-plugin/plugin.json
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if git diff --quiet "$BASE_SHA" HEAD -- packages/mcp-server/plugin/skills; then
+            echo "The boxel-mcp skills are unchanged."
+            exit 0
+          fi
+          old=$(git show "$BASE_SHA:$MANIFEST" | jq -r .version)
+          new=$(jq -r .version "$MANIFEST")
+          if [ "$old" = "$new" ] || [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]; then
+            echo "::error file=$MANIFEST::packages/mcp-server/plugin/skills/ changed, so raise \"version\" in $MANIFEST above $old."
+            exit 1
+          fi
+          echo "The boxel-mcp skills changed and the Codex manifest moved from $old to $new."
       - name: Lint Base Realm
         if: ${{ !cancelled() }}
         run: pnpm run lint
@@ -211,8 +238,15 @@ jobs:
         run: pnpm run lint
         working-directory: packages/bot-runner
       - name: Lint Boxel CLI
+        # Includes regenerating the plugin's generated files (the skills'
+        # command synopses, the runner-calls skill's call map and the Codex
+        # manifest) and failing on any difference from the committed ones. The
+        # publish workflow regenerates them again after merge.
         if: ${{ !cancelled() }}
-        run: pnpm run lint
+        run: |
+          pnpm run lint
+          pnpm build:plugin
+          git diff --exit-code -- plugin || (echo "::error::The boxel-cli plugin's generated files are out of date. Run 'pnpm build:plugin' in packages/boxel-cli and commit the result." && exit 1)
         working-directory: packages/boxel-cli
       - name: Lint BXL
         if: ${{ !cancelled() }}
