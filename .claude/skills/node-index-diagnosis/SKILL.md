@@ -320,7 +320,11 @@ SELECT s.node_row->'instance'->'search_doc'->'<field>' AS node, i.search_doc->'<
  WHERE s.url = '<cardURL>' ORDER BY s.checked_at DESC LIMIT 1;
 ```
 
-Two mismatches aren't faults of the Node indexer: a card that has its module's name (`boom.json` beside `boom.gts`), whose `deps` leave the module out in the browser, and a card of a type the base realm bundles that was the first visit in a new tab, whose `deps` list `@cardstack/base/card-api` only in the browser.
+These mismatches aren't faults of the Node indexer:
+
+- A difference marked `nullVersusAbsent` where the browser holds the `null`. The card's file has no such key, so the browser took the field from somewhere other than the file. No search tells the two apart.
+- A linked file or card only the browser's `deps` list, when a formula falls back to it, as `this.thumbnail?.url ?? this.heroImage?.url` does. While the link it prefers is still loading, the formula reads the fallback, and that read stays in the `deps`.
+- A file row whose first type is a parent of the Node row's, such as `RasterImageDef` for a `.png`. The type's own extractor failed in the tab, often because the realm server answered the tab's read of the file with a 5xx, and the parent's was used. The row records no error. The index job's worker log does: `extractor fallback while indexing file <path>: <error>`.
 
 ### Which formulas go over budget?
 

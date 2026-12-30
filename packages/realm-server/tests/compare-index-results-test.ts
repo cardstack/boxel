@@ -262,6 +262,8 @@ module(basename(import.meta.filename), function () {
       for (let [browser, node] of [
         [dark, `${catalog}themes/dark`],
         [dark, `${dark}.json`],
+        // A link the tab hasn't loaded, resolved against the card's URL.
+        [`${catalog}themes/dark`, dark],
         [`${realm}a`, `${realm}a.json`],
       ]) {
         assert.deepEqual(
@@ -281,9 +283,9 @@ module(basename(import.meta.filename), function () {
       }
       for (let [browser, node] of [
         [{ id: dark }, { id: `${catalog}themes/light` }],
+        [{ id: `${catalog}themes/light` }, { id: dark }],
         // The browser writes the target's own id or the card's spelling, and
         // the Node result the card's.
-        [{ id: `${catalog}themes/dark` }, { id: dark }],
         [{ id: `${realm}a.json` }, { id: `${realm}a` }],
         // An expanded target has one spelling.
         [
@@ -515,6 +517,26 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test('a broken link may spell its realm by the prefix or the URL', function (assert) {
+      let catalog = 'https://catalog.test/catalog/';
+      let brokenAt = (reference: string) =>
+        cardResult({ brokenLinks: [{ ...missing, reference }] });
+      let compareAt = (browser: string, node: string) =>
+        compareIndexResults(brokenAt(browser), brokenAt(node), {
+          ...options,
+          unresolveURL: (url) => url.replace(catalog, '@cardstack/catalog/'),
+        });
+      assert.deepEqual(
+        compareAt(`${catalog}License/mit`, '@cardstack/catalog/License/mit'),
+        { verdict: 'match', differences: [] },
+      );
+      assert.strictEqual(
+        compareAt(`${catalog}License/mit`, '@cardstack/catalog/License/gpl')
+          .verdict,
+        'mismatch',
+      );
+    });
+
     test('the Node dep on the target of a broken link it adds is extra-broken-links', function (assert) {
       let browser = cardResult();
       let depOn = (id: string) =>
@@ -645,6 +667,11 @@ module(basename(import.meta.filename), function () {
         verdict: 'mismatch',
         differences: [{ column: 'deps', path: '', url: personModule }],
       });
+      assert.strictEqual(
+        compare(errorResult({}, []), errorResult()).verdict,
+        'match',
+        'the browser had not got to a module when it failed',
+      );
     });
 
     test('an error on one side only is a mismatch', function (assert) {

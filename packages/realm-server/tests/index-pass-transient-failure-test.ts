@@ -85,14 +85,15 @@ const pageCrash: SerializedError = {
 // client throws it (marked); `refused` is one the prerender path refused, a
 // 4xx (unmarked).
 // `session-expired` is a visit whose fetch was refused because the render's own
-// session had expired.
+// session had expired. `read-fails` is one whose extract could not read the file.
 type LogOutcome =
   | 'good'
   | 'times-out'
   | 'aborts'
   | 'refused'
   | 'broken'
-  | 'session-expired';
+  | 'session-expired'
+  | 'read-fails';
 
 // The error a render's fetch meets once its session has expired, as the realm
 // refuses it.
@@ -192,6 +193,12 @@ function prerenderer(
             'times-out': renderTimeout,
             broken: genuineError,
             'session-expired': await sessionExpired(),
+            'read-fails': {
+              status: 500,
+              message: 'Received HTTP 500 from server Internal Server Error',
+              additionalErrors: null,
+              fileReadFailure: true as const,
+            },
           };
           return {
             fileExtract: {
@@ -478,6 +485,7 @@ module(basename(import.meta.filename), function (hooks) {
     'times-out': 'times out',
     aborts: 'aborts',
     'session-expired': 'meets its own expired session',
+    'read-fails': 'can’t read the file',
   } as const;
   for (let outcome of Object.keys(failures) as (keyof typeof failures)[]) {
     test(`a linked log whose visit ${failures[outcome]} keeps its last good row, and the linking card stays searchable`, async function (assert) {

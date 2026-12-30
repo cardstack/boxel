@@ -7,6 +7,7 @@ import {
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class ProductTypeSales extends FieldDef {
   static displayName = 'Product Type Sales';
@@ -36,8 +37,8 @@ export class SalesReport extends CardDef {
   @field productTypes = containsMany(ProductTypeSales);
   @field topCustomers = containsMany(CustomerSpend);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: SalesReport) {
-      return this.period ? `Sales report: ${this.period}` : 'Sales report';
-    },
+    computeVia: bxl(
+      jq`if js_truthy(.period) then "Sales report: \(js_string(.period))" else "Sales report" end`,
+    ),
   });
 }

@@ -108,9 +108,9 @@ what they are given, `js_number_is_nan` and `js_number_is_finite`. `toFixed` is
 `js_date_utc([y, m, d])`, and a date's methods are `js_get_time`,
 `js_to_iso_string` and the `js_get_utc_…` builtins. So
 `new Date(this.dueDate).getTime()` is `js_get_time(js_date(.dueDate))`. Dates
-compare with `<` and `>` as their times. Nothing here depends on where the
-formula runs: a method that reads the host's time zone or locale is
-`reads-zone-or-locale`.
+compare with `<` and `>` as their times. Only a date put in text depends on
+where the formula runs, as the JavaScript does. A method that reads the host's
+time zone or locale is `reads-zone-or-locale`.
 
 A template literal becomes a jq string with a `\(js_string(…))` for each
 value, and `join` becomes `js_join`. A callback's parameters become jq
@@ -220,6 +220,10 @@ be the same expression of their element, so `a.n - b.m` is a `comparator`, and s
 is `a.n > b.n ? 1 : -1`, whose order for equal elements depends on the
 engine's algorithm. A comparator that is a helper is read the same way, and
 the formula holds its keys rather than a call to it.
+
+A comparator can name its keys, or its result, in variables it declares first,
+as in `let at = a.n ?? 0; let bt = b.n ?? 0; return bt - at;`. One it declares
+and doesn't use, or uses inside a larger expression, leaves it a `comparator`.
 
 ### `===` between two values
 
@@ -410,7 +414,9 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 `HelperTranslator` also finds the constants a body or a helper reads, in the
 same modules and through the same imports as helpers. A constant is a binding
 at the top level of a module that is never assigned again and holds a literal,
-or an array or object of literals, nested to any depth.
+or an array or object of literals, nested to any depth. `+`, `-`, `*`, `/` and
+`%` on literal numbers count as a literal when the result is finite, so
+`const DAY_MS = 24 * 60 * 60 * 1000;` is written as `86400000`.
 
 | JavaScript                                                                      | BXL                                                                                                                           |
 | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -563,11 +569,11 @@ has the value that causes it:
   cycle where the card reappears, so `this.manager.reports[0].name` reads
   `null` when that report is the card itself, where JavaScript gives its
   name.
-- **A date in a string is an error.** A template literal, `+` or `join` over a
-  `DateField` value gives JavaScript's text for a date, which depends on the
-  host's time zone, so `js_string`, `js_add` and `js_join` refuse one. The
-  translator can't tell a date from other values, so it translates the body
-  and the evaluation fails.
+- **A date in a string has the host's time zone.** A template literal, `+` or
+  `join` over a `DateField` value gives JavaScript's text for a date, such as
+  `Wed Dec 30 2026 00:00:00 GMT+0000 (Coordinated Universal Time)`. The index
+  holds it in UTC, and a viewer's browser computes it in its own zone, as with
+  the JavaScript body.
 - **`toLocaleString('en-US')` on a date, a boolean or a list is an error.** A
   date's depends on the host's time zone, and `js_to_locale_string` formats
   numbers and gives back strings alone. The translator rejects a date the body

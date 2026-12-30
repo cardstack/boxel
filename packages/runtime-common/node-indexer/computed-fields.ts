@@ -166,8 +166,9 @@ export interface ComputedFieldsPassOptions
 // Evaluates the computed fields of a card, and of every compound value in it,
 // adds their values to the stored ones, and builds the card's search doc from
 // both. A field whose value depends on a query's results has none, as the
-// browser's row leaves it out: one the definition marks `tainted` isn't run,
-// and any other shows it when it runs. Nor has a computed link that links to
+// browser's row leaves it out, which shows when it runs: a formula can name a
+// query's field and return before it reads it. Nor has one that reads a path
+// nothing is known about, which isn't run, or a computed link that links to
 // nothing. A field whose evaluation fails is `null`.
 //
 // Throws for a computed field of the base realm's that has no implementation
@@ -829,7 +830,7 @@ export class ComputedFieldsPass {
     compound: LinkedCompound | undefined,
     path: string,
   ): Promise<StoredValue | 'omitted' | undefined> {
-    if (field.computed?.tainted) {
+    if (field.computed?.tainted?.reason === 'unresolved-read') {
       return 'omitted';
     }
     let {
@@ -990,7 +991,9 @@ export class ComputedFieldsPass {
         ? await this.#typeNamed(field.fieldOrCard, context, true)
         : {}),
       ...(empty?.kind === 'primitive' ? { emptyValue: empty.value } : {}),
-      ...(field.query || field.computed?.tainted ? { tainted: true } : {}),
+      ...(field.query || field.computed?.tainted?.reason === 'unresolved-read'
+        ? { tainted: true }
+        : {}),
       ...(field.isComputed
         ? { computed: await this.#computedOf(name, field, definition, context) }
         : {}),

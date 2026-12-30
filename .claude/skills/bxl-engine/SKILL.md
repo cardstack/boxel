@@ -934,11 +934,17 @@ to call them.
   translator rejects an argument that may be `null` where JavaScript has a
   default for `undefined`.
   A row is for a method on a string unless its `on` says a number or a date.
-- **No builtin reads the host's time zone or locale,** because the indexer, the
-  realm server and a viewer's browser don't share one. `js_date` takes a
+- **Only a date's text reads the host's time zone and locale.** `js_string`, `js_add` and `js_join` print a date as JavaScript does,
+  so a translated field keeps the text its body gave: the indexer runs in UTC,
+  as the prerender's tabs do, and a viewer's browser prints its own zone. The
+  worker's and the prerender's Dockerfiles set `TZ=UTC` for this, so change
+  them together. The zone's name in that text follows the process's locale. No
+  image sets one, so both print `Coordinated Universal Time`; an image that sets
+  a locale makes their rows differ unless the other sets the same.
+  Everything else must give one answer everywhere. `js_date` takes a
   number, a `Date`, or text whose instant the text itself fixes: a date alone,
-  which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
-  throws on any other text JavaScript finds a date in, and on a day or second
+  which JavaScript reads as UTC, a date and time with `Z` or an offset,
+  or the text a date prints as, which has its offset. It throws on any other text JavaScript finds a date in, and on a day or second
   that doesn't exist, such as `2026-02-30`, which engines read differently. It
   gives an invalid date, as JavaScript does, when the text holds none. The
   local getters and `toLocaleDateString` have no builtin, and
@@ -964,19 +970,15 @@ to call them.
   `js_length`, `js_slice`, `js_includes`, `js_index_of`, `js_spread`,
   `js_flat` and `js_sort` have one.
 - `js_string` and `js_join` walk arrays element by element instead of calling
-  `String()` or `join` on them, so the Date refusal reaches a Date nested in
-  an array. `String([date])` would quietly give the host-zone string, and a coverage
-  case pins the refusal.
+  `String()` or `join` on them, so a long result is charged as it is built.
 - `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
   dispatch as helpers and take `,` or `;` between arguments. Without that
   entry a comma is jq's operator: `js_add(a, b)` fails as `js_add/1`, and
   `js_truthy(a, b)` silently emits two values.
 - Two field values aren't JSON and reach them raw: a `Date` (`DateField`,
   `DateTimeField`) and a `bigint` (`BigIntegerField`). Both follow
-  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, but
-  its string form depends on the host time zone, so `js_string` and `js_add`
-  throw on one rather than give a value that varies between indexing and the
-  browser. A `bigint` throws JavaScript's `TypeError` messages where
+  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, and
+  to JavaScript's text for `js_string` and `js_add`. A `bigint` throws JavaScript's `TypeError` messages where
   JavaScript does: added to a number, or passed to `js_round`.
 - BXL has no `undefined`, and that divergence is accepted rather than
   reproduced (ADR 069). Three reads are `undefined` to the JavaScript and
@@ -1002,7 +1004,9 @@ to call them.
   may be this divergence rather than a translator bug.
 - Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
   compute every expected value, or the error expected, by running the
-  JavaScript operator on the same input. The `Date` refusals are the one
+  JavaScript operator on the same input. A case that prints a date
+  runs the JavaScript under the zone the program ran in (`inHostZone`), and
+  `js_date`'s refusals, of text engines or zones read differently, are the
   written-down exception. Keep it that way: a case written down from what the helper returned
   would ratify a divergence from JavaScript, which is the one defect these
   helpers exist to prevent.
@@ -1110,7 +1114,8 @@ it writes is what the shadow measured. It reads and writes no files.
   `module-not-writable`, for a field that needs a helper added to a module
   `canWrite` is false for, with the functions that need one; `import-cycle`;
   `class-name-hidden`, for a compound value whose class has the name of a class
-  expression around the field, so the formula can't name it; `read-back-failed`;
+  expression around the field, so the formula can't name it; `reads-getter`;
+  `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1118,6 +1123,15 @@ it writes is what the shadow measured. It reads and writes no files.
   so the cycle did no harm, but when the helper's module loads first the card's
   class runs before the BXL helper exists and the module throws. Move the
   function to a module that doesn't import the card, and it converts.
+- **`reads-getter` is a field whose formula would read a class member that isn't
+  a field:** a getter, a method or a plain property. JavaScript reads it off the
+  card, and a formula sees only fields, so it would give `null` with no error.
+  `MemberReads` (`codemod/member-read.ts`) follows each path the formula reads
+  through the declared types: the card's own members, its parents', and those
+  of what it links to or contains. A name nothing declares isn't one, since a
+  subtype may have a field by that name, and nor is a `static`, a setter or a
+  `declare`. The modules it reads only for their types aren't in the report's
+  `files`.
 - **It reads its output back.** The result is parsed again, and each converted
   field, with its `{ as }` class, and each added helper must be exactly what
   the translator gave. If one
@@ -1144,13 +1158,14 @@ helper or other top-level statement that holds each one.
   markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
   so a card rejected only for a helper elsewhere gets no comment. A field left
-  with `import-cycle` or `class-name-hidden` gives a reason of that name at its
-  own span, because only the card's author can move the function or rename the
-  class expression.
+  with `import-cycle`, `class-name-hidden` or `reads-getter` gives a reason of
+  that name at its own span, because only the card's author can move the
+  function, rename the class expression or make the getter a field.
 - **`reason-messages.ts` holds one message for each code** the parser, the
   resolver and the translator give, and for `import-cycle`,
-  `class-name-hidden` and `table-changed`, with the link to its entry in
-  `docs/card-definition-syntax.md`. Those three and a code only the translator
+  `class-name-hidden`, `reads-getter` and `table-changed`, with the link to its
+  entry in `docs/card-definition-syntax.md`. Those four and a code only the
+  translator
   gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or

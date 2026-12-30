@@ -113,7 +113,7 @@ function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
   return cls.local === name && moduleOf(ir) === CARD_API;
 }
 
-const RELATIVE = /^\.{0,2}\//;
+const RELATIVE = /^(\.{0,2}\/|\.{1,2}$)/;
 
 // Whether a module specifier may name a module a realm serves, rather than a
 // package or a host module.
@@ -160,7 +160,12 @@ export function realmModule(
 ): RealmResourceIdentifier | undefined {
   let absolute;
   if (RELATIVE.test(specifier)) {
-    absolute = resolveRRIReference(specifier, rri(ir.moduleURL));
+    // A path that ends in a folder names the module beside it, as `..` does
+    // `trip.gts` in a module of `trip/Trip/`.
+    absolute = resolveRRIReference(specifier, rri(ir.moduleURL)).replace(
+      /\/$/,
+      '',
+    );
   } else if (namesRealmModule(specifier)) {
     absolute = specifier;
   }

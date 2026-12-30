@@ -82,6 +82,7 @@ import { Comment } from './comment.gts';
 import { KnowledgeArticle } from './knowledge-article.gts';
 import { StatusPill } from './status-pill.gts';
 import { IssueOptionField } from './issue-option.gts';
+import { bxl, jq } from '@cardstack/bxl';
 
 // @ts-expect-error this is not a CJS file, import.meta is allowed
 const here: string = import.meta.url;
@@ -1106,16 +1107,15 @@ export class Issue extends CardDef {
   @field comments = containsMany(Comment);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Issue) {
-      let cardTitle = this.cardInfo.name?.trim() ?? this.summary?.trim();
-      return cardTitle ?? 'Untitled Issue';
-    },
+    computeVia: bxl(
+      jq`(((js_trim(.cardInfo.name)) as $value | if $value == null then js_trim(.summary) else $value end)) as $cardTitle | if $cardTitle == null then "Untitled Issue" else $cardTitle end`,
+    ),
   });
 
   @field cardTheme = linksTo(() => Theme, {
-    computeVia: function (this: Issue) {
-      return this.cardInfo?.theme ?? this.project?.cardTheme;
-    },
+    computeVia: bxl(
+      jq`if .cardInfo.theme == null then .project.cardTheme else .cardInfo.theme end`,
+    ),
   });
 
   static fitted = class Fitted extends Component<typeof Issue> {
@@ -2527,7 +2527,6 @@ export class Project extends CardDef {
   @field issues = linksToMany(() => Issue, {
     query: {
       filter: {
-        on: issueCodeRef,
         eq: { 'project.id': '$this.id' },
       },
     },
@@ -2537,16 +2536,13 @@ export class Project extends CardDef {
   @field testArtifactsRealmUrl = contains(StringField);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Project) {
-      let cardTitle = this.cardInfo.name?.trim() ?? this.projectName?.trim();
-      return cardTitle ?? 'Untitled Project';
-    },
+    computeVia: bxl(
+      jq`(((js_trim(.cardInfo.name)) as $value | if $value == null then js_trim(.projectName) else $value end)) as $cardTitle | if $cardTitle == null then "Untitled Project" else $cardTitle end`,
+    ),
   });
 
   @field cardTheme = linksTo(() => Theme, {
-    computeVia: function (this: Project) {
-      return this.cardInfo?.theme;
-    },
+    computeVia: bxl(jq`.cardInfo.theme`),
   });
 
   static fitted = class Fitted extends Component<typeof Project> {
@@ -3690,23 +3686,19 @@ export class IssueTracker extends KanbanBoard {
   @field groupBy = contains(GroupByField);
 
   @field cards = linksToMany(() => Issue, {
-    computeVia: function (this: IssueTracker) {
-      return this.project?.issues;
-    },
+    computeVia: bxl(
+      jq`if .project.issues == null then [] else .project.issues end`,
+    ),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: IssueTracker) {
-      let cardTitle =
-        this.cardInfo.name?.trim() ??
-        this.boardTitle?.trim() ??
-        this.project?.cardTitle;
-      return cardTitle ?? 'Issue Tracker Board';
-    },
+    computeVia: bxl(
+      jq`(((((js_trim(.cardInfo.name)) as $value | if $value == null then js_trim(.boardTitle) else $value end)) as $value_2 | if $value_2 == null then .project.cardTitle else $value_2 end)) as $cardTitle | if $cardTitle == null then "Issue Tracker Board" else $cardTitle end`,
+    ),
   });
   @field cardTheme = linksTo(() => Theme, {
-    computeVia: function (this: IssueTracker) {
-      return this.cardInfo?.theme ?? this.project?.cardTheme;
-    },
+    computeVia: bxl(
+      jq`if .cardInfo.theme == null then .project.cardTheme else .cardInfo.theme end`,
+    ),
   });
 
   static fitted = class Fitted extends Component<typeof IssueTracker> {
@@ -3897,3 +3889,6 @@ export function openBlockers(
     (blocker) => blocker?.status !== 'done',
   );
 }
+
+// The BXL form of openBlockers, for computed fields. Change both together.
+export const helper_openBlockers = jq`def helper_openBlockers($issue): [(if $issue.blockedBy == null then [] else $issue.blockedBy end)[] as $blocker | if ($blocker.status != "done") then $blocker else empty end];`;

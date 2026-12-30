@@ -238,6 +238,9 @@ export interface StatusArgs {
   realm?: string;
   url?: string;
   deps?: string[];
+  // The version of the producer that visited `url`, for the error the worker
+  // manager records when the worker dies on it. Null for the browser.
+  indexerVersion?: string | null;
 }
 
 export interface IndexingProgressEvent {

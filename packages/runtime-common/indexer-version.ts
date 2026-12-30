@@ -1,9 +1,16 @@
 // `indexer_version` identifies the code that shapes what the Node indexer
 // writes: the Module IR, resolved definitions in the `modules` table
-// (`builder = 'node'`) and, later, Node-built `boxel_index` rows. It is a
+// (`builder = 'node'`) and the `boxel_index` rows Node computes. It is a
 // content hash of that code as built into the image, so nobody bumps it by
-// hand: a change to any file under the inputs below changes it, and every
-// entry or row keyed by the old value is rebuilt on its next read.
+// hand: a change to any file under the inputs below changes it, every entry
+// keyed by the old value is rebuilt on its next read, and the rows computed by
+// the old code can be found by the value they carry.
+//
+// For a row, the hash covers what the Node producer computes. It doesn't cover
+// the code that turns a producer's result into rows (`index-runner/` and
+// `index-writer.ts`), which the browser's rows go through too. Neither stamp
+// moves when that code changes, so a deploy that changes what it writes needs a
+// full reindex.
 //
 // The realm server and the worker each compute it when they start, with the
 // same function over the same files (`packages/realm-server/lib/

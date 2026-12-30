@@ -645,6 +645,47 @@ check('{ as: Cls } materializes from unwrapped output over a cycle', () => {
   strictEqual(out.total, 3200);
 });
 
+check(
+  'a list whose methods run on its own storage still hands out views',
+  () => {
+    // A query-backed field returns a tracked array: a proxy whose iterator and
+    // read methods ignore what they are called on.
+    const stored = [
+      new ClaimStub({
+        id: 'clm-1',
+        claimStatus: 'Open',
+        paidAmount: 780,
+        policy: () => null,
+      }),
+      new ClaimStub({
+        id: 'clm-2',
+        claimStatus: 'Open',
+        paidAmount: 3200,
+        policy: () => null,
+      }),
+    ];
+    const claims = new Proxy(stored, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function'
+          ? (...args: unknown[]) => value.apply(target, args)
+          : value;
+      },
+    });
+    const policy = new PolicyStub({ id: 'pol-1', annualPremium: 0, claims });
+    deepStrictEqual(
+      run('js_spread(.claims) | map(.paidAmount)', policy),
+      [780, 3200],
+    );
+    const sorted = run(
+      'js_spread(.claims) as $l | js_sort($l; [$l[] | [.paidAmount]]; "b - a")',
+      policy,
+    ) as ClaimStub[];
+    strictEqual(sorted[0], stored[1]);
+    strictEqual(sorted[1], stored[0]);
+  },
+);
+
 check('the view is read-only and refuses to be frozen', () => {
   const view = materializeCardInput({ n: 1 }) as Record<string, unknown>;
   throws(

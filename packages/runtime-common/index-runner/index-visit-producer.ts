@@ -26,8 +26,8 @@ import {
 export interface IndexVisitProducer {
   readonly kind: IndexVisitProducerKind;
   // Identifies the version of the code that shapes what the producer
-  // returns. Null for 'browser', whose rows are versioned by
-  // `host_shell_generation`.
+  // returns, which its rows carry as `indexer_version`. Null for 'browser',
+  // whose rows are versioned by `host_shell_generation`.
   readonly version: string | null;
   produce(input: IndexVisitInput): Promise<IndexVisitOutput>;
 }

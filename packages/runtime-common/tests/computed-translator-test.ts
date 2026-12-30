@@ -1137,6 +1137,43 @@ const translates: Record<string, Translates> = {
       { v: [] },
     ],
   },
+  'sort by keys the comparator names first': {
+    source: `function() {
+      return [
+        ...[...this.items].sort((a, b) => {
+          let aTime = a?.at ? new Date(a.at).getTime() : 0;
+          let bTime = b?.at ? new Date(b.at).getTime() : 0;
+          return bTime - aTime;
+        }).slice(0, 3).map((i) => i.id),
+        ...[...this.items].sort((a, b) => { const d = a.rank - b.rank; return d; }).map((i) => i.id),
+        ...[...this.items].sort((a, b) => { const x = a.id, y = b.id; if (x < y) return 1; return x > y ? -1 : 0; }).map((i) => i.id),
+      ];
+    }`,
+    bxl: '[js_spread([(js_slice(((js_spread(.items)) as $list | js_sort($list; [$list[] as $a | [if js_truthy($a.at) then js_get_time(js_date($a.at)) else 0 end]]; "b - a")); 0; 3))[] as $i | $i.id])[], js_spread([(((js_spread(.items)) as $list_2 | js_sort($list_2; [$list_2[] as $a_2 | [$a_2.rank]]; "a - b")))[] as $i_2 | $i_2.id])[], js_spread([(((js_spread(.items)) as $list_3 | js_sort($list_3; [$list_3[] as $a_3 | [$a_3.id]]; "b < a")))[] as $i_3 | $i_3.id])[]]',
+    inputs: [
+      {
+        items: [
+          { id: 'a', rank: 3, at: '2026-01-02T00:00:00Z' },
+          { id: 'b', rank: 1 },
+          { id: 'c', rank: 2, at: '2026-03-02T00:00:00Z' },
+          { id: 'd', rank: 1, at: '2025-03-02T00:00:00Z' },
+        ],
+      },
+      { items: [] },
+    ],
+  },
+  'arithmetic in a constant': {
+    source: `function() {
+      const LIMITS = { day: 24 * 60, half: 1 / 2 };
+      return [LIMITS[this.k] ?? 'none', this.n * LIMITS.day];
+    }`,
+    bxl: '({"day": 1440, "half": 0.5}) as $LIMITS | [((js_index($LIMITS; .k)) as $value | if $value == null then "none" else $value end), js_mul(.n; $LIMITS.day)]',
+    inputs: [
+      { k: 'day', n: 2 },
+      { k: 'half', n: 1 },
+      { k: 'x', n: 0 },
+    ],
+  },
   'sort by a difference, keeping the order of equals': {
     source: `function() {
       const byRank = [...this.items].sort((a, b) => a.rank - b.rank);
@@ -3588,7 +3625,7 @@ const rejectsHelpers: Record<
   },
   "constants that aren't literals": {
     modules: {
-      card: `const A = Object.freeze({ a: 1 }); const B = 60 * 60; const C = { a: B }; const D = { ...C };
+      card: `const A = Object.freeze({ a: 1 }); const B = 1 / 0; const C = { a: B }; const D = { ...C };
         const E = [1, , 2]; const F = { ['a']: 1 }; const G = { __proto__: null }; const H = { get a() { return 1; } };
         let I = 1; I = 2; const J = { a() {} }; const [K] = [1]; let L;`,
     },
@@ -5839,7 +5876,9 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
         [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.n < b.n ? 1 : 0)),
         [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.n > b.n ? -1 : 0)),
         [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.m > b.m ? 1 : 0)),
-        [...this.a].sort((a, b) => { const d = a.n - b.n; return d; }),
+        [...this.a].sort((a, b) => { const x = a.n; const y = x * 2; return y - b.n * 2; }),
+        [...this.a].sort((a, b) => { const n = this.seen.push(a.n); return a.n - b.n; }),
+        [...this.a].sort((a, b) => { const { n } = a; return n - b.n; }),
         [...this.a].sort((a, b) => a.s.localeCompare(b.s, 'de')),
         [...this.a].sort((a, b) => a.s?.localeCompare(b.s)),
       ];
@@ -5855,7 +5894,16 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['comparator', '(a, b) => (a.n < b.n ? -1 : a.n < b.n ? 1 : 0)'],
       ['comparator', '(a, b) => (a.n < b.n ? -1 : a.n > b.n ? -1 : 0)'],
       ['comparator', '(a, b) => (a.n < b.n ? -1 : a.m > b.m ? 1 : 0)'],
-      ['comparator', '(a, b) => { const d = a.n - b.n; return d; }'],
+      [
+        'comparator',
+        '(a, b) => { const x = a.n; const y = x * 2; return y - b.n * 2; }',
+      ],
+      [
+        'comparator',
+        '(a, b) => { const n = this.seen.push(a.n); return a.n - b.n; }',
+      ],
+      ['method-call', 'this.seen.push(a.n)'],
+      ['comparator', '(a, b) => { const { n } = a; return n - b.n; }'],
       ['comparator', "(a, b) => a.s.localeCompare(b.s, 'de')"],
       ['method-call', "a.s.localeCompare(b.s, 'de')"],
       ['comparator', '(a, b) => a.s?.localeCompare(b.s)'],

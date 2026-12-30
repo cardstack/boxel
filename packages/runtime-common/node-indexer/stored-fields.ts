@@ -431,7 +431,9 @@ export function absoluteRef(
     if (!isUrlLike(module) && !isPrefixForm(module)) {
       throw new Error(`Cannot resolve bare package specifier "${module}"`);
     }
-    return resolveRRIReference(module, cardId);
+    // A path that ends in a folder names the module beside it: a card in
+    // `trip/Trip/` whose module is `trip.gts` names it as `..`.
+    return resolveRRIReference(module, cardId).replace(/\/$/, '');
   });
 }
 

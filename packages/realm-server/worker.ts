@@ -259,10 +259,17 @@ let autoMigrate = migrateDB || undefined;
     process.exit(-1);
   }
 
-  function reportStatus({ jobId, status, realm, url, deps }: StatusArgs) {
+  function reportStatus({
+    jobId,
+    status,
+    realm,
+    url,
+    deps,
+    indexerVersion,
+  }: StatusArgs) {
     if (process.send) {
       process.send(
-        `status|${JSON.stringify({ jobId, status, realm, url, deps })}`,
+        `status|${JSON.stringify({ jobId, status, realm, url, deps, indexerVersion })}`,
       );
     }
   }

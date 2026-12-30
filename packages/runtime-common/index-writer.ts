@@ -188,6 +188,10 @@ export interface InstanceEntry {
   // so operators can retrospectively answer "why did this instance
   // take N seconds on the last reindex?".
   diagnostics?: Diagnostics;
+  // The `version` of the producer that visited the file (see
+  // `IndexVisitProducer`), persisted to `boxel_index.indexer_version`. Absent
+  // or null when the browser visited it, or nothing did.
+  indexerVersion?: string | null;
 }
 
 export interface IndexErrorEntry {
@@ -200,6 +204,8 @@ export interface IndexErrorEntry {
   // same payload is also copied into `error_doc.diagnostics` at
   // write time so the UI read path keeps working unchanged.
   diagnostics?: Diagnostics;
+  // See InstanceEntry.indexerVersion: the producer whose visit failed.
+  indexerVersion?: string | null;
 }
 
 export type InstanceErrorIndexEntry = IndexErrorEntry & {
@@ -247,6 +253,8 @@ export interface FileEntry {
   markdown?: string;
   // See InstanceEntry.diagnostics.
   diagnostics?: Diagnostics;
+  // See InstanceEntry.indexerVersion.
+  indexerVersion?: string | null;
 }
 
 // One prerendered_html row's declared-capture state, as
@@ -2092,21 +2100,25 @@ export class Batch {
             : (errorEntry?.error ?? entry.error),
           has_error: !withholdFailure,
           // Restated after `...production`, which carries the previous row's
-          // whole shape — its generation included — and would otherwise win
-          // over the one assigned below, since `entryPayload` is spread last.
+          // whole shape — its producer's stamp included — and would otherwise
+          // win over the one assigned below, since `entryPayload` is spread
+          // last.
           //
           // Which of the two is right depends on whose content this row ends
           // up serving, and the two error paths differ. A withheld failure
-          // republishes the last good render untouched, so the row still shows
-          // that bundle's work and keeps its generation: restamping it with
-          // this render's would claim the withheld attempt produced content it
-          // did not. A published error is this render's own output, so it
-          // takes this render's generation — and that is the case a repair
-          // most needs to find, which carrying the previous number forward
+          // republishes the last good content untouched, so the row still
+          // shows the work of the producer that made it and keeps its stamp:
+          // restamping it with this visit's would claim the withheld attempt
+          // produced content it did not. A published error is this visit's own
+          // output, so it takes this visit's stamp — and that is the case a
+          // repair most needs to find, which carrying the previous one forward
           // would hide.
-          host_shell_generation: withholdFailure
-            ? (production.host_shell_generation ?? null)
-            : (diagnostics.warmedHostShellGeneration ?? null),
+          ...(withholdFailure
+            ? {
+                host_shell_generation: production.host_shell_generation ?? null,
+                indexer_version: production.indexer_version ?? null,
+              }
+            : producerStamp(entry, diagnostics)),
           diagnostics: diagnostics,
         };
         break;
@@ -2120,16 +2132,7 @@ export class Batch {
       url: href,
       file_alias: trimExecutableExtension(rri(url.href)).replace(/\.json$/, ''),
       generation: this.#provisionalGeneration,
-      // The host bundle that rendered this row, as an ordering rather than the
-      // hash beside it in `diagnostics`. Promoted out of the jsonb into its own
-      // indexed column because the query it exists for — every row below the
-      // shell now being served — is a range scan over the largest table here,
-      // and a jsonb extract has no index to walk.
-      //
-      // `null` when the render reported no number, which is unknown rather than
-      // old. `< current` excludes null, so such a row stays out of a repair
-      // instead of being swept into the first one that runs.
-      host_shell_generation: diagnostics.warmedHostShellGeneration ?? null,
+      ...producerStamp(entry, diagnostics),
       realm_url: this.realmURL.href,
       is_deleted: false,
       indexed_at: Date.now(),
@@ -6662,6 +6665,29 @@ function approximateSize(row: unknown): number {
 interface PreparedIndexRow {
   preparedEntry: Record<string, unknown>;
   htmlEntry: PrerenderedHtmlEntry | PrerenderedHtmlErrorEntry;
+}
+
+// Which producer made a row's content: the host bundle that rendered it, or the
+// version of the Node indexer that computed it. Each has its own indexed column
+// because the query it exists for — every row an outgoing deploy made — reads
+// the largest table here, and a jsonb extract has no index to walk.
+//
+// `host_shell_generation` is the bundle's ordering, not the hash beside it in
+// `diagnostics`. It is `null` when the render reported no number, which is
+// unknown rather than old: `< current` excludes null, so such a row stays out
+// of a repair instead of being swept into the first one that runs. It is also
+// `null` on every row Node computed, even when the same pass rendered the
+// row's HTML in a tab and so reported a generation.
+function producerStamp(
+  { indexerVersion }: SearchIndexEntry,
+  { warmedHostShellGeneration }: Diagnostics,
+): Pick<BoxelIndexTable, 'host_shell_generation' | 'indexer_version'> {
+  return indexerVersion != null
+    ? { host_shell_generation: null, indexer_version: indexerVersion }
+    : {
+        host_shell_generation: warmedHostShellGeneration ?? null,
+        indexer_version: null,
+      };
 }
 
 // Return a copy of `obj` with its keys in `keys` order, so a batch of rows

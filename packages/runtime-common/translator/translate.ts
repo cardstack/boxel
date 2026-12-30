@@ -5387,11 +5387,50 @@ function isUndefined(node: t.Node, scope: Scope): boolean {
 // The comparisons a comparator makes, first to last, each deciding when the
 // ones before it find no difference. Undefined when it isn't made of plain
 // ones: a difference, `localeCompare` with only the text to compare, or `<`
-// and `>` giving a negative, a positive and `0`.
+// and `>` giving a negative, a positive and `0`. A side, or the whole result,
+// can be a variable the comparator declares first.
 function keyComparisons(fn: HelperNode): KeyComparison[] | undefined {
-  let value =
-    fn.body.type === 'BlockStatement' ? returned(fn.body.body) : fn.body;
-  return value && comparisonsOf(value);
+  if (fn.body.type !== 'BlockStatement') {
+    return comparisonsOf(fn.body);
+  }
+  let declared = new Map<string, t.Node>();
+  let used = new Set<string>();
+  let valueOf = (node: t.Node): t.Node => {
+    let plain = unwrap(node);
+    let value =
+      plain.type === 'Identifier' ? declared.get(plain.name) : undefined;
+    if (!value) {
+      return node;
+    }
+    used.add((plain as t.Identifier).name);
+    return value;
+  };
+  let body = [...fn.body.body];
+  while (body[0]?.type === 'VariableDeclaration') {
+    for (let { id, init } of (body.shift() as t.VariableDeclaration)
+      .declarations) {
+      if (id.type !== 'Identifier' || !init) {
+        return undefined;
+      }
+      declared.set(id.name, valueOf(init));
+    }
+  }
+  let names = new Set(declared.keys());
+  let value = returned(body);
+  let comparisons =
+    value && comparisonsOf(value.type === 'Choice' ? value : valueOf(value));
+  let resolved = comparisons?.map(({ left, right, by }) => ({
+    left: valueOf(left),
+    right: valueOf(right),
+    by,
+  }));
+  // One that no key is would be lost, with anything it changes.
+  return used.size === names.size &&
+    !resolved?.some(({ left, right }) =>
+      [left, right].some((side) => mentions(side, names)),
+    )
+    ? resolved
+    : undefined;
 }
 
 function comparisonsOf(node: t.Node | Choice): KeyComparison[] | undefined {
