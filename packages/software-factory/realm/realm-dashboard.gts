@@ -7,9 +7,10 @@ import {
   Component,
   type CardOrFieldTypeIcon,
   field,
+  contains,
   linksTo,
   linksToMany,
-  realmInfo,
+  StringField,
 } from '@cardstack/base/card-api';
 import { CardsGrid } from '@cardstack/base/cards-grid';
 import setBackgroundImage from '@cardstack/base/helpers/set-background-image';
@@ -83,12 +84,6 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
 
   panelId = `${guidFor(this)}-panel`;
 
-  // A formula can't read the realm's name, so `cardTitle` can't fall back to it.
-  get title(): string | undefined {
-    let name = this.args.model.cardInfo?.name;
-    return name?.trim() ? name : this.args.model[realmInfo]?.name;
-  }
-
   // The run tabs appear once the run's cards exist. A dashboard that doesn't
   // link them has the other three tabs.
   get tabs() {
@@ -124,7 +119,7 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
           <h1
             class='factory-index-title'
             data-test-dashboard-title
-          >{{this.title}}</h1>
+          >{{@model.cardTitle}}</h1>
         </div>
         <Tabs
           class='factory-index-tabs'
@@ -146,7 +141,6 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
       >
         {{#if (eq this.activeTabId 'overview')}}
           <Overview
-            @title={{this.title}}
             @model={{@model}}
             @fields={{@fields}}
             @context={{@context}}
@@ -290,6 +284,11 @@ export class RealmDashboard extends CardDef {
   static displayName = 'Overview';
   static prefersWideFormat = true;
 
+  @field cardTitle = contains(StringField, {
+    computeVia: bxl(
+      jq`if js_truthy(js_trim(.cardInfo.name)) then .cardInfo.name else realmName end`,
+    ),
+  });
   @field cardsGrid = linksTo(() => CardsGrid);
   @field board = linksTo(() => IssueTracker);
   // RunLog and RunTelemetry are defined in modules the factory writes into the

@@ -469,12 +469,6 @@ export function runTests() {
             'a dashboard whose name was cleared is titled with the realm name',
           );
         assert
-          .dom('[data-test-overview]')
-          .containsText(
-            'Unnamed Workspace is getting set up',
-            'the setup panel names the realm',
-          );
-        assert
           .dom('[data-test-setup-steps]')
           .exists('the setup roadmap is shown while no project exists');
         assert

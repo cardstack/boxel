@@ -13,7 +13,6 @@
 
 import type { BoxelCLIClient } from '@cardstack/boxel-cli/api';
 
-import { extractEndpointFromRealmUrl } from './factory-target-realm.ts';
 import { logger } from './logger.ts';
 import {
   inferIssueTrackerModuleUrl,
@@ -51,8 +50,7 @@ export interface RealmDashboardLinks {
  * The files that make a realm open to the factory dashboard: a sibling
  * `cards-grid.json` holding an empty `CardsGrid` instance, which lists the
  * realm's cards in the dashboard's Artifacts tab, and an `index.json` adopting
- * `RealmDashboard`. The dashboard takes the name the factory gives the realm,
- * so that search results tell one realm's dashboard from another's.
+ * `RealmDashboard`.
  */
 function realmDashboardFiles(
   realmUrl: string,
@@ -74,9 +72,6 @@ function realmDashboardFiles(
   let index = {
     data: {
       type: 'card',
-      attributes: {
-        cardInfo: { name: extractEndpointFromRealmUrl(realmUrl) },
-      },
       relationships,
       meta: {
         adoptsFrom: {

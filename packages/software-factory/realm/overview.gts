@@ -96,7 +96,6 @@ interface SetupStep {
 interface OverviewSignature {
   Element: HTMLElement;
   Args: {
-    title: string | undefined;
     model: PartialBaseInstanceType<typeof RealmDashboard>;
     fields: FieldsTypeFor<RealmDashboard>;
     context?: CardContext;
@@ -234,8 +233,12 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
     };
   }
 
+  get realmName(): string | undefined {
+    return this.args.model.cardTitle;
+  }
+
   get setupTitle(): string {
-    return `${this.args.title ?? 'Your factory realm'} is getting set up`;
+    return `${this.realmName ?? 'Your factory realm'} is getting set up`;
   }
 
   // The factory seeds these issues itself before the bootstrap agent plans the

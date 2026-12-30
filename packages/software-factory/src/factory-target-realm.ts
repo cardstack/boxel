@@ -143,7 +143,7 @@ function resolveRealmServerUrl(
   );
 }
 
-export function extractEndpointFromRealmUrl(targetRealm: string): string {
+function extractEndpointFromRealmUrl(targetRealm: string): string {
   let segments = new URL(targetRealm).pathname.split('/').filter(Boolean);
   let endpoint = segments.at(-1);
 
