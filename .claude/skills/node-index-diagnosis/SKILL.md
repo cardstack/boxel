@@ -40,7 +40,9 @@ description: >-
   stands with the codemod, why the codemod left a definition unconverted, how
   to start a dry run, how to start, pause, resume or cancel a batch, why a batch
   paused or left a realm alone, and how to undo one realm's conversion; where a
-  slow Node row spent its time (`shadow_index.node_visit`); whether the realm
+  slow Node row spent its time (`shadow_index.node_visit`); what a visit reads
+  for a linked card in a live index pass, and how that differs from the shadow;
+  whether the realm
   server's definition pool is saturated; how to reproduce and
   read a row-parity failure in an indexing test ("both indexers give the same
   rows for the fixture"), and what may go in its known-gaps list. For staging and
@@ -371,6 +373,28 @@ What to know before reading them:
 - **`current` counts the definition verdicts that hold for a Node entry now in `modules`**: one with the hashes the verdict was checked against ("Which verdicts are current", below). A restart or a deploy drops it until the entries are built again, which changes no verdict. A definition the new version can build stays `rejected`, and its cards stay in the backlog, until a shadow job reaches its module again.
 - **A pass counts as run with the shadow on** when any part of it, from its enqueue to its end, overlaps a `shadow_index` job in the environment, from a minute before that job's enqueue until its worker finished. No table records the flag. A job no worker ever claimed counts only at its enqueue, so with the flag on and no shadow-index worker, passes read as off once jobs only join the waiting one: nothing is running to slow them.
 - **To judge a switch**, pick a range that spans it with like traffic on both sides; a busier day moves the overhead numbers too. `per_file` is `visitLoopMs / filesIndexed`, which leaves the queue out.
+
+## What a visit reads for a linked card
+
+A Node visit reads a linked card through one of two readers in `packages/runtime-common/index-runner/linked-card-reader.ts`. The shadow uses `withLinkedCardSnapshot`. `linkedCardsForPass` is for a visit whose row an index pass writes. No pass uses it yet.
+
+They share the rules about who may read what. Both read as the indexing realm's own user, so a card that user can't read is a broken link, as is one in an archived realm. Both read a card on another server over HTTP. And both take a card's stored fields from its file, never from `pristine_doc`. They differ in which rows they see:
+
+| The linked card                                      | The shadow                                           | A live pass                                                                                                                                                                                                       |
+| ---------------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The pass visited it earlier                          | Its committed row, as of the snapshot                | The row this pass staged (`boxel_index_pending`, by `staging_id`): found, or a broken link when it is an error                                                                                                    |
+| The pass will visit it and hasn't yet                | Its committed row, as of the snapshot                | Its file: found when the file holds a card, else missing. An error on its committed row is ignored                                                                                                                |
+| The pass deleted it                                  | Missing once that is committed                       | Missing                                                                                                                                                                                                           |
+| The pass doesn't touch it, or it is in another realm | Its committed row, as of the snapshot                | Its committed row, as of the read                                                                                                                                                                                 |
+| Another pass has staged a row for it                 | Not seen                                             | Not seen                                                                                                                                                                                                          |
+| Its file is ahead of its row                         | `superseded`, and so is the row that links to it     | Found, with the file's fields                                                                                                                                                                                     |
+| A linked file's metadata                             | The realm's document, once the committed row is live | The realm's document, once the checks above pass. The realm builds it from the committed row, so what an extractor took from a file this pass indexes again is from the pass before, as it is for a browser visit |
+
+The shadow holds one transaction open for a batch of URLs. A live pass can run for minutes, so its reader takes a connection only while a query runs, and a peer can commit between two of its reads. When the pass commits, it finds the rows a peer's commit left stale and visits them again. Each such round needs a new reader, because a reader keeps the answers it gave.
+
+When a card's row says a link is broken and the target looks fine, find what the pass had for the target. `diagnostics.writeSeq` gives the order the pass wrote its rows in (`indexing-diagnostics`). A target with a higher `writeSeq` and the same `invalidationId` was read from its file. One with a lower `writeSeq` was read from its staged row, with one exception: a card that takes a value from the target uses what the producer already holds. If an earlier card read the target before its visit, that is the target's file, even when the visit then failed. A card that only checks its link to the target gets the staged row either way.
+
+A file that couldn't be fetched (a timeout, a 5xx, a refused session) also reads as a broken link. A live pass's reader doesn't keep that answer, so a later card can have the same link intact. A server that gave no answer at all is left alone for two fetch timeouts, and links to it are broken until then. The shadow's reader keeps both for its whole snapshot.
 
 ## Where a slow Node row spent its time
 
