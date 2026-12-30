@@ -62,6 +62,14 @@
     </script>
 
     <script src="/@embroider/virtual/vendor.js"></script>
-    <script type="module" src="./app/kernel/main.ts"></script>
+    <script type="module">
+      import { bootKernel } from './app/kernel/app';
+
+      let params = new URLSearchParams(window.location.search);
+      bootKernel(document.getElementById('boxel-kernel'), {
+        cardURL: params.get('card') ?? undefined,
+        format: params.get('format') ?? undefined,
+      });
+    </script>
   </body>
 </html>

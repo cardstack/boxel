@@ -1,3 +1,16 @@
+// The kernel's application. kernel.html boots it; nothing here runs on
+// import beyond what app/app.ts also imports, because the Boxel app's
+// compat-modules loads every module under app/, this one included.
+// The imports before the application's keep the Boxel app's boot order.
+import 'decorator-transforms/globals';
+import '../lib/public-path';
+import '../lib/setup-globals';
+import '@cardstack/boxel-ui/styles/global.css';
+import '@cardstack/boxel-ui/styles/fonts.css';
+import '@cardstack/boxel-ui/styles/variables.css';
+import '@cardstack/boxel-ui/styles/theme.css';
+import 'katex/dist/katex.min.css';
+
 import Application from '@ember/application';
 import type ApplicationInstance from '@ember/application/instance';
 import { renderComponent } from '@ember/renderer';
