@@ -42,6 +42,7 @@ import { warmLintThread } from '../helpers/lint-thread.ts';
 import {
   MATRIX_FILE_SIZE_LIMIT_BYTES,
   mintTokens,
+  policyCard,
   prepareCredentials,
   setupMatrixServer,
   READER,
@@ -772,10 +773,13 @@ module(
             );
           }
         }
-        // What decides the policy realm's policy, which an OAuth caller may
-        // never remove (ADR 021 §1.6): neither side removes it, so the two
-        // remove the same card and file.
+        // The policy realm's policy, which an OAuth caller removes only where
+        // its user may (ADR 021 §1.6). `realm.json` names one policy card, so
+        // both sides remove the same file, and it is written back before each
+        // side, which then removes it from the same starting point.
         if (kind === 'policy') {
+          let restorePolicy = () =>
+            target.write('policies/realm.json', policyCard(realm));
           for (let { label, token, caller } of callers) {
             for (let [call, name] of [
               ['deleteCard', 'policies/realm'],
@@ -786,16 +790,24 @@ module(
                 assert,
                 `${kind} | ${label} | ${call} the realm's policy`,
                 [call === 'deleteCard' ? 'card.delete' : 'source.delete'],
-                () =>
-                  send('DELETE', `${realm}${name}`, {
+                async () => {
+                  await restorePolicy();
+                  await send('DELETE', `${realm}${name}`, {
                     token,
                     accept:
                       call === 'deleteCard'
                         ? SupportedMimeType.CardJson
                         : SupportedMimeType.CardSource,
                     headers: { 'X-Boxel-Client-Request-Id': writeId },
-                  }),
-                () => access[call]({ url: `${realm}${name}`, writeId }, caller),
+                  });
+                },
+                async () => {
+                  await restorePolicy();
+                  await access[call](
+                    { url: `${realm}${name}`, writeId },
+                    caller,
+                  );
+                },
               );
             }
           }
