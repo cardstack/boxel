@@ -94,6 +94,8 @@ jobs:
               - '.github/workflows/test-web-assets.yaml'
             claude-hooks:
               - '.claude/hooks/**'
+              # The hook's command parser, and the Amp plugin that shares it.
+              - 'scripts/ui-lens-gate/**'
             measure-boxel-ui-usage:
               - 'scripts/measure-boxel-ui-usage/**'
               # One test reads boxel-ui's source. The compiled-module tests
@@ -525,10 +527,11 @@ jobs:
       - uses: jdx/mise-action@c1ecc8f748cd28cdeabf76dab3cccde4ce692fe4 # v4.0.0
         with:
           install: true
-      # The PreToolUse hook that gates skill-bound tool calls. It is shell
-      # parsing with no dependencies, so Node alone runs it.
+      # The PreToolUse hook that gates skill-bound tool calls, and the Amp UI
+      # lens gate that shares its parser. They have no dependencies, so Node
+      # and git run them.
       - name: Hook suite
-        run: node --test .claude/hooks/require-skill.test.mjs
+        run: node --test .claude/hooks/require-skill.test.mjs scripts/ui-lens-gate/*.test.mjs
 
   measure-boxel-ui-usage-test:
     name: Measure boxel-ui Usage Tests
