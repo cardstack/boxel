@@ -225,9 +225,16 @@ codes (§1.9).
 A formula sees only a card's fields, so it reads `null` where the function read
 a getter, a method or a plain property. The resolver MUST reject a definition
 whose translated function reads one, on the card or through the declared types
-of what it links to or contains, with `reads-getter`. It MUST NOT reject one for
-a name no class of the type declares: JavaScript reads `undefined` there and the
-formula `null`, unless the linked card is of a subtype that has the field.
+of what it links to or contains, with `reads-getter`. It MUST NOT reject one only
+because it reads a name no class of the type declares: JavaScript reads
+`undefined` there and the formula `null`. ADR 069 §1.2 says when a body that
+converts such a value is rejected.
+
+A linked card or a contained value can be of a subtype that has the name after
+all. The Node indexer MUST read the subtype's field. Where the subtype has a
+getter, a method or a plain property by that name, a translated formula that
+reads it MUST leave its field out of the row, so that the row counts as a
+mismatch and not as a match on the wrong value.
 
 ### 1.8. BXL formulas and helpers
 
@@ -293,12 +300,12 @@ for it. The codes have these owners:
   `packages/runtime-common/translator/reasons.ts`, not in this ADR or the
   authoring reference. Lint doesn't report them.
 
-Two of the resolver's codes name no form either, so the reference has no entry
-for them and lint doesn't report them. `reads-getter` explains a `js-compute`
-form (§1.7). `missing-export` is for a field whose thunk, as in
-`linksTo(() => Gone)`, names something its module doesn't export. TypeScript
-reports that, and only the definitions with the field fail: the module's others
-MUST build, as they do in the browser.
+Three of the resolver's codes name no form either, so the reference has no entry
+for them and lint doesn't report them. `reads-getter` and `converts-undeclared`
+explain a `js-compute` form (§1.7). `missing-export` is for a field whose thunk,
+as in `linksTo(() => Gone)`, names something its module doesn't export.
+TypeScript reports that, and only the definitions with the field fail: the
+module's others MUST build, as they do in the browser.
 
 A code MUST NOT change meaning once it ships, because lint messages, the
 authoring reference, the indexing backlog and the codemod's comments cite it.

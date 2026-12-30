@@ -12,6 +12,12 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`members` on a linked card's type.** `createLinkedEvaluationPass` takes the
+  names a type gives its instances other than by a field, such as getters. A
+  formula translated from JavaScript that reads one is `tainted`, since the
+  JavaScript reads a value the pass doesn't have. Any other formula reads
+  `null`, as before.
+
 - **`realmName()`.** A card-input builtin that gives the name of the realm the
   card is in, or, after a path, of the card the path reached. It reads
   card-api's `[realmInfo]`, which makes the card depend on its realm's

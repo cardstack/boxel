@@ -36,6 +36,11 @@ export interface ResolvedDefinition extends Definition {
   // `displayNames`, a class that inherits a base class's name goes by it.
   // `null` when no class that could be read declares one.
   typeName: string | null;
+  // The names its classes give an instance other than by a field: getters,
+  // methods and plain properties, sorted. JavaScript that reads one off a linked
+  // card or a contained value gets something the Node indexer doesn't have.
+  // Absent when there are none.
+  otherMembers?: string[];
   // The serializer of a field type's values, declared or inherited.
   serializerName?: SerializerName;
   fieldDefs: { [defId: string]: ResolvedFieldDefinition };
@@ -169,7 +174,7 @@ export const resolverReasons = [
 
 // The rest of the codes are the BXL analysis's, for a formula or a helper it
 // reaches, and the translator's, for a JavaScript body or a function it calls,
-// but for two that name no form of the supported syntax, so the authoring
+// but for three that name no form of the supported syntax, so the authoring
 // reference has no entry for them.
 export type RejectCode =
   | UnreadReason
@@ -177,6 +182,10 @@ export type RejectCode =
   // A JavaScript body that translates reads a getter, a method or a plain
   // property, where its formula would read `null`
   | 'reads-getter'
+  // A JavaScript body that translates makes text, a number or a date of a name
+  // no class of the type declares. It is `undefined` for every card, which
+  // converts differently from the formula's `null`.
+  | 'converts-undeclared'
   // A field's thunk names something its module doesn't export. The browser
   // builds the module's other definitions and fails on this one.
   | 'missing-export'

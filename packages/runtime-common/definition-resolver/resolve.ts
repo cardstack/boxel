@@ -180,6 +180,15 @@ interface Shape {
   refOf(target: FieldType['target']): CodeRef | undefined;
 }
 
+// The names a type gives its instances that no field of it has.
+function otherMembersOf(
+  { classes }: Lineage,
+  fields: Map<string, ResolvedField>,
+): string[] {
+  let names = new Set(classes.flatMap(({ cls }) => cls.otherMembers ?? []));
+  return [...names].filter((name) => !fields.has(name)).sort();
+}
+
 class DefinitionResolver {
   #graph: ClassGraph;
   #context: ResolverContext;
@@ -257,6 +266,7 @@ class DefinitionResolver {
       shape.definition.type === 'card-def'
         ? thumbnailCaptureOf(lineage)
         : undefined;
+    let otherMembers = otherMembersOf(lineage, shape.fields);
     let { translated, ...computedFields } = await this.#computedFieldsOf(shape);
     return {
       ...shape.definition,
@@ -272,6 +282,7 @@ class DefinitionResolver {
       typeName:
         displayNameOf(lineage) ??
         (lineage.end === 'base-def' ? BASE_DEF_DISPLAY_NAME : null),
+      ...(otherMembers.length > 0 ? { otherMembers } : {}),
       ...(serializerName ? { serializerName } : {}),
       ...(icon ? { icon } : {}),
       ...(thumbnailCapture !== undefined ? { thumbnailCapture } : {}),
