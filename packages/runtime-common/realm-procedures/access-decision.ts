@@ -444,9 +444,11 @@ async function decide(
   // A session that names one of this realm's host URLs is for the published
   // copy that answered there before this realm took its address over (ADR 033
   // §1.10). A client that still has the copy open would write its edits here.
-  // `authorization` is final: a client signs in again only on the other.
+  // `authorization` is final: a client signs in again only on the other. A
+  // realm server session names no realm, so it is none of these.
   if (
     requiredPermission !== 'read' &&
+    token.realm &&
     host.sameRealmSpelling(token.realm) !== host.sameRealmSpelling(host.url) &&
     (await host.isHostURL(token.realm))
   ) {
