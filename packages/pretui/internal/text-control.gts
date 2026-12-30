@@ -288,6 +288,9 @@ export class TextControl extends Component<TextControlSignature> {
           opacity: var(--boxel-disabled-opacity);
           resize: none;
         }
+        .pretui-textcontrol:disabled ~ .pretui-textcontrol-icon {
+          opacity: var(--boxel-disabled-opacity);
+        }
       }
     </style>
   </template>

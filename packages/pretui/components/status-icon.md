@@ -2,7 +2,7 @@
 
 The icon for a **status**: info, success, warning or danger. It comes in two sets, filled and outline, so the same status looks the same everywhere.
 
-Reach for a neighbour when the mark is something else:
+Reach for a neighbor when the mark is something else:
 
 - **Cue** is a line of text beside a control, and draws this icon itself.
 - **StatusChip** is a status with its own label.
