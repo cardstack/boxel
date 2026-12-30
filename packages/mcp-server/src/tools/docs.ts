@@ -151,7 +151,7 @@ function readTopic(
             topic.trim() === appOnly
               ? skill
               : `Topic \`${topic}\` is in \`${appOnly}\`. ${skill}`,
-          next: `Read topic \`${OWN_SKILL_NAME}\` for how to do the same job with the connector's tools.`,
+          next: `Read topic \`${OWN_SKILL_NAME}\` for what this connector's tools do instead, and which jobs have no tool here.`,
         },
         report,
       );
