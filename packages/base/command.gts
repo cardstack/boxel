@@ -1573,6 +1573,9 @@ export class PublishTargetResult extends FieldDef {
   @field publishedRealmURL = contains(StringField);
   @field status = contains(StringField);
   @field error = contains(StringField);
+  // Whether the 'error' is that the published copy was edited after it was last
+  // published. Publishing again with 'overwriteEdits' replaces those edits.
+  @field wasEdited = contains(BooleanField);
 }
 
 export class PublishRealmResult extends CardDef {

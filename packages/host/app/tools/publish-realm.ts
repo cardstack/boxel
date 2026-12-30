@@ -128,6 +128,7 @@ export default class PublishRealmTool extends HostBaseTool<
           publishedRealmURL,
           status: 'error',
           error: `${errorMessage(outcome.reason)}. Nothing was published there. To replace the edits, publish again with overwriteEdits=true.`,
+          wasEdited: true,
         });
       }
       return new PublishTargetResult({

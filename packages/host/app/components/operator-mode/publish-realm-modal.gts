@@ -97,6 +97,10 @@ interface Signature {
     onClose: () => void;
     handlePublish: (publishedRealmURLs: string[]) => void;
     publishError?: PublishError | null;
+    // Sites a publish left alone because someone edited them after they were
+    // last published, and the publish that replaces those edits.
+    editedSiteURLs: string[];
+    replaceEdits: () => void;
     handleUnpublish: (publishedRealmURL: string) => void;
   };
 }
@@ -1002,6 +1006,15 @@ export default class PublishRealmModal extends Component<Signature> {
     this.args.onClose();
   }
 
+  // The warning goes away with the button that answered it, so focus moves to
+  // the dialog.
+  private replaceEdits = (event: Event) => {
+    (event.currentTarget as HTMLElement)
+      .closest<HTMLElement>('[tabindex="-1"]')
+      ?.focus();
+    this.args.replaceEdits();
+  };
+
   isUnpublishingRealm = (publishedRealmURL: string) => {
     return this.realm.isUnpublishingRealm(
       this.currentRealmURL,
@@ -1839,6 +1852,40 @@ export default class PublishRealmModal extends Component<Signature> {
               {{/each}}
             </div>
           {{/if}}
+          {{#if @editedSiteURLs.length}}
+            <div
+              class='publish-warning warning edited-sites'
+              role='alert'
+              data-test-edited-sites
+            >
+              <WarningIcon
+                class='publish-warning-icon'
+                width='20'
+                height='20'
+                role='presentation'
+              />
+              <div class='publish-warning-body'>
+                <div>
+                  Not published, because someone edited the published copy. If
+                  you publish anyway, those edits are lost.
+                </div>
+                <ul class='violation-list'>
+                  {{#each @editedSiteURLs as |url|}}
+                    <li>{{url}}</li>
+                  {{/each}}
+                </ul>
+                <BoxelButton
+                  @kind='secondary-light'
+                  @size='extra-small'
+                  class='index-pending-recheck'
+                  {{on 'click' this.replaceEdits}}
+                  data-test-replace-edits
+                >
+                  Replace edits and publish
+                </BoxelButton>
+              </div>
+            </div>
+          {{/if}}
           <div class='footer-buttons'>
             <BoxelButton
               @kind='primary'
@@ -1922,6 +1969,12 @@ export default class PublishRealmModal extends Component<Signature> {
 
       .index-pending-recheck {
         align-self: flex-start;
+      }
+
+      .edited-sites {
+        flex: 1;
+        margin-bottom: 0;
+        margin-inline-end: var(--horizontal-gap);
       }
 
       .publish-warning.error {

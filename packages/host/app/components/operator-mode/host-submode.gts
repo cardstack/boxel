@@ -128,6 +128,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
   @action
   closePublishRealmModal() {
+    this.editedSites = undefined;
     this.hostModeService.publishDialogRealm = undefined;
   }
 
@@ -260,51 +261,87 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     return this.hasPublishedSites ? 'Republish Site' : 'Publish Site';
   }
 
-  handlePublishTask = restartableTask(async (publishedRealmURLs: string[]) => {
-    try {
-      // Publish through the same command exposed to boxel-cli so the UI and
-      // headless callers share one path. The modal already enforces the
-      // publishability gate, so force past the command's redundant re-check.
-      let command = new PublishRealmTool(this.toolService.toolContext);
-      let result = await command.execute({
-        realmURL: this.realmURL,
-        publishedRealmURLs,
-        force: true,
-        // The modal has no step to agree to losing edits made to the
-        // published copy, so it replaces them without asking.
-        overwriteEdits: true,
-      });
+  // The sites the last publish left alone because someone edited them after
+  // they were last published, and the realm it published. The dialog of that
+  // realm asks before replacing those edits.
+  @tracked private editedSites:
+    | { realmURL: string; urls: string[] }
+    | undefined;
 
-      const errors = new Map<string, string>();
-      for (let target of result.results) {
-        if (
-          target.status === 'error' ||
-          target.status === 'published-pending'
-        ) {
-          errors.set(
-            target.publishedRealmURL,
-            target.error || 'Failed to publish to this domain',
-          );
+  private get editedSiteURLs(): string[] {
+    return this.editedSites?.realmURL === this.realmURL
+      ? this.editedSites.urls
+      : [];
+  }
+
+  private handlePublishTask = restartableTask(
+    async (publishedRealmURLs: string[], overwriteEdits: boolean) => {
+      let realmURL = this.realmURL;
+      this.editedSites = undefined;
+      try {
+        // Publish through the same command exposed to boxel-cli so the UI and
+        // headless callers share one path. The modal already enforces the
+        // publishability gate, so force past the command's redundant re-check.
+        let command = new PublishRealmTool(this.toolService.toolContext);
+        let result = await command.execute({
+          realmURL,
+          publishedRealmURLs,
+          force: true,
+          overwriteEdits,
+        });
+
+        const errors = new Map<string, string>();
+        for (let target of result.results) {
+          if (target.wasEdited) {
+            continue;
+          }
+          if (
+            target.status === 'error' ||
+            target.status === 'published-pending'
+          ) {
+            errors.set(
+              target.publishedRealmURL,
+              target.error || 'Failed to publish to this domain',
+            );
+          }
         }
-      }
 
-      if (errors.size > 0) {
-        const error = new Error(
-          'Failed to publish to some domains',
-        ) as PublishError;
-        error.urlErrors = errors;
-        throw error;
+        this.editedSites = {
+          realmURL,
+          urls: result.results
+            .filter(({ wasEdited }) => wasEdited)
+            .map(({ publishedRealmURL }) => publishedRealmURL),
+        };
+
+        if (errors.size > 0) {
+          const error = new Error(
+            'Failed to publish to some domains',
+          ) as PublishError;
+          error.urlErrors = errors;
+          throw error;
+        }
+      } finally {
+        // The popover goes with the publish it was opened for, whether it
+        // succeeds or fails.
+        this.isPublishingRealmPopoverOpen = false;
       }
-    } finally {
-      // The popover goes with the publish it was opened for, whether it
-      // succeeds or fails.
-      this.isPublishingRealmPopoverOpen = false;
-    }
-  });
+    },
+  );
 
   @action
   handlePublish(publishedRealmURLs: string[]) {
-    let promise = this.handlePublishTask.perform(publishedRealmURLs);
+    this.publish(publishedRealmURLs, false);
+  }
+
+  private replaceEdits = () => {
+    this.publish(this.editedSiteURLs, true);
+  };
+
+  private publish(publishedRealmURLs: string[], overwriteEdits: boolean) {
+    let promise = this.handlePublishTask.perform(
+      publishedRealmURLs,
+      overwriteEdits,
+    );
     // Catch the error so it doesn't bubble
     // to the browser (so error reporters like Bugsnag will see it).
     // TODO: remove this after this issue (https://github.com/machty/ember-concurrency/issues/40)
@@ -523,6 +560,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @onClose={{this.closePublishRealmModal}}
           @handlePublish={{this.handlePublish}}
           @publishError={{this.handlePublishError}}
+          @editedSiteURLs={{this.editedSiteURLs}}
+          @replaceEdits={{this.replaceEdits}}
           @handleUnpublish={{perform this.handleUnpublish}}
           aria-label={{this.publishDialogLabel}}
           id={{this.publishDialogId}}
