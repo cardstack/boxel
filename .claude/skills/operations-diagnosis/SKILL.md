@@ -92,7 +92,7 @@ Each of these produces a believable wrong conclusion.
 
 ### 1. An absent decision line means the gate was never reached
 
-A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes other than lint), or by an archived realm's seal. Lint (`QUERY <realm>/_lint`) is judged by the policy but writes a `lint-admission` line rather than a `policy-decision` one. It never means "the policy allowed it silently".
+A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes other than lint), or by an archived realm's seal. A caller the ACL declined outright who sends an operation that needs write in a read batch (`QUERY <realm>/_operations`) is refused once its definition resolves and before any grant is evaluated, so it is answered the 404 `no such target` and writes no line even when the policy grants the operation. Lint (`QUERY <realm>/_lint`) is judged by the policy but writes a `lint-admission` line rather than a `policy-decision` one. It never means "the policy allowed it silently".
 
 ### 2. What the caller saw depends on `coarseDeclined`, not on the reason
 

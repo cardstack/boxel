@@ -125,6 +125,11 @@ const CLASSROOM_MODULE = `
       params: { note: StringField },
       fill: { note: params('note'), author: actor() },
     };
+
+    @operation static notifyParents = {
+      base: 'callApi',
+      url: 'https://api.example.com/notify',
+    };
   }
 
   export class Homeroom extends Classroom {}
@@ -163,7 +168,8 @@ type Rule = { targetType: { module: string; name: string }; grants: Grant[] };
 // Two rules name `Classroom`, so a grant in either one admits a read. The
 // writes on `Classroom` are the named operations `rename` and
 // `appendActivity`, granted outright, and a `delete` that rests on a
-// predicate. `Bulletin` takes its plain writes outright. A `Syllabus` read
+// predicate. Its `notifyParents` request outside the realm is granted
+// outright too. `Bulletin` takes its plain writes outright. A `Syllabus` read
 // rests on a predicate that throws for any title that is not a number.
 const RULES: Rule[] = [
   {
@@ -172,6 +178,7 @@ const RULES: Rule[] = [
       { operation: 'read', where: TEACHES },
       { operation: 'rename' },
       { operation: 'appendActivity' },
+      { operation: 'notifyParents' },
       { operation: 'delete', where: TEACHES },
     ],
   },
@@ -1768,9 +1775,13 @@ module(basename(import.meta.filename), function (hooks) {
       let missing = await query(invoke('delete', { href: ROOM_999 }));
       // A QUERY can't write, so the batch refuses a write the policy grants
       // outright with the same answer, and never runs the delete's predicate.
+      // Nor can it send a request outside the realm, which needs the realm's
+      // write permission too, so a granted one is answered alike and sent
+      // nowhere.
       let granted = await query(
         invoke('rename', { href: ROOM_204, data: { title: 'Room 204B' } }),
       );
+      let calling = await query(invoke('notifyParents', { href: ROOM_204 }));
       assert.strictEqual(existing.status, 404, 'QUERY: a card that exists');
       assert.strictEqual(
         existing.text,
@@ -1781,6 +1792,11 @@ module(basename(import.meta.filename), function (hooks) {
         granted.text,
         missing.text,
         'QUERY: and as a write the policy grants',
+      );
+      assert.strictEqual(
+        calling.text,
+        missing.text,
+        'QUERY: and as a request outside the realm the policy grants',
       );
       assert.strictEqual(
         gateStats().predicateEvaluations,
