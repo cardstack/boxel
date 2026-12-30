@@ -306,6 +306,7 @@ export type {
   EvaluationLimit,
   LinkedCard,
   LinkedCardMeta,
+  LinkedRealmRead,
   LinkedCardRead,
   LinkedCardReader,
   LinkedCardType,

@@ -51,6 +51,13 @@ class UnnamedBooking extends GroupBooking {}
 
 const BOOKING_TYPES = [Booking, GroupBooking, UnnamedBooking];
 
+// A card in a realm. The others aren't in one.
+class PlacedBooking extends Booking {
+  get [Symbol.for('cardstack-realm-info')]() {
+    return { name: 'Sample Realm', visibility: 'private' };
+  }
+}
+
 const translates: Record<string, Translates> = {
   'a field pick': {
     source: `function(this: Widget) {
@@ -2364,6 +2371,10 @@ async function runInModule(
         /from '\.\/(\w+)'/g,
         (_, imported) => `from "${urlOf(imported)}"`,
       )
+      .replace(
+        /from '@cardstack\/base\/card-api'/g,
+        `from "data:text/javascript,export const realmInfo = Symbol.for('cardstack-realm-info');"`,
+      )
       // The JavaScript never reads a BXL literal beside it.
       .replace(
         "from '@cardstack/bxl'",
@@ -2382,6 +2393,7 @@ async function runInModule(
 function runWithHelpers(
   { formula, helpers }: ComputeViaTranslation & { status: 'translated' },
   input: Record<string, unknown>,
+  type?: CardType,
 ) {
   let literal = (source: string) =>
     jq(Object.assign([source], { raw: [source] }));
@@ -2393,7 +2405,7 @@ function runWithHelpers(
       ]),
     ),
   )(literal(formula.source), { memoize: false });
-  return computeVia.call(structuredClone(input));
+  return computeVia.call(cardOf(input, type));
 }
 
 // Each reason as its code, the text it points at and, for one in a helper,
@@ -2422,6 +2434,8 @@ interface TranslatesHelpers {
   // By `def` name: the module and function it comes from, and its literal.
   helpers: Record<string, { from: string; bxl: string; calls?: string[] }>;
   inputs: Record<string, unknown>[];
+  // The card types to run each input as, for a body that reads its realm.
+  types?: CardType[];
 }
 
 const translatesHelpers: Record<string, TranslatesHelpers> = {
@@ -3269,10 +3283,56 @@ const translatesConstants: Record<
   },
 };
 
+// The name of the card's realm, through the symbol card-api exports.
+const translatesRealmName: typeof translatesConstants = {
+  "the realm's name": {
+    modules: { card: "import { realmInfo } from '@cardstack/base/card-api';" },
+    source: 'function () { return this[realmInfo]?.name; }',
+    bxl: 'realmName',
+    inputs: [{}],
+    types: [PlacedBooking, Booking],
+  },
+  "the realm's name under an alias, a namespace and a cast, with a fallback": {
+    modules: {
+      card: `import { realmInfo as info } from '@cardstack/base/card-api';
+        import * as api from '@cardstack/base/card-api';`,
+    },
+    source:
+      "function () { return [this[info]?.name ?? 'None', (this as any)[api.realmInfo]?.['name'] || this.label]; }",
+    bxl: '[if realmName == null then "None" else realmName end, if js_truthy(realmName) then realmName else .label end]',
+    inputs: [{ label: 'Own' }],
+    types: [PlacedBooking, Booking],
+  },
+  "the realm's name in a reduce": {
+    modules: { card: "import { realmInfo } from '@cardstack/base/card-api';" },
+    source:
+      "function () { return this.seats.reduce((text, seat) => text + seat + (this[realmInfo]?.name ?? '-'), ''); }",
+    bxl: 'if .seats == null then null else (. as $card | reduce .seats[] as $seat (""; . as $text | js_add(js_add($text; $seat); if ($card | realmName) == null then "-" else ($card | realmName) end))) end',
+    inputs: [{ seats: ['A', 'B'] }, { seats: [] }],
+    types: [PlacedBooking, Booking],
+  },
+};
+
 const rejectsHelpers: Record<
   string,
   { modules: Modules; source: string; reasons: string[][] }
 > = {
+  "anything else of the realm's info, or a name that isn't card-api's": {
+    modules: {
+      card: `import { realmInfo, realmURL } from '@cardstack/base/card-api';
+        import { realmInfo as own } from './text';`,
+      text: "export const realmInfo = Symbol('own');",
+    },
+    source:
+      'function () { const info = this[realmInfo]; return [this[realmInfo]?.visibility, this[realmURL]?.name, this[own]?.name, this.names.map((realmInfo) => this[realmInfo]?.name)]; }',
+    reasons: [
+      ['this-escape', 'this[realmInfo]'],
+      ['this-escape', 'this[realmInfo]'],
+      ['this-escape', 'this[realmURL]'],
+      ['this-escape', 'this[own]'],
+      ['this-escape', 'this[realmInfo]'],
+    ],
+  },
   "a helper it can't express, with the helper's reasons once": {
     modules: {
       card: "import { slug } from './text'; const twice = (s) => slug(s) + slug(s);",
@@ -3892,9 +3952,28 @@ const rejectsHelpers: Record<
 
 const tests: SharedTests<{}> = {};
 
+// The base realm's modules import card-api by a relative path.
+tests["translates the realm's name in a base realm module"] = async (
+  assert,
+) => {
+  let source = "import { realmInfo } from './card-api';";
+  let ir = await parseModuleIR('@cardstack/base/grid', source);
+  let result = await new HelperTranslator(
+    async () => undefined,
+  ).translateComputeVia('function () { return this[realmInfo]?.name; }', {
+    ir,
+    source,
+  });
+  assert.strictEqual(
+    result.status === 'translated' ? result.formula.source : result.status,
+    'realmName',
+  );
+};
+
 for (let [name, fixture] of Object.entries({
   ...translatesHelpers,
   ...translatesConstants,
+  ...translatesRealmName,
 })) {
   tests[`translates ${name}`] = async (assert) => {
     let { modules, source, helpers = {} } = fixture;
@@ -3929,11 +4008,13 @@ for (let [name, fixture] of Object.entries({
       'the helpers',
     );
     for (let input of fixture.inputs) {
-      assert.deepEqual(
-        normalize(runWithHelpers(result, input)),
-        normalize(await runInModule(modules, source, input)),
-        `the JavaScript's value for ${describeInput(input)}`,
-      );
+      for (let type of fixture.types ?? [undefined]) {
+        assert.deepEqual(
+          normalize(runWithHelpers(result, input, type)),
+          normalize(await runInModule(modules, source, input, type)),
+          `the JavaScript's value for ${describeInput(input)}${type ? ` as ${type.name}` : ''}`,
+        );
+      }
     }
   };
 }

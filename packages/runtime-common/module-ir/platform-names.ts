@@ -62,6 +62,21 @@ export function platformModuleOf(
   return name;
 }
 
+// The base realm may override the serialization hooks (ADR 065), so its
+// modules get no `serializer-override` marker. It is known by either of its
+// spellings.
+// The module's URL in the base realm's `https://cardstack.com/base/`
+// spelling, or undefined when the base realm doesn't serve it.
+export function baseRealmModuleURL(moduleURL: string): string | undefined {
+  if (moduleURL.startsWith(baseRealmAliasURL)) {
+    return moduleURL;
+  }
+  if (moduleURL.startsWith('@cardstack/base/')) {
+    return baseRealmAliasURL + moduleURL.slice('@cardstack/base/'.length);
+  }
+  return undefined;
+}
+
 export interface PlatformName {
   module: PlatformModule;
   // The export's name in its module; 'default' for a default export.

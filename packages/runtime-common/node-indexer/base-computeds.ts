@@ -83,14 +83,6 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
         .map((row) => row.join(', '))
         .join(', '),
   },
-  [`${realm}cards-grid/CardsGrid`]: {
-    realmName: (_self, { meta }) => meta?.realmInfo?.name,
-    cardTitle: ({ realmName }) => realmName,
-  },
-  [`${realm}workspace/Workspace`]: {
-    realmName: (_self, { meta }) => meta?.realmInfo?.name,
-    cardTitle: ({ realmName }) => realmName,
-  },
   [`${realm}commands/search-card-result/SearchCardsResult`]: {
     cardTitle: () => 'Search Results',
   },
@@ -346,14 +338,6 @@ const computedReads: Record<string, Record<string, string[]>> = {
       'postalCode',
       'country.name',
     ],
-  },
-  [`${realm}cards-grid/CardsGrid`]: {
-    realmName: [],
-    cardTitle: ['realmName'],
-  },
-  [`${realm}workspace/Workspace`]: {
-    realmName: [],
-    cardTitle: ['realmName'],
   },
   [`${realm}commands/search-card-result/SearchCardsResult`]: { cardTitle: [] },
   [`${realm}country/Country`]: { cardTitle: ['name'] },

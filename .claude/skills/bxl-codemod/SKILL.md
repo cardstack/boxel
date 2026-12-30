@@ -189,7 +189,7 @@ Each comment names its reason codes and what to change. [`translator-reasons.md`
 Choose the first of these that fits:
 
 1. **Reword the JavaScript so it translates,** when the fix is small: a `??` fallback, `===` in place of `==`, a function moved to the top level of a module. Run the codemod again and it converts the field.
-2. **Write the formula by hand,** when BXL has a function for what the JavaScript did.
+2. **Write the formula by hand,** when BXL has a function for what the JavaScript did. For the name of the card's realm, that is `realmName()`. The codemod converts `this[realmInfo]?.name` read directly, but not `this[realmInfo]` held in a constant first. A formula can read nothing else of the realm's info.
 3. **Move the value to a getter or the template,** when it is only shown. This is the only fix for `reads-clock`. Check first that no query, `searchable` route or other computed field reads it, since the field leaves the index.
 4. **Leave the field and its comment,** when none of these is small. List it in the pull request.
 

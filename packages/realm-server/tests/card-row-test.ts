@@ -1211,6 +1211,9 @@ function linksOf(
           }
         : { status: 'not-found' };
     },
+    async realmOf() {
+      return { url: REALM, isIndexingRealm: true };
+    },
     // Only the fixture realm serves its files' metadata.
     async readFile() {
       return { status: 'not-found' };
@@ -1253,7 +1256,7 @@ function inputFor(
     },
     resolveURL: (reference, base) =>
       base === undefined ? undefined : new URL(reference, base),
-    meta: { lastModified: 0, realmInfo: { name: REALM_NAME } },
+    meta: { lastModified: 0 },
   };
 }
 
@@ -1273,6 +1276,7 @@ function passOf(
     resolveURL,
     links,
     unresolveURL,
+    realmInfo: { name: REALM_NAME },
   });
 }
 

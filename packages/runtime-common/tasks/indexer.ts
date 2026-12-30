@@ -749,7 +749,9 @@ function spawningIndexPassFor(
   jobInfo: JobInfo | undefined,
   passId: string,
 ): SpawningIndexPass | null {
-  return jobInfo && jobInfo.jobId > 0 ? { jobId: jobInfo.jobId, passId } : null;
+  return jobInfo && jobInfo.jobId > 0
+    ? { jobId: jobInfo.jobId, passId, reservationId: jobInfo.reservationId }
+    : null;
 }
 
 // Enqueue the shadow check of the URLs a pass indexed, once its commit has

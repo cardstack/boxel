@@ -142,6 +142,9 @@ async function isRejectedInNode(
     async readFile() {
       return { status: 'not-found' };
     },
+    async realmOf() {
+      return { url: GARDEN, isIndexingRealm: true };
+    },
     async linkStatuses(targets) {
       return targets.map(() => ({ status: 'ok' })) as any;
     },
