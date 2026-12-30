@@ -76,10 +76,9 @@ import {
 } from '../anonymous-access.ts';
 import type { SpawningIndexPass } from '../jobs/prerender-html.ts';
 
-// Ceiling on holding a prerender-html job's visits for its spawning passes'
-// commits. Incremental commits land in well under a second of the enqueue; a
-// from-scratch pass can hold this for its whole remaining runtime, so the
-// ceiling sits at the same scale as the passes themselves.
+// Ceiling on holding a prerender-html job's visits for spawning passes whose
+// jobs no worker holds. A pass a worker is running is waited for however long
+// it takes (see `awaitSpawningPasses`).
 const SPAWNING_PASS_WAIT_MS = 10 * 60_000;
 import { uniqueDeps } from './dependency-collections.ts';
 import {
@@ -599,8 +598,15 @@ export async function runPrerenderHtmlPass({
 // unpublish do this legitimately) never will, and production then still serves exactly
 // what these renders would read, so proceeding renders a consistent state.
 // Holding a worker on wall clock instead starves every job queued behind this
-// one for the full ceiling in exactly those flows. `SPAWNING_PASS_WAIT_MS` is
-// a backstop against pathological job-row states only.
+// one for the full ceiling in exactly those flows.
+//
+// A pass a worker is running has no ceiling: a large realm's from-scratch pass
+// can take hours, and rendering before it commits stamps every row with a
+// generation the commit then supersedes, so the reconcile sweep renders the
+// whole realm again. `SPAWNING_PASS_WAIT_MS` bounds only how long the wait
+// goes on with no worker holding any of the jobs it waits for. Such a job is
+// back in the queue (its worker died) and needs a worker to claim it, which
+// may be the one this wait is holding.
 //
 // A job the queue has released stops waiting at once. The pass then reaches
 // its visit loop, whose release check ends it inside the loop's `finally`, so
@@ -644,6 +650,7 @@ export async function awaitSpawningPasses({
     let noteCommitted = (committedAt: number) => {
       lastCommittedAt = Math.max(lastCommittedAt ?? committedAt, committedAt);
     };
+    let lastClaimedAt = start;
     while (pending.size > 0) {
       if (jobReleased(jobInfo.reservationId)) {
         break;
@@ -688,11 +695,13 @@ export async function awaitSpawningPasses({
         }
         continue;
       }
-      if (Date.now() - start >= SPAWNING_PASS_WAIT_MS) {
+      if ([...running.values()].some((claimed) => claimed)) {
+        lastClaimedAt = Date.now();
+      } else if (Date.now() - lastClaimedAt >= SPAWNING_PASS_WAIT_MS) {
         uncommitted.push(
           ...[...pending.values()].map(
             (pass) =>
-              `spawning index job ${pass.jobId} had not committed pass ${pass.passId} after ${SPAWNING_PASS_WAIT_MS} ms`,
+              `spawning index job ${pass.jobId} had not committed pass ${pass.passId} and no worker held it for ${SPAWNING_PASS_WAIT_MS} ms`,
           ),
         );
         break;
@@ -745,12 +754,12 @@ export async function awaitSpawningPasses({
 }
 
 // Waiting on the spawning passes is progress, and on a realm whose index pass
-// runs long this wait can reach its own ceiling — which is the same ten
-// minutes as the deadline an incremental-spawned pass is given. A job that
-// never rendered a file would otherwise be cut off here, in the exact case a
+// runs long this wait can outlast the job's own deadline. A job that never
+// rendered a file would otherwise be cut off here, in the exact case a
 // progress-bounded deadline exists to protect. Counting a poll as proof of
-// life costs the watchdog nothing: the wait is bounded independently by
-// `SPAWNING_PASS_WAIT_MS`.
+// life costs the watchdog nothing: the wait is bounded independently, by the
+// spawning job's own deadline while a worker holds it and by
+// `SPAWNING_PASS_WAIT_MS` while none does.
 async function waitAndHeartbeat(jobInfo: JobInfo): Promise<void> {
   heartbeatJob(jobInfo.reservationId);
   await delay(250);
@@ -862,13 +871,19 @@ async function renderScopeForJob({
   return spawnerScope;
 }
 
-// Which of these jobs are still queued or running.
+// Which of these jobs are still queued or running, each with whether a worker
+// holds it.
 async function runningJobs(
   dbAdapter: DBAdapter,
   jobIds: Set<number>,
-): Promise<Set<number>> {
+): Promise<Map<number, boolean>> {
   let rows = (await query(dbAdapter, [
-    'SELECT id FROM jobs WHERE',
+    `SELECT id, EXISTS (
+       SELECT 1 FROM job_reservations r
+       WHERE r.job_id = jobs.id
+         AND r.locked_until > NOW()
+         AND r.completed_at IS NULL
+     ) AS claimed FROM jobs WHERE`,
     ...every([
       [
         'id IN',
@@ -878,8 +893,8 @@ async function runningJobs(
       ],
       [`status = 'unfulfilled'`],
     ]),
-  ] as Expression)) as { id: number | string }[];
-  return new Set(rows.map((row) => Number(row.id)));
+  ] as Expression)) as { id: number | string; claimed: boolean }[];
+  return new Map(rows.map((row) => [Number(row.id), row.claimed]));
 }
 
 async function committedGeneration(
