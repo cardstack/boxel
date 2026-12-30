@@ -600,6 +600,11 @@ function againstDefinitions(
 // takes them in order, so that none waits on another in a circle. A job that
 // waited can record its checks after newer ones, so a history keeps the newest
 // by time.
+//
+// A realm can be deleted while its job is still running. The statement locks
+// the realm's registry row, which the deletion removes before it touches these
+// tables, ahead of any other row. So the two never wait on each other in a
+// circle, and a job of a deleted realm records nothing.
 async function recordChecks({
   dbAdapter,
   realmURL,
@@ -632,7 +637,11 @@ async function recordChecks({
     pass_committed_at: check.passCommittedAt,
   }));
   await query(dbAdapter, [
-    `WITH checked AS (
+    `WITH realm AS MATERIALIZED (
+     SELECT url FROM realm_registry WHERE url =`,
+    param(realmURL),
+    `FOR KEY SHARE
+     ), checked AS (
      INSERT INTO shadow_index
        (realm_url, job_id, indexer_version, checked_at, url, pass_id,
         browser_generation, verdict, reason, definition, node_row, differences,
@@ -652,7 +661,7 @@ async function recordChecks({
                    verdict text, reason text, definition text, node_row jsonb,
                    differences jsonb, browser_cost_ms double precision,
                    node_cost_ms double precision, node_visit jsonb,
-                   failed_fields jsonb, pass_committed_at bigint)
+                   failed_fields jsonb, pass_committed_at bigint), realm
      RETURNING realm_url, url, definition, verdict = 'match' AS matched,
                verdict IN ('match', 'mismatch', 'timeout') AS counts,
                checked_at, indexer_version

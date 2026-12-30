@@ -9,6 +9,7 @@ import {
   IndexWriter,
   insertPermissions,
   logger,
+  param,
   rri,
   shadowIndexPriority,
   Worker,
@@ -30,6 +31,7 @@ import {
 } from '@cardstack/runtime-common/node-definitions/row-history';
 import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
 import sinon from 'sinon';
+import { removeRealmDatabaseArtifacts } from '../handlers/realm-destruction-utils.ts';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import {
   realmSecretSeed,
@@ -509,6 +511,12 @@ module(basename(import.meta.filename), function (hooks) {
         '*': ['read'],
         '@base_realm:localhost': ['read', 'realm-owner'],
       });
+      // As it lists every realm it serves.
+      await dbAdapter.execute(
+        `insert into realm_registry (url, kind, disk_id, owner_username)
+         values ($1, 'source', 'test', 'node-test_realm')`,
+        { bind: [realm.url] },
+      );
       // Each test writes the realm's files again beside an index built from an
       // earlier copy. A check takes a file whose modified time isn't its row's
       // as one that changed.
@@ -928,6 +936,55 @@ module(basename(import.meta.filename), function (hooks) {
             indexerVersion: 'new-version',
           },
         },
+      );
+    });
+
+    test('a job still running while its realm is deleted waits for the deletion, and records nothing', async function (assert) {
+      await setInSearchDoc(mango, 'instance', 'firstName', 'Someone');
+      await checkRowsOf(mango);
+      assert.strictEqual((await historyOf(Person)).failingCard?.url, mango);
+
+      let job: Promise<RowCheckRow[]> | undefined;
+      await dbAdapter.withTransaction(
+        async (querier) => {
+          await querier([
+            `DELETE FROM realm_registry WHERE url =`,
+            param(realm.url),
+          ]);
+          job = checkRowsOf(mango, vangogh);
+          await waitUntil(
+            async () =>
+              (
+                await dbAdapter.execute(
+                  `select 1 from pg_stat_activity
+                    where datname = current_database()
+                      and wait_event_type = 'Lock'`,
+                )
+              ).length > 0,
+            {
+              timeout: 60000,
+              timeoutMessage: 'the job did not wait for the deletion',
+            },
+          );
+          await removeRealmDatabaseArtifacts({
+            dbAdapter,
+            realmURL: realm.url,
+            querier,
+            virtualNetwork,
+          });
+        },
+        { maxAttempts: 1 },
+      );
+      assert.deepEqual(await job, [], 'no checks');
+      assert.strictEqual(
+        (await readRowHistory(dbAdapter, [Person])).size,
+        0,
+        'no history',
+      );
+      assert.deepEqual(
+        await dbAdapter.execute(`select * from shadow_failing_cards`),
+        [],
+        'no failing card',
       );
     });
 
