@@ -20,8 +20,8 @@ description: >-
   `tool-call` line is written after the answer, so it comes after its
   procedure lines; `rate-limited` lines carry no `callId`; the gate records an
   `/mcp` read under the route it stands in for; Clear's "auth failed" line is
-  not the call's answer; and every local stack on a machine writes to one
-  shared log file. Includes a worked example, run on a local stack, of a
+  not the call's answer; a tool's refusal code is not always its procedure's;
+  and every local stack on a machine writes to one shared log file. Includes a worked example, run on a local stack, of a
   refused `boxel_read_card` traced to the gate's `policy-decision`. For
   staging/prod this layers on `aws-access` and `tail-logs`.
 allowed-tools: Read, Grep, Glob, Bash
@@ -35,15 +35,15 @@ ADR 054 fixes what a `boxel:mcp` line may hold: ids, sizes, timings and codes, n
 
 ## The layers, and where each leaves its trace
 
-| Layer                                                                                                     | Refuses with                                                                                         | `boxel:mcp`                                                      | Other lines                                                                                                                                | Skill                  |
-| --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- |
-| The resource's controller (`lib/oauth-provider/resource.ts`): the token, its grant, its resource          | 401 `invalid_token`                                                                                  | none                                                             | `boxel:oauth-provider` `resource-refused` (`token refused: <reason>, resource …`)                                                          | `oauth-provider`       |
-| `handle-mcp.ts`: the body                                                                                 | 413, unread                                                                                          | none                                                             | the request line only                                                                                                                      | —                      |
-| The MCP handler: a tool outside the token's scopes                                                        | 403 `insufficient_scope`                                                                             | `tool-call`, `refused (insufficient-scope)`                      | `boxel:oauth-provider` `resource-refused`, route `MCP <tool>`                                                                              | `oauth-provider`       |
-| The connection's `call` bucket, or a procedure's prerender bucket                                         | `rate-limited`, `rate-limit-unavailable`                                                             | `tool-call` refused, and a `rate-limited` line naming the bucket | a procedure's Limits step: `boxel:procedures` with `refusedBy: limits`                                                                     | this skill             |
-| Clear (ADR 056): the scope ceiling, the ACL, the session                                                  | the procedure's refusal, such as `forbidden` for a caller the ACL declines in a realm with no policy | `tool-call` refused with that code                               | `boxel:procedures` with `refusedBy: clear` and `clearance` naming the code; a `realm` warning `auth failed for MCP <procedure> … (call …)` | `realm-auth`           |
-| The policy gate, for a caller the ACL declined and Clear left to the realm's policy (`clearance: policy`) | `operation-not-permitted`, or `not-found` for a caller who may not read the realm                    | `tool-call` refused                                              | `boxel:procedures` with `gate: deny`; `boxel:operations` `policy-decision`                                                                 | `operations-diagnosis` |
-| The tool or the realm's work                                                                              | a refusal such as `version-conflict`, `result-too-large`, `timed-out`; or `error` when it threw      | `tool-call` with that outcome; `error` lines are `warn`          | `boxel:procedures` with `refusedBy: work` or `input`, or `outcome: failed`; a thrown error goes to Sentry tagged `mcpTool`                 | this skill             |
+| Layer                                                                                                     | Refuses with                                                                                                                                | `boxel:mcp`                                                      | Other lines                                                                                                                                | Skill                  |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- |
+| The resource's controller (`lib/oauth-provider/resource.ts`): the token, its grant, its resource          | 401 `invalid_token`                                                                                                                         | none                                                             | `boxel:oauth-provider` `resource-refused` (`token refused: <reason>, resource …`)                                                          | `oauth-provider`       |
+| `handle-mcp.ts`: the body                                                                                 | 413, unread                                                                                                                                 | none                                                             | the request line only                                                                                                                      | —                      |
+| The MCP handler: a tool outside the token's scopes                                                        | 403 `insufficient_scope`                                                                                                                    | `tool-call`, `refused (insufficient-scope)`                      | `boxel:oauth-provider` `resource-refused`, route `MCP <tool>`                                                                              | `oauth-provider`       |
+| The connection's `call` bucket, or a procedure's prerender bucket                                         | `rate-limited`, or `rate-limit-unavailable` when the bucket can't be read (`count-unavailable` on the procedure line)                       | `tool-call` refused, and a `rate-limited` line naming the bucket | a procedure's Limits step: `boxel:procedures` with `refusedBy: limits`                                                                     | this skill             |
+| Clear (ADR 056): the scope ceiling, the ACL, the session                                                  | the procedure's refusal, such as `forbidden` for a caller the ACL declines in a realm with no policy                                        | `tool-call` refused with that code                               | `boxel:procedures` with `refusedBy: clear` and `clearance` naming the code; a `realm` warning `auth failed for MCP <procedure> … (call …)` | `realm-auth`           |
+| The policy gate, for a caller the ACL declined and Clear left to the realm's policy (`clearance: policy`) | `forbidden` for an operation it refuses (the realm's 403 `operation-not-permitted`), or `not-found` for a caller who may not read the realm | `tool-call` refused                                              | `boxel:procedures` with `gate: deny`; `boxel:operations` `policy-decision`                                                                 | `operations-diagnosis` |
+| The tool or the realm's work                                                                              | a refusal such as `version-conflict`, `result-too-large`, `timed-out`; or `error`                                                           | `tool-call` with that outcome; `error` lines are `warn`          | `boxel:procedures` with `refusedBy: work` or `input`, or `outcome: failed`; a thrown error goes to Sentry tagged `mcpTool`                 | this skill             |
 
 A JSON-RPC batch is refused `400` before its messages are read, and leaves no `tool-call` line. A message that isn't `tools/call` or `resources/read` (`initialize`, `tools/list`, `ping`) leaves none either.
 
@@ -51,20 +51,20 @@ A JSON-RPC batch is refused `400` before its messages are read, and leaves no `t
 
 One flat JSON object, `channel: "boxel:mcp"`, `event: "tool-call"`, at `info`, or `warn` for `outcome: "error"`:
 
-| field                                    | meaning                                                                                                                                                 |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tool`                                   | the tool's name; for an unknown tool, only a name shaped like one                                                                                       |
-| `outcome`                                | `ok`, `refused`, `error` (the tool threw), `invalid-request` (wrong `Accept`, arguments not an object), `unknown-tool`                                  |
-| `refusal`                                | the refusal code, for `refused`                                                                                                                         |
-| `callId`                                 | a UUID per call; every `boxel:procedures` line and gate record the call caused carries it                                                               |
-| `client`, `user`, `grant`                | the client as `clientIdForLogs` names it; the user and grant by pseudonym                                                                               |
-| `scopes`                                 | the token's scopes                                                                                                                                      |
-| `latencyMs`                              | from reading the request to the answer being ready                                                                                                      |
-| `resultBytes`, `truncated`               | the result's size as JSON, and whether a list was cut to fit                                                                                            |
-| `writeId`, `requestKeyHash`, `inputHash` | a write's id (also the client request id its index pass carries), the hash of its `requestKey`, and the keyed hash of a non-read-only tool's arguments  |
-| `replay`                                 | the call replayed an earlier write's answer                                                                                                             |
-| `write`                                  | a write: `files`, `saved` (`saved`, `refused`, `unknown`), `checkBudgetMs`, `indexWaitMs`, `checks` (as `boxel_check` answers), `cause`, `budgetRanOut` |
-| `message`                                | the sentence, such as `tool call: boxel_read_card refused (not-found), client boxel-cli, 389ms`                                                         |
+| field                                    | meaning                                                                                                                                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tool`                                   | the tool's name; for an unknown tool, only a name shaped like one                                                                                                                                                                                                |
+| `outcome`                                | `ok`, `refused`, `error` (the tool answered with an error, threw, or answered a result the server rejects; only a throw goes to Sentry), `invalid-request` (a wrong `Accept` or `Content-Type`, a notification, arguments that aren't an object), `unknown-tool` |
+| `refusal`                                | the refusal code, for `refused`                                                                                                                                                                                                                                  |
+| `callId`                                 | a UUID per call; every `boxel:procedures` line and gate record the call caused carries it                                                                                                                                                                        |
+| `client`, `user`, `grant`                | the client as `clientIdForLogs` names it; the user and grant by pseudonym                                                                                                                                                                                        |
+| `scopes`                                 | the token's scopes                                                                                                                                                                                                                                               |
+| `latencyMs`                              | from reading the request to the answer being ready                                                                                                                                                                                                               |
+| `resultBytes`, `truncated`               | the result's size as JSON, and whether a list was cut to fit                                                                                                                                                                                                     |
+| `writeId`, `requestKeyHash`, `inputHash` | a write's id (also the client request id its index pass carries), the hash of its `requestKey`, and the keyed hash of a non-read-only tool's arguments                                                                                                           |
+| `replay`                                 | the call replayed an earlier write's answer                                                                                                                                                                                                                      |
+| `write`                                  | a write: `files`, `saved` (`saved`, `refused`, `unknown`), `checkBudgetMs`, `indexWaitMs`, `checks` (as `boxel_check` answers), `cause`, `budgetRanOut`                                                                                                          |
+| `message`                                | the sentence, such as `tool call: boxel_read_card refused (not-found), client boxel-cli, 389ms`                                                                                                                                                                  |
 
 To find a user's or grant's lines, compute the pseudonym of their id the way the realm server does: `printf %s '<id>' | sha256sum | cut -c1-16`. The `user` pseudonym is of the realm server's `users.id` (a UUID, `SELECT id FROM users WHERE matrix_user_id = '@alice:example.com'`), not of the Matrix id; the grant's is of `oauth_provider_grants.id`.
 
@@ -92,9 +92,13 @@ A `policy-decision` made for an `/mcp` read carries `transport: "card-json"` and
 
 A `rate-limited` or `prerender-pool-use` line names the bucket, the client, the user and the grant, but not the call. Join it to the `tool-call` line by `grant` and timestamp.
 
-### 6. Locally, every stack writes to one file
+### 6. The tool's refusal code is not always the procedure's
 
-The development realm server tees its output to `${BOXEL_LOG_DIR:-/tmp/boxel-logs}/realm-server.log`, and on a machine running several worktrees' stacks every one of them writes there. Filter by `callId`, realm URL or `client` before reading anything, or you read another stack's calls.
+The `tool-call` line names a refusal as the connector answers it; the `boxel:procedures` line names the procedure's own code. `codeOf()` in `packages/realm-server/lib/mcp-realm-access.ts` maps one to the other, and several differ: `conflict` is `version-conflict`, `count-unavailable` is `rate-limit-unavailable`, `unprocessable`, `invalid-query` and `run-staged` are `invalid-input`, `too-early`, `index-unavailable` and `overloaded` are `unavailable`, and a write or operation refusal is named for its HTTP status (403 `forbidden`, 409 `version-conflict`). Join by `callId`, never by code.
+
+### 7. Locally, every stack writes to one file
+
+The development realm server tees its output to `${BOXEL_LOG_DIR:-/tmp/boxel-logs}/realm-server.log`, and on a machine running several worktrees' stacks every one of them writes there. Find the `tool-call` line by something only your caller has, such as its `grant` pseudonym, then follow its `callId`. A `client` such as `boxel-harness` is shared by every stack's harness, and a realm URL is on the procedure and gate lines but never on a `boxel:mcp` line (ADR 054).
 
 ## Querying it
 
@@ -139,7 +143,7 @@ Locally, without the observability stack:
 
 ```bash
 L=${BOXEL_LOG_DIR:-/tmp/boxel-logs}/realm-server.log
-# refused tool calls, from every stack on the machine (trap 6)
+# refused tool calls, from every stack on the machine (trap 7)
 grep -a '"channel":"boxel:mcp"' $L | grep -a '"event":"tool-call"' | grep -a '"outcome":"refused"' \
   | grep -o '{.*}' | jq -c '{callId, tool, refusal, client, latencyMs}' | tail
 # every line of one call
@@ -148,11 +152,11 @@ grep -a '<callId>' $L | grep -o '{.*}\|auth failed.*'
 
 ## Worked example: a refused read traced to the gate
 
-Run on this repo's local stack (`mise run dev` or `boxel-up`, with the OAuth provider on, as it is by default in development). The realm belongs to the dev user `@user:localhost`; its `realm.json` names a policy card in the same realm whose one rule grants `read` of a `Note` where `.ownerIds | any(. == actor())`. The one note's `ownerIds` is `["@user:localhost"]`. A second user, `@teacher:localhost`, holds no permission on the realm, so every call of theirs reaches the policy.
+Run on this repo's local stack (`mise run dev`, with the OAuth provider on, as it is by default in development). The realm belongs to the dev user `@user:localhost`; its `realm.json` names a policy card in the same realm whose one rule grants `read` of a `Note` where `.ownerIds | any(. == actor())`. The one note's `ownerIds` is `["@user:localhost"]`. A second user, `@teacher:localhost`, holds no permission on the realm, so every call of theirs reaches the policy.
 
 1. Register the second user: `MATRIX_USERNAME=teacher MATRIX_PASSWORD=password node ./scripts/register-test-user.ts` in `packages/matrix`.
 2. Create the realm and write `note.gts`, `notes/n1.json`, `policies/notes.json` (adopting from `@cardstack/catalog/realm-policy/realm-policy` `RealmPolicy`) and `realm.json` (adopting from `@cardstack/base/realm-config` `RealmConfig`, with `attributes.policy` set to the policy card's URL), as `user`. `StackSession` in `packages/mcp-server/harness/stack.ts` does each step (`createWorkspace`, `writeFile`).
-3. Sign the teacher in once through `/_server-session` (`StackSession.signIn` with `username: 'teacher'`), which makes their row in `users`, then give them a token for `/mcp` with the harness's `mintGrant`, which inserts a grant and its token's hash, as the provider stores them.
+3. Sign the teacher in once through `/_server-session` (`StackSession.signIn` with `username: 'teacher'`), which makes their row in `users`, then give them a token for `/mcp` with the harness's `mintGrant`, which inserts a grant and its token's hash, as the provider stores them, and returns the grant's id (`$GRANT_ID` below).
 4. Call the tool:
 
 ```bash
@@ -175,7 +179,8 @@ It answers 200 with a refusal, as a tool refusal is a result, not an HTTP error:
 
 ```bash
 L=/tmp/boxel-logs/realm-server.log
-grep -a '"channel":"boxel:mcp"' $L | grep -a '"client":"boxel-harness"' | grep -a '"outcome":"refused"' | tail -1 | grep -o '{.*}' | jq .callId
+GRANT=$(printf %s "$GRANT_ID" | sha256sum | cut -c1-16)
+grep -a '"channel":"boxel:mcp"' $L | grep -a "\"grant\":\"$GRANT\"" | grep -o '{.*}' | jq .callId
 grep -a 'aa95c54d-8061-45c6-9a11-21bf451702cb' $L
 ```
 
