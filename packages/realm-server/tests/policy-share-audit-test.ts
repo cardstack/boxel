@@ -86,6 +86,7 @@ const TEAM = 'http://127.0.0.1:4444/policy-share-audit-team/';
 const ORG = 'http://127.0.0.1:4444/policy-share-audit-org/';
 const TEAM_POLICY = `${ORG}policies/team`;
 const OPEN_POLICY = `${ORG}policies/open`;
+const COMPUTED_POLICY = `${ORG}policies/computed`;
 const secureOriginURL = new URL(
   'https://secure.policy-share-audit.test/secure',
 );
@@ -124,7 +125,7 @@ export class Weather extends CardDef {
 }
 `;
 
-const WEATHER = { module: `${TEAM}weather`, name: 'Weather' };
+const WEATHER = { module: rri(`${TEAM}weather`), name: 'Weather' };
 const FORECAST = `${TEAM}weather#Weather.forecast`;
 const ALERTS = `${TEAM}weather#Weather.alerts`;
 const ANONYMOUS = 'actor() == "anonymous"';
@@ -155,6 +156,41 @@ function policy(anonymousOperations: string[] = []) {
     null,
     2,
   );
+}
+
+// A policy type whose rules its code computes, so what the policy grants
+// changes with the module and not with any write of the card. It grants the
+// weather card's operations to signed-in callers, and those in
+// `anonymousOperations` to visitors too.
+function computedPolicyModule(anonymousOperations: string[] = []) {
+  let grants = [
+    `new OperationGrant({ operation: 'forecast' })`,
+    `new OperationGrant({ operation: 'alerts' })`,
+    ...anonymousOperations.map(
+      (operation) =>
+        `new OperationGrant({ operation: '${operation}', where: ${JSON.stringify(ANONYMOUS)} })`,
+    ),
+  ];
+  return `import { containsMany, field } from '@cardstack/base/card-api';
+import {
+  OperationGrant,
+  PolicyRule,
+  RealmPolicy,
+} from '@cardstack/catalog/realm-policy/realm-policy';
+
+export class ComputedPolicy extends RealmPolicy {
+  @field rules = containsMany(PolicyRule, {
+    computeVia: function () {
+      return [
+        new PolicyRule({
+          targetType: { module: '${WEATHER.module}', name: '${WEATHER.name}' },
+          grants: [${grants.join(', ')}],
+        }),
+      ];
+    },
+  });
+}
+`;
 }
 
 module(basename(import.meta.filename), function (hooks) {
@@ -209,6 +245,19 @@ module(basename(import.meta.filename), function (hooks) {
             'realm.json': realmConfigCardJSON({ name: 'Org' }),
             'policies/team.json': policy(),
             'policies/open.json': policy(['forecast']),
+            'computed-policy.gts': computedPolicyModule(),
+            'policies/computed.json': JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: {},
+                meta: {
+                  adoptsFrom: {
+                    module: '../computed-policy',
+                    name: 'ComputedPolicy',
+                  },
+                },
+              },
+            }),
           },
           permissions: {
             '*': ['read'],
@@ -439,6 +488,55 @@ module(basename(import.meta.filename), function (hooks) {
     );
   }
 
+  // The weather operations the team realm's policy in force lets visitors
+  // call with a shared key, once every index pass has landed.
+  async function openToVisitors() {
+    await org.incrementalIndexing();
+    await team.incrementalIndexing();
+    return (await team.sharedKeyOperationsOpenToAnonymous(WEATHER)).sort();
+  }
+
+  // A realm-server session of `user`'s own, as the app holds one.
+  function sessionAuth(user: string) {
+    return `Bearer ${createRealmServerJWT(
+      { user, sessionRoom: 'test-session' },
+      realmSecretSeed,
+    )}`;
+  }
+
+  async function heldOpenings(user: string) {
+    return await request
+      .get('/_policy-held-openings')
+      .query({ realm: TEAM })
+      .set('Authorization', sessionAuth(user));
+  }
+
+  async function confirmHeld(authorization: string, confirmation: string) {
+    return await request
+      .post('/_policy-held-openings')
+      .set('Authorization', authorization)
+      .set('Content-Type', 'application/json')
+      .send({
+        data: {
+          type: 'policy-held-openings',
+          attributes: { realm: TEAM, confirmation },
+        },
+      });
+  }
+
+  // Points the team realm at the policy whose rules are computed, which opens
+  // nothing to visitors yet, so the switch needs no confirmation.
+  async function governByComputedPolicy(assert: Assert) {
+    let pointed = await writeSource(
+      team,
+      OWNER,
+      'realm.json',
+      realmConfigCardJSON({ name: 'Weather', policy: COMPUTED_POLICY }),
+    );
+    assert.strictEqual(pointed.status, 204, pointed.text);
+    assert.deepEqual(await openToVisitors(), [], 'nothing is open to visitors');
+  }
+
   test('a policy save that opens shared keys to visitors is refused with the shares it opens, shown without the details of a realm the saver can’t see the shares of', async function (assert) {
     await shareBoth();
     let response = await writeSource(
@@ -505,6 +603,11 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.strictEqual(saved.status, 204, saved.text);
     assert.strictEqual(await stored(org, 'policies/team.json'), opened);
+    assert.deepEqual(
+      await openToVisitors(),
+      ['alerts', 'forecast'],
+      'confirming the save accepts what it opens, so the realm holds nothing back',
+    );
 
     let [forecastNotice] = await notices(OWNER);
     assert.deepEqual(
@@ -1203,5 +1306,156 @@ module(basename(import.meta.filename), function (hooks) {
       [],
       'a notice that says the same as the last one is not recorded or sent again',
     );
+  });
+
+  test('a module write that makes a computed policy open a shared key to visitors is held back until a direct writer confirms it', async function (assert) {
+    let { forecast } = await shareBoth();
+    await governByComputedPolicy(assert);
+
+    // Nothing about the write is audited: the policy card isn't written.
+    let rewritten = await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['forecast']),
+    );
+    assert.strictEqual(rewritten.status, 204, rewritten.text);
+    assert.deepEqual(
+      await openToVisitors(),
+      [],
+      'the opening the module computes is held back from visitors',
+    );
+    assert.deepEqual(await notices(OWNER), [], 'and nobody is told yet');
+
+    let listed = await heldOpenings(OWNER);
+    assert.strictEqual(listed.status, 200, listed.text);
+    let audit = listed.body.data?.attributes?.audit as
+      | PolicyShareAudit
+      | undefined;
+    assert.deepEqual(
+      audit?.entries,
+      [
+        {
+          realm: TEAM,
+          policy: COMPUTED_POLICY,
+          share: forecast.shareId,
+          label: 'Forecast key',
+          owner: OWNER,
+          keyAllowsAnonymous: true,
+          operations: [FORECAST],
+        },
+      ],
+      'a direct writer sees the share confirming it would open',
+    );
+
+    let stale = await confirmHeld(sessionAuth(OWNER), 'not-what-was-shown');
+    assert.strictEqual(stale.status, 409, stale.text);
+    assert.deepEqual(
+      await openToVisitors(),
+      [],
+      'a stale confirmation opens nothing',
+    );
+
+    let confirmed = await confirmHeld(sessionAuth(OWNER), audit!.confirmation);
+    assert.strictEqual(confirmed.status, 200, confirmed.text);
+    assert.deepEqual(
+      await openToVisitors(),
+      ['forecast'],
+      'once confirmed, visitors may call it',
+    );
+    assert.deepEqual(
+      (await notices(OWNER)).map(({ reason, policy, savedBy, operations }) => ({
+        reason,
+        policy,
+        savedBy,
+        operations,
+      })),
+      [
+        {
+          reason: 'visitors-use',
+          policy: COMPUTED_POLICY,
+          savedBy: OWNER,
+          operations: [FORECAST],
+        },
+      ],
+      'and the key’s owner is told, as for a confirmed save',
+    );
+    let after = await heldOpenings(OWNER);
+    assert.strictEqual(after.body.data, null, 'nothing is held any more');
+  });
+
+  test('only a direct writer of the realm, in their own session, can see or confirm what its policy holds back', async function (assert) {
+    await shareBoth();
+    await governByComputedPolicy(assert);
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['forecast']),
+    );
+    assert.deepEqual(await openToVisitors(), []);
+    let confirmation = (await heldOpenings(OWNER)).body.data.attributes.audit
+      .confirmation as string;
+
+    // The org admin wrote the module, but isn't a direct writer of the team
+    // realm.
+    let notAdmin = await heldOpenings(ORG_ADMIN);
+    assert.strictEqual(notAdmin.status, 403, notAdmin.text);
+    let notAdminConfirm = await confirmHeld(
+      sessionAuth(ORG_ADMIN),
+      confirmation,
+    );
+    assert.strictEqual(notAdminConfirm.status, 403, notAdminConfirm.text);
+
+    // No OAuth app, /mcp included, can confirm: the route takes only a
+    // user's own session.
+    for (let resource of [
+      `${ORIGIN}${MCP_RESOURCE_PATH}`,
+      boxelApiResource(buildRegistry(ORIGIN), ORIGIN).id,
+    ]) {
+      let token = await oauthToken(OWNER, resource);
+      let byApp = await confirmHeld(`Bearer ${token}`, confirmation);
+      assert.strictEqual(byApp.status, 401, `${resource}: ${byApp.text}`);
+    }
+    assert.deepEqual(await openToVisitors(), [], 'it stays held');
+  });
+
+  test('a computed opening no bound share reaches is put in force without asking, and closing one needs no confirmation', async function (assert) {
+    await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Forecast key',
+      anonymous: true,
+    });
+    await governByComputedPolicy(assert);
+
+    // No share is bound to `alerts`, so opening it puts no one's key in
+    // front of visitors.
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['alerts']),
+    );
+    assert.deepEqual(await openToVisitors(), ['alerts']);
+    assert.strictEqual((await heldOpenings(OWNER)).body.data, null);
+
+    // Binding a share to it afterwards keeps it open: the sharer bound it to
+    // a call the realm already opens.
+    await sharedFor('alerts', {
+      owner: OTHER_OWNER,
+      label: 'Alerts key',
+      anonymous: true,
+    });
+    team.__testOnlyClearCaches();
+    assert.deepEqual(await openToVisitors(), ['alerts']);
+
+    // Closing it narrows the policy at once.
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(),
+    );
+    assert.deepEqual(await openToVisitors(), []);
   });
 });

@@ -350,6 +350,20 @@ export class RealmKeySharesResult extends CardDef {
   @field shares = containsMany(RealmKeyShareField);
 }
 
+// The shared-key openings a workspace's policy holds back from people who
+// aren't signed in until one of its direct writers allows them. `visible` is
+// false for anyone who isn't a direct writer, who is shown nothing. `keys` is
+// how many shared keys allowing them would put in front of such callers.
+export class HeldPolicyOpeningsResult extends CardDef {
+  @field visible = contains(BooleanField);
+  @field keys = contains(NumberField);
+}
+
+// Whether the person allowed what the workspace's policy held back.
+export class ConfirmHeldPolicyOpeningsResult extends CardDef {
+  @field confirmed = contains(BooleanField);
+}
+
 // The workspace whose waiting automations to list, or, with `automation` (its
 // card id), that one automation alone. The code covers exactly the automations
 // listed, so it matches a popup opened for the same ones.

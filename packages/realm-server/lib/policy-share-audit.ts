@@ -14,6 +14,8 @@ import {
   type PolicyShareAudit,
   type PolicyShareAuditEntry,
   type PolicyWriteAudit,
+  type SharedKeyOpenings,
+  type SharedKeyOpeningsState,
   type PolicyWriteAuditor,
   type PolicyWriteAuditRequest,
   type Realm,
@@ -93,33 +95,46 @@ export function createPolicyWriteAuditor({
         virtualNetwork,
         policyPointerOf,
       }),
-    notify: async (audit, savedBy) => {
-      // Filled as each notice is recorded, so an owner whose notice was
-      // recorded before a later one failed is still told.
-      let owners = new Set<string>();
-      try {
-        await recordPolicyNotices(dbAdapter, audit, savedBy, owners);
-      } catch (err: unknown) {
-        log.warn(
-          `could not record the notices of a policy change that opens shares to people who aren't signed in: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      if (!sendEvent) {
-        return;
-      }
-      for (let owner of owners) {
-        try {
-          await sendEvent(owner, KEY_NOTICES_UPDATED_EVENT_TYPE);
-        } catch (err: unknown) {
-          // The notice is recorded either way; the owner sees it the next
-          // time their session asks.
-          log.warn(
-            `could not tell ${owner} a key notice is waiting: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-    },
+    notify: (audit, savedBy) =>
+      notifyShareOwners(dbAdapter, sendEvent, audit, savedBy),
+    sharedKeyOpenings: (realmURL) => sharedKeyOpeningsOf(dbAdapter, realmURL),
+    acceptSharedKeyOpenings: (realmURL, accepted) =>
+      acceptSharedKeyOpenings(dbAdapter, realmURL, accepted),
   };
+}
+
+// Records the notices a confirmed change owes the owners of the shares its
+// audit listed, and tells each owner one was recorded.
+async function notifyShareOwners(
+  dbAdapter: DBAdapter,
+  sendEvent: SendEvent | undefined,
+  audit: PolicyShareAudit,
+  savedBy: string | null,
+): Promise<void> {
+  // Filled as each notice is recorded, so an owner whose notice was
+  // recorded before a later one failed is still told.
+  let owners = new Set<string>();
+  try {
+    await recordPolicyNotices(dbAdapter, audit, savedBy, owners);
+  } catch (err: unknown) {
+    log.warn(
+      `could not record the notices of a policy change that opens shares to people who aren't signed in: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!sendEvent) {
+    return;
+  }
+  for (let owner of owners) {
+    try {
+      await sendEvent(owner, KEY_NOTICES_UPDATED_EVENT_TYPE);
+    } catch (err: unknown) {
+      // The notice is recorded either way; the owner sees it the next
+      // time their session asks.
+      log.warn(
+        `could not tell ${owner} a key notice is waiting: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
 }
 
 interface AuditTarget {
@@ -254,9 +269,34 @@ async function auditPolicyWrite(
   }
 
   let entries: PolicyShareAuditEntry[] = [];
-  for (let target of targets) {
-    entries.push(...(await openedShares(dbAdapter, target)));
+  let openings: SharedKeyOpenings[] = [];
+  for (let { realm, next } of targets) {
+    if (!next) {
+      continue;
+    }
+    let policy = next.card;
+    entries.push(
+      ...(await openedShares(dbAdapter, realm.url, policy, async (asked) => {
+        let { added, openings: held } = await realm.sharedKeyOpeningsAdded(
+          next,
+          asked,
+        );
+        openings.push({ realm: realm.url, policy, openings: held });
+        return added;
+      })),
+    );
   }
+  let audited = await auditOf(dbAdapter, entries, request.actor);
+  return audited ? { ...audited, openings } : undefined;
+}
+
+// The audit of a list of entries, in full and as `actor` may see it, or
+// undefined for an empty list.
+async function auditOf(
+  dbAdapter: DBAdapter,
+  entries: PolicyShareAuditEntry[],
+  actor: string | null,
+): Promise<{ audit: PolicyShareAudit; shown: PolicyShareAudit } | undefined> {
   if (entries.length === 0) {
     return undefined;
   }
@@ -274,11 +314,11 @@ async function auditPolicyWrite(
   for (let realm of new Set(entries.map((entry) => entry.realm))) {
     visible.set(
       realm,
-      request.actor
+      actor
         ? await isDirectWriter(
             dbAdapter,
             new URL(realm),
-            request.actor,
+            actor,
             matrixServerNameFromEnv(),
           )
         : false,
@@ -295,37 +335,19 @@ async function auditPolicyWrite(
   return { audit, shown };
 }
 
-// The shares in the target's realm that the policy it would be governed by
-// opens to visitors while the one in force doesn't: those bound to such an
-// operation through an active, interactive binding on an active share, whose
-// key can serve visitors at all.
+// The shares bound in `realmURL` that `opened` says a policy opens to
+// visitors: those bound to such an operation through an active, interactive
+// binding on an active share, whose key can serve visitors at all. `opened`
+// answers, for each operation a binding names, whether the policy opens it.
 async function openedShares(
   dbAdapter: DBAdapter,
-  { realm, next }: AuditTarget,
+  realmURL: string,
+  policy: string,
+  opened: (
+    asked: { codeRef: ResolvedCodeRef; operation: string }[],
+  ) => Promise<boolean[]>,
 ): Promise<PolicyShareAuditEntry[]> {
-  if (!next) {
-    return [];
-  }
-  let rows = (await query(dbAdapter, [
-    `SELECT DISTINCT b.share_id, b.definition_url, b.export_name, b.operation_name,
-            s.label, s.owner, k.anonymous
-       FROM key_bindings b
-       JOIN key_shares s ON s.id = b.share_id
-       JOIN user_keys k ON k.id = s.key_id
-       LEFT JOIN oauth_clients c ON c.key_id = k.id
-      WHERE b.realm_url = `,
-    param(realm.url),
-    ` AND b.interactive AND b.state = 'active' AND s.state = 'active'`,
-    ` AND ${servesVisitorsSQL('k', 'c')}`,
-  ])) as {
-    share_id: string;
-    definition_url: string;
-    export_name: string;
-    operation_name: string;
-    label: string;
-    owner: string;
-    anonymous: boolean | null;
-  }[];
+  let rows = await visitorBindings(dbAdapter, realmURL);
   if (rows.length === 0) {
     return [];
   }
@@ -340,24 +362,21 @@ async function openedShares(
     });
   }
   let questions = [...asked.entries()];
-  let answers = await realm.sharedKeyOpeningsAdded(
-    next,
-    questions.map(([, question]) => question),
-  );
-  let opened = new Set(
+  let answers = await opened(questions.map(([, question]) => question));
+  let openedNames = new Set(
     questions.filter((_, i) => answers[i]).map(([name]) => name),
   );
   let byShare = new Map<string, PolicyShareAuditEntry>();
   for (let row of rows) {
     let name = operationName(row);
-    if (!opened.has(name)) {
+    if (!openedNames.has(name)) {
       continue;
     }
     let entry = byShare.get(row.share_id);
     if (!entry) {
       entry = {
-        realm: realm.url,
-        policy: next.card,
+        realm: realmURL,
+        policy,
         share: row.share_id,
         label: row.label,
         owner: row.owner,
@@ -374,6 +393,184 @@ async function openedShares(
     entry.operations.sort();
   }
   return [...byShare.values()];
+}
+
+interface VisitorBinding {
+  share_id: string;
+  definition_url: string;
+  export_name: string;
+  operation_name: string;
+  label: string;
+  owner: string;
+  anonymous: boolean | null;
+}
+
+// The bindings in a realm that can serve a visitor: active and interactive,
+// on an active share whose key can serve visitors at all (`checkSlot` in
+// `key-bindings.ts`). A share whose key never can (a sign-in app's, or a
+// connection's) isn't among them: no policy puts it in front of visitors.
+async function visitorBindings(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<VisitorBinding[]> {
+  return (await query(dbAdapter, [
+    `SELECT DISTINCT b.share_id, b.definition_url, b.export_name, b.operation_name,
+            s.label, s.owner, k.anonymous
+       FROM key_bindings b
+       JOIN key_shares s ON s.id = b.share_id
+       JOIN user_keys k ON k.id = s.key_id
+       LEFT JOIN oauth_clients c ON c.key_id = k.id
+      WHERE b.realm_url = `,
+    param(realmURL),
+    ` AND b.interactive AND b.state = 'active' AND s.state = 'active'`,
+    ` AND ${servesVisitorsSQL('k', 'c')}`,
+  ])) as unknown as VisitorBinding[];
+}
+
+// What screening a realm's policy reads: whether the realm's openings were
+// recorded once, which it accepted, and the operations its shares are bound
+// to that can serve a visitor.
+async function sharedKeyOpeningsOf(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<SharedKeyOpeningsState> {
+  let [baseline] = (await query(dbAdapter, [
+    `SELECT 1 AS recorded FROM policy_shared_key_baselines WHERE realm_url = `,
+    param(realmURL),
+  ])) as { recorded: number }[];
+  let accepted = (await query(dbAdapter, [
+    `SELECT opening FROM policy_shared_key_openings WHERE realm_url = `,
+    param(realmURL),
+  ])) as { opening: string }[];
+  let bound = new Map<
+    string,
+    { codeRef: ResolvedCodeRef; operation: string }
+  >();
+  for (let row of await visitorBindings(dbAdapter, realmURL)) {
+    bound.set(operationName(row), {
+      codeRef: { module: rri(row.definition_url), name: row.export_name },
+      operation: row.operation_name,
+    });
+  }
+  return {
+    baselined: Boolean(baseline),
+    accepted: new Set(accepted.map(({ opening }) => opening)),
+    bound: [...bound.values()],
+  };
+}
+
+async function acceptSharedKeyOpenings(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  {
+    policy,
+    openings,
+    acceptedBy,
+    baseline,
+  }: {
+    policy: string;
+    openings: string[];
+    acceptedBy: string | null;
+    baseline?: true;
+  },
+): Promise<void> {
+  if (openings.length > 0) {
+    await query(dbAdapter, [
+      `INSERT INTO policy_shared_key_openings (realm_url, opening, policy_card, accepted_by) VALUES `,
+      ...separatedByCommas(
+        openings.map((opening) => [
+          '(',
+          param(realmURL),
+          ',',
+          param(opening),
+          ',',
+          param(policy),
+          ',',
+          param(acceptedBy),
+          ')',
+        ]),
+      ),
+      ` ON CONFLICT (realm_url, opening) DO NOTHING`,
+    ] as Expression);
+  }
+  if (baseline) {
+    await query(dbAdapter, [
+      `INSERT INTO policy_shared_key_baselines (realm_url) VALUES (`,
+      param(realmURL),
+      `) ON CONFLICT (realm_url) DO NOTHING`,
+    ]);
+  }
+}
+
+// The shared-key openings a realm's policy holds back from visitors, as the
+// audit a person confirms them from: each share bound in the realm that
+// confirming them would open to visitors, shown as `actor` may see it.
+// Undefined where none is held, or where confirming them opens no share.
+export async function heldSharedKeyOpeningsAudit(
+  dbAdapter: DBAdapter,
+  realm: Realm,
+  actor: string | null,
+): Promise<
+  | {
+      audit: PolicyShareAudit;
+      shown: PolicyShareAudit;
+      openings: SharedKeyOpenings;
+    }
+  | undefined
+> {
+  let { policy, openings } = await realm.heldSharedKeyOpenings();
+  if (!policy || openings.length === 0) {
+    return undefined;
+  }
+  let entries = await openedShares(dbAdapter, realm.url, policy, (asked) =>
+    realm.heldSharedKeyOpeningsReach(asked),
+  );
+  let audited = await auditOf(dbAdapter, entries, actor);
+  return audited
+    ? { ...audited, openings: { realm: realm.url, policy, openings } }
+    : undefined;
+}
+
+// A person confirms the shared-key openings a realm's policy holds back, from
+// the audit `heldSharedKeyOpeningsAudit` showed them, named by its
+// confirmation. Accepts them, records the notices the shares' owners are
+// owed, and has the realm screen its policy again. Refused with a 409 when
+// what is held, or what confirming it opens, has changed since.
+export async function confirmHeldSharedKeyOpenings(
+  { dbAdapter, sendEvent }: { dbAdapter: DBAdapter; sendEvent?: SendEvent },
+  realm: Realm,
+  actor: string,
+  confirmation: string,
+): Promise<void> {
+  let held = await heldSharedKeyOpeningsAudit(dbAdapter, realm, actor);
+  if (!held) {
+    // Nothing held opens a share, so the realm accepts it on its own the
+    // next time it screens its policy.
+    let { policy, openings } = await realm.heldSharedKeyOpenings();
+    if (policy && openings.length > 0) {
+      await acceptSharedKeyOpenings(dbAdapter, realm.url, {
+        policy,
+        openings,
+        acceptedBy: actor,
+      });
+      realm.sharedKeyOpeningsAccepted();
+      return;
+    }
+    throw new UserKeyError(409, 'nothing is waiting for confirmation');
+  }
+  if (held.audit.confirmation !== confirmation) {
+    throw new UserKeyError(
+      409,
+      'what is waiting for confirmation has changed since it was shown; show it again',
+    );
+  }
+  await acceptSharedKeyOpenings(dbAdapter, realm.url, {
+    policy: held.openings.policy,
+    openings: held.openings.openings,
+    acceptedBy: actor,
+  });
+  realm.sharedKeyOpeningsAccepted();
+  await notifyShareOwners(dbAdapter, sendEvent, held.audit, actor);
 }
 
 // One notice per listed share, unless the owner's latest notice for that share

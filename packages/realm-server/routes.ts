@@ -311,6 +311,7 @@ import {
   KEY_BINDINGS_PATH,
   KEY_LIMIT_NOTICES_PATH,
   KEY_POLICY_NOTICES_PATH,
+  POLICY_HELD_OPENINGS_PATH,
   KEY_SHARE_NOTICES_PATH,
   KEY_SHARES_PATH,
   HANDOFF_REDEEM_PATH,
@@ -372,7 +373,9 @@ import {
   handleRevokeKeyBinding,
 } from './handlers/handle-key-bindings.ts';
 import {
+  handleConfirmHeldSharedKeyOpenings,
   handleDeclineKeyPolicyNotice,
+  handleListHeldSharedKeyOpenings,
   handleListKeyPolicyNotices,
   handleListKeyShareNotices,
   handleListKeyShares,
@@ -972,6 +975,16 @@ export function createRoutes(args: CreateRoutesArgs) {
     `${KEY_POLICY_NOTICES_PATH}/:id/decline`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleDeclineKeyPolicyNotice(args),
+  );
+  router.get(
+    POLICY_HELD_OPENINGS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListHeldSharedKeyOpenings(args),
+  );
+  router.post(
+    POLICY_HELD_OPENINGS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleConfirmHeldSharedKeyOpenings(args),
   );
   router.get(
     KEY_LIMIT_NOTICES_PATH,

@@ -25,6 +25,23 @@ import type { LocalPath } from './paths.ts';
 // Once a confirmed write lands, each listed share's owner gets a notice:
 // visitors now use their key in that realm, or the realm wants visitors to
 // use it and they can allow it on the key.
+//
+// A write is audited from the policy as written, but a policy card's rules
+// can be computed by its type's code, from modules, linked cards or search
+// results that no write of the card changes. So the realm also screens the
+// policy it compiles before putting it in force. Each grant that opens a
+// shared-key call to visitors is an opening, named by its rule's type and its
+// operation (`sharedKeyOpeningName`). An opening is put in force only once
+// the realm has accepted it: a confirmed write that puts it in force accepts
+// it, as does a person confirming it once it is held, and the realm accepts
+// one on its own where no share bound in the realm is reached by it. Any
+// other opening is held: its grant serves signed-in callers as written, and
+// visitors not at all, until a person confirms it. The openings a realm held
+// in force when it was first screened are accepted as they stood.
+//
+// `/mcp` confirms nothing, a write or a held opening alike.
+
+import type { ResolvedCodeRef } from './code-ref.ts';
 
 export const POLICY_AUDIT_CONFIRMATION_HEADER =
   'x-boxel-policy-audit-confirmation';
@@ -85,10 +102,36 @@ export interface PolicyWriteAuditRequest {
 }
 
 // An audit with entries: the list in full, for the notices, and as the saver
-// is shown it.
+// is shown it, with every shared-key opening the policy it puts in force
+// holds in each realm it governs, which confirming it accepts.
 export interface PolicyWriteAudit {
   audit: PolicyShareAudit;
   shown: PolicyShareAudit;
+  openings: SharedKeyOpenings[];
+}
+
+// The shared-key openings a policy puts in force in one realm.
+export interface SharedKeyOpenings {
+  realm: string;
+  policy: string;
+  openings: string[];
+}
+
+// A grant's opening of a shared-key call to visitors, as a realm records it:
+// its rule's type, as an adoption chain keys it, and the operation it grants.
+export function sharedKeyOpeningName(typeKey: string, operation: string) {
+  return `${typeKey}#${operation}`;
+}
+
+// What screening a realm's policy reads about the realm.
+export interface SharedKeyOpeningsState {
+  // Whether the openings the realm held in force were recorded once.
+  baselined: boolean;
+  accepted: Set<string>;
+  // The operations a share bound in the realm sends its key for, through a
+  // binding that can serve a visitor: active, interactive, on an active share
+  // whose key can serve visitors at all.
+  bound: { codeRef: ResolvedCodeRef; operation: string }[];
 }
 
 // Supplied by the server a realm runs in, which knows the realms it serves and
@@ -103,6 +146,20 @@ export interface PolicyWriteAuditor {
   // Records the notices a confirmed write owes the owners of the shares it
   // listed. Called once the write has landed.
   notify(audit: PolicyShareAudit, savedBy: string | null): Promise<void>;
+  // What screening the realm's policy reads.
+  sharedKeyOpenings(realmURL: string): Promise<SharedKeyOpeningsState>;
+  // Records openings as accepted in a realm. `acceptedBy` is the person who
+  // confirmed them, null where the realm accepts them on its own. `baseline`
+  // also records that the realm's openings in force were recorded.
+  acceptSharedKeyOpenings(
+    realmURL: string,
+    accepted: {
+      policy: string;
+      openings: string[];
+      acceptedBy: string | null;
+      baseline?: true;
+    },
+  ): Promise<void>;
 }
 
 // What a write that may change a policy carries from its request.

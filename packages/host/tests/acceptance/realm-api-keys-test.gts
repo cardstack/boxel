@@ -3,7 +3,10 @@ import { click, settled, waitFor, waitUntil } from '@ember/test-helpers';
 import window from 'ember-window-mock';
 import { module, test } from 'qunit';
 
-import { SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  SupportedMimeType,
+  type PolicyShareAudit,
+} from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
 
@@ -933,6 +936,72 @@ module('Acceptance | realm config | API Keys', function (hooks) {
           `${share('Weather')} [data-test-realm-key-share-confirm="suspend"]`,
         )
         .exists();
+    });
+
+    test('calls the policy holds back from visitors are allowed only through the confirmation', async function (assert) {
+      let held: PolicyShareAudit | null = {
+        confirmation: 'confirmation-of-the-held-list',
+        entries: [
+          {
+            realm: testRealmURL,
+            policy: `${testRealmURL}policies/team`,
+            share: '00000000-0000-4000-8000-000000000002',
+            label: 'Weather',
+            owner: OTHER_WRITER,
+            keyAllowsAnonymous: true,
+            operations: [`${testRealmURL}weather#Weather.forecast`],
+          },
+        ],
+      };
+      let confirmations: unknown[] = [];
+      registerRealmServerRoute({
+        path: '/_policy-held-openings',
+        handler: async (req) => {
+          if (req.method === 'POST') {
+            let body = await req.json();
+            confirmations.push(body.data.attributes);
+            held = null;
+            return new Response(null, { status: 204 });
+          }
+          return json(200, {
+            data: held
+              ? { type: 'policy-held-openings', attributes: { audit: held } }
+              : null,
+          });
+        },
+      });
+      try {
+        await visitConfig();
+        await waitFor('[data-test-realm-api-keys-held]');
+        assert
+          .dom('[data-test-realm-api-keys-held]')
+          .containsText('a shared key', 'the notice counts the held keys');
+
+        await click('[data-test-realm-api-keys-held-review]');
+        await waitFor('[data-test-policy-audit-held]');
+        assert
+          .dom('[data-test-policy-audit-entry="Weather"]')
+          .exists('the dialog names the held key');
+        await click('[data-test-policy-audit-cancel]');
+
+        assert.deepEqual(confirmations, [], 'Not now allows nothing');
+        assert.dom('[data-test-realm-api-keys-held]').exists();
+
+        await click('[data-test-realm-api-keys-held-review]');
+        await waitFor('[data-test-policy-audit-confirm]');
+        await click('[data-test-policy-audit-confirm]');
+        await waitUntil(
+          () => !document.querySelector('[data-test-realm-api-keys-held]'),
+        );
+        assert.deepEqual(confirmations, [
+          {
+            realm: testRealmURL,
+            confirmation: 'confirmation-of-the-held-list',
+          },
+        ]);
+      } finally {
+        unregisterRealmServerRoute('/_policy-held-openings');
+      }
     });
 
     test('the entry is a section of the isolated config too', async function (assert) {

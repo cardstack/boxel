@@ -6,8 +6,10 @@ import {
   reportKeyApprovalChanges,
 } from '../lib/automation-key-approvals.ts';
 import {
+  isDirectWriter,
   logger,
   reportAutomationChanges,
+  type Realm,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { realmServerAutomationChangeReporter } from '../lib/run-change-reporter.ts';
@@ -29,11 +31,15 @@ import {
 import { UserKeyError } from '../lib/user-keys.ts';
 import { realmOpensSharedKeysToAnonymous } from '../lib/anonymous-key-use.ts';
 import {
+  confirmHeldSharedKeyOpenings,
   countUnreadPolicyNotices,
   declinePolicyNotice,
+  heldSharedKeyOpeningsAudit,
   listOwnPolicyNotices,
   markPolicyNoticesRead,
 } from '../lib/policy-share-audit.ts';
+import { findRealm } from '../lib/realm-routing.ts';
+import { matrixServerNameFromEnv } from '../utils/matrix-server-name.ts';
 import { secureClientOf } from './handle-user-key-grants.ts';
 import { secretsKeyring } from '../lib/secrets-at-rest/index.ts';
 import { secureSessionClient } from '../lib/secure-session.ts';
@@ -242,6 +248,114 @@ export function handleDeclineKeyPolicyNotice(args: CreateRoutesArgs): Handler {
     await sendJSON(ctxt, 200, {
       data: { type: 'key-policy-notice', id, attributes },
     });
+  });
+}
+
+// The realm a direct writer asks about the shared-key openings its policy
+// holds back, mounted. Only a realm's direct writers see what is shared into
+// it, and only they may confirm what its policy opens.
+async function heldOpeningsRealm(
+  args: CreateRoutesArgs,
+  user: string,
+  realmURL: unknown,
+): Promise<Realm> {
+  if (typeof realmURL !== 'string' || !URL.canParse(realmURL)) {
+    throw new UserKeyError(400, 'realm must be the URL of a workspace');
+  }
+  let { dbAdapter, realms, reconciler } = args;
+  let served = await findRealm(new URL(realmURL), {
+    realms,
+    reconciler,
+    dbAdapter,
+  });
+  if (
+    !served ||
+    served.url !== realmURL ||
+    !(await isDirectWriter(
+      dbAdapter,
+      new URL(realmURL),
+      user,
+      matrixServerNameFromEnv(),
+    ))
+  ) {
+    throw new UserKeyError(
+      403,
+      "only the workspace's administrators can see or confirm what its policy opens",
+    );
+  }
+  let realm = await served.mount();
+  if (!realm) {
+    throw new Error(`${realmURL} could not be mounted`);
+  }
+  return realm;
+}
+
+// `GET /_policy-held-openings?realm=<url>`: the shared-key openings a realm's
+// policy holds back from people who aren't signed in, as the audit a person
+// confirms them from. `data` is null when nothing held opens a share.
+export function handleListHeldSharedKeyOpenings(
+  args: CreateRoutesArgs,
+): Handler {
+  return keysHandler(async (ctxt) => {
+    let user = ownerOf(ctxt);
+    let realm = await heldOpeningsRealm(
+      args,
+      user,
+      ctxt.URL.searchParams.get('realm'),
+    );
+    let held = await heldSharedKeyOpeningsAudit(args.dbAdapter, realm, user);
+    await sendJSON(ctxt, 200, {
+      data: held
+        ? {
+            type: 'policy-held-openings',
+            id: realm.url,
+            attributes: { audit: held.shown },
+          }
+        : null,
+    });
+  });
+}
+
+// `POST /_policy-held-openings`: a realm's direct writer confirms the
+// openings its policy holds back, `{ "data": { "type":
+// "policy-held-openings", "attributes": { "realm": "<url>", "confirmation":
+// "<the audit's confirmation>" } } }`. Refused with a 409 when what is held
+// has changed since it was shown. An OAuth token never reaches it: the route
+// takes only a user's own session.
+export function handleConfirmHeldSharedKeyOpenings(
+  args: CreateRoutesArgs,
+): Handler {
+  return keysHandler(async (ctxt) => {
+    let user = ownerOf(ctxt);
+    let body = await readJSON(ctxt);
+    let data = body.data as
+      | { type?: unknown; attributes?: Record<string, unknown> }
+      | undefined;
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      data.type !== 'policy-held-openings'
+    ) {
+      throw new UserKeyError(
+        400,
+        `the resource type is 'policy-held-openings'`,
+      );
+    }
+    let confirmation = data.attributes?.confirmation;
+    if (typeof confirmation !== 'string' || confirmation.length === 0) {
+      throw new UserKeyError(
+        400,
+        'confirmation must be the confirmation of the openings shown',
+      );
+    }
+    let realm = await heldOpeningsRealm(args, user, data.attributes?.realm);
+    await confirmHeldSharedKeyOpenings(
+      { dbAdapter: args.dbAdapter, sendEvent: args.sendEvent },
+      realm,
+      user,
+      confirmation,
+    );
+    await sendJSON(ctxt, 200, { meta: { confirmed: true } });
   });
 }
 
