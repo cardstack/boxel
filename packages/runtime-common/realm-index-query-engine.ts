@@ -593,7 +593,7 @@ export class RealmIndexQueryEngine {
         let fileHtmlIds: string[] | undefined;
         let fileIconId = collectIconId(
           fieldset.html ? file.types?.[0] : undefined,
-          fieldset.html ? (file.iconHtml ?? undefined) : undefined,
+          fieldset.html ? row : undefined,
           file.displayNames?.[0] ?? '',
           iconById,
         );
@@ -689,9 +689,7 @@ export class RealmIndexQueryEngine {
       // fallback row with no matching rendering still carries it.
       let iconId = collectIconId(
         fieldset.html ? (row.types as string[] | null)?.[0] : undefined,
-        fieldset.html
-          ? ((row.icon_html as string | null) ?? undefined)
-          : undefined,
+        fieldset.html ? row : undefined,
         (row.display_names as string[] | null)?.[0] ?? '',
         iconById,
       );
@@ -2888,14 +2886,15 @@ function relativizeResource(
 // internal key — and register the deduped resource carrying the type's icon,
 // display name, and code ref. Returns the id to hang the `entry` →
 // `icon` relationship on, or undefined when the row has no native type, no
-// `icon_html`, or an unparseable internal key. The same internal key collapses
+// icon, or an unparseable internal key. The same internal key collapses
 // every result of that type to one resource in `included`.
 function collectIconId(
   nativeKey: string | undefined,
-  iconHtml: string | undefined,
+  icon: { icon_html?: string | null; icon_version?: string } | undefined,
   displayName: string,
   iconById: Map<string, IconResource>,
 ): string | undefined {
+  let iconHtml = icon?.icon_html;
   if (!nativeKey || !iconHtml) {
     return undefined;
   }
@@ -2911,6 +2910,7 @@ function collectIconId(
         iconHtml,
         displayName,
         codeRef,
+        version: icon?.icon_version,
       }),
     );
   }

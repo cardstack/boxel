@@ -1451,7 +1451,7 @@ export function buildEntryResource(args: {
   htmlIds?: string[];
   itemType?: typeof CardResourceType | typeof FileMetaResourceType;
   // The id of the result's `icon` resource (its native-type internal key) —
-  // omitted when the row carries no `icon_html`.
+  // omitted when the row has no icon.
   iconId?: string;
   // The row's index-data generation (`boxel_index.generation`) — rides in
   // `meta.generation` so a consumer can tell fresh index data from stale.
@@ -1547,6 +1547,7 @@ export function buildIconResource(args: {
   iconHtml: string;
   displayName: string;
   codeRef: ResolvedCodeRef;
+  version?: string;
 }): IconResource {
   return {
     type: IconResourceType,
@@ -1556,6 +1557,7 @@ export function buildIconResource(args: {
       displayName: args.displayName,
       codeRef: args.codeRef,
     },
+    ...(args.version !== undefined ? { meta: { version: args.version } } : {}),
   };
 }
 

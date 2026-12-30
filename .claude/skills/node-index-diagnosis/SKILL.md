@@ -35,7 +35,8 @@ description: >-
   browser-built one, or was rejected, and where; which definitions have no
   verdict yet; why a definition routes to the browser, and which definition
   holds it back; which builder served a definition to a reader, and why not
-  Node; where a realm
+  Node; where a type's icon comes from (`definition_icons` or the row's
+  `icon_html`); where a realm
   stands with the codemod, why the codemod left a definition unconverted, how
   to start a dry run, how to start, pause, resume or cancel a batch, why a batch
   paused or left a realm alone, and how to undo one realm's conversion; where a
@@ -726,6 +727,31 @@ SELECT reason AS code, count(*) AS definitions, count(DISTINCT realm_url) AS rea
 ### Why has a definition no verdict?
 
 Work through, in order: `SHADOW_DEFINITIONS=true` on the shadow-index worker; whether a shadow job has had the module among its URLs, or a module of another realm that reaches it, since the flag was turned on; whether both sides failed to build it, which leaves nothing to compare and keeps any verdicts it had, so a syntax error saved and then fixed loses none (the `modules` rows hold the errors); and whether the check couldn't finish. The last is counted in `definitionsUnchecked` on the job's log line. It means a tab build didn't finish, a tab couldn't rebuild a module whose cached entry was good, or an edit landed during the check. The next job that reaches the module tries again. When something threw, the `node-definitions` log channel says what (`could not check the definitions of <module>`).
+
+## Where does a type's icon come from?
+
+Search results and the type lists (`_types`, `_federated-types`) show the icon stored for the type's definition in `definition_icons`, when one is stored that the read may show, and otherwise the type's `icon_html` from `boxel_index` (ADR 079). A stored icon is shown only when its `realm_url` is the realm being read or a realm everyone may read, so a type from a private realm shows its rows' icon in other realms.
+
+For one type in one realm, with the icon each place holds and which one is served:
+
+```sql
+SELECT t.type_key, d.realm_url AS definition_realm, d.source_hash,
+       to_timestamp(d.rendered_at / 1000) AS rendered_at,
+       CASE WHEN d.realm_url = '<realmURL>' OR EXISTS (
+              SELECT 1 FROM realm_user_permissions p
+               WHERE p.realm_url = d.realm_url AND p.username = '*' AND p.read)
+            THEN 'definition_icons' ELSE 'icon_html' END AS served_from,
+       d.icon_html AS stored_icon,
+       (SELECT max(i.icon_html) FROM boxel_index i
+         WHERE i.realm_url = '<realmURL>' AND i.types->>0 = t.type_key
+           AND i.is_deleted IS NOT TRUE) AS row_icon
+  FROM (VALUES ('<module URL without its extension>/<name>')) AS t(type_key)
+  LEFT JOIN definition_icons d USING (type_key);
+```
+
+The type key is spelled as `boxel_index.types` spells it, so a catalog or base type starts with its prefix (`@cardstack/catalog/`). No `rendered_at` means no icon is stored, which is so for every type until something writes the table. A cache clear, a deploy and a full reindex keep the rows. Deleting the module or its realm deletes them.
+
+If a browser shows an old icon after a new one was stored, compare validators: the `card+html` ETag ends in `:icon-<version>` when it shows a stored icon, and the version is a hash of the markup.
 
 ## The codemod's dry run
 

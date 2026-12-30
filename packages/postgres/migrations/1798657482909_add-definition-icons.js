@@ -1,0 +1,35 @@
+exports.shorthands = undefined;
+
+// Each type's rendered icon, stored once for its definition (ADR 079). It is
+// a table of its own because `modules`, the definition cache, is cleared by a
+// server start, a deploy and a full reindex, and each would render every icon
+// again.
+//
+// `type_key` is the `internalKeyFor` spelling `boxel_index.types` stores, so a
+// row's own type addresses its icon directly. `realm_url` is the realm that
+// holds the definition's module, which decides who may be shown the icon, and
+// `module_url` is that module's file URL as `boxel_index.url` spells it, which
+// is how deleting the module finds its icons.
+//
+// The (realm_url, rendered_at) index covers the fingerprint a search folds
+// into its cache key, so reading it never touches the markup.
+exports.up = (pgm) => {
+  pgm.createTable('definition_icons', {
+    type_key: { type: 'varchar', notNull: true },
+    realm_url: { type: 'varchar', notNull: true },
+    module_url: { type: 'varchar', notNull: true },
+    icon_html: { type: 'varchar', notNull: true },
+    // The hash of the module source the icon was rendered from.
+    source_hash: { type: 'varchar', notNull: true },
+    // When it was rendered, in epoch milliseconds.
+    rendered_at: { type: 'bigint', notNull: true },
+  });
+  pgm.addConstraint('definition_icons', 'definition_icons_pkey', {
+    primaryKey: ['type_key'],
+  });
+  pgm.createIndex('definition_icons', ['realm_url', 'rendered_at']);
+};
+
+exports.down = (pgm) => {
+  pgm.dropTable('definition_icons');
+};
