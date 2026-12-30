@@ -56,7 +56,7 @@ export class ModuleCacheInvalidationListener {
       return;
     }
     this.#starting = (async () => {
-      this.#subscription = await this.#deps.dbAdapter.subscribe(
+      let subscription = await this.#deps.dbAdapter.subscribe(
         MODULE_CACHE_INVALIDATED_CHANNEL,
         (notification) => {
           this.#handleNotification(notification.payload);
@@ -68,12 +68,19 @@ export class ModuleCacheInvalidationListener {
           onReconnect: () => this.#deps.definitionLookup.bumpGlobalGeneration(),
         },
       );
-      // Verdicts may have changed while the connection was down.
-      this.#trustSubscription = await this.#deps.dbAdapter.subscribe(
-        DEFINITION_TRUST_CHANGED_CHANNEL,
-        () => this.#deps.definitionLookup.trustChanged(),
-        { onReconnect: () => this.#deps.definitionLookup.trustChanged() },
-      );
+      // Verdicts may have changed while the connection was down. Set only
+      // once both are listening, so a start that fails can be tried again.
+      try {
+        this.#trustSubscription = await this.#deps.dbAdapter.subscribe(
+          DEFINITION_TRUST_CHANGED_CHANNEL,
+          () => this.#deps.definitionLookup.trustChanged(),
+          { onReconnect: () => this.#deps.definitionLookup.trustChanged() },
+        );
+      } catch (error) {
+        await subscription.unsubscribe();
+        throw error;
+      }
+      this.#subscription = subscription;
     })();
     try {
       await this.#starting;

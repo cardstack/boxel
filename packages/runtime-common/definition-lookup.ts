@@ -94,6 +94,10 @@ export const MODULE_CACHE_POPULATED_CHANNEL = 'module_cache_populated';
 export const DEFINITION_TRUST_CHANGED_CHANNEL = 'definition_trust_changed';
 // How many trust answers, and how many logged answers, a lookup keeps.
 const MAX_REMEMBERED_ANSWERS = 10_000;
+// How long a lookup keeps the trust it read. A change to the verdicts reaches
+// it sooner through `DEFINITION_TRUST_CHANGED_CHANNEL`; this bounds how long
+// a lost notification keeps a definition on the answer it had.
+const TRUST_TTL_MS = 30_000;
 // Cached module errors expire after this interval. When a stale error entry
 // is encountered, the prerenderer is called again to get a fresh result.
 // This prevents transient prerender failures from being permanently cached.
@@ -274,6 +278,18 @@ function remember<V>(map: Map<string, V>, key: string, value: V): void {
   if (map.size > MAX_REMEMBERED_ANSWERS) {
     map.delete(map.keys().next().value!);
   }
+}
+
+// Whether two trust answers trust the same definitions.
+function sameTrust(
+  a: Map<string, DefinitionTrust> | undefined,
+  b: Map<string, DefinitionTrust>,
+): boolean {
+  return (
+    a !== undefined &&
+    a.size === b.size &&
+    [...b].every(([name, { trusted }]) => a.get(name)?.trusted === trusted)
+  );
 }
 
 export type CacheScope = 'public' | 'realm-auth';
@@ -804,17 +820,22 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // See `CachingDefinitionLookupOptions.node`.
   #node?: NodeDefinitionPromotion;
   // The trust of each Node entry's definitions, by module and cache key, with
-  // the entry and the `definitionGeneration` it was read under. A change to
-  // the verdicts moves the generation (`trustChanged`), and an edit replaces
-  // the entry.
+  // the entry, the `#trustGeneration` it was read under and when. A change to
+  // the verdicts moves the generation (`trustChanged`), an edit replaces the
+  // entry, and TRUST_TTL_MS covers a notification that never arrives.
   #trust = new Map<
     string,
     {
       createdAt: number | undefined;
       generation: number;
+      readAt: number;
       trust: Promise<Map<string, DefinitionTrust>>;
     }
   >();
+  // Moves when the verdicts may have changed: on `trustChanged`, and on a
+  // global bump, which is also what a lost notification connection causes.
+  // An invalidation of a module needn't move it, since it replaces the entry.
+  #trustGeneration = 0;
   // The answer last logged for each definition, so that a line is written
   // only when it changes.
   #answered = new Map<string, string>();
@@ -1000,6 +1021,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   ): Promise<ModuleDefinitionResult | undefined> {
     let answer: { entry: ModuleDefinitionResult; due: boolean } | undefined;
     let reason: DefinitionAnswerReason | undefined;
+    let error: unknown;
     if (!context.isLocal) {
       // The Node builder reads only the modules of realms on this server.
       reason = 'unserved-realm';
@@ -1026,19 +1048,26 @@ export class CachingDefinitionLookup implements DefinitionLookup {
             reason = trust.reason;
           }
         }
-      } catch (error) {
-        log.warn(
-          `could not read the Node definition of ${codeRef.name} in ${canonicalModuleURL}; answering with the ${this.#builder.name}'s: ${describeErrorChain(error)}`,
-        );
+      } catch (e) {
+        error = e;
         reason = 'node-failed';
       }
     }
-    this.logAnswer(codeRef, canonicalModuleURL, context, answer, reason);
+    if (
+      this.logAnswer(codeRef, canonicalModuleURL, context, answer, reason) &&
+      error !== undefined
+    ) {
+      // Once per change, as the line is, rather than on every lookup while
+      // the Node build keeps failing.
+      log.warn(
+        `could not read the Node definition of ${codeRef.name} in ${canonicalModuleURL}; answering with the ${this.#builder.name}'s: ${describeErrorChain(error)}`,
+      );
+    }
     return answer?.entry;
   }
 
   // The trust of the definitions of a module's Node entry, read once for each
-  // entry and `definitionGeneration`.
+  // entry and `#trustGeneration`, and again after TRUST_TTL_MS.
   private async trustOf(
     canonicalModuleURL: string,
     { resolvedRealmURL, cacheScope, cacheUserId }: ResolvedLookupContext,
@@ -1049,14 +1078,32 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (
       cached &&
       cached.createdAt === entry.createdAt &&
-      cached.generation === this.#definitionGeneration
+      cached.generation === this.#trustGeneration &&
+      Date.now() - cached.readAt < TRUST_TTL_MS
     ) {
       return await cached.trust;
     }
     let trust = this.#node!.trust(canonicalModuleURL, entry);
+    if (
+      cached &&
+      cached.createdAt === entry.createdAt &&
+      cached.generation === this.#trustGeneration
+    ) {
+      // Read again only because it is old. If that finds a change no
+      // notification told of, answers derived from definitions must not
+      // outlive it.
+      let before = cached.trust;
+      trust = trust.then(async (now) => {
+        if (!sameTrust(await before.catch(() => undefined), now)) {
+          this.#definitionGeneration++;
+        }
+        return now;
+      });
+    }
     let read = {
       createdAt: entry.createdAt,
-      generation: this.#definitionGeneration,
+      generation: this.#trustGeneration,
+      readAt: Date.now(),
       trust,
     };
     remember(this.#trust, key, read);
@@ -1072,20 +1119,21 @@ export class CachingDefinitionLookup implements DefinitionLookup {
 
   // Logs which builder answered for a definition, and why not Node, when that
   // differs from what this lookup last logged for it. A lookup is made on
-  // every request, so a line per answer would be far too many.
+  // every request, so a line per answer would be far too many. True when it
+  // logged.
   private logAnswer(
     codeRef: ResolvedCodeRef,
     canonicalModuleURL: string,
     { resolvedRealmURL, cacheScope, cacheUserId }: ResolvedLookupContext,
     answer: { due: boolean } | undefined,
     reason: DefinitionAnswerReason | undefined,
-  ): void {
+  ): boolean {
     let key = `${resolvedRealmURL}|${canonicalModuleURL}|${codeRef.name}|${cacheScope}|${cacheUserId}`;
     let logged = answer
       ? `node ${answer.due}`
       : `${this.#builder.name} ${reason}`;
     if (this.#answered.get(key) === logged) {
-      return;
+      return false;
     }
     remember(this.#answered, key, logged);
     emitNodeIndex({
@@ -1099,6 +1147,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         : { builder: this.#builder.name, reason: reason! }),
       indexerVersion: this.#node!.builder.version,
     });
+    return true;
   }
 
   // Called when the verdicts on a module's definitions change, here or in a
@@ -1107,6 +1156,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // answers as before, so nothing moves.
   trustChanged(): void {
     if (this.#node) {
+      this.#trustGeneration++;
       this.#definitionGeneration++;
     }
   }
@@ -1529,6 +1579,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
 
   bumpGlobalGeneration(): void {
     this.#definitionGeneration++;
+    this.#trustGeneration++;
     this.#globalGeneration += 1;
     this.#inFlight.clear();
   }

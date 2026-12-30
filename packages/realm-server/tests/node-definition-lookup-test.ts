@@ -289,6 +289,15 @@ module(basename(import.meta.filename), function (hooks) {
       'tab TargetField',
     );
     assert.deepEqual(tab.builds, [`${REALM}target.gts`], 'it builds nothing');
+
+    let whole = await lookup.lookupCachedModuleEntry(`${REALM}target`);
+    assert.deepEqual(
+      Object.values(whole?.definitions ?? {}).map(
+        (entry) => 'definition' in entry && entry.definition.displayName,
+      ),
+      ['tab TargetCard', 'tab TargetField'],
+      'a whole-module read answers with the tab’s entry',
+    );
   });
 
   for (let { title, arrange } of [
@@ -364,7 +373,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(tab.builds, []);
 
       // The shadow checks the edit against the tab, whose definitions differ.
-      let generation = lookup.definitionGeneration();
+      let trustChanged = sinon.spy(lookup, 'trustChanged');
       let checked = await checkDefinitionParity([`${REALM}target.gts`], {
         dbAdapter,
         nodeDefinitions,
@@ -372,7 +381,7 @@ module(basename(import.meta.filename), function (hooks) {
         jobId: null,
       });
       assert.strictEqual(checked.verdicts.mismatch, 2);
-      await waitUntil(() => lookup.definitionGeneration() !== generation);
+      await waitUntil(() => trustChanged.called);
       assert.strictEqual(
         (await lookup.lookupDefinition(targetCard)).displayName,
         'tab TargetCard',
@@ -473,6 +482,30 @@ module(basename(import.meta.filename), function (hooks) {
         await listener.shutDown();
       }
     }
+  });
+
+  test('a change to the verdicts that no notification tells of is answered within a while, and moves the generation', async function (assert) {
+    await matchAll();
+    let lookup = makeLookup();
+    assert.deepEqual(await answeredBy(lookup), { card: 'node', field: 'node' });
+    await onVerdicts(['TargetCard'], `verdict = 'mismatch'`);
+    assert.deepEqual(
+      await answeredBy(lookup),
+      { card: 'node', field: 'node' },
+      'the trust it read is kept for a while',
+    );
+    let generation = lookup.definitionGeneration();
+    let now = Date.now();
+    let clock = sinon.stub(Date, 'now').returns(now + 31_000);
+    try {
+      assert.deepEqual(await answeredBy(lookup), {
+        card: 'tab',
+        field: 'node',
+      });
+    } finally {
+      clock.restore();
+    }
+    assert.notStrictEqual(lookup.definitionGeneration(), generation);
   });
 
   test('a lookup without the option makes the same queries and builds as before', async function (assert) {
