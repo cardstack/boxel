@@ -258,7 +258,7 @@ const FILES: Record<string, string> = {
       static displayName = "Employee";
       @field badge = contains(StringField);
     }
-    class Secret extends Address {}
+    class Secret extends CanadianAddress {}
     export class NamesSecret extends CardDef {
       static displayName = "Names secret";
       @field secret = contains(Secret);
@@ -892,7 +892,13 @@ module(basename(import.meta.filename), function (hooks) {
       await onVerdicts(['CanadianAddress', 'Employee'], `verdict = 'mismatch'`);
       assert.deepEqual(
         await blockerOfHolds(card, cards),
-        { definition: subtype, cause: 'mismatch', reasons: [], path: [] },
+        {
+          used: subtype,
+          definition: subtype,
+          cause: 'mismatch',
+          reasons: [],
+          path: [],
+        },
         `${how}, mismatched`,
       );
       await onVerdicts(['CanadianAddress', 'Employee'], `verdict = 'match'`);
@@ -923,24 +929,64 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a card is held back by what its subtype extends', async function (assert) {
     await matchAll('declared', 'subtypes');
+    let quebec = ref('subtypes', 'QuebecAddress');
+    let card = {
+      attributes: { address: { name: 'A' } },
+      meta: { fields: { address: { adoptsFrom: quebec } } } as any,
+    };
+    let path = [{ by: 'ancestor' as const, definition: canadian }];
     await onVerdicts(['CanadianAddress'], `verdict = 'mismatch'`);
-    assert.deepEqual(
-      await blockerOfHolds({
-        attributes: { address: { name: 'A' } },
-        meta: {
-          fields: { address: { adoptsFrom: ref('subtypes', 'QuebecAddress') } },
-        } as any,
-      }),
-      {
-        definition: canadian,
-        cause: 'mismatch',
-        reasons: [],
-        path: [{ by: 'ancestor', definition: canadian }],
-      },
+    assert.deepEqual(await blockerOfHolds(card), {
+      used: quebec,
+      definition: canadian,
+      cause: 'mismatch',
+      reasons: [],
+      path,
+    });
+    await onVerdicts(['CanadianAddress'], `verdict = 'match'`);
+
+    // The subtype is rejected as well, for what it inherits.
+    await edit(
+      'subtypes.gts',
+      FILES['subtypes.gts'].replace(
+        '@field province',
+        `${CLOCK} @field province`,
+      ),
     );
+    assert.deepEqual(await blockerOfHolds(card), {
+      used: quebec,
+      definition: canadian,
+      cause: 'rejected',
+      reasons: ['reads-clock'],
+      path,
+    });
   });
 
-  test('a card is held back by the definition that names an unexported subtype', async function (assert) {
+  test('a card is held back by a subtype whose only fault is a type it names', async function (assert) {
+    await matchAll('declared', 'subtypes');
+    await edit(
+      'subtypes.gts',
+      `${FILES['subtypes.gts']}
+      import { fieldSerializer, primitive } from "@cardstack/runtime-common";
+      export class Odd extends FieldDef {
+        static [primitive]: string;
+        static [fieldSerializer] = "unheard-of";
+      }
+      export class OddAddress extends Address {
+        @field odd = contains(Odd);
+      }`,
+    );
+    let odd = ref('subtypes', 'OddAddress');
+    let blocker = await blockerOfHolds({
+      attributes: { address: { name: 'A' } },
+      meta: { fields: { address: { adoptsFrom: odd } } } as any,
+    });
+    assert.deepEqual(blocker?.used, odd);
+    assert.deepEqual(blocker?.definition, odd);
+    assert.deepEqual(blocker?.reasons, ['unknown-serializer']);
+  });
+
+  test('a card is held back by what vouches for an unexported subtype', async function (assert) {
     await matchAll('declared', 'subtypes');
     let namesSecret = ref('subtypes', 'NamesSecret');
     let card = {
@@ -956,6 +1002,13 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(await blockerOfHolds(card), undefined);
     await onVerdicts(['NamesSecret'], `verdict = 'mismatch'`);
     assert.deepEqual((await blockerOfHolds(card))?.definition, namesSecret);
+    await onVerdicts(['NamesSecret'], `verdict = 'match'`);
+    await onVerdicts(['CanadianAddress'], `verdict = 'mismatch'`);
+    assert.deepEqual(
+      (await blockerOfHolds(card))?.definition,
+      canadian,
+      'or by one that the subtype extends',
+    );
   });
 
   test('a definition that is not there routes to the browser', async function (assert) {

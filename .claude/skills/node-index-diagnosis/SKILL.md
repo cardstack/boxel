@@ -715,41 +715,55 @@ A key with a null `verdict` row can also be one with no Node entry in `modules`.
 
 ### Why did one card go to the browser when its definition routes to Node?
 
-A route counts the types a definition declares. A card can hold a value or a linked card of a subtype instead, and ADR 076 §1.8 checks that for the card alone. `DefinitionRoutes.blockerOfCard`, in the same file, takes the `definitions` that the card's Node visit names, which are those of its values and of the linked cards it read. It answers the first one that isn't ready, with the causes in the table above, and the card is then for the browser. The definition's other cards stay on Node. A subtype behind a link that nothing reads isn't counted. Nothing calls the check yet, so no card is held back by it until stage 2's routing is on.
+A route counts the types a definition declares. A card can hold a value or a linked card of a subtype instead, and ADR 076 §1.8 checks that for the card alone. `DefinitionRoutes.blockerOfCard`, in the same file, takes the `definitions` that the card's Node visit names, which are those of its values and of the linked cards it read. It answers the first one that isn't ready, with the causes in the table above and the definition the card `used` that led to it, and the card is then for the browser. So is a card whose visit is `rejected`. The definition's other cards stay on Node. A subtype behind a link that nothing reads isn't counted. The type of the card's own file is: if `JsonFileDef` isn't ready, every card is held back, so look at that first when many are. Nothing calls the check yet, so no card is held back by it until stage 2's routing is on.
 
-This lists the cards of one definition that hold a subtype whose last verdict isn't a `match`. `deps` names the cards a visit read, and `meta.fields` in `pristine_doc` the types of contained values:
+This lists the cards of one definition that hold a subtype whose last verdict isn't a `match`. `deps` names the cards and files a visit read, and `meta.fields` in `pristine_doc` the types of contained values:
 
 ```sql
 WITH cards AS (
   SELECT url, pristine_doc->'meta'->'fields' AS fields,
-         ARRAY(SELECT regexp_replace(d, '^@cardstack/', '<realm server URL>/')
+         ARRAY(SELECT regexp_replace(regexp_replace(d, '^@cardstack/base/', 'https://cardstack.com/base/'), '^@cardstack/', '<realm server URL>/')
                  FROM jsonb_array_elements_text(deps) d) AS deps
     FROM boxel_index
    WHERE type = 'instance' AND is_deleted IS NOT TRUE
      AND COALESCE(types, '[]'::jsonb) @> '["<module>/<export>"]'
      AND types->>0 = '<module>/<export>'
+), holders AS (
+  SELECT url, deps, url AS holder, fields, NULL AS linked_type FROM cards
+  UNION ALL
+  SELECT c.url, c.deps, l.url, l.pristine_doc->'meta'->'fields',
+         regexp_replace(regexp_replace(l.types->>0, '^@cardstack/base/', 'https://cardstack.com/base/'), '^@cardstack/', '<realm server URL>/')
+    FROM cards c CROSS JOIN unnest(c.deps) d
+    JOIN boxel_index l ON l.url = d AND l.url <> c.url
+     AND (l.type = 'instance' OR (l.type = 'file' AND l.url NOT LIKE '%.json'))
+     AND l.is_deleted IS NOT TRUE AND l.has_error IS NOT TRUE
 ), unready AS (
   SELECT regexp_replace(module_url, '\.g?[jt]s$', '') AS module, name, verdict, reasons
     FROM shadow_definitions
    WHERE verdict <> 'match' OR builder_changed_version IS NOT NULL
 ), held AS (
-  SELECT c.url, u.*, 'a value' AS held_as
-    FROM cards c, jsonb_path_query(c.fields, '$.**.adoptsFrom') r
+  SELECT h.url, u.*, 'a value in ' || h.holder AS held_as
+    FROM holders h,
+         jsonb_path_query(h.fields, '$.**.adoptsFrom.** ? (exists(@.module) && exists(@.name))') r
     JOIN unready u ON u.name = r->>'name'
-   WHERE u.module = ANY (c.deps)
+   WHERE u.module = ANY (h.deps)
   UNION
-  SELECT c.url, u.*, 'linked card ' || l.url
-    FROM cards c CROSS JOIN unnest(c.deps) d
-    JOIN boxel_index l ON l.url = d AND l.url <> c.url AND l.type = 'instance'
-     AND l.is_deleted IS NOT TRUE AND l.has_error IS NOT TRUE
-    JOIN unready u
-      ON u.module || '/' || u.name
-       = regexp_replace(l.types->>0, '^@cardstack/', '<realm server URL>/')
+  SELECT h.url, u.*, 'linked: ' || h.holder
+    FROM holders h JOIN unready u ON u.module || '/' || u.name = h.linked_type
 )
 SELECT * FROM held ORDER BY module, name, url;
 ```
 
-Replace every `<realm server URL>`, such as `https://app.boxel.ai`: rows spell the modules of some realms with an `@cardstack/` prefix, and verdicts never do. `<module>/<export>` is spelled as in `types`. It doesn't find a subtype that has no verdict, or one that extends the definition at fault. A card whose module is in `deps` under the same export name for another reason can be listed too. So is a card that links to one of the type its field declares, when that type isn't ready: that one holds the whole definition back, and `routeOf` names it.
+Replace every `<realm server URL>`, such as `https://app.boxel.ai`: rows spell the modules of some realms with an `@cardstack/` prefix, and verdicts never do. `<module>/<export>` is spelled as in `types`. For a subtype its module doesn't export, it compares the definition that names it.
+
+It doesn't find these:
+
+- a subtype that has no verdict
+- a subtype whose fault is in a definition it extends
+- a type that only a formula gives its value
+- a linked `.json` file
+
+It can also list a card that isn't held back: one whose `deps` have a module of the same export name for another reason, or one that reads only part of a linked card. A card that links to one of the type its field declares is listed when that type isn't ready, but that type holds the whole definition back, and `routeOf` names it.
 
 ### Which builder served this definition, and why not Node?
 

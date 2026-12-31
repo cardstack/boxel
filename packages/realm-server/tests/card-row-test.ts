@@ -24,6 +24,7 @@ import {
   type CardRowInput,
 } from '@cardstack/runtime-common/node-indexer/card-row';
 import { ComputedFieldsPass } from '@cardstack/runtime-common/node-indexer/computed-fields';
+import { DefinitionUnsupportedError } from '@cardstack/runtime-common/node-indexer/definition-errors';
 import {
   computeCardDeps,
   ModuleGraph,
@@ -1601,7 +1602,9 @@ export class Task extends CardDef {
     );
     await assert.rejects(
       order({ shipTo: {} }, undefined, { shipTo: typed('Money') }),
-      /cannot tell whether .*Money/,
+      (error: unknown) =>
+        error instanceof DefinitionUnsupportedError &&
+        /cannot tell whether .*Money/.test(error.message),
       'a type for a field whose own is not exported',
     );
     await assert.rejects(

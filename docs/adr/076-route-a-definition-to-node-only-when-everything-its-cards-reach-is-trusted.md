@@ -7,6 +7,8 @@ scope:
   - packages/runtime-common/definition-resolver/types.ts
   - packages/runtime-common/node-indexer/search-doc.ts
   - packages/runtime-common/node-indexer/computed-fields.ts
+  - packages/runtime-common/node-indexer/index-visit.ts
+  - packages/runtime-common/node-indexer/stored-fields.ts
   - packages/runtime-common/node-indexer/base-computeds.ts
   - packages/runtime-common/index-runner.ts
   - packages/runtime-common/index-runner/**
@@ -88,10 +90,18 @@ be able to go back to the browser.
 
 Before code uses the result of a card's Node visit, it MUST ask
 `DefinitionRoutes.blockerOfCard` about the definitions the visit names. When it
-names a blocker, the card MUST be indexed in the browser instead. Those
-definitions MUST include the type of every contained value and linked card the
-visit read, whichever type its field declares, and MUST NOT depend on what the
-visits before it read.
+names a blocker, or the visit is `rejected`, the card MUST be indexed in the
+browser instead.
+
+Those definitions MUST include the type of every compound value and linked card
+the visit read, whichever type its field declares. A type its module doesn't
+export MUST be given as the definition that names it and those it extends. The
+definitions MUST NOT depend on what the visits before it read. The type of a
+primitive value MAY be left out when the visit didn't read its definition.
+
+The visit writes the row of the card's file too, so the file's type MUST be
+among them. A pass MUST ask for that type's route before it visits cards in
+Node, since a file type that isn't ready holds back every card.
 
 ## 2. Rationale
 
@@ -117,6 +127,9 @@ be shared by every realm. A `Spec` holds an example of a field type from its
 own realm. Were those types counted by the route of `Spec`, one saved card with
 an example that Node rejects would send the `Spec` cards of every realm to the
 browser. Checking each card sends only that one there.
+
+All that a row takes from a primitive type, such as its serializer, is in the
+definition that has the field, and the verdict on that one covers it.
 
 The check searches no cards, because a visit already names what it used. A pass
 reads the verdicts of a module once, however many of its cards use it. The check

@@ -83,6 +83,12 @@ export interface RouteBlocker {
   path: RouteStep[];
 }
 
+// What keeps one card on the browser. `path` leads from `used` to `definition`.
+export interface CardBlocker extends RouteBlocker {
+  // The definition the card used.
+  used: CodeRef;
+}
+
 export interface DefinitionRoute {
   route: ResolvedDefinition['route'];
   // The definition, with its `route` filled in. Absent when it can't be built.
@@ -164,12 +170,13 @@ export class DefinitionRoutes {
   // holds it says, and a card saved a moment ago can be the first to hold one.
   // `used` is every definition the card's Node visit used, as its result names
   // them, so it has the types of the values and of the linked cards that were
-  // read, and none behind a link that wasn't. The visit's result can't be used
-  // when this gives a blocker.
+  // read, and none behind a link that wasn't. It has the type of the card's
+  // file too, whose row the visit also gives. The visit's result can't be used
+  // when this gives a blocker, or when the visit is `rejected`.
   async blockerOfCard(
     used: readonly CodeRef[],
-  ): Promise<RouteBlocker | undefined> {
-    let inherited: RouteBlocker | undefined;
+  ): Promise<CardBlocker | undefined> {
+    let inherited: CardBlocker | undefined;
     for (let ref of used) {
       let { definition } = await this.#find(ref);
       let path: RouteStep[] = [];
@@ -180,7 +187,7 @@ export class DefinitionRoutes {
         let { notReady } = await this.#find(reached);
         if (notReady) {
           let { isInherited, ...why } = notReady;
-          let blocker = { definition: reached, ...why, path };
+          let blocker = { used: ref, definition: reached, ...why, path };
           if (!isInherited) {
             return blocker;
           }
