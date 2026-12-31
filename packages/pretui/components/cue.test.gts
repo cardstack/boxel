@@ -26,7 +26,7 @@ module('Pretui | components/cue', function (hooks) {
     assert.strictEqual(el.dataset['position'], 'block-end');
     assert.strictEqual(el.dataset['tone'], 'neutral');
     assert.strictEqual(el.textContent?.trim(), 'Two decimal places');
-    assert.notOk(el.querySelector('[data-test-pretui-cue-glyph]'), 'neutral is the one tone with no glyph');
+    assert.notOk(el.querySelector('[data-test-pretui-cue-glyph]'), 'neutral has no glyph');
     assert.strictEqual(el.getAttribute('role'), null, 'a description is not a live region');
   });
 

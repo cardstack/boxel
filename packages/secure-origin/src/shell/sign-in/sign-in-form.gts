@@ -77,6 +77,7 @@ const Fields: TemplateOnlyComponent<{
 }> = <template>
   <AuthFormField
     @label='Email Address or Username'
+    @errorIcon={{if @usernameError true false}}
     data-test-secure-field='username'
     as |_labelId controlId|
   >
@@ -97,6 +98,7 @@ const Fields: TemplateOnlyComponent<{
   </AuthFormField>
   <AuthFormField
     @label='Password'
+    @errorIcon={{if @passwordError true false}}
     data-test-secure-field='password'
     as |_labelId controlId|
   >
