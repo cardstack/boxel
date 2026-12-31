@@ -129,6 +129,38 @@ export class RealmPaths {
     return new URL(local + '/', this.url);
   }
 
+  // What `realms` has for the innermost realm that holds `input`, as `inRealm`
+  // decides it for two identifiers of the same form. `realms` is keyed by the
+  // `url` of each realm's `RealmPaths`. It looks up each URL the realm could
+  // have, so its cost doesn't grow with the number of realms.
+  static innermost<T>(
+    realms: ReadonlyMap<string, T>,
+    input: RealmResourceIdentifier,
+  ): T | undefined {
+    let decoded: string;
+    try {
+      decoded = decodeUriIfNeeded(input);
+    } catch {
+      return undefined;
+    }
+    // A realm's root can come without its trailing slash.
+    let root = realms.get(`${beforeQuery(decoded)}/`);
+    if (root !== undefined) {
+      return root;
+    }
+    for (
+      let end = decoded.lastIndexOf('/');
+      end > 0;
+      end = decoded.lastIndexOf('/', end - 1)
+    ) {
+      let realm = realms.get(decoded.slice(0, end + 1));
+      if (realm !== undefined) {
+        return realm;
+      }
+    }
+    return undefined;
+  }
+
   inRealm(input: RealmResourceIdentifier | URL): boolean {
     let inputStr = input instanceof URL ? input.href : input;
     let decoded: string;

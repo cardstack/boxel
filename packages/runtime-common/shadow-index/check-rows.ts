@@ -454,8 +454,6 @@ export async function checkRows(
         }
       } finally {
         definitions.close();
-        // Its rejection was heard above, unless something else ended the run.
-        linksAhead.end().catch(() => {});
       }
     },
   );
@@ -503,7 +501,14 @@ function expectedLinks(
     let { relationships } = (instance?.pristine_doc ??
       {}) as Partial<LooseCardResource>;
     for (let { links } of Object.values(relationships ?? {}).flat()) {
-      let target = links?.self && virtualNetwork.resolveURL(links.self, url);
+      let target: URL | undefined;
+      try {
+        target = links?.self
+          ? virtualNetwork.resolveURL(links.self, url)
+          : undefined;
+      } catch {
+        // It names no URL, which the card's own visit hears of.
+      }
       if (target) {
         linked.add(target.href);
         // A file that was read is among the deps by its own URL.

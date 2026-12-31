@@ -8,6 +8,7 @@ scope:
   - packages/realm-server/scripts/start-worker-*.sh
   - packages/runtime-common/tasks/shadow-index.ts
   - packages/runtime-common/index-runner/linked-card-reader.ts
+  - packages/runtime-common/shadow-index/check-rows.ts
 ---
 
 # 078. Read a realm's files from disk in a worker only as its owner, and ask the realm server for the rest

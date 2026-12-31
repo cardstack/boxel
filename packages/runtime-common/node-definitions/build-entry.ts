@@ -33,9 +33,16 @@ export async function findModuleSource(
   let extensions = hasExecutableExtension(identifier)
     ? executableExtensions.filter((ext) => identifier.endsWith(ext))
     : executableExtensions;
-  for (let extension of extensions) {
+  // Each file that isn't there costs a request, so they are made together.
+  let reads = extensions.map((extension) => {
     let url = `${dep}${extension}`;
-    let file = await readFile(url);
+    let read = readFile(url);
+    // One after the file that is found isn't waited for.
+    read.catch(() => {});
+    return { url, read };
+  });
+  for (let { url, read } of reads) {
+    let file = await read;
     if ('content' in file) {
       return { url, source: file.content };
     }

@@ -1,7 +1,6 @@
 import {
   baseRealm,
   CachingDefinitionLookup,
-  dbAdapterQuerier,
   fetchAllRealmsWithOwners,
   fetchRealmPermissions,
   getReader,
@@ -58,8 +57,11 @@ import type {
   DefinitionRead,
   VisitDefinitions,
 } from '../node-indexer/index-visit.ts';
-import type { KnownSchemas } from '../node-indexer/index-deps.ts';
-import { readIndexedModules } from '../shadow-index/index-rows.ts';
+import {
+  markOf,
+  type IRMark,
+  type KnownSchemas,
+} from '../node-indexer/index-deps.ts';
 import type { TaskArgs } from '../tasks/index.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import { definitionTrust } from './definition-trust.ts';
@@ -110,7 +112,7 @@ interface OwningRealm {
 // The realms on this server, as the database had them when it was read.
 interface Realms {
   readAt: number;
-  // By URL, in the form `realmHolding` looks for.
+  // By URL, as `RealmPaths.innermost` looks for them.
   owned: Map<string, { realmURL: string; ownerUserId: string }>;
   // What has been worked out from them so far, by realm, module or both.
   contexts: Map<string, Promise<OwningRealm | undefined>>;
@@ -259,7 +261,7 @@ export class RealmModules {
       return await known;
     }
     let context = (async (): Promise<OwningRealm | undefined> => {
-      let realm = realmHolding(owned, identifier);
+      let realm = RealmPaths.innermost(owned, identifier);
       if (!realm) {
         return undefined;
       }
@@ -376,27 +378,6 @@ export class RealmModules {
     if (!(await this.#mayRead(userId, realm))) {
       return 'missing';
     }
-    // Each file that isn't there costs a request, so the one the index has goes
-    // first. It is read as it is now: a build can come after a write that isn't
-    // indexed yet.
-    let [indexed, ...others] = hasExecutableExtension(identifier)
-      ? []
-      : ((
-          await readIndexedModules(dbAdapterQuerier(this.#args.dbAdapter), [
-            url,
-          ])
-        ).get(url) ?? []);
-    if (indexed && others.length === 0) {
-      signal?.throwIfAborted();
-      let file = await this.#readFile(indexed.url, realm);
-      if ('content' in file) {
-        return {
-          url: indexed.url,
-          source: file.content,
-          realmURL: realm.realmURL,
-        };
-      }
-    }
     let found = await findModuleSource(identifier, url, async (file) => {
       signal?.throwIfAborted();
       return await this.#readFile(file, realm);
@@ -434,19 +415,23 @@ export class RealmModules {
       realms.access,
       `${realm.realmURL} ${userId}`,
       async () => {
-        let mayRead = (
-          await effectiveRealmPermissions(
+        let isPermitted = async () => {
+          let permissions = await effectiveRealmPermissions(
             await this.#permissionsOf(realms, realm.realmURL),
             userId,
             matrixServerName,
             accountCheck(dbAdapter, userId),
-          )
-        ).includes('read');
-        if (!mayRead) {
-          // So that a permission granted since is found the next time.
+          );
+          if (permissions.includes('read')) {
+            return true;
+          }
           realms.permissions.delete(realm.realmURL);
-        }
-        return mayRead;
+          return false;
+        };
+        // An answer of no from rows read earlier may be from before the
+        // permission was granted.
+        let wasRead = realms.permissions.has(realm.realmURL);
+        return (await isPermitted()) || (wasRead && (await isPermitted()));
       },
     );
   }
@@ -607,30 +592,6 @@ export class RealmModules {
       access: new Map(),
     };
   }
-}
-
-// The innermost of the realms that holds a module. It looks for each URL the
-// realm could have, since a server has thousands of realms and an index job asks
-// about every module its cards reach.
-function realmHolding<T>(
-  realms: ReadonlyMap<string, T>,
-  identifier: RealmResourceIdentifier,
-): T | undefined {
-  let decoded: string;
-  try {
-    decoded = decodeURI(identifier);
-  } catch {
-    return undefined;
-  }
-  let end = decoded.lastIndexOf('/');
-  while (end > 0) {
-    let realm = realms.get(decoded.slice(0, end + 1));
-    if (realm) {
-      return realm;
-    }
-    end = decoded.lastIndexOf('/', end - 1);
-  }
-  return undefined;
 }
 
 // Keeps what `compute` answers, except an answer of no: a realm created, or a
@@ -835,13 +796,13 @@ class ExpectedModules {
 
 // Whether each module reads as it did: as the same parse, or as missing.
 async function isUnchanged(
-  modules: ReadonlyMap<RealmResourceIdentifier, ModuleIR | string>,
+  modules: ReadonlyMap<RealmResourceIdentifier, IRMark | string>,
   lookupModule: ResolverContext['lookupModule'],
 ): Promise<boolean> {
   let same = await Promise.all(
     [...modules].map(async ([identifier, known]) => {
       let found = await lookupModule(identifier);
-      return (typeof found === 'string' ? found : found.ir) === known;
+      return (typeof found === 'string' ? found : markOf(found.ir)) === known;
     }),
   );
   return same.every(Boolean);
@@ -1003,13 +964,13 @@ export class NodeDefinitions {
   #args: NodeDefinitionsArgs;
   #modules: RealmModules;
   #knownSchemas: KnownSchemas = new Map();
-  // The definitions of classes no module exports, by key, each with what every
-  // module it was resolved from was. One is used again only while they are all
-  // the same, so it is never stale.
+  // The definitions of classes no module exports, by key, each with what stands
+  // for every module it was resolved from (`markOf`). One is used again only
+  // while they are all the same, so it is never stale.
   #unexported = new Map<
     string,
     {
-      modules: Map<RealmResourceIdentifier, ModuleIR | string>;
+      modules: Map<RealmResourceIdentifier, IRMark | string>;
       read: Extract<DefinitionRead, { definition: unknown }> & {
         declaredAs?: string;
       };
@@ -1296,11 +1257,14 @@ export class NodeDefinitions {
       return { ...known.read, built: false };
     }
     let reached = new Map<string | undefined, ModuleIR | 'missing'>();
-    let modules = new Map<RealmResourceIdentifier, ModuleIR | string>();
+    let modules = new Map<RealmResourceIdentifier, IRMark | string>();
     let resolved = await resolveDefinition(codeRef, {
       lookupModule: async (identifier) => {
         let found = await lookupModule(identifier);
-        modules.set(identifier, typeof found === 'string' ? found : found.ir);
+        modules.set(
+          identifier,
+          typeof found === 'string' ? found : markOf(found.ir),
+        );
         if (found !== 'non-realm') {
           reached.set(
             this.#modules.depFor(identifier),

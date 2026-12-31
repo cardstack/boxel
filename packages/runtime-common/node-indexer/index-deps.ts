@@ -48,12 +48,12 @@ export type KnownSchemas = Map<
 >;
 
 // Undefined for a module there was no IR of.
-type IRMark = object | undefined;
+export type IRMark = object | undefined;
 
 const irMarks = new WeakMap<ModuleIR, object>();
 
 // Stands for an IR without keeping it in memory.
-function markOf(ir: ModuleIR | undefined): IRMark {
+export function markOf(ir: ModuleIR | undefined): IRMark {
   if (!ir) {
     return undefined;
   }

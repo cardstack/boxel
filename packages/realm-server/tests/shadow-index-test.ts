@@ -1152,6 +1152,26 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(row.verdict, 'match', JSON.stringify(row.differences));
     });
 
+    test('a card with a link that names no URL doesn’t stop the others from being checked', async function (assert) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set pristine_doc = jsonb_set(pristine_doc, '{relationships}',
+              coalesce(pristine_doc->'relationships', '{}') || $2::jsonb)
+          where url = $1 and type = 'instance'`,
+        {
+          bind: [
+            pair,
+            JSON.stringify({ malformed: { links: { self: 'http://' } } }),
+          ],
+        },
+      );
+      let rows = await checkRowsOf(mango, pair);
+      assert.strictEqual(
+        rows.find(({ url }) => url === mango)?.verdict,
+        'match',
+      );
+    });
+
     test('a module of a package on another server is a dep the Node indexer may leave out', async function (assert) {
       let imported = 'https://packages.example/three@0.160.0/core';
       await addDeps(pair, imported);

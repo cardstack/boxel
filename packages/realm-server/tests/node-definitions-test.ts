@@ -779,6 +779,23 @@ ${'f(1);'.repeat(150_000)}`,
     assert.strictEqual(await read('@stranger:localhost'), 'missing');
   });
 
+  test('a read permission granted since the realm was last asked about is found at once', async function (assert) {
+    let url = `${vault}secret.gts`;
+    onFetch = async (asked) =>
+      asked === url
+        ? new Response(`export const secret = 1;`, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let guest = '@guest:localhost';
+    let read = (userId: string) =>
+      nodeDefinitions.definitionsFor(userId).lookupModule(rri(url));
+    // Finding out how the realm is shared reads its permissions.
+    await read(clinicOwner);
+    await insertPermissions(dbAdapter, new URL(vault), { [guest]: ['read'] });
+    assert.notStrictEqual(await read(guest), 'missing');
+  });
+
   test('a class its module does not export is resolved again only when a module it comes from changes', async function (assert) {
     let creature: CodeRef = {
       type: 'ancestorOf',
@@ -978,30 +995,21 @@ ${'f(1);'.repeat(150_000)}`,
     }
   });
 
-  test('a build asks for each module once, under the name the index has for it', async function (assert) {
-    await nodeDefinitions.build([`${clinic}visit.gts`]);
-    assert.ok(definitionIn(await nodeRow(`${clinic}visit.gts`), 'Visit'));
-    assert.deepEqual(
-      fetched.filter((read) => read.includes(clinic)).sort(),
-      ['address.gts', 'person.gts', 'visit.gts'].map(
-        (file) => `node-test_realm ${clinic}${file}`,
-      ),
-    );
-  });
-
-  test('a build finds a module whose file changed its extension since it was indexed', async function (assert) {
+  test('a module named without its extension is the file the realm resolves it to, whatever the index has', async function (assert) {
+    // The index has `address.gts`, which is still there.
+    let source = `export const planet = 'Mars';`;
     onFetch = async (url) =>
-      url === `${clinic}address.gts`
-        ? new Response(null, { status: 404 })
-        : url === `${clinic}address.ts`
-          ? new Response(addressSource, {
-              headers: { 'content-type': 'application/vnd.card+source' },
-            })
-          : undefined;
-    await nodeDefinitions.build([`${clinic}person.gts`]);
-    let person = definitionIn(await nodeRow(`${clinic}person.gts`), 'Person');
-    assert.true(
-      Object.keys(person?.definition.fields ?? {}).includes('address'),
+      url === `${clinic}address.js`
+        ? new Response(source, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let found = await nodeDefinitions
+      .definitionsFor(clinicOwner)
+      .lookupModule(rri(`${clinic}address`));
+    assert.strictEqual(
+      typeof found === 'string' ? found : found.source,
+      source,
     );
   });
 
