@@ -1680,6 +1680,16 @@ export type CardSourceVisitArgs = {
   // session, and such a visitor may be granted a linked card's `read`
   // without its stored bytes.
   linked?: Record<string, string>;
+  // The info of the card's realm, read by the index pass during the render
+  // scope this visit belongs to, so the render need not read it again.
+  realmInfo?: VisitRealmInfo;
+};
+
+// A realm's info as its `_info` answers it: the document's attributes, and
+// what the response's `x-boxel-realm-public-readable` header says.
+export type VisitRealmInfo = {
+  info: RealmInfo;
+  isPublic: boolean;
 };
 
 // Above this length a visit does not carry the card's source, and its render
@@ -1700,17 +1710,24 @@ export function cardSourceForVisit({
   realmURL,
   lastModified,
   isCardInstance,
+  realmInfo,
 }: {
   source: string;
   realmURL: string;
   // Seconds since the epoch, as `Reader#readFile` reports it.
   lastModified: number;
   isCardInstance: boolean;
+  realmInfo?: VisitRealmInfo;
 }): CardSourceVisitArgs | undefined {
   if (!isCardInstance || source.length > MAX_STASHED_CARD_SOURCE_LENGTH) {
     return undefined;
   }
-  return { source, realmURL, lastModified: lastModified * 1000 };
+  return {
+    source,
+    realmURL,
+    lastModified: lastModified * 1000,
+    ...(realmInfo ? { realmInfo } : {}),
+  };
 }
 
 // Inputs the declared-capture steps need from the indexing side:

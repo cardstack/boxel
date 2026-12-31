@@ -7,6 +7,7 @@ import type {
   Prerenderer,
   RenderResponse,
   RenderVisitResponse,
+  VisitRealmInfo,
 } from '../index.ts';
 import type { LinkedCardReader } from './linked-card-reader.ts';
 import {
@@ -101,6 +102,9 @@ export interface IndexVisitPass {
   // The commit-validation round now re-visiting, or 0 outside one. Read at
   // each visit, since a round starts after the producer is made.
   renderScopeRound(): number;
+  // The realm's info as read for that round, or undefined when it couldn't be
+  // read, which leaves the tab to read it.
+  realmInfo(): Promise<VisitRealmInfo | undefined>;
   // One-shot flags the pass arms for its next visit: drop the tab's loaded
   // modules, and drop its card store.
   consumeClearCacheForRender(): boolean;
@@ -148,6 +152,7 @@ export class BrowserIndexVisitProducer implements IndexVisitProducer {
       auth: pass.auth(),
       batchId: pass.batchId,
       renderScopeRound: pass.renderScopeRound(),
+      realmInfo: pass.realmInfo(),
       prerenderer: pass.prerenderer,
       consumeClearCacheForRender: pass.consumeClearCacheForRender,
       consumeResetStoreForRender: pass.consumeResetStoreForRender,

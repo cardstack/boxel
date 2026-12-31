@@ -9,6 +9,7 @@ import {
   type logger,
   type Reader,
   type RealmInfo,
+  type VisitRealmInfo,
 } from '../index.ts';
 import type { CacheScope, DefinitionLookup } from '../definition-lookup.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
@@ -83,8 +84,8 @@ export async function resolveModuleCacheContext({
   cacheScope: CacheScope;
   authUserId: string;
 }> {
-  let realmInfo = await fetchRealmInfo(fetch, realmURL);
-  let isPublic = realmInfo.visibility === 'public';
+  let { info } = await fetchRealmInfo(fetch, realmURL);
+  let isPublic = info.visibility === 'public';
   return {
     resolvedRealmURL: realmURL.href,
     cacheScope: isPublic ? 'public' : 'realm-auth',
@@ -92,14 +93,16 @@ export async function resolveModuleCacheContext({
   };
 }
 
-async function fetchRealmInfo(
+export async function fetchRealmInfo(
   fetch: typeof globalThis.fetch,
   realmURL: URL,
-): Promise<RealmInfo> {
+  signal?: AbortSignal,
+): Promise<VisitRealmInfo> {
   let realmInfoURL = `${realmURL}_info`;
   let realmInfoResponse = await fetch(realmInfoURL, {
     method: 'QUERY',
     headers: { Accept: SupportedMimeType.RealmInfo },
+    ...(signal ? { signal } : {}),
   });
   if (!realmInfoResponse.ok) {
     let body = '<unable to read response body>';
@@ -130,7 +133,12 @@ async function fetchRealmInfo(
   if (!realmInfo) {
     throw new Error('Unable to load realm info for indexing');
   }
-  return realmInfo;
+  return {
+    info: realmInfo,
+    isPublic: Boolean(
+      realmInfoResponse.headers.get('x-boxel-realm-public-readable'),
+    ),
+  };
 }
 
 export interface PreWarmModulesTableArgs {

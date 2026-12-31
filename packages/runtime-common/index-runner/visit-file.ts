@@ -24,6 +24,7 @@ import {
   type RenderResponse,
   type RenderRouteOptions,
   type RenderVisitResponse,
+  type VisitRealmInfo,
 } from '../index.ts';
 import { CardError, mergeErrorsByGeneration } from '../error.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
@@ -99,6 +100,8 @@ interface RenderFileForIndexingOptions {
   // loop, and the round's number for a commit-time validation round, which
   // re-reads after peer commits moved the realm (see `renderScopeFor`).
   renderScopeRound: number;
+  // See `IndexVisitPass.realmInfo`. Never rejects.
+  realmInfo: Promise<VisitRealmInfo | undefined>;
   prerenderer: Prerenderer;
   consumeClearCacheForRender(): boolean;
   consumeResetStoreForRender(): boolean;
@@ -400,6 +403,7 @@ export async function renderFileForIndexing({
   auth,
   batchId,
   renderScopeRound,
+  realmInfo,
   prerenderer,
   consumeClearCacheForRender,
   consumeResetStoreForRender,
@@ -455,6 +459,7 @@ export async function renderFileForIndexing({
     realmURL: realmURL.href,
     lastModified,
     isCardInstance: Boolean(parsedCardResource),
+    ...(parsedCardResource ? { realmInfo: await realmInfo } : {}),
   });
 
   let visitArgs = {

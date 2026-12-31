@@ -37,6 +37,7 @@ import {
   type Stats,
   type Diagnostics,
   type SearchIndexEntry,
+  type VisitRealmInfo,
   internalKeyFor,
   type ResolvedCodeRef,
 } from './index.ts';
@@ -74,7 +75,10 @@ import {
   type PassHandoff,
 } from './index-runner/pass-handoff.ts';
 import { IndexRunnerDependencyManager } from './index-runner/dependency-resolver.ts';
-import { resolveModuleCacheContext } from './index-runner/prewarm-modules.ts';
+import {
+  fetchRealmInfo,
+  resolveModuleCacheContext,
+} from './index-runner/prewarm-modules.ts';
 import {
   discoverInvalidations,
   type DiscoverInvalidationsResult,
@@ -260,6 +264,10 @@ export function isIdleRenderTimeout(result: IndexVisitRenderResult): boolean {
   );
 }
 
+// How long a pass's visits wait for the realm's info before each tab reads it
+// for itself.
+const VISIT_REALM_INFO_TIMEOUT_MS = 5_000;
+
 export class IndexRunner {
   #indexingInstances = new Map<string, Promise<void>>();
   #reader: Reader;
@@ -336,6 +344,10 @@ export class IndexRunner {
   // moved what the pass read, and a prerender tab reuses what it read under
   // one scope without checking it again (see `renderScopeFor`).
   #renderScopeRound = 0;
+  // The realm's info for the visits of the current round (see
+  // `#readRealmInfoForVisits`).
+  #visitRealmInfo: Promise<VisitRealmInfo | undefined> =
+    Promise.resolve(undefined);
   readonly stats: Stats = {
     instancesIndexed: 0,
     filesIndexed: 0,
@@ -501,6 +513,7 @@ export class IndexRunner {
       auth: this.#auth,
       batchId: this.#batchId,
       renderScopeRound: () => this.#renderScopeRound,
+      realmInfo: () => this.#visitRealmInfo,
       consumeClearCacheForRender: () => this.#consumeClearCacheForRender(),
       consumeResetStoreForRender: () => this.#consumeResetStoreForRender(),
       logDebug: (message) => this.#log.debug(message),
@@ -562,6 +575,7 @@ export class IndexRunner {
       current.#jobInfo,
     );
     let setupMs = Date.now() - setupStart;
+    current.#readRealmInfoForVisits();
     // Announce the job at kickoff — before invalidation discovery and
     // pre-warm — so the dashboard shows it immediately. The total starts
     // at 0 and is filled in by the first `file-visited` once the
@@ -824,6 +838,7 @@ export class IndexRunner {
       current.#jobInfo,
     );
     let setupMs = Date.now() - setupStart;
+    current.#readRealmInfoForVisits();
     // Announce the job at kickoff — before invalidation — so the
     // dashboard shows it immediately. The total starts at 0 and the
     // first `file-visited` fills it in once the counts are known.
@@ -1205,6 +1220,7 @@ export class IndexRunner {
     this.#indexingInstances.clear();
     this.#dependencyResolver.reset();
     this.#renderScopeRound = round.round;
+    this.#readRealmInfoForVisits();
     this.#shouldResetStoreForNextRender = true;
     if (round.loaderEpochChanged || passInvalidatesExecutables(round.urls)) {
       this.#scheduleClearCacheForNextRender();
@@ -1804,6 +1820,27 @@ export class IndexRunner {
   // or undefined before the pass has a batch.
   get passId(): string | undefined {
     return this.#batch?.passId;
+  }
+
+  // Reads the realm's info once for all the visits of a round, so that no tab
+  // waits for a read of its own. It is not awaited here: it runs beside the
+  // work that leads up to the first visit. It starts after the pass's batch is
+  // made, or the round's number is set, so a peer that commits after the read
+  // is one the commit validation sees. A read that fails is left to the tabs.
+  #readRealmInfoForVisits() {
+    if (this.#producer.kind !== 'browser') {
+      return;
+    }
+    this.#visitRealmInfo = fetchRealmInfo(
+      this.#fetch,
+      this.realmURL,
+      AbortSignal.timeout(VISIT_REALM_INFO_TIMEOUT_MS),
+    ).catch((err: unknown) => {
+      this.#log.warn(
+        `${jobIdentity(this.#jobInfo)} could not read the realm info for this pass's visits; each tab reads it instead: ${stringifyErrorForLog(err)}`,
+      );
+      return undefined;
+    });
   }
 
   private async getModuleCacheContext() {

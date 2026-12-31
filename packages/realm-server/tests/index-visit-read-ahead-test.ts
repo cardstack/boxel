@@ -44,7 +44,7 @@ module(basename(import.meta.filename), function (hooks) {
   // bytes its visit read. `readOrder` lists every file read, in the order the
   // reads began. A read of a file named in `failing` throws.
   function realm(
-    files: Record<string, { version: number; size?: number }>,
+    files: Record<string, { version: number; size?: number; content?: string }>,
     { failing = [] }: { failing?: string[] } = {},
   ) {
     let current = new Map(Object.entries(files));
@@ -62,7 +62,7 @@ module(basename(import.meta.filename), function (hooks) {
           return undefined;
         }
         return {
-          content: 'x'.repeat(file.size ?? 10),
+          content: file.content ?? 'x'.repeat(file.size ?? 10),
           lastModified: file.version,
           path: name,
         };
@@ -109,6 +109,8 @@ module(basename(import.meta.filename), function (hooks) {
     jobId: string | undefined;
     name: string;
     version: number | undefined;
+    // The name in the realm info the visit was handed.
+    realmName: string | undefined;
   }
 
   // Renders every visit as a plain text file, recording the visit and which
@@ -124,6 +126,7 @@ module(basename(import.meta.filename), function (hooks) {
           jobId: args.jobId,
           name: nameOf(args.url),
           version: args.renderOptions?.fileLastModified,
+          realmName: args.cardSource?.realmInfo?.info.name,
         };
         visits.push(visit);
         await duringVisit?.(visit);
@@ -163,6 +166,7 @@ module(basename(import.meta.filename), function (hooks) {
       visitReadAheadChars?: number;
       writtenFileRereadDelaysMs?: readonly number[];
       createIndexVisitProducer?: CreateIndexVisitProducer;
+      fetch?: typeof globalThis.fetch;
     } = {},
   ) {
     return new IndexRunner({
@@ -534,6 +538,73 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(
       Boolean(row?.is_deleted),
       'the index holds the file as removed, not the bytes read before the removal',
+    );
+  });
+
+  const card = JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: {},
+      meta: { adoptsFrom: { module: './pet', name: 'Pet' } },
+    },
+  });
+
+  test('a pass hands its card visits the realm info it read, and reads it again for the visits a peer’s commit causes', async function (assert) {
+    let names = ['a.json', 'b.json'];
+    await realmRecords(...names);
+    let files = realm(
+      Object.fromEntries(names.map((n) => [n, { version: 1, content: card }])),
+    );
+    let realmName = 'Harbor';
+    let fetch = (async () =>
+      new Response(
+        JSON.stringify({ data: { attributes: { name: realmName } } }),
+      )) as unknown as typeof globalThis.fetch;
+    let peer: IndexRunner | undefined;
+    let { prerenderer, visits } = recordingPrerenderer(
+      onceDuringVisitOf('a.json', async () => {
+        realmName = 'Airport';
+        await incremental(peer!, [{ name: 'b.json' }]);
+      }),
+    );
+    peer = runner(files.reader, prerenderer, { fetch });
+    let pass = runner(files.reader, prerenderer, { fetch });
+
+    await incremental(
+      pass,
+      names.map((name) => ({ name })),
+    );
+
+    assert.deepEqual(
+      visits.map(({ name, realmName }) => [name, realmName]),
+      [
+        ['a.json', 'Harbor'],
+        ['b.json', 'Airport'],
+        ['b.json', 'Harbor'],
+        ['b.json', 'Airport'],
+      ],
+      'the pass’s first visits share one reading, and its re-visit has the current name',
+    );
+  });
+
+  test('a pass that can’t read the realm info visits its cards without it', async function (assert) {
+    await realmRecords('a.json');
+    let files = realm({ 'a.json': { version: 1, content: card } });
+    let { prerenderer, visits } = recordingPrerenderer();
+
+    await incremental(
+      runner(files.reader, prerenderer, {
+        fetch: (async () =>
+          new Response('unavailable', {
+            status: 503,
+          })) as unknown as typeof globalThis.fetch,
+      }),
+      [{ name: 'a.json' }],
+    );
+
+    assert.deepEqual(
+      visits.map(({ name, realmName }) => [name, realmName]),
+      [['a.json', undefined]],
     );
   });
 
