@@ -779,6 +779,84 @@ ${'f(1);'.repeat(150_000)}`,
     assert.strictEqual(await read('@stranger:localhost'), 'missing');
   });
 
+  test('a class its module does not export is resolved again only when a module it comes from changes', async function (assert) {
+    let creature: CodeRef = {
+      type: 'ancestorOf',
+      card: { module: rri(`${clinic}pet`), name: 'Pet' },
+    };
+    // Each stands for a batch of visits.
+    let lookup = async () => {
+      let read = await nodeDefinitions
+        .definitionsFor(clinicOwner)
+        .lookup(creature);
+      if (!('definition' in read)) {
+        throw new Error('it has a definition');
+      }
+      return { built: read.built, fields: Object.keys(read.definition.fields) };
+    };
+    let first = await lookup();
+    assert.true(first.built);
+    assert.true(first.fields.includes('nickname'));
+    assert.deepEqual(await lookup(), { ...first, built: false });
+
+    onFetch = async (url) =>
+      url === `${clinic}pet.gts`
+        ? new Response(
+            `
+            import { contains, field, CardDef } from "@cardstack/base/card-api";
+            import StringField from "@cardstack/base/string";
+            class Creature extends CardDef {
+              @field petName = contains(StringField);
+            }
+            export class Pet extends Creature {}
+          `,
+            { headers: { 'content-type': 'application/vnd.card+source' } },
+          )
+        : undefined;
+    let edited = await lookup();
+    assert.true(edited.built);
+    assert.true(edited.fields.includes('petName'), 'the edit is read');
+  });
+
+  test('a module that was not there is looked for again once the index has it', async function (assert) {
+    let isWritten = false;
+    onFetch = async (url) =>
+      isWritten && url === `${clinic}late.gts`
+        ? new Response(
+            `import { CardDef } from "@cardstack/base/card-api";
+             export class Late extends CardDef {}`,
+            { headers: { 'content-type': 'application/vnd.card+source' } },
+          )
+        : undefined;
+    let isIndexed = false;
+    let lookup = async () => {
+      fetched = [];
+      let read = await nodeDefinitions
+        .definitionsFor(clinicOwner, {
+          expected: [],
+          readIndexed: async () =>
+            new Map(
+              isIndexed
+                ? [
+                    [
+                      `${clinic}late`,
+                      [{ url: `${clinic}late.gts`, contentHash: null }],
+                    ],
+                  ]
+                : [],
+            ),
+        })
+        .lookup({ module: rri(`${clinic}late`), name: 'Late' });
+      return 'error' in read ? read.error.status : 'found';
+    };
+    assert.strictEqual(await lookup(), 404);
+    assert.true(fetched.length > 0, 'it is looked for');
+    assert.strictEqual(await lookup(), 404);
+    assert.deepEqual(fetched, [], 'and not again by the next batch');
+    isWritten = isIndexed = true;
+    assert.strictEqual(await lookup(), 'found');
+  });
+
   test('nothing asks the index for a module once its visits have ended', async function (assert) {
     onFetch = async (url) => serveBill(url);
     let asked = 0;
@@ -898,6 +976,33 @@ ${'f(1);'.repeat(150_000)}`,
     } finally {
       await pool.close();
     }
+  });
+
+  test('a build asks for each module once, under the name the index has for it', async function (assert) {
+    await nodeDefinitions.build([`${clinic}visit.gts`]);
+    assert.ok(definitionIn(await nodeRow(`${clinic}visit.gts`), 'Visit'));
+    assert.deepEqual(
+      fetched.filter((read) => read.includes(clinic)).sort(),
+      ['address.gts', 'person.gts', 'visit.gts'].map(
+        (file) => `node-test_realm ${clinic}${file}`,
+      ),
+    );
+  });
+
+  test('a build finds a module whose file changed its extension since it was indexed', async function (assert) {
+    onFetch = async (url) =>
+      url === `${clinic}address.gts`
+        ? new Response(null, { status: 404 })
+        : url === `${clinic}address.ts`
+          ? new Response(addressSource, {
+              headers: { 'content-type': 'application/vnd.card+source' },
+            })
+          : undefined;
+    await nodeDefinitions.build([`${clinic}person.gts`]);
+    let person = definitionIn(await nodeRow(`${clinic}person.gts`), 'Person');
+    assert.true(
+      Object.keys(person?.definition.fields ?? {}).includes('address'),
+    );
   });
 
   test('a module that does not exist stores nothing', async function (assert) {

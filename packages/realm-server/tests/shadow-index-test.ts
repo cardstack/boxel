@@ -1014,7 +1014,11 @@ module(basename(import.meta.filename), function (hooks) {
         ['match', null],
         JSON.stringify(row.differences),
       );
-      assert.strictEqual(reads(), 71, 'no other file is read twice');
+      assert.strictEqual(
+        reads(),
+        72,
+        'no other file is read twice, and the card the edit links to is read once',
+      );
     });
 
     test('a file read before its batch isn’t taken for a newer one of its size and time', async function (assert) {

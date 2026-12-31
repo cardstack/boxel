@@ -11,6 +11,7 @@ import { isCardResource } from '../card-document-shape.ts';
 import type { SerializedError } from '../error.ts';
 import { RealmPaths } from '../paths.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
+import { DiskTimeoutError, type Reader } from '../worker.ts';
 import type { WrittenFileRereads } from './written-file-rereads.ts';
 
 // Linked-card reads for a Node index visit. There are two readers, which
@@ -220,6 +221,25 @@ export interface LinkedCardSnapshot {
   links: LinkedCardReader;
   // The snapshot's own querier, so definition lookups read the same commit.
   query: Querier;
+  // Starts reading what a run of visits is expected to need of its links, so
+  // that they don't each ask for their own. It changes no answer and records no
+  // read: what isn't among `expected` is read when a visit reaches it, and what
+  // no visit reaches is let go.
+  readAhead(expected: ExpectedLinks): LinksReadAhead;
+}
+
+export interface ExpectedLinks {
+  // The targets of links, whose rows say whether each is broken.
+  linked: Iterable<string>;
+  // The cards and files the visits are expected to read.
+  read: Iterable<string>;
+}
+
+export interface LinksReadAhead {
+  // Starts no more reads, and settles when those under way have ended. It
+  // rejects when the disk didn't answer for one, which fails a job (ADR 078
+  // §1.4) whether or not a visit needed the file.
+  end(): Promise<void>;
 }
 
 export interface LinkedCardReaderOptions {
@@ -236,6 +256,10 @@ export interface LinkedCardReaderOptions {
   // Fetches files as the indexing realm's identity, for the bytes of every
   // target and for targets on another server.
   fetch: typeof globalThis.fetch;
+  // Reads the indexing realm's own files, in place of `fetch`, for the cards a
+  // snapshot's reader is asked for. It can read them from disk, which is only
+  // for that realm (ADR 078 §1.1).
+  reader?: Reader;
   // How long one file fetch may take before the target reads as
   // `read-failed`. A snapshot holds a pooled connection in an open
   // transaction while it waits.
@@ -280,6 +304,14 @@ const SILENT_ORIGIN_TIMEOUTS = 2;
 // SQLite takes about 1000 parameters.
 const LINKS_PER_QUERY = 400;
 
+// How many linked cards and files a snapshot reads ahead at once, beside the
+// files it visits.
+const FILES_READ_AHEAD = 4;
+
+// It starts no more once those it has read hold this many bytes, since they are
+// all held until the snapshot ends.
+const FILES_AHEAD_BYTES = 16 * 1024 * 1024;
+
 // The reader for the visits of one round of a live index pass. Each read takes
 // a connection only while its queries run. A new round needs a new reader: this
 // one keeps the answers it gave before the peer's commit.
@@ -309,7 +341,11 @@ export async function withLinkedCardSnapshot<T>(
         ]);
       }
       let links = new IndexLinkedCardReader(txQuerier, options);
-      return await fn({ links, query: txQuerier });
+      return await fn({
+        links,
+        query: txQuerier,
+        readAhead: (expected) => links.readAhead(expected),
+      });
     },
     {
       label: `linked-card snapshot for ${options.realmURL.href}`,
@@ -336,6 +372,13 @@ type TargetRealm =
   | { kind: 'archived' }
   | { kind: 'unreadable'; underPolicy: boolean }
   | { kind: 'other-server' };
+
+interface PermissionRow {
+  realm_url: string;
+  username: string;
+  read: boolean;
+  archived: boolean | number | null;
+}
 
 interface FileRequest {
   // The file's own bytes unless given.
@@ -413,6 +456,12 @@ function versionOf(
   };
 }
 
+// What a target's URL says it is: only a file's link has an extension other than
+// a card's. A guess, for reading ahead.
+function likelyKindOf(url: string): LinkTarget['kind'] {
+  return /\.(?!json$)[^/.]+$/.test(url) ? 'file' : 'card';
+}
+
 // Whether a file's text is a card's, as an index visit decides it: only then
 // does the visit write the row of a card.
 function isCardFile(content: string): boolean {
@@ -438,6 +487,7 @@ class IndexLinkedCardReader implements LinkedCardReader {
   #realmUserId: string;
   #fetch: typeof globalThis.fetch;
   #fetchTimeoutMs: number;
+  #reader: Reader | undefined;
   // Set for a live pass's reader.
   #pass: LivePass | undefined;
   #offSnapshotReads = new Set<string>();
@@ -459,6 +509,14 @@ class IndexLinkedCardReader implements LinkedCardReader {
   #statuses = new Map<string, LinkCheck>();
   // What the files of a live pass's own realm answered, by request.
   #realmFiles = new Map<string, Promise<FetchedSource>>();
+  // The committed rows a snapshot read ahead, by kind and URL. Undefined for a
+  // target that has none.
+  #rowsAhead = new Map<string, CommittedRow | undefined>();
+  // Settles once `#rowsAhead` has them.
+  #readingRows: Promise<void> | undefined;
+  // The files of a snapshot's targets that are cards, by URL, and the metadata
+  // documents of those that are files.
+  #snapshotFiles = new Map<string, Promise<FetchedSource>>();
   // The end of the last of the re-reads under way, which take turns.
   #rereading: Promise<void> | undefined;
   // The other servers that gave a fetch no answer, and until when, in epoch
@@ -480,6 +538,7 @@ class IndexLinkedCardReader implements LinkedCardReader {
       realmURL,
       realmUserId,
       fetch,
+      reader,
       fetchTimeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
     }: Omit<LinkedCardReaderOptions, 'dbAdapter'>,
     pass?: LivePass,
@@ -491,6 +550,7 @@ class IndexLinkedCardReader implements LinkedCardReader {
     this.#realmUserId = realmUserId;
     this.#fetch = fetch;
     this.#fetchTimeoutMs = fetchTimeoutMs;
+    this.#reader = reader;
     this.#pass = pass;
   }
 
@@ -711,9 +771,117 @@ class IndexLinkedCardReader implements LinkedCardReader {
     return sources;
   }
 
+  // Reads the rows of the expected targets, then the files of those the visits
+  // are expected to read.
+  readAhead({ linked, read }: ExpectedLinks): LinksReadAhead {
+    let urlsOf = (ids: Iterable<string>) =>
+      new Set([...ids].flatMap((id) => this.#registeredURL(id) ?? []));
+    let readURLs = new Set(
+      [...urlsOf(read)].map((url) => url.replace(/\.json$/, '')),
+    );
+    let isEnded = false;
+    let timeout: DiskTimeoutError | undefined;
+    let rows = this.#readRowsAhead(new Set([...urlsOf(linked), ...readURLs]));
+    // A read that failed is made again by the visit that needs it, which hears
+    // of it.
+    this.#readingRows = rows.catch(() => {});
+    let pending = readURLs.values();
+    let bytes = 0;
+    let readFiles = async () => {
+      await this.#readingRows;
+      for (let url of pending) {
+        if (isEnded || timeout || bytes >= FILES_AHEAD_BYTES) {
+          return;
+        }
+        let kind = likelyKindOf(url);
+        let row = this.#rowsAhead.get(`${kind} ${url}`);
+        if (!row || this.#missingRead(row)) {
+          continue;
+        }
+        try {
+          let file = await (kind === 'card'
+            ? this.#snapshotFile(url, row.url)
+            : this.#fileMeta(url));
+          bytes += file.status === 'found' ? file.content.length : 0;
+        } catch (error) {
+          if (error instanceof DiskTimeoutError) {
+            timeout = error;
+          }
+        }
+      }
+    };
+    let files = Promise.all(
+      Array.from({ length: FILES_READ_AHEAD }, readFiles),
+    );
+    return {
+      async end() {
+        isEnded = true;
+        await files;
+        if (timeout) {
+          throw timeout;
+        }
+      },
+    };
+  }
+
+  async #readRowsAhead(urls: ReadonlySet<string>): Promise<void> {
+    this.#lookUpRealms(urls);
+    // By realm and kind.
+    let groups = new Map<string, { realmURL: string; urls: string[] }>();
+    for (let url of urls) {
+      let realm = await this.#targetRealm(url);
+      if (realm.kind === 'same-server') {
+        // One this takes for the other kind is asked about when a visit
+        // reaches it.
+        let kind = likelyKindOf(url);
+        let group = `${kind} ${realm.url}`;
+        if (!groups.has(group)) {
+          groups.set(group, { realmURL: realm.url, urls: [] });
+        }
+        groups
+          .get(group)!
+          .urls.push(kind === 'card' ? url.replace(/\.json$/, '') : url);
+      }
+    }
+    for (let [group, { realmURL, urls }] of groups) {
+      let kind = group.split(' ')[0] as LinkTarget['kind'];
+      let rows = await this.#queryRows(kind, realmURL, urls, READ_COLUMNS);
+      for (let url of urls) {
+        this.#rowsAhead.set(`${kind} ${url}`, rows.get(url));
+      }
+    }
+  }
+
   // The rows of those targets in one realm that have one, live or deleted, by
   // the target's URL: the committed ones, or those `pass` has staged.
   async #rowsOf(
+    kind: LinkTarget['kind'],
+    realmURL: string,
+    urls: string[],
+    columns: string,
+    pass?: LivePass,
+  ): Promise<Map<string, CommittedRow>> {
+    await this.#readingRows;
+    let known = new Map<string, CommittedRow>();
+    let unknown: string[] = [];
+    for (let url of urls) {
+      let key = `${kind} ${url}`;
+      let row = this.#rowsAhead.get(key);
+      if (row) {
+        known.set(url, row);
+      } else if (!this.#rowsAhead.has(key)) {
+        unknown.push(url);
+      }
+    }
+    return unknown.length === 0
+      ? known
+      : new Map([
+          ...known,
+          ...(await this.#queryRows(kind, realmURL, unknown, columns, pass)),
+        ]);
+  }
+
+  async #queryRows(
     kind: LinkTarget['kind'],
     realmURL: string,
     urls: string[],
@@ -817,7 +985,9 @@ class IndexLinkedCardReader implements LinkedCardReader {
       // The realm builds the document from the file's committed row, or from
       // the file when it has none. So what an extractor took from a file this
       // pass indexes again is as of the pass before, for the browser too.
-      file = await this.#fetchInRealm(fileURL, { accept });
+      file = this.#pass
+        ? await this.#fetchInRealm(fileURL, { accept })
+        : await this.#fileMeta(fileURL);
     }
     switch (file.status) {
       case 'found':
@@ -849,7 +1019,9 @@ class IndexLinkedCardReader implements LinkedCardReader {
     }
 
     let fileURL = row?.url ?? `${cardURL}.json`;
-    let file = await this.#fetchInRealm(fileURL);
+    let file = this.#pass
+      ? await this.#fetchInRealm(fileURL)
+      : await this.#snapshotFile(cardURL, fileURL);
     let rowContentHash = row?.source_content_hash ?? null;
     let fileContentHash = file.status === 'found' ? file.contentHash : null;
     if (file.status !== 'found' && file.status !== 'not-found') {
@@ -966,10 +1138,106 @@ class IndexLinkedCardReader implements LinkedCardReader {
     return { status: 'error', reason: file.status };
   }
 
+  // A card's file, read once for the snapshot. The realm that holds the card
+  // decides how, since a nested realm's files are under this one's URL too.
+  #snapshotFile(cardURL: string, fileURL: string): Promise<FetchedSource> {
+    let file = this.#snapshotFiles.get(fileURL);
+    if (!file) {
+      file = this.#targetRealm(cardURL).then((realm) =>
+        this.#reader &&
+        realm.kind === 'same-server' &&
+        realm.url === this.#realmURL.href
+          ? this.#readOwnFile(this.#reader, fileURL)
+          : this.#fetchSource(fileURL),
+      );
+      keepAnswer(this.#snapshotFiles, fileURL, file);
+    }
+    return file;
+  }
+
+  // A linked file's metadata document, which only the realm server makes.
+  #fileMeta(fileURL: string): Promise<FetchedSource> {
+    let file = this.#snapshotFiles.get(fileURL);
+    if (!file) {
+      file = this.#fetchSource(fileURL, {
+        accept: SupportedMimeType.FileMeta,
+      });
+      keepAnswer(this.#snapshotFiles, fileURL, file);
+    }
+    return file;
+  }
+
+  async #readOwnFile(reader: Reader, fileURL: string): Promise<FetchedSource> {
+    let answered = 404;
+    let file: Awaited<ReturnType<Reader['readFile']>>;
+    try {
+      file = await reader.readFile(new URL(fileURL), {
+        onNoFile: (status) => (answered = status),
+      });
+    } catch (error) {
+      if (error instanceof DiskTimeoutError) {
+        throw error;
+      }
+      return { status: 'read-failed', answered: false };
+    }
+    if (file) {
+      if (!file.bytes) {
+        return await this.#fetchSource(fileURL);
+      }
+      return {
+        status: 'found',
+        content: new TextDecoder().decode(file.bytes),
+        contentHash: computeContentHash(file.bytes),
+        realmURL: this.#realmURL.href,
+      };
+    }
+    return answered === 404
+      ? { status: 'not-found' }
+      : answered === 401 || answered === 403
+        ? { status: 'unreadable' }
+        : { status: 'read-failed', answered: true };
+  }
+
   // The realm on this server that holds `cardURL`: the longest realm URL
   // with permission rows that prefixes it, as a realm server routes a
   // request. A realm with no rows is not served here.
   #targetRealm(cardURL: string): Promise<TargetRealm> {
+    let { key, prefixes } = this.#realmPrefixes(cardURL);
+    let realm = this.#realms.get(key);
+    if (!realm) {
+      realm = this.#permissionRows(prefixes).then((rows) =>
+        this.#realmAmong(rows),
+      );
+      keepAnswer(this.#realms, key, realm);
+    }
+    return realm;
+  }
+
+  // Asks about the realms of many cards at once.
+  #lookUpRealms(cardURLs: Iterable<string>) {
+    let unknown = new Map<string, string[]>();
+    for (let cardURL of cardURLs) {
+      let { key, prefixes } = this.#realmPrefixes(cardURL);
+      if (!this.#realms.has(key)) {
+        unknown.set(key, prefixes);
+      }
+    }
+    if (unknown.size === 0) {
+      return;
+    }
+    let read = this.#permissionRows([...new Set([...unknown.values()].flat())]);
+    for (let [key, prefixes] of unknown) {
+      let realm = read.then((rows) =>
+        this.#realmAmong(
+          rows.filter(({ realm_url }) => prefixes.includes(realm_url)),
+        ),
+      );
+      keepAnswer(this.#realms, key, realm);
+    }
+  }
+
+  // The URLs a card's realm can have, and the key its answer is kept under.
+  #realmPrefixes(cardURL: string): { key: string; prefixes: string[] } {
     let url = new URL(cardURL);
     let prefixes: string[] = [];
     let segments = url.pathname.split('/');
@@ -979,17 +1247,11 @@ class IndexLinkedCardReader implements LinkedCardReader {
     // Every card in one realm shares the answer, and the longest prefix
     // that is a realm is the same for any card under it, so cache by the
     // card's directory.
-    let key = prefixes[prefixes.length - 1];
-    let realm = this.#realms.get(key);
-    if (!realm) {
-      realm = this.#lookUpRealm(prefixes);
-      keepAnswer(this.#realms, key, realm);
-    }
-    return realm;
+    return { key: prefixes[prefixes.length - 1], prefixes };
   }
 
-  async #lookUpRealm(prefixes: string[]): Promise<TargetRealm> {
-    let rows = (await this.#query([
+  async #permissionRows(prefixes: string[]): Promise<PermissionRow[]> {
+    return (await this.#query([
       'SELECT p.realm_url, p.username, p.read,',
       '(m.archived_at IS NOT NULL) AS archived',
       'FROM realm_user_permissions p',
@@ -999,12 +1261,11 @@ class IndexLinkedCardReader implements LinkedCardReader {
         i === 0 ? [param(prefix)] : [',', param(prefix)],
       ),
       ')',
-    ] as Expression)) as unknown as {
-      realm_url: string;
-      username: string;
-      read: boolean;
-      archived: boolean | number | null;
-    }[];
+    ] as Expression)) as unknown as PermissionRow[];
+  }
+
+  // The realm that holds a card, given the rows of those that could.
+  async #realmAmong(rows: PermissionRow[]): Promise<TargetRealm> {
     if (rows.length === 0) {
       return { kind: 'other-server' };
     }

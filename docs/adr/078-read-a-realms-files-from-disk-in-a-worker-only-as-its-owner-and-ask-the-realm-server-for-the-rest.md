@@ -7,6 +7,7 @@ scope:
   - packages/realm-server/worker-manager.ts
   - packages/realm-server/scripts/start-worker-*.sh
   - packages/runtime-common/tasks/shadow-index.ts
+  - packages/runtime-common/index-runner/linked-card-reader.ts
 ---
 
 # 078. Read a realm's files from disk in a worker only as its owner, and ask the realm server for the rest
@@ -87,8 +88,9 @@ within reach of what a realm's authors write.
 - **Send the content with the job.** Only a write has it at hand. A full
   reindex would read every file to enqueue it, and a job could run after the
   file changed again.
-- **Read linked cards from disk too.** They can be in realms the owner may not
-  read, so it would take the realm server's permission check with it.
+- **Read every linked card from disk.** One in the realm being indexed is read
+  there. One in another realm can be a card the owner may not read, so reading
+  it from disk would take the realm server's permission check with it.
 
 ## 4. Remediation
 

@@ -4,11 +4,13 @@ import { basename } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   computeContentHash,
+  DiskTimeoutError,
   IndexWriter,
   rri,
   VirtualNetwork,
   type Batch,
   type JobInfo,
+  type Reader,
 } from '@cardstack/runtime-common';
 import {
   linkedCardsForPass,
@@ -148,9 +150,13 @@ module(basename(import.meta.filename), function (hooks) {
 
   function snapshot<T>(
     fn: (snapshot: LinkedCardSnapshot) => Promise<T>,
-    opts: { fetchTimeoutMs?: number } = {},
+    opts: { fetchTimeoutMs?: number; reader?: Reader } = {},
   ) {
     return withLinkedCardSnapshot({ ...readerOptions(), ...opts }, fn);
+  }
+
+  function readerOf(readFile: Reader['readFile']): Reader {
+    return { readFile, mtimes: async () => ({}) };
   }
 
   setupDB(hooks, {
@@ -269,6 +275,106 @@ module(basename(import.meta.filename), function (hooks) {
           'a snapshot opened after the commit reads the new row',
         );
       });
+    });
+
+    test('reading ahead changes no answer, and records only what is read', async function (assert) {
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+      await indexCard(REALM, `${REALM}Person/moved`, cardFile('Before'));
+      files.set(`${REALM}Person/moved.json`, {
+        status: 200,
+        body: cardFile('After'),
+      });
+      await indexCard(REALM, `${REALM}Person/broken`, 'x', { error: true });
+      await indexCard(REALM, `${REALM}Person/gone`, 'x', { deleted: true });
+      await indexCard(SHARED_REALM, `${SHARED_REALM}Person/a`, cardFile('A'));
+      await indexCard(PRIVATE_REALM, `${PRIVATE_REALM}Person/b`, cardFile('B'));
+      let ids = [
+        `${REALM}Person/mango`,
+        `${REALM}Person/moved`,
+        `${REALM}Person/broken`,
+        `${REALM}Person/gone`,
+        `${REALM}Person/missing`,
+        `${SHARED_REALM}Person/a`,
+        `${PRIVATE_REALM}Person/b`,
+      ];
+      let readAll = async ({ links }: LinkedCardSnapshot) => ({
+        statuses: await links.linkStatuses(
+          ids.map((id) => ({ id, kind: 'card' })),
+        ),
+        reads: await Promise.all(ids.map((id) => links.read(id))),
+        sameRealmReads: links.sameRealmReads,
+        crossRealmReads: links.crossRealmReads,
+      });
+      let expected = await snapshot(readAll);
+      let fetchedWithout = [...fetched].sort();
+      fetched.length = 0;
+
+      await snapshot(async (opened) => {
+        let ahead = opened.readAhead({ linked: ids, read: ids });
+        await opened.links.linkStatuses([{ id: ids[0], kind: 'card' }]);
+        assert.deepEqual(opened.links.sameRealmReads, []);
+        assert.deepEqual(opened.links.crossRealmReads, []);
+        assert.deepEqual(await readAll(opened), expected);
+        await ahead.end();
+        assert.deepEqual(
+          [...fetched].sort(),
+          fetchedWithout,
+          'each file is fetched once, and none that the row says is broken',
+        );
+      });
+    });
+
+    test("reads the indexing realm's own files through its reader, and no other realm's", async function (assert) {
+      let nested = `${NESTED_REALM}Person/inner`;
+      await grant(NESTED_REALM, REALM_USER, true);
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+      await indexCard(NESTED_REALM, nested, cardFile('Inner'));
+      await indexCard(SHARED_REALM, `${SHARED_REALM}Person/a`, cardFile('A'));
+      let read: string[] = [];
+      let reader = readerOf(async ({ href }) => {
+        read.push(href);
+        let content = files.get(href)!.body!;
+        return {
+          content,
+          bytes: new TextEncoder().encode(content),
+          lastModified: 0,
+          path: href,
+        };
+      });
+      await snapshot(
+        async ({ links }) => {
+          for (let id of [
+            `${REALM}Person/mango`,
+            nested,
+            `${SHARED_REALM}Person/a`,
+          ]) {
+            assert.strictEqual((await links.read(id)).status, 'found', id);
+          }
+        },
+        { reader },
+      );
+      assert.deepEqual(read, [`${REALM}Person/mango.json`]);
+      assert.deepEqual(fetched, [
+        `${nested}.json`,
+        `${SHARED_REALM}Person/a.json`,
+      ]);
+    });
+
+    test('a disk that stalls for a file read ahead is heard of, whether or not the file is needed', async function (assert) {
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+      let reader = readerOf(async () => {
+        throw new DiskTimeoutError('the disk did not answer');
+      });
+      await snapshot(
+        async ({ links, readAhead }) => {
+          let ids = [`${REALM}Person/mango`];
+          let ahead = readAhead({ linked: ids, read: ids });
+          await assert.rejects(links.read(ids[0]), DiskTimeoutError);
+          await assert.rejects(ahead.end(), DiskTimeoutError);
+        },
+        { reader },
+      );
+      assert.deepEqual(fetched, [], 'the realm server is not asked instead');
     });
 
     test('a target with no live row, or whose file is gone, is not read as found', async function (assert) {
