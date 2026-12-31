@@ -127,7 +127,7 @@ through a linked card, as with any change to a card in another realm. They get
 the new value when they are next indexed.
 
 A formula computed in the browser of a caller only the policy admits finds no
-settings, so an index card shows them its default name. The value stored in the
+settings, so an index card shows them the name of its type. The value stored in the
 index, which the realm computed, still has the realm's name. A template can show
 them the name from `[realmInfo]`.
 

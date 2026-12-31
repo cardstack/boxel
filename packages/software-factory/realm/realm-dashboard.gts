@@ -288,7 +288,7 @@ export class RealmDashboard extends CardDef {
   @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
   @field cardTitle = contains(StringField, {
     computeVia: bxl(
-      jq`if js_truthy(js_trim(.cardInfo.name)) then .cardInfo.name else .realmConfig.cardInfo.name // "Unnamed Workspace" end`,
+      jq`if js_truthy(js_trim(.cardInfo.name)) then .cardInfo.name else .realmConfig.cardInfo.name // "Overview" end`,
     ),
   });
   @field cardsGrid = linksTo(() => CardsGrid);

@@ -547,10 +547,10 @@ export class CardsGrid extends CardDef {
   static gridPageSize = GRID_PAGE_SIZE;
   @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
   @field realmName = contains(StringField, {
-    computeVia: bxl(jq`.realmConfig.cardInfo.name // "Unnamed Workspace"`),
+    computeVia: bxl(jq`.realmConfig.cardInfo.name`),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: bxl(jq`.realmName`),
+    computeVia: bxl(jq`.realmName // "Cards Grid"`),
   });
 
   static getDisplayName(instance: BaseDef) {
