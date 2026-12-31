@@ -16,7 +16,10 @@ description: >-
   indexers' per-card costs, where the Node one went, and the formulas that
   failed), the `shadow_definitions` table (each definition's
   latest parity verdict: `match`, `mismatch` or `rejected`, with reason codes,
-  differing paths and its translation status), the BXL codemod's dry run (the
+  differing paths and its translation status), the `shadow_row_history` and
+  `shadow_failing_cards` tables (when each definition's cards were first
+  checked, last matched and last failed, and which cards' latest check failed,
+  kept after the `shadow_index` rows expire), the BXL codemod's dry run (the
   `codemod-dry-run` job and its `realm_codemods` table: each realm's state,
   report and the history of what was applied), releasing its report to the
   people who administer a realm and seeing which notices are out, the batches
@@ -32,7 +35,8 @@ description: >-
   first and after, and how to roll back; what verdicts and reasons a realm's cards get and what the browser cost
   per card is; why a card's rows mismatched and at which path; which formulas
   go over a time, memory or regex limit; why a definition mismatched the
-  browser-built one, or was rejected, and where; which definitions have no
+  browser-built one, or was rejected, and where; since when a definition's
+  cards have matched, and which card failed last; which definitions have no
   verdict yet; why a definition routes to the browser, and which definition
   holds it back; which builder served a definition to a reader, and why not
   Node; where a type's icon comes from (`definition_icons` or the row's
@@ -49,7 +53,7 @@ description: >-
   production it layers on `aws-access` (AWS session, read-only database over
   SSM, Loki auth) and `tail-logs` (the Loki wrapper). Use when someone asks
   about the shadow indexer, `shadow_index` rows or jobs, definition parity,
-  `shadow_definitions`, a failing row-parity test, `testRowParity`,
+  `shadow_definitions`, `shadow_row_history`, a failing row-parity test, `testRowParity`,
   `knownGaps`, shadow lag, the shadow-index lane, the codemod, a
   codemod dry run or batch, `realm_codemods`, `codemod_batches`, or the
   `SHADOW_INDEX` and `SHADOW_DEFINITIONS` flags.
@@ -57,11 +61,11 @@ description: >-
 
 # Node index diagnosis
 
-**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes and readiness get sections then. Nothing acts on a definition's route yet, but it can be worked out ("Why does this definition route to the browser?"). A definition lookup can answer readers with Node's definition where it is trusted, but only when its process passes it the Node option, and no process does yet ("Which builder served this definition, and why not Node?").
+**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, in `shadow_row_history` and `shadow_failing_cards` for how each definition's cards have compared, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes and readiness get sections then. Nothing acts on a definition's route yet, but it can be worked out ("Why does this definition route to the browser?"). A definition lookup can answer readers with Node's definition where it is trusted, but only when its process passes it the Node option, and no process does yet ("Which builder served this definition, and why not Node?").
 
 The job runs the Node indexer only when the shadow-index worker has `SHADOW_DEFINITIONS=true`. Without it, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`: a realm full of those is that flag being off, not a fault.
 
-For staging and production, read `aws-access` first (the AWS session, the SSM port-forward to the read-only database as `claude_readonly_user`, the Loki auth); `tail-logs` wraps the Loki queries below. `shadow_index` and `shadow_definitions` are readable by `readonly_role` like every other public table.
+For staging and production, read `aws-access` first (the AWS session, the SSM port-forward to the read-only database as `claude_readonly_user`, the Loki auth); `tail-logs` wraps the Loki queries below. The shadow's tables are readable by `readonly_role` like every other public table.
 
 ## How the shadow runs
 
@@ -75,8 +79,8 @@ For staging and production, read `aws-access` first (the AWS session, the SSM po
 - **Row checks.** The same flag has the job then compare rows. It takes its URLs 50 at a time. For each batch it opens one snapshot of the index, reads the committed rows, visits every file with the Node producer, and compares the rows the worker would write for each visit with the committed ones (`checkRows` in `packages/runtime-common/shadow-index/check-rows.ts`). It then reads the committed rows' generations again, outside the snapshot, and a row that moved is `superseded`. It reads realms as the realm's owner, so it checks no rows of a realm that no account on this homeserver owns, and logs a warning that says so. A file whose check throws, such as one whose realm didn't answer, gets no row, is counted in `failedChecks`, and is named in a warning (`could not check <url>`).
 - **Definitions come first.** The job checks definition parity for the modules among its URLs, then rows, and after each batch the definitions its visits used that it hasn't checked yet, the base realm's included. A row whose visit used an untrusted definition ("When is a definition trusted?", below) is recorded as `rejected` with reason `definition-<why>` and the definition in `definition`, and its differences aren't kept: they would only repeat the definition's.
 - **Settings.** The Node indexer needs `ICONS_URL`, the host's icons URL, which a row's `deps` name icon modules by. A shadow-index worker with `SHADOW_DEFINITIONS=true` and no `ICONS_URL` exits at boot with an error that names it. The staging and production start scripts set it.
-- **Isolation.** The job reads `boxel_index` and `realm_index_commits` and writes only `shadow_index` and, when definition builds are on, `shadow_definitions` and entries in `modules`: Node ones, and the tab ones the cache lacked or that a parity check rebuilt. Those tab entries are the ones every reader uses. A tab build that didn't finish (a timeout, a crash, a 502, 503 or 504) stores nothing, and no error is stored over a good entry, so a reader never gets an error that only the check caused, and one that another process's edit overtakes is discarded. A failed or timed-out job (`jobs.status = 'rejected'`) affects nothing but its own rows.
-- **Retention.** Each job deletes its realm's `shadow_index` rows older than 28 days. `shadow_definitions` has no such window: a definition keeps its latest verdict until it is checked again, and each job deletes its realm's verdicts on modules the realm no longer has. Deleting a realm deletes its rows in both tables and cancels its shadow jobs. A cancelled job that was recording verdicts at that moment can still commit a few rows for the deleted realm; nothing later deletes them, and they are harmless.
+- **Isolation.** The job reads `boxel_index` and `realm_index_commits` and writes only `shadow_index` and, when definition builds are on, `shadow_row_history`, `shadow_failing_cards`, `shadow_definitions` and entries in `modules`: Node ones, and the tab ones the cache lacked or that a parity check rebuilt. Those tab entries are the ones every reader uses. A tab build that didn't finish (a timeout, a crash, a 502, 503 or 504) stores nothing, and no error is stored over a good entry, so a reader never gets an error that only the check caused, and one that another process's edit overtakes is discarded. A failed or timed-out job (`jobs.status = 'rejected'`) affects nothing but its own rows.
+- **Retention.** Each job deletes its realm's `shadow_index` rows older than 28 days. What they said of each definition stays in `shadow_row_history` and `shadow_failing_cards` ("Has a definition's cards' rows kept matching?", below). `shadow_definitions` has no such window: a definition keeps its latest verdict until it is checked again, and each job deletes its realm's verdicts on modules the realm no longer has. Deleting a realm deletes its rows in `shadow_index`, `shadow_definitions` and `shadow_failing_cards`, and the history of the definitions it holds, and cancels its shadow jobs. Unpublishing a realm deletes its rows in `shadow_index` and `shadow_failing_cards`, and that history, too. A cancelled job that was recording verdicts at that moment can still commit a few rows for the deleted realm; nothing later deletes them, and they are harmless.
 
 Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` runs the shadow; add `SHADOW_DEFINITIONS=true` for it to compare anything.
 
@@ -329,6 +333,45 @@ These mismatches aren't faults of the Node indexer:
 - A difference marked `nullVersusAbsent` where the browser holds the `null`. The card's file has no such key, so the browser took the field from somewhere other than the file. No search tells the two apart.
 - A linked file or card only the browser's `deps` list, when a formula falls back to it, as `this.thumbnail?.url ?? this.heroImage?.url` does. While the link it prefers is still loading, the formula reads the fallback, and that read stays in the `deps`.
 - A file row whose first type is a parent of the Node row's, such as `RasterImageDef` for a `.png`. The type's own extractor failed in the tab, often because the realm server answered the tab's read of the file with a 5xx, and the parent's was used. The row records no error. The index job's worker log does: `extractor fallback while indexing file <path>: <error>`.
+
+### Has a definition's cards' rows kept matching?
+
+`shadow_row_history` has one row per definition, across every realm that holds its cards, and `shadow_failing_cards` one row per card whose latest check that counts failed. The job writes both in the statement that records its checks, and neither expires. Nothing reads them yet: they are for routing a definition's cards to Node after two weeks of matching rows.
+
+**Only `match`, `mismatch` and `timeout` count**, the last two as failures. A `superseded` or `rejected` check changes neither table, and neither does a `match` of two error rows, which has no `definition`: it says nothing of how the type's rows compare. So a definition whose every check was one of those has no row, and **no failing card doesn't mean that every card was compared**. Count the definition's live cards in `boxel_index` for that.
+
+| Column of `shadow_row_history`                             | Meaning                                                                    |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `definition`                                               | `module/name`, as `shadow_index.definition` spells it: the card's own type |
+| `first_checked_at`                                         | The first check that counts, epoch ms like the others                      |
+| `last_matched_at`                                          | The latest match, or null                                                  |
+| `last_failed_at`, `last_failed_url`, `last_failed_version` | The latest failure, its card and the `indexer_version` that ran, or null   |
+
+`shadow_failing_cards` has `realm_url`, `url`, `definition`, `failed_at` and `indexer_version`. A failing card stays however old its check is, until a check of it matches. Changing the card's type leaves the row, and deleting the card leaves it until the realm's next shadow job, so **count one only while the card has a live `boxel_index` row that names no other type**, as this does. An error row names no type for this: it has none, or those of the card's last good row. `readRowHistory` (`packages/runtime-common/node-definitions/row-history.ts`) applies the same rule in code.
+
+```sql
+SELECT to_timestamp(h.first_checked_at / 1000) AS first_checked,
+       to_timestamp(h.last_matched_at / 1000) AS last_matched,
+       to_timestamp(h.last_failed_at / 1000) AS last_failed,
+       h.last_failed_url, h.last_failed_version,
+       f.url AS failing_card, to_timestamp(f.failed_at / 1000) AS failing_since_check,
+       f.indexer_version AS failing_version
+  FROM shadow_row_history h
+  LEFT JOIN shadow_failing_cards f
+    ON f.definition = h.definition
+   AND EXISTS (SELECT 1 FROM boxel_index i
+                WHERE i.url = f.url AND i.realm_url = f.realm_url
+                  AND i.is_deleted IS NOT TRUE
+                  AND (i.has_error OR coalesce(i.types->>0, f.definition) = f.definition))
+ WHERE h.definition = '<module URL without extension>/<export>'
+ ORDER BY f.failed_at DESC;
+```
+
+It gives a row per failing card, or one row with no `failing_card`. A failing card with an old `failing_version` may match now: it is checked again when it is next indexed.
+
+A definition whose checks began before the tables did has its history from `shadow_index`, which a migration read once, after the deploy that added them.
+
+**After rolling back to a release from before the tables, run that migration again.** That release's workers record checks in `shadow_index` alone, so a card that failed meanwhile looks clean, and the next deploy skips the migration as already applied. Someone who can write to the database runs `DELETE FROM migrations_removal WHERE name = '1798647829573_backfill-shadow-row-history'` before that deploy, which then applies it. It merges with what the tables hold, so it is safe to run at any time, but has to run within 28 days of the rollback, while `shadow_index` still has those checks.
 
 ### Which formulas go over budget?
 

@@ -6,6 +6,7 @@ import { isCardError } from '../error.ts';
 import { dbAdapterQuerier } from '../expression.ts';
 import { getContentMeta } from '../file-meta.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
+import { internalKeyOf } from '../internal-key.ts';
 import {
   DiskTimeoutError,
   RealmPaths,
@@ -117,7 +118,8 @@ export interface RowCheck {
   failedFields: Omit<FailedField, 'error'>[];
   // The exported definitions the visit used.
   definitions: ResolvedCodeRef[];
-  // The card's own type.
+  // The card's own type, or the file's when it isn't a card. Null when neither
+  // the committed row nor the visit has one, and for two error rows that match.
   type: string | null;
 }
 
@@ -297,8 +299,31 @@ function checkOf(
         : []),
     ],
     definitions: result?.definitions ?? [],
-    type: row.types?.[0] ?? null,
+    type: typeOf(row, verdict, result),
   };
+}
+
+// The type a check is of. The visit's goes first for an error row, which has no
+// types when the browser never rendered the card, and otherwise those of the
+// card's last good row, which can be of another type. Two error rows that match
+// say nothing of how the type's rows compare, so that check is of none.
+function typeOf(
+  row: CommittedIndexRow,
+  verdict: RowCheck['verdict'],
+  result: Visited['result'],
+): string | null {
+  if (!row.has_error) {
+    return row.types?.[0] ?? cardTypeOf(result) ?? null;
+  }
+  return verdict === 'match'
+    ? null
+    : (cardTypeOf(result) ?? row.types?.[0] ?? null);
+}
+
+// The type a visit found its card to have.
+function cardTypeOf(result: Visited['result']): string | undefined {
+  let ref = result?.parsedCardResource && result.definitions[0];
+  return ref && internalKeyOf(ref);
 }
 
 function superseded(reason: RowCheckReason): Outcome {

@@ -119,6 +119,44 @@ export function removeRealmFiles(realmPath: string): void {
   }
 }
 
+// Deletes how the rows of a realm's cards compared, for a realm that is going:
+// their checks, its failing cards, and the history of the definitions it holds.
+// The checks go too because the migration that fills the history from them
+// (`backfill-shadow-row-history`) can run again after this. The caller has
+// deleted the realm's registry row in the same transaction, so a shadow job
+// still running adds nothing after this.
+export async function deleteRowHistory(
+  q: Querier,
+  realmURL: string,
+): Promise<void> {
+  await q([`DELETE FROM shadow_index WHERE realm_url =`, param(realmURL)]);
+  await q([
+    `DELETE FROM shadow_failing_cards WHERE realm_url =`,
+    param(realmURL),
+  ]);
+  // A definition's history goes with the realm that holds the definition, so
+  // that one of the same name in a realm later made at the same URL starts its
+  // own. What this realm's cards added to the history of definitions in other
+  // realms stays, a realm under this one's URL included. The definitions are
+  // found by their keys, since `shadow_definitions` has forgotten those whose
+  // module is gone. The rows are locked in the order a shadow job of another
+  // realm takes them (`recordChecks`), so that neither can deadlock the other.
+  await q([
+    `DELETE FROM shadow_row_history WHERE definition IN (
+       SELECT h.definition FROM shadow_row_history h
+        WHERE starts_with(h.definition,`,
+    param(realmURL),
+    `) AND NOT EXISTS (
+            SELECT 1 FROM realm_registry r
+             WHERE r.url <>`,
+    param(realmURL),
+    `AND starts_with(r.url,`,
+    param(realmURL),
+    `) AND starts_with(h.definition, r.url))
+        ORDER BY h.definition FOR UPDATE OF h)`,
+  ]);
+}
+
 // Returns the automations in other realms whose runs read this realm, which
 // it takes the realm from (`forgetDeletedReadRealm`), for the caller to pause
 // once the delete commits.
@@ -213,7 +251,7 @@ export async function removeRealmDatabaseArtifacts(args: {
     `DELETE FROM realm_index_commits WHERE realm_url =`,
     param(realmURL),
   ]);
-  await q([`DELETE FROM shadow_index WHERE realm_url =`, param(realmURL)]);
+  await deleteRowHistory(q, realmURL);
   await q([
     `DELETE FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
