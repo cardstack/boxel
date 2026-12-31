@@ -17,6 +17,7 @@ import {
   trackRuntimeInstanceDependency,
   logger,
   type Query,
+  type RealmInfo,
   type RuntimeDependencyTrackingContext,
   type CardErrorJSONAPI,
   type CardError,
@@ -80,6 +81,13 @@ type StoreHooks = {
   // Absent means it would not — an owner that watches nothing keeps every
   // link edge loading for itself.
   receivesIndexEventsFor?(id: string): boolean;
+  // What the realm of a card says of itself, for a card whose document didn't
+  // carry it. Undefined while the owner doesn't know.
+  realmInfoFor?(id: string): RealmInfo | undefined;
+  // Called with each linked card's document before anything is built from it,
+  // so that the owner can load what `realmInfoFor` answers for it. A render
+  // needs that: it evaluates the card's computed fields once.
+  loadRealmInfo?(doc: SingleCardDocument): Promise<void>;
   // Spelled as the shared options type rather than re-declared field by field.
   // A hop that lists the options by hand is where one silently goes missing:
   // the object is forwarded whole, so TypeScript never excess-property-checks
@@ -633,9 +641,7 @@ export default class CardStoreWithGarbageCollection implements CardStore {
       }
       return await promise;
     }
-    promise =
-      stashedLinkedCardDocument(url, this.#virtualNetwork) ??
-      loadCardDocument(this.#fetch, url, this.#virtualNetwork);
+    promise = this.#loadLinkedCardDocument(url);
     // Held locally as well as in the map: a scope boundary clears the map
     // mid-flight, so reading it back in the `finally` would time this load
     // against a newer load's start — or find nothing and drop the entry.
@@ -681,6 +687,21 @@ export default class CardStoreWithGarbageCollection implements CardStore {
         generation: this.#loadGeneration,
       });
     }
+  }
+
+  async #loadLinkedCardDocument(
+    url: string,
+  ): Promise<SingleCardDocument | CardError> {
+    let doc = await (stashedLinkedCardDocument(url, this.#virtualNetwork) ??
+      loadCardDocument(this.#fetch, url, this.#virtualNetwork));
+    if (!isCardError(doc)) {
+      await this.#storeHooks?.loadRealmInfo?.(doc);
+    }
+    return doc;
+  }
+
+  realmInfoFor(id: string): RealmInfo | undefined {
+    return this.#storeHooks?.realmInfoFor?.(id);
   }
 
   async loadFileMetaDocument(

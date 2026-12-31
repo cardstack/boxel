@@ -51,7 +51,8 @@ MUST NOT.
 
 A pass that a write to `realm.json` starts MUST compute from the new file, and
 not from its index row. `[realmInfo]` MUST take the realm's name from the file
-when it can be read. A prerender tab MUST NOT compute from realm info it read in
+when it can be read. A JavaScript computed field of a linked card MUST get the
+name from it whether or not the pass indexes that card too. A prerender tab MUST NOT compute from realm info it read in
 an earlier render scope.
 
 ### 1.4. The realm decides the target

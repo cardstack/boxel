@@ -3230,6 +3230,82 @@ module(basename(import.meta.filename), function () {
         );
       });
 
+      test('a linked card’s computed field reads its realm’s name when only the card linking to it is indexed', async function (assert) {
+        let instance = (
+          name: string,
+          relationships: Record<string, { links: { self: string } }> = {},
+        ) =>
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: {},
+              relationships,
+              meta: { adoptsFrom: { module: './office', name } },
+            },
+          });
+        await realm.writeMany(
+          new Map([
+            [
+              'realm.json',
+              JSON.stringify({
+                data: {
+                  type: 'card',
+                  attributes: { cardInfo: { name: 'Harbor' } },
+                  meta: {
+                    adoptsFrom: {
+                      module: '@cardstack/base/realm-config',
+                      name: 'RealmConfig',
+                    },
+                  },
+                },
+              }),
+            ],
+            [
+              'office.gts',
+              `
+              import { contains, field, linksTo, realmInfo, CardDef, Component, StringField } from "@cardstack/base/card-api";
+              export class Office extends CardDef {
+                @field sign = contains(StringField, {
+                  computeVia: function (this: Office) { return this[realmInfo]?.name ?? 'NO NAME'; },
+                });
+              }
+              export class Tour extends CardDef {
+                @field stop = linksTo(() => Office);
+                @field stopSign = contains(StringField, {
+                  computeVia: function (this: Tour) { return this.stop?.sign; },
+                });
+                static isolated = class Isolated extends Component<typeof this> {
+                  <template>Stops at {{@model.stop.sign}}</template>
+                };
+              }
+            `,
+            ],
+            ['office.json', instance('Office')],
+          ]),
+        );
+
+        // On its own, so that nothing in the pass indexes the office.
+        await realm.write(
+          'tour.json',
+          instance('Tour', { stop: { links: { self: './office' } } }),
+        );
+
+        let [row] = (await testDbAdapter.execute(
+          `SELECT pristine_doc FROM boxel_index WHERE url = '${testRealm}tour.json' AND type = 'instance'`,
+          { coerceTypes: { pristine_doc: 'JSON' } },
+        )) as unknown as { pristine_doc: LooseCardResource }[];
+        assert.strictEqual(row.pristine_doc.attributes!.stopSign, 'Harbor');
+        await settlePrerenderHtmlJobs(testDbAdapter, testRealm);
+        let html = await prerenderedHtmlRowFor(
+          testDbAdapter,
+          `${testRealm}tour.json`,
+        );
+        assert.true(
+          html!.isolated_html!.includes('Stops at Harbor'),
+          'the prerendered HTML has the name too',
+        );
+      });
+
       test("an incremental job records its write's time to queryable, queue wait included", async function (assert) {
         let { blocker, release } = await startIndexingGroupBlocker();
         let heldMs: number;

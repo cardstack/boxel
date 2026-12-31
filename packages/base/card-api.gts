@@ -93,6 +93,7 @@ import {
   rri,
   resolveRRIReference,
   type RealmIdentifier,
+  type RealmInfo,
   type RealmResourceIdentifier,
   type VirtualNetwork,
   isDirectIndexedFieldKey,
@@ -730,6 +731,10 @@ export interface CardStore {
   // hear about — answers false, and the edge loads for itself. Absent means
   // false, so a store with no opinion never serves a held instance to a link.
   canReuseResidentInstance?(url: string): boolean;
+  // What the realm of the card `id` says of itself, for a card whose document
+  // didn't carry it, as a linked card's stored source doesn't. Absent, or
+  // undefined, means the store doesn't know.
+  realmInfoFor?(id: string): RealmInfo | undefined;
   setCard(url: string, instance: CardDef): void;
   setFileMeta(url: string, instance: FileDef): void;
   setCardNonTracked(id: string, instance: CardDef): void;
@@ -4531,11 +4536,17 @@ export class CardDef extends BaseDef {
   // A read from a template or a tool doesn't: what those show isn't indexed
   // data, and a dependency there would index cards that take nothing from it.
   get [realmInfo]() {
-    let realm = isComputing() ? getCardMeta(this, 'realmURL') : undefined;
+    let info = getCardMeta(this, 'realmInfo');
+    if (!isComputing()) {
+      return info;
+    }
+    let realm = getCardMeta(this, 'realmURL');
     if (realm) {
       trackRuntimeInstanceDependency(`${realm}realm`);
     }
-    return getCardMeta(this, 'realmInfo');
+    return (
+      info ?? (this.id ? getStore(this).realmInfoFor?.(this.id) : undefined)
+    );
   }
 
   get [realmURL](): URL | undefined {
