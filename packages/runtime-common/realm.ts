@@ -27199,7 +27199,12 @@ export class Realm {
         ? { unshareableFormats: opts.unshareableFormats }
         : {}),
       ...(opts?.publiclyReadablePrerender
-        ? { publiclyReadablePrerender: true }
+        ? {
+            publiclyReadablePrerender: true,
+            // One whom only the policy admits gets no markup this realm drew
+            // as its owner (ADR 062 §1.2).
+            ...(visitor ? { admittedOnlyByPolicy: true } : {}),
+          }
         : {}),
       // `!== undefined` so an explicit priority 0 (system-initiated) survives.
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),

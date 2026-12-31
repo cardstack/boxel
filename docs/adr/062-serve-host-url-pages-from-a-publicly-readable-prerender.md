@@ -45,7 +45,9 @@ SHOULD NOT render one.
 A host URL page, and a search or read by a caller who isn't signed in in a
 realm with a host URL, MUST serve markup only from the publicly readable
 prerender. Where it holds no current rendering of a card, the caller MUST get
-no markup for that card, never the realm's own. A host URL page whose card's
+no markup for that card, never the realm's own. A search by such a caller in a
+realm with no host URL that admits them only through its policy MUST serve no
+markup, so its rows are drawn from their data. A host URL page whose card's
 own code such a caller may not load MUST answer as not found.
 
 ### 1.3. A change to what may be read retires the whole set
@@ -120,6 +122,13 @@ once, at the cost of pages rendering in the browser until the sweep catches up.
    URL, only readable cards, every stored format; a response to a caller who
    isn't signed in drops the linked cards they can't read.
 2. `packages/runtime-common/publicly-readable-prerender.ts`.
+3. Review of cardstack/boxel#8239
+   (https://github.com/cardstack/boxel/pull/8239#discussion_r5001913387): a
+   hosted card whose search reaches a realm with no host URL drew that realm's
+   rows as its owner rendered them. Serving such a caller no markup from a
+   realm with no host URL that not everyone may read, as a named query's
+   `html` declaration serves rows data-only, keeps the realm free of a second
+   rendering (§1.1, §3).
 
 ## 5. Remediation
 

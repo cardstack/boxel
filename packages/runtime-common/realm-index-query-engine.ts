@@ -38,7 +38,10 @@ import { FILE_META_RESERVED_KEYS } from './realm.ts';
 import { RealmPaths } from './paths.ts';
 import { readHostedAndEpoch } from './publicly-readable-prerender.ts';
 import type { RequestTimings } from './request-timings.ts';
-import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
+import {
+  PRERENDERED_HTML_FORMATS,
+  type PrerenderedHtmlFormat,
+} from './prerendered-html-format.ts';
 import type {
   RealmResourceIdentifier,
   RealmIdentifier,
@@ -236,9 +239,17 @@ type Options = {
   // The caller isn't signed in. Where the realm has a host URL, every entry's
   // markup is the copy rendered as such a visitor (see
   // `publicly-readable-prerender.ts`), and a card with no current copy is
-  // served no markup; elsewhere the markup is the realm's own. Read by
+  // served no markup. Elsewhere the realm holds no such copy, so the markup is
+  // the realm's own, unless `admittedOnlyByPolicy` is set. Read by
   // `searchEntries` alone.
   publiclyReadablePrerender?: boolean;
+  // With `publiclyReadablePrerender`: the realm admits the caller only through
+  // its policy, so not everyone may read it. In a realm with no host URL every
+  // entry is then served data-only, as `unshareableFormats` serves it for
+  // every format, since the realm's own markup draws the linked cards its
+  // owner may read, which such a caller may not (ADR 062 §1.2, §1.5). Read by
+  // `searchEntries` alone.
+  admittedOnlyByPolicy?: boolean;
   // Per-request wall-clock collector, threaded from `searchRealms` when a
   // request carries a correlation id. The post-SQL stages here — the SQL
   // query and the `loadLinks` relationship assembly — stamp their elapsed
@@ -560,7 +571,11 @@ export class RealmIndexQueryEngine {
       internalKeyFor(ref, undefined, this.#realm.virtualNetwork),
     );
     let nativeOnly = !htmlQueryHasRenderTypePredicate(htmlQuery);
-    let unshareable = new Set<string>(opts?.unshareableFormats ?? []);
+    let unshareable = new Set<string>(
+      prerenderScope && !prerenderScope.hosted && opts?.admittedOnlyByPolicy
+        ? PRERENDERED_HTML_FORMATS
+        : (opts?.unshareableFormats ?? []),
+    );
 
     let data: EntryResource[] = [];
     let htmlResources: EntryIncludedResource[] = [];
