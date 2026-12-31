@@ -1,6 +1,7 @@
 // Pretui — Input example gallery.
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import {
+  AMOUNTS,
   DATES,
   PEOPLE,
   SUPPLIERS,
@@ -16,6 +17,8 @@ const INP = seedFrom('Input');
 const inpSupplier = pick(INP, 0, SUPPLIERS);
 const inpBadEmail = pick(INP, 1, PEOPLE).split(' ')[0].toLowerCase() + '@silverpeak';
 const inpLot = 'LOT-' + pick(INP, 2, DATES).replaceAll('-', '').slice(2);
+
+const inpPrice = pick(INP, 3, AMOUNTS).replace(/[^0-9.]/g, '');
 
 const InputPrefilled: TemplateOnlyComponent = <template>
   <Field @label='Supplier name' @hint='Public — shows on the order card' as |id|>
@@ -39,6 +42,18 @@ const InputDisabled: TemplateOnlyComponent = <template>
   </Field>
 </template>;
 
+const InputPrice: TemplateOnlyComponent = <template>
+  <Field @label='Price' @hint='What the supplier quoted' as |id msgId|>
+    <Input
+      @controlId={{id}}
+      @describedBy={{msgId}}
+      @prefix='$'
+      @suffix='per kg'
+      @value={{inpPrice}}
+    />
+  </Field>
+</template>;
+
 export const EXAMPLES_INPUT: Record<string, ExampleSpec[]> = {
   Input: [
     {
@@ -55,6 +70,11 @@ export const EXAMPLES_INPUT: Record<string, ExampleSpec[]> = {
       title: 'Read-only lot code',
       note: 'Disabled keeps the value legible for reference.',
       component: InputDisabled,
+    },
+    {
+      title: 'Price per kilogram',
+      note: 'The prefix and suffix sit inside the field, and are read with it.',
+      component: InputPrice,
     },
   ],
 };

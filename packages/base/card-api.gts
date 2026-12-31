@@ -186,6 +186,7 @@ import {
 import {
   assertScalar,
   beginComputePass,
+  clearFieldValues,
   endComputePass,
   entangleWithCardTracking,
   getBrokenLinks,
@@ -198,6 +199,7 @@ import {
   registerRelationshipProbe,
   relationshipStateForEntry,
   readFieldLoadingSignal,
+  replaceFieldOverrides,
   bumpFieldLoadingSignal,
   isArrayOfCardOrField,
   isCard,
@@ -5330,7 +5332,9 @@ function trackRuntimeRelationshipDependencies(
   }
 }
 
-function trackRuntimeRelationshipModuleDependencies(
+// Records the modules of a link target's type, for a target the reader may not
+// have had to load.
+export function trackRuntimeRelationshipModuleDependencies(
   value: unknown,
   dependencyTrackingContext?: RuntimeDependencyTrackingContext,
 ): void {
@@ -5636,19 +5640,31 @@ async function _createFromSerialized<T extends BaseDefConstructor>(
       ? (store.canonicalizeId(resource.id) as typeof resource.id)
       : resource.id;
   let instance: BaseInstanceType<T> | undefined;
+  let replacedLocalId: string | undefined;
   if (canonicalId != null || resource.lid != null) {
     let resourceId = (canonicalId ?? resource.lid)!;
     let cachedInstance = isFileLike
       ? store.getFileMeta(resourceId)
       : store.getCard(resourceId);
-    if (cachedInstance && instanceOf(cachedInstance, card as any)) {
+    if (cachedInstance && opts?.fromFile && doc.data === resource) {
+      // The file may name another type than the index row the instance was
+      // loaded from. The store holds one local id for a card, so an instance
+      // that replaces another takes its local id over.
+      if (
+        isEqual(identifyCard(cachedInstance.constructor), identifyCard(card))
+      ) {
+        instance = cachedInstance as BaseInstanceType<T>;
+      } else if (isCardInstance(cachedInstance)) {
+        replacedLocalId = cachedInstance[localId];
+      }
+    } else if (cachedInstance && instanceOf(cachedInstance, card as any)) {
       instance = cachedInstance as BaseInstanceType<T>;
     }
   }
   if (!instance) {
     instance = new card({
       id: canonicalId,
-      [localId]: resource.lid,
+      [localId]: resource.lid ?? replacedLocalId,
     }) as BaseInstanceType<T>;
     instance[relativeTo] = _relativeTo;
   }
@@ -5707,6 +5723,11 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       store.setCardNonTracked(resource.id, instance as CardDef);
     }
   }
+  // Only the document's own card is in the file, not a value or a link in it.
+  let isWholeCard = opts?.fromFile === true && doc.data === resource;
+  let previousOverrides = isWholeCard
+    ? replaceFieldOverrides(instance, new Map())
+    : undefined;
   let deferred = new Deferred<BaseDef>();
   let nonNestedRelationships = Object.fromEntries(
     Object.entries(resource.relationships ?? {}).filter(
@@ -5957,7 +5978,7 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
           : undefined) ?? instance[relativeTo];
       let deserializedValue = await getDeserializedValue({
         card,
-        loadedValue: loadedValues.get(fieldName),
+        loadedValue: isWholeCard ? undefined : loadedValues.get(fieldName),
         fieldName,
         value,
         resource,
@@ -5983,7 +6004,13 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       }
       return [field, deserializedValue];
     }),
-  )) as [Field<T>, any][];
+  ).catch((error) => {
+    // The instance keeps its values, so it keeps their types too.
+    if (previousOverrides) {
+      replaceFieldOverrides(instance, previousOverrides);
+    }
+    throw error;
+  })) as [Field<T>, any][];
 
   let realmURLString =
     getCardMeta(instance as CardDef, 'realmURL') ?? resource.meta?.realmURL;
@@ -5998,6 +6025,23 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       instance[isSavedInstance] = false;
     }
     let deserialized = getDataBucket(instance);
+    if (isWholeCard) {
+      let inFile = new Set(values.map(([field]) => field?.name as string));
+      // The realm decides an `ownRealm` link, and a search a query field.
+      let leftOut = Object.entries(
+        getFields(instance, { includeComputeds: true }),
+      ).filter(
+        ([name, field]) =>
+          name !== 'id' &&
+          !inFile.has(name) &&
+          !field?.ownRealm &&
+          !field?.queryDefinition,
+      );
+      clearFieldValues(
+        instance,
+        leftOut.map(([name]) => name),
+      );
+    }
 
     for (let [field, value] of values) {
       if (!field) {

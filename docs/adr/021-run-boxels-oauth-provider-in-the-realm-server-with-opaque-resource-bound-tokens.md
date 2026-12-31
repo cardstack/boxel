@@ -334,7 +334,13 @@ write whose policy opens shared keys to people who aren't signed in is still
 refused until it carries the confirmation of that list
 (`policy-share-audit.ts`): a Boxel API caller MAY send it, and `/mcp` MUST
 NOT. The confirmation tells the caller which keys would open; it doesn't prove
-that a person agreed. A policy grant that reads the card
+that a person agreed. A write the realm can't judge that way, such as one to a
+module the policy card is built from, or to a card a computed `rules` reads,
+MUST NOT open shared keys to people who aren't signed in on its own: when the
+compiled policy opens such a call that a shared key's binding reaches and no
+direct writer has allowed, the realm MUST hold it back, refusing those people
+as before, until a direct writer allows it in the app under a session. An
+OAuth token MUST NOT allow it. A policy grant that reads the card
 it guards gives that part of the decision to anyone who can write the card,
 OAuth tokens included.
 

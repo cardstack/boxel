@@ -44,17 +44,14 @@ import {
   field,
 } from '@cardstack/base/card-api';
 import { Component } from '@cardstack/base/card-api';
-import { RadioInput } from '@cardstack/boxel-ui/components';
+import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { tracked } from '@glimmer/tracking';
 import type Owner from '@ember/owner';
-import { fn, concat, get } from '@ember/helper';
+import { concat, get } from '@ember/helper';
 import { not } from '@cardstack/boxel-ui/helpers';
 import { BoardAnnotation } from './board-annotation';
 import Route from '@cardstack/boxel-icons/route';
 
-// this allows multiple radio groups rendered on the page
-// to stay independent of one another.
-let groupNumber = 0;
 class DiagramType extends FieldDef {
   static displayName = 'Carving Turn Diagram Type';
   static [primitive]: 'heel' | 'toe' | 'toe-heel';
@@ -67,33 +64,28 @@ class DiagramType extends FieldDef {
   static edit = class Edit extends Component<typeof this> {
     <template>
       <div class='radio-group' data-test-radio-group={{@fieldName}}>
-        <RadioInput
-          @items={{this.items}}
-          @groupDescription='Carving Turn Diagram Type'
-          name='{{this.radioGroup}}'
-          @checkedId={{this.checkedId}}
-          @hideBorder={{true}}
+        <RadioGroup
+          @label='Carving Turn Diagram Type'
+          @orientation='horizontal'
+          @variant='outlined'
+          @options={{this.items}}
+          @value={{this.value}}
           @disabled={{not @canEdit}}
-          as |item|
-        >
-          <item.component @onChange={{fn @set item.data.id}}>
-            {{item.data.text}}
-          </item.component>
-        </RadioInput>
+          @onValueChange={{@set}}
+        />
       </div>
       <style scoped></style>
     </template>
 
-    private radioGroup = `__boxel_carving_turn_diagram_type${groupNumber++}__`;
-
     private items = [
-      { id: 'toe-heel', text: 'Toe and Heel Turns' },
-      { id: 'toe', text: 'Toe Turn' },
-      { id: 'heel', text: 'Heel Turn' },
+      { value: 'toe-heel', label: 'Toe and Heel Turns' },
+      { value: 'toe', label: 'Toe Turn' },
+      { value: 'heel', label: 'Heel Turn' },
     ];
 
-    get checkedId() {
-      return this.args.model;
+    get value() {
+      // '' keeps the group controlled when the field is cleared
+      return this.args.model ?? '';
     }
   };
   static atom = class Atom extends Component<typeof this> {
@@ -153,30 +145,27 @@ class IsolatedView extends Component<typeof CarvingTurnDiagram> {
       : this.args.model.toeAnnotations;
   }
 
-  private setStance = (stance: 'regular' | 'goofy') => {
-    this.stance = stance;
+  private setStance = (stance: string) => {
+    this.stance = stance as 'regular' | 'goofy';
   };
 
   private stanceItems = [
-    { id: 'regular', text: 'Regular' },
-    { id: 'goofy', text: 'Goofy' },
+    { value: 'regular', label: 'Regular' },
+    { value: 'goofy', label: 'Goofy' },
   ];
 
   <template>
     <div class='title'><@fields.cardTitle /></div>
     <div class='description'><@fields.cardDescription /></div>
     <div class='stance-switch'>
-      <RadioInput
-        @items={{this.stanceItems}}
-        @groupDescription='Stance'
-        name='stance'
-        @checkedId={{this.stance}}
-        as |item|
-      >
-        <item.component @onChange={{fn this.setStance item.data.id}}>
-          {{item.data.text}}
-        </item.component>
-      </RadioInput>
+      <RadioGroup
+        @label='Stance'
+        @orientation='horizontal'
+        @variant='outlined'
+        @options={{this.stanceItems}}
+        @value={{this.stance}}
+        @onValueChange={{this.setStance}}
+      />
     </div>
     <div
       class='container

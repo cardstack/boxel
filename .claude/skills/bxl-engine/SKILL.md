@@ -605,8 +605,10 @@ evaluator can make it wrong with every existing test green:
   closure argument on something other than its input needs a case in `#native`.
   A core jq native is taken to read its input too, unless
   `CORE_IGNORES_INPUT` lists it.
-- **It must not invent a path.** The resolver marks a path it can't resolve as
-  tainted, so a made-up `title.x` stops the field being indexed. Builtins
+- **It must not invent a path.** The resolver follows each path through the
+  declared types. A made-up path that reaches a getter rejects a translated
+  definition, one that reaches a field Node can't compute stops the field being
+  indexed, and so does a name it can't rule out as a field. Builtins
   written in jq run through their own definitions. One that indexes a value in
   ways that name no field needs describing instead: a text search such as
   `index("x")` goes in `TEXT_SEARCHES`, and others get a case in `#call`, as
@@ -875,12 +877,12 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 each `getUTC…` method. For numbers and dates it also holds `js_trunc/1`,
 `js_parse_float/1`, `js_is_nan/1`, `js_is_finite/1`, `js_number_is_nan/1`,
 `js_number_is_finite/1`, `js_to_locale_string/1`, `js_date/1` and
-`js_date_utc/1`. They reproduce JavaScript's
+`js_date_utc/1`, and for a value's type `js_typeof/1` and `js_is_date/1`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
 and `min`, `v[key]` on a string, array or object, an array's
 `join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
-the number tests, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
+the number tests, `typeof v`, `v instanceof Date`, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
 and the methods they are named for,
 coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
@@ -944,6 +946,13 @@ to call them.
 - **`js_is_nan` and `js_is_finite` convert their argument; `js_number_is_nan`
   and `js_number_is_finite` don't,** as the global functions and `Number`'s
   differ.
+- **`js_typeof` of `null` is `"object"`,** as in JavaScript, but the `null` may
+  stand for an `undefined`, whose `typeof` is "undefined". So the translator
+  compares it only with `"string"`, `"number"`, `"boolean"` and `"bigint"`,
+  which neither of them has. That is also why an `undefined` that reaches only
+  `js_typeof` or `js_is_date` isn't one of the `undefinedReads`: both are in
+  `TESTS` in `undefinedReads.ts`, with `js_truthy`. `js_is_date` is true for an
+  invalid date.
 - **`js_slice`, `js_includes` and `js_index_of` take a string or an array,**
   because the translator doesn't know a value's type. `js_includes` and
   `js_index_of` refuse to look for an object in an array that holds one, which
@@ -1117,7 +1126,8 @@ it writes is what the shadow measured. It reads and writes no files.
 - **`reads-getter` is a field whose formula would read a class member that isn't
   a field:** a getter, a method or a plain property. JavaScript reads it off the
   card, and a formula sees only fields, so it would give `null` with no error.
-  `MemberReads` (`codemod/member-read.ts`) follows each path the formula reads
+  `MemberReads` (`definition-resolver/member-read.ts`), which the resolver
+  rejects such a definition with too, follows each path the formula reads
   through the declared types: the card's own members, its parents', and those
   of what it links to or contains. A name nothing declares isn't one, since a
   subtype may have a field by that name, and nor is a `static`, a setter or a

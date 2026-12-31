@@ -73,7 +73,9 @@ export interface ResolvedField {
 }
 
 export interface FieldType {
-  target: Target;
+  // `missing-export` is for a thunk, as in `linksTo(() => Gone)`, that names
+  // something the module it is imported from doesn't export.
+  target: Target | { kind: 'missing-export' };
   // Set for a class.
   lineage?: Lineage;
 }
@@ -85,6 +87,9 @@ export class ResolutionFailure extends Error {
     this.error = { module, message };
   }
 }
+
+// A module that was read doesn't export the name asked of it.
+class MissingExport extends ResolutionFailure {}
 
 // All that is needed of a module to say which one it is.
 export type ModuleAddress = Pick<ModuleIR, 'moduleURL'>;
@@ -342,7 +347,7 @@ export class ClassGraph {
   async resolveExport(ir: ModuleIR, name: string): Promise<Target> {
     let target = await this.findExport(ir, name);
     if (!target) {
-      throw new ResolutionFailure(
+      throw new MissingExport(
         moduleOf(ir),
         `${moduleOf(ir)} does not export ${name}`,
       );
@@ -562,7 +567,17 @@ export class ClassGraph {
     if (field.type.kind === 'unread') {
       return undefined;
     }
-    let target = await this.resolve(field.type, ir);
+    let target: Target;
+    try {
+      target = await this.resolve(field.type, ir);
+    } catch (error) {
+      // Loading the module calls no thunk, so only the definition that has the
+      // field fails. A type named without one fails the whole module.
+      if (field.thunk && error instanceof MissingExport) {
+        return { target: { kind: 'missing-export' } };
+      }
+      throw error;
+    }
     return target.kind === 'class'
       ? { target, lineage: await this.lineage(target) }
       : { target };

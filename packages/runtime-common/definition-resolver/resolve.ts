@@ -19,6 +19,7 @@ import {
   moduleOf,
   ResolutionFailure,
   type Lineage,
+  type FieldType,
   type ResolvedField,
   type Target,
 } from './class-graph.ts';
@@ -147,7 +148,8 @@ export class DefinitionInspector {
   ) {
     let context: ResolverContext = {
       lookupModule,
-      // Neither an icon nor a lowered operation rejects a definition.
+      // An icon rejects no definition. A lowered operation can, when it names a
+      // field Node left out of another definition, and that isn't reported.
       lookupIconModuleIR: async () => 'missing',
       lowerOperations: async () => ({ operations: {} }),
     };
@@ -180,7 +182,16 @@ interface Shape {
   fields: Map<string, ResolvedField>;
   // The code ref of a class as this definition names it, or undefined when
   // nothing can name it.
-  refOf(target: Target): CodeRef | undefined;
+  refOf(target: FieldType['target']): CodeRef | undefined;
+}
+
+// The names a type gives its instances that no field of it has.
+function otherMembersOf(
+  { classes }: Lineage,
+  fields: Map<string, ResolvedField>,
+): string[] {
+  let names = new Set(classes.flatMap(({ cls }) => cls.otherMembers ?? []));
+  return [...names].filter((name) => !fields.has(name)).sort();
 }
 
 class DefinitionResolver {
@@ -260,6 +271,7 @@ class DefinitionResolver {
       shape.definition.type === 'card-def'
         ? thumbnailCaptureOf(lineage)
         : undefined;
+    let otherMembers = otherMembersOf(lineage, shape.fields);
     let { translated, ...computedFields } = await this.#computedFieldsOf(shape);
     return {
       ...shape.definition,
@@ -275,6 +287,7 @@ class DefinitionResolver {
       typeName:
         displayNameOf(lineage) ??
         (lineage.end === 'base-def' ? BASE_DEF_DISPLAY_NAME : null),
+      ...(otherMembers.length > 0 ? { otherMembers } : {}),
       ...(serializerName ? { serializerName } : {}),
       ...(icon ? { icon } : {}),
       ...(thumbnailCapture !== undefined ? { thumbnailCapture } : {}),
@@ -427,7 +440,7 @@ class DefinitionResolver {
         namedBy.set(target.cls, name);
       }
     }
-    let refOf = (target: Target): CodeRef | undefined => {
+    let refOf = (target: FieldType['target']): CodeRef | undefined => {
       if (target.kind === 'base-def') {
         return baseDefRef;
       }
@@ -506,11 +519,34 @@ class DefinitionResolver {
     if (Object.keys(declarations).length === 0) {
       return undefined;
     }
+    let others = new Map<Shape, CodeRef>();
     let { operations } = await this.#context.lowerOperations(declarations, {
       definition: shape.definition,
-      lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
+      lookupDefinition: async (codeRef) => {
+        let found = await this.#lookupShape(codeRef);
+        if (typeof found === 'object' && 'lineage' in found) {
+          others.set(found, codeRef);
+          return found.definition;
+        }
+        return found;
+      },
       identifyCard: (def) => classes.get(def),
     });
+    // When an operation is invalid, it may be because it names a field that
+    // Node left out of another definition, so that definition's reasons for
+    // leaving fields out are passed on. This also rejects some definitions
+    // whose operations a tab finds invalid too.
+    if (Object.values(operations).some(({ invalid }) => invalid)) {
+      for (let [other, codeRef] of others) {
+        let own = new ReasonList();
+        await this.#addReasons(other, own);
+        own.list = own.list.filter(
+          ({ field }) =>
+            field === undefined || !(field in other.definition.fields),
+        );
+        reasons.addThrough(codeRef, own);
+      }
+    }
     return operations;
   }
 
@@ -561,15 +597,16 @@ class DefinitionResolver {
   // The fields of another type, for lowering to check a path against. A type
   // that can't be resolved makes every path through it an issue on the
   // operation, as it does when a tab lowers it.
-  async #lookupDefinition(codeRef: CodeRef): Promise<Definition | undefined> {
+  async #lookupShape(
+    codeRef: CodeRef,
+  ): Promise<Shape | Definition | undefined> {
     try {
       let target = await this.#targetOf(codeRef);
       if (target?.kind === 'base-def') {
         return baseDefDefinition();
       }
       return target?.kind === 'class'
-        ? (await this.#shapeOf(await this.#graph.lineage(target), codeRef))
-            .definition
+        ? await this.#shapeOf(await this.#graph.lineage(target), codeRef)
         : undefined;
     } catch (error) {
       if (error instanceof ResolutionFailure) {
@@ -592,7 +629,8 @@ class DefinitionResolver {
     let lineage = await this.#graph.lineage(from);
     if (codeRef.type === 'fieldOf') {
       let { fields } = await this.#shapeOf(lineage, codeRef.card);
-      return fields.get(codeRef.field)?.type?.target;
+      let target = fields.get(codeRef.field)?.type?.target;
+      return target?.kind === 'missing-export' ? undefined : target;
     }
     let parent = lineage.classes[1];
     if (parent) {
@@ -627,9 +665,16 @@ class DefinitionResolver {
       }
       let { target } = type;
       let reachedBy = through ?? name;
-      if (target.kind === 'non-realm' || target.kind === 'other') {
+      if (
+        target.kind === 'non-realm' ||
+        target.kind === 'other' ||
+        target.kind === 'missing-export'
+      ) {
         reasons.add(ir, {
-          code: codeOf(target.kind),
+          code:
+            target.kind === 'missing-export'
+              ? 'missing-export'
+              : codeOf(target.kind),
           field: reachedBy,
           at: owner === 0 && through === undefined ? undefined : refs[owner],
           span: field.span,

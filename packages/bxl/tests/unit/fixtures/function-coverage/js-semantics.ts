@@ -413,6 +413,22 @@ export const jsSemanticsCases: CoverageCase[] = [
       ...javaScriptGives(() => jsString(value)),
     }),
   ),
+  ...[...coercionValues, date, new Date(NaN)].flatMap(
+    (value): CoverageCase[] => [
+      {
+        covers: 'js_typeof/1',
+        source: 'js_typeof(.value)',
+        input: { value },
+        expected: typeof value,
+      },
+      {
+        covers: 'js_is_date/1',
+        source: 'js_is_date(.value)',
+        input: { value },
+        expected: value instanceof Date,
+      },
+    ],
+  ),
   ...addOperands.flatMap((left) =>
     addOperands.map(
       (right): CoverageCase => ({

@@ -409,6 +409,8 @@ export class HelperTranslator {
     };
     include(body);
     let differences: ValueDifference[] = [];
+    // The paths converted, and '' for what isn't known.
+    let converts = new Set<string>();
     let gathered = new Set<string>();
     // Takes the differences in a function, and in the helpers it calls, that
     // happen when it is given `given`.
@@ -426,8 +428,12 @@ export class HelperTranslator {
         return;
       }
       gathered.add(key);
-      for (let { kind, module = within?.module, when } of found) {
+      for (let { kind, module = within?.module, when, unset } of found) {
         if (omittedGiven(when, given)) {
+          // What reaches a conversion in a helper isn't followed to the card.
+          for (let path of within || !Array.isArray(unset) ? [''] : unset) {
+            converts.add(path.startsWith('.') ? path.slice(1) : '');
+          }
           differences.push(
             module === undefined || module === home.ir.moduleURL
               ? { kind }
@@ -459,6 +465,9 @@ export class HelperTranslator {
       helpers,
       constants: [...constants.values()],
       differences: distinctDifferences(differences),
+      ...(converts.size > 0
+        ? { converts: converts.has('') || [...converts].sort() }
+        : {}),
       ...undefinedResult(body.returned),
       ...caughtFallback(body.fallbacks),
     };
@@ -926,6 +935,8 @@ async function readHelperModule({
   let { program, templates } = await parseProgram(source);
   let { bindings } = program.scope;
   setTemplateNames(program.scope, templates);
+  // Babel's scope leaves out an enum and a namespace, which are values too.
+  let names = new Set(Object.keys(bindings));
   let found: [string, HelperNode][] = [];
   let constants = new Map<string, ConstantValue>();
   let add = (local: string, value: t.Node | null | undefined) => {
@@ -962,6 +973,13 @@ async function readHelperModule({
       }
     } else if (declaration?.type === 'FunctionDeclaration') {
       add(declaration.id?.name ?? 'default', declaration);
+    } else if (
+      (declaration?.type === 'TSEnumDeclaration' ||
+        declaration?.type === 'TSModuleDeclaration') &&
+      !declaration.declare &&
+      declaration.id.type === 'Identifier'
+    ) {
+      names.add(declaration.id.name);
     } else if (isDefault) {
       add('default', declaration);
     }
@@ -990,7 +1008,7 @@ async function readHelperModule({
     },
   });
   let taken = new Set([
-    ...Object.keys(bindings),
+    ...names,
     ...ir.exports.map(({ exported }) => exported),
     ...classNames,
   ]);
@@ -1009,7 +1027,7 @@ async function readHelperModule({
   return {
     ir,
     source,
-    bindings: new Set(Object.keys(bindings)),
+    bindings: names,
     functions: new Map(
       found.map(([local, node]) => [
         local,

@@ -14,6 +14,7 @@ import * as CaptureToolModule from './capture';
 import * as CaptureCardToolModule from './capture-card';
 import * as CheckCorrectnessToolModule from './check-correctness';
 import * as CheckDomainAvailabilityToolModule from './check-domain-availability';
+import * as ConfirmHeldPolicyOpeningsToolModule from './confirm-held-policy-openings';
 import * as CopyAndEditToolModule from './copy-and-edit';
 import * as CopyCardToRealmModule from './copy-card';
 import * as CopyCardAsMarkdownToolModule from './copy-card-as-markdown';
@@ -51,6 +52,7 @@ import * as InvalidateRealmIdentifiersToolModule from './invalidate-realm-identi
 import * as InviteUserToRoomToolModule from './invite-user-to-room';
 import * as InvokeCardOperationToolModule from './invoke-card-operation';
 import * as LintAndFixToolModule from './lint-and-fix';
+import * as ListHeldPolicyOpeningsToolModule from './list-held-policy-openings';
 import * as ListRealmKeySharesToolModule from './list-realm-key-shares';
 import * as ListWaitingAutomationApprovalsToolModule from './list-waiting-automation-approvals';
 import * as ListingBuildToolModule from './listing-action-build';
@@ -373,6 +375,16 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
   );
   shimHostToolModule(
     virtualNetwork,
+    'list-held-policy-openings',
+    ListHeldPolicyOpeningsToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
+    'confirm-held-policy-openings',
+    ConfirmHeldPolicyOpeningsToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
     'list-waiting-automation-approvals',
     ListWaitingAutomationApprovalsToolModule,
   );
@@ -589,6 +601,8 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   InvokeCardOperationToolModule.default,
   LintAndFixToolModule.default,
   ListRealmKeySharesToolModule.default,
+  ListHeldPolicyOpeningsToolModule.default,
+  ConfirmHeldPolicyOpeningsToolModule.default,
   ListWaitingAutomationApprovalsToolModule.default,
   GetKeyShareUsageToolModule.default,
   ListingBuildToolModule.default,

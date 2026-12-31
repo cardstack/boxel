@@ -116,6 +116,10 @@ export interface DeserializeOpts {
   // the prefix the next level down qualifies its own field names with. Set
   // only alongside `hydrateFieldsMs`; the root call leaves it unset.
   hydrateFieldPath?: string;
+  // The document's `data` is what the card's file holds, which leaves out the
+  // fields that have no value. An instance the store already has, loaded from
+  // the card's index row, then keeps none of its own values.
+  fromFile?: true;
 }
 
 // --- Serialization Symbols ---

@@ -6,10 +6,13 @@ import { isLiveRender } from './render-context';
 import { FieldContainer } from '@cardstack/boxel-ui/components';
 import { eq } from '@cardstack/boxel-ui/helpers';
 import KeyIcon from '@cardstack/boxel-icons/key';
+import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { Popconfirm } from '@cardstack/pretui/components/popconfirm';
+import ConfirmHeldPolicyOpeningsTool from '@cardstack/boxel-host/commands/confirm-held-policy-openings';
 import GetKeyShareUsageTool from '@cardstack/boxel-host/commands/get-key-share-usage';
+import ListHeldPolicyOpeningsTool from '@cardstack/boxel-host/commands/list-held-policy-openings';
 import ListRealmKeySharesTool from '@cardstack/boxel-host/commands/list-realm-key-shares';
 import OpenSecureWindowTool from '@cardstack/boxel-host/commands/open-secure-window';
 import SuspendKeyShareTool from '@cardstack/boxel-host/commands/suspend-key-share';
@@ -49,6 +52,10 @@ function ownerText(share: RealmKeyShareField): string {
     return 'You';
   }
   return share.owner || 'A former member of this workspace';
+}
+
+function heldKeysText(keys: number): string {
+  return keys === 1 ? 'a shared key' : `${keys} shared keys`;
 }
 
 function errorText(err: unknown): string {
@@ -697,6 +704,10 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
   // How many times the listing was read, which each share's usage follows.
   @tracked private loads = 0;
   @tracked private loadError: string | undefined;
+  // How many shared keys the workspace's policy holds back from people who
+  // aren't signed in, until a direct writer allows them.
+  @tracked private heldKeys = 0;
+  @tracked private reviewError: string | undefined;
   @tracked private pending: PendingChange | undefined;
   @tracked private changeError: string | undefined;
   @tracked private openError: string | undefined;
@@ -735,8 +746,23 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
       let result = await new ListRealmKeySharesTool(toolContext).execute({
         realm,
       });
+      // Asked only of someone who sees the shares, as only they may allow
+      // what the policy holds back. The shares still show when the held
+      // calls can't be read.
+      let held = result.visible
+        ? await new ListHeldPolicyOpeningsTool(toolContext)
+            .execute({ realm })
+            .catch((err: unknown) => {
+              console.warn(
+                `could not read the calls the policy of ${realm} holds back`,
+                err,
+              );
+              return undefined;
+            })
+        : undefined;
       this.visible = Boolean(result.visible);
       this.shares = [...(result.shares ?? [])];
+      this.heldKeys = held?.visible ? (held.keys ?? 0) : 0;
       this.loads++;
       this.loadError = undefined;
     } catch (err) {
@@ -868,11 +894,80 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
     this.confirm.perform();
   };
 
+  // Opens the dialog that names the held keys and their owners, and allows
+  // the calls only if the person does.
+  private reviewHeld = task(async () => {
+    let toolContext = this.toolContext;
+    let realm = this.args.realm;
+    if (!toolContext || !realm) {
+      return;
+    }
+    this.reviewError = undefined;
+    this.status = undefined;
+    try {
+      let result = await new ConfirmHeldPolicyOpeningsTool(toolContext).execute(
+        { realm },
+      );
+      // The entry may show another workspace by now, which this review says
+      // nothing about.
+      if (result.confirmed && this.args.realm === realm) {
+        this.status =
+          'Allowed people who aren’t signed in to use the shared keys.';
+      }
+    } catch (err) {
+      if (this.args.realm === realm) {
+        this.reviewError = errorText(err);
+      }
+    }
+    if (this.args.realm === realm) {
+      await this.load.perform(realm);
+    }
+  });
+
+  private startReviewHeld = () => {
+    this.reviewHeld.perform();
+  };
+
   <template>
     <div class='realm-api-keys' {{this.follow @realm}}>
       {{#if this.visible}}
         <EntryFrame @format={{@format}}>
           <div class='entry' data-test-realm-api-keys>
+            {{#if this.heldKeys}}
+              <Alert
+                @tone='warning'
+                @title='The policy is holding back calls from people who aren’t signed in'
+                data-test-realm-api-keys-held
+              >
+                <:default>
+                  The workspace’s policy lets people who aren’t signed in make
+                  calls with
+                  {{heldKeysText this.heldKeys}}. No one has confirmed that, so
+                  those calls are refused until you allow them.
+                </:default>
+                <:action>
+                  <Button
+                    @size='s'
+                    @busy={{this.reviewHeld.isRunning}}
+                    {{on 'click' this.startReviewHeld}}
+                    data-test-realm-api-keys-held-review
+                  >
+                    Review held calls
+                  </Button>
+                </:action>
+              </Alert>
+            {{/if}}
+            {{! Outside the notice, which a reload that finds nothing held
+                takes away with it. }}
+            {{#if this.reviewError}}
+              <p
+                class='note error'
+                role='alert'
+                data-test-realm-api-keys-held-error
+              >
+                {{this.reviewError}}
+              </p>
+            {{/if}}
             {{#if this.loadError}}
               <p class='note error' role='alert' data-test-realm-api-keys-error>
                 The workspace's shared keys couldn't be loaded:

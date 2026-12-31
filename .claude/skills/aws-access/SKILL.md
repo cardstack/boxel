@@ -457,7 +457,7 @@ The address tells apart tasks that share a role.
 ├── openrouter/               ← @cardstack/openrouter realm
 ├── software-factory/         ← software-factory realm
 ├── submissions/              ← submission realm
-├── realm-history/            ← realm-historian's repos (staging), one bare git repo per recorded realm
+├── realm-history/            ← realm-historian's repos, one bare git repo per recorded realm
 │   └── <realm id>.git/
 └── realms/                   ← user realms root (--realmsRootPath)
     └── <username>/
@@ -561,7 +561,7 @@ The boxel deployed services all log to CloudWatch under predictable group names:
 | `ecs-boxel-prerender-manager-staging` | `ecs-boxel-prerender-manager-production`        | Manager proxy decisions (queueMs, target assignment).                                                                                                                                                            |
 | `ecs-boxel-worker-staging`            | `ecs-boxel-worker-production`                   | Background worker / job queue (the realm-server itself runs the worker manager — there is no separate worker-manager log group).                                                                                 |
 | `ecs-boxel-ai-bot-staging`            | `ecs-boxel-ai-bot-production`                   | ai-bot: one line per model request it sends on the `boxel:ai-prompt` channel (the request's fingerprint; see the `inspect-ai-room` skill), and its generation log. CloudWatch only: ai-bot doesn't ship to Loki. |
-| `ecs-boxel-realm-historian-staging`   | none yet (staging only)                         | realm-historian: shard lease handovers (`holds shard`, `released shard(s)`), one `recorded <sha> for <realm>` line per revision, maintenance passes, stalled realms.                                             |
+| `ecs-boxel-realm-historian-staging`   | `ecs-boxel-realm-historian-production`          | realm-historian: shard lease handovers (`holds shard`, `released shard(s)`), one `recorded <sha> for <realm>` line per revision, maintenance passes, stalled realms.                                             |
 
 Cross-component grep is the bread-and-butter pattern: every request carries `requestId=<uuid>` through realm-server → manager → prerender-server, so a single `requestId` filter will collate the whole call.
 

@@ -96,7 +96,6 @@ import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input } from '@cardstack/pretui/components/input';
-import { InputGroup } from '@cardstack/pretui/components/input-group';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { Select } from '@cardstack/pretui/components/select';
 import type { SelectOption } from '@cardstack/pretui/components/select';
@@ -2900,7 +2899,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   // The stored path always starts with "/", which the input shows as a fixed
-  // accessory in front of the text the author edits.
+  // prefix in front of the text the author edits.
   get pathInputValue(): string {
     let raw = this.shownPath ?? '';
     return raw.startsWith('/') ? raw.slice(1) : raw;
@@ -4744,34 +4743,19 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <div class='field-row'>
               <label class='form-label' for='{{this.guid}}-path'>Address</label>
               <div class='form-value'>
-                {{! The prefix is the parent's address, cut from its start
-                  when it is long: the end is the part next to the text. }}
-                <InputGroup
-                  @invalid={{if this.pathWarning true false}}
-                  @disabled={{this.readOnly}}
-                  class='path-cell'
-                  data-test-path-input
-                >
-                  <:before as |Accessories|>
-                    <Accessories.Text>
-                      <span class='path-prefix' title={{this.pathPrefix}}><bdi
-                          dir='ltr'
-                        >{{this.pathPrefix}}</bdi></span>
-                    </Accessories.Text>
-                  </:before>
-                  <:default as |Controls|>
-                    <Controls.Input
-                      @value={{this.pathInputValue}}
-                      @onInput={{this.setPathFromInput}}
-                      @disabled={{this.readOnly}}
-                      @placeholder={{this.pathPlaceholder}}
-                      id='{{this.guid}}-path'
-                      aria-invalid={{if this.pathWarning 'true'}}
-                      aria-describedby='{{this.guid}}-path-note'
-                      {{ignoredByPasswordManagers}}
-                    />
-                  </:default>
-                </InputGroup>
+                <div class='path-cell' data-test-path-input>
+                  <Input
+                    @controlId='{{this.guid}}-path'
+                    @prefix={{this.pathPrefix}}
+                    @value={{this.pathInputValue}}
+                    @placeholder={{this.pathPlaceholder}}
+                    @invalid={{if this.pathWarning true false}}
+                    @describedBy='{{this.guid}}-path-note'
+                    @disabled={{this.readOnly}}
+                    @onInput={{this.setPathFromInput}}
+                    {{ignoredByPasswordManagers}}
+                  />
+                </div>
                 <span id='{{this.guid}}-path-note' class='field-note'>
                   {{#if this.pathWarning}}
                     <span
@@ -5289,24 +5273,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         display: grid;
         gap: var(--boxel-sp-5xs);
       }
-      /* The fixed part in front of the editable text: "/", or the parent's
-         address. A long one is cut from its start, so the end next to the
-         text stays in view. */
-      .path-prefix {
-        display: block;
-        max-width: 12rem;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        direction: rtl;
-        font-family: var(--font-mono);
-        /* The accessory pads both its ends, and the input pads its start:
-           without the accessory's end padding, the prefix and the text
-           read as one address. The right side, as the span is right to
-           left. */
-        margin-right: calc(-1 * var(--boxel-input-group-padding-x));
-      }
       .path-cell {
+        min-width: 0;
         max-width: var(--_route-input-width);
       }
       .card-picker {

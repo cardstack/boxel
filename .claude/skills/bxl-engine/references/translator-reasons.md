@@ -50,8 +50,9 @@ to the statements after them; `switch`, with cases held to the same rule as
 `===`; `try` with a `catch` that returns a value (see
 [below](#try-and-catch)); `+ - * / %` and unary `-`; `< > <= >=`; `===` and
 `!==` against a literal, or where one side is always a primitive (see
-[below](#-between-two-values));
-`== null` and `!= null`; `Number()`, `String()`, `Boolean()`, and
+[below](#-between-two-values)); `== null` and `!= null`; `instanceof Date`, and
+`typeof` compared with a type (see [below](#type-tests)); `Number()`,
+`String()`, `Boolean()`, and
 `Math.round`, `floor`, `ceil`, `trunc`, `abs`, `pow`, `max` and `min`;
 `parseFloat`, `isNaN`, `isFinite`, `Number.isNaN`, `Number.isFinite` and
 `Array.isArray`; `toFixed`, and `toLocaleString('en-US')`, on a number; `new Date(value)`,
@@ -268,6 +269,38 @@ A fallback added to make a comparison translate must be a value the other side
 never holds. For a key that isn't in `RANK` and an `n` of `0`,
 `RANK[this.k] === this.n` is `false` and `(RANK[this.k] ?? 0) === this.n` is
 `true`.
+
+### Type tests
+
+A type test translates when it answers `undefined` and `null` alike, since BXL
+holds both as `null`. Each of these is false for both:
+
+| JavaScript                   | BXL                           |
+| ---------------------------- | ----------------------------- |
+| `this.a instanceof Date`     | `js_is_date(.a)`              |
+| `typeof this.a === 'string'` | `(js_typeof(.a) == "string")` |
+| `'number' !== typeof this.a` | `(js_typeof(.a) != "number")` |
+
+`typeof` can be on either side of `===` or `!==`, and the type it is compared
+with is `'string'`, `'number'`, `'boolean'` or `'bigint'`, or a constant that
+holds one. `NaN` is a number, and an invalid date is a `Date`. Where a test
+passed, the value isn't reported as one that may be omitted.
+
+These stay `unsupported-operator`:
+
+- **`typeof x` compared with `'undefined'` or `'object'`.** `typeof undefined`
+  is "undefined" and `typeof null` is "object", so the two answer differently
+  (ADR 069 §1.2).
+- **`typeof x` used as a value,** such as one held in a variable, returned or
+  switched on, for the same reason.
+- **`typeof x` compared with `'function'`, `'symbol'` or any other text.** No
+  BXL value is a function or a symbol. A method the class has is one to the
+  JavaScript, and `null` to BXL.
+- **`instanceof` any other class.** A BXL value doesn't keep its class. A `Date`
+  that the module or the body declares is such a class too.
+
+`typeof x == 'string'` is `loose-equality`, with the `typeof` as
+`unsupported-operator` beside it.
 
 ### `try` and `catch`
 
@@ -543,7 +576,7 @@ again.
 | `loose-equality`               | uses `==` or `!=` with something other than `null` or `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Use `===` against a literal                                                                                                                                                 |
 | `equality-without-literal`     | compares two values, neither a literal nor a constant that holds one, with `===`, `!==` or a `switch` case, that may both be objects, which JavaScript compares by identity, or may both be empty                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Make one side always text or a number, never empty, with a fallback the other side never holds: `(RANK[k] ?? -1) === this.n`, where `n` is never negative                   |
 | `strict-nullish-equality`      | compares with `null` or `undefined` using `===`, `!==` or a `switch`, as its value or a case, or looks for one with `includes` or `indexOf`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Use `== null`: JavaScript tells an omitted field from a stored `null`, and BXL holds both as `null`                                                                         |
-| `unsupported-operator`         | uses `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator. Unary `+` throws on a bigint where `js_number` converts it, and `**` takes two bigints where `js_pow` refuses them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | A rewrite                                                                                                                                                                   |
+| `unsupported-operator`         | uses `in`, `void`, unary `+`, `**`, a bitwise operator, the comma operator, `instanceof` a class other than JavaScript's `Date`, or `typeof` other than in a test that translates; see [Type tests](#type-tests). Unary `+` throws on a bigint where `js_number` converts it, and `**` takes two bigints where `js_pow` refuses them                                                                                                                                                                                                                                                                                                                                                                     | For `typeof x !== 'undefined'`, `x != null`, which is false for a stored `null` where the `typeof` test is true; otherwise a rewrite                                        |
 | `new-expression`               | constructs an object with `new`, other than a `Date`, that isn't the field's value or isn't of its declared type; see [Compound values](#compound-values)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Return it from the body itself; URL patterns                                                                                                                                |
 | `callback`                     | defines a function other than an inline callback of `forEach` or a list method the translator maps, such as a nested helper or the callback of a method it doesn't map                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Inline it, or make it a BXL helper                                                                                                                                          |
 | `callback-reference`           | passes a list method such as `map`, `find` or `sort` a function that is neither inline nor a helper: a local variable, a method, or a call's result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Write the callback inline, or make it a helper                                                                                                                              |
@@ -714,5 +747,9 @@ has the value that causes it:
   `this.price ?? new Fee(…)` for a `contains(Fee)` may give a `Money`. `{ as }`
   copies it into a `Fee`.
 - **The translator doesn't know the card's fields.** `this.anything` reads
-  `.anything`; the resolver checks each read against the definition and marks
-  a read it can't resolve as tainted.
+  `.anything`, and the resolver checks each read against the definition. A name
+  no class of the type declares reads as `null`. The resolver rejects the
+  definition with `reads-getter` when the name is a getter, a method or a plain
+  property, and with `converts-undeclared` when the body converts an undeclared
+  name to text, a number or a date. When a class may have a field the parser
+  couldn't read, the read is tainted and the field isn't indexed.

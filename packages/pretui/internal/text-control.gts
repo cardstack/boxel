@@ -1,11 +1,13 @@
 // Pretui — TextControl: the native text-entry control under Input, Textarea
 // and the typed inputs. It renders inside FieldDress, which defines the
-// field's tokens and its message rows; TextControl draws the field and wires
-// the control to those rows.
+// field's tokens and its message rows; TextControl wires the control to those
+// rows and draws the field, except beside a prefix or suffix, when FieldDress
+// draws its edge.
 import Component from '@glimmer/component';
 import { on } from '@ember/modifier';
-import AlertCircleIcon from '@cardstack/boxel-icons/alert-circle';
+import { iconFor } from './field-dress';
 import type { FieldState } from './field-dress';
+import { StatusIcon } from '../components/status-icon';
 
 // The text-entry types. Choice, file and color inputs are other controls.
 export const INPUT_TYPES = [
@@ -40,7 +42,8 @@ interface TextControlSignature {
     min?: number;
     max?: number;
     step?: number;
-    /** the caller's description ids, read before the error and helper rows */
+    /** the caller's description ids, read after the field's prefix and
+     * suffix and before its error and helper rows */
     describedBy?: string;
     /** a glyph sits at the start, or a button at the end, of the field */
     hasStart?: boolean;
@@ -56,22 +59,28 @@ export class TextControl extends Component<TextControlSignature> {
   get type() {
     return this.args.type ?? 'text';
   }
-  // Focus swaps the error edge for the focus ring, so an invalid field that
-  // nothing describes keeps an icon. An error row, or any @describedBy id
-  // (taken to be the caller's message), stands in for it.
-  get showInvalidIcon() {
-    let { field, describedBy } = this.args;
-    return Boolean(field?.invalid && !field.errorId && !describedBy);
+  get fieldIcon() {
+    return iconFor(this.args.id, this.args.field, this.args.describedBy);
   }
-  get hasEnd() {
-    return this.args.hasEnd || this.showInvalidIcon;
+  // beside a text suffix, FieldDress draws it, after the suffix
+  get icon() {
+    return this.args.field?.suffixId ? undefined : this.fieldIcon;
+  }
+  get end() {
+    if (this.args.hasEnd) {
+      return this.icon ? 'button-and-icon' : 'button';
+    }
+    return this.icon ? 'icon' : undefined;
   }
   // A caller's own aria-describedby, splatted later, replaces this list.
   get describedBy() {
     let ids = [
+      this.args.field?.prefixId,
+      this.args.field?.suffixId,
       this.args.describedBy,
       this.args.field?.errorId,
       this.args.field?.helperId,
+      this.fieldIcon?.id,
     ]
       .filter(Boolean)
       .join(' ');
@@ -102,7 +111,7 @@ export class TextControl extends Component<TextControlSignature> {
         aria-invalid={{if @field.invalid 'true'}}
         aria-errormessage={{@field.errorId}}
         aria-describedby={{this.describedBy}}
-        data-has-end={{if this.hasEnd 'true'}}
+        data-has-end={{this.end}}
         {{on 'input' this.handleInput}}
         {{on 'change' this.handleChange}}
         {{on 'blur' this.handleBlur}}
@@ -126,8 +135,10 @@ export class TextControl extends Component<TextControlSignature> {
         aria-invalid={{if @field.invalid 'true'}}
         aria-errormessage={{@field.errorId}}
         aria-describedby={{this.describedBy}}
+        data-prefixed={{if @field.prefixed 'true'}}
+        data-suffixed={{if @field.suffixed 'true'}}
         data-has-start={{if @hasStart 'true'}}
-        data-has-end={{if this.hasEnd 'true'}}
+        data-has-end={{this.end}}
         {{on 'input' this.handleInput}}
         {{on 'change' this.handleChange}}
         {{on 'blur' this.handleBlur}}
@@ -135,13 +146,16 @@ export class TextControl extends Component<TextControlSignature> {
         ...attributes
       />
     {{/if}}
-    {{#if this.showInvalidIcon}}
-      <AlertCircleIcon
-        class='pretui-invalid-icon'
-        width='14'
-        height='14'
-        aria-hidden='true'
-        data-test-pretui-text-control-invalid
+    {{#if this.icon}}
+      <StatusIcon
+        @tone={{this.icon.tone}}
+        @style={{this.icon.style}}
+        @label={{this.icon.label}}
+        id={{this.icon.id}}
+        class='pretui-textcontrol-icon'
+        data-automatic={{if this.icon.automatic 'true'}}
+        data-beside-button={{if @hasEnd 'true'}}
+        data-test-pretui-text-control-icon={{this.icon.tone}}
       />
     {{/if}}
     <style scoped>
@@ -151,7 +165,6 @@ export class TextControl extends Component<TextControlSignature> {
            padding-block and --boxel-form-control-line-height-sm add up to
            --boxel-form-control-height-sm, so change them together. */
         .pretui-textcontrol {
-          --_inset: calc(0.625rem - 1px);
           box-sizing: border-box;
           display: block;
           width: 100%;
@@ -160,7 +173,7 @@ export class TextControl extends Component<TextControlSignature> {
           min-height: var(--_pretui-field-h);
           margin: 0;
           padding-block: 0.25rem;
-          padding-inline: var(--_inset);
+          padding-inline: var(--_pretui-field-inset);
           font: inherit;
           letter-spacing: inherit;
           line-height: var(--boxel-form-control-line-height-sm);
@@ -176,22 +189,67 @@ export class TextControl extends Component<TextControlSignature> {
             border-color var(--boxel-transition),
             outline-color var(--boxel-transition);
         }
+        /* beside a prefix or suffix, FieldDress draws the edge, face and ring
+           around all the parts */
+        .pretui-textcontrol:is([data-prefixed], [data-suffixed]) {
+          background-color: transparent;
+          border: 0;
+        }
+        .pretui-textcontrol[data-prefixed] {
+          padding-inline-start: var(--_pretui-prefix-gap, var(--boxel-sp-4xs));
+        }
+        .pretui-textcontrol[data-suffixed] {
+          padding-inline-end: var(--_pretui-suffix-gap, var(--boxel-sp-4xs));
+        }
         .pretui-textcontrol[data-has-start] {
           padding-inline-start: 1.875rem;
         }
         .pretui-textcontrol[data-has-end] {
           padding-inline-end: 1.875rem;
         }
-        /* --pretui-invalid-icon-display: none hides the icon, for a wrapper
-           whose own message describes the field */
-        .pretui-invalid-icon {
-          display: var(--pretui-invalid-icon-display, block);
+        /* the button's inset grows with the field's height, so the icon beside
+           it and the room for them do too. A 0.375rem gap follows the button, and
+           the 1rem icon when there is one; the field's 1px border adds to the
+           gap before the text. */
+        .pretui-textcontrol[data-has-end='button'] {
+          padding-inline-end: calc(
+            var(--_pretui-field-end-inset) + var(--_pretui-field-end-h) +
+              0.375rem
+          );
+        }
+        .pretui-textcontrol[data-has-end='button-and-icon'] {
+          padding-inline-end: calc(
+            var(--_pretui-field-end-inset) + var(--_pretui-field-end-h) +
+              1.75rem
+          );
+        }
+        /* browsers lay a phone field out left to right on a right-to-left
+           page too, which would leave the icon's room on the wrong side; this
+           keeps the page's sides, the number's own order, and its place at the
+           page's reading start */
+        .pretui-textcontrol[type='tel'] {
+          direction: inherit;
+          unicode-bidi: plaintext;
+          text-align: -webkit-match-parent;
+          text-align: match-parent;
+        }
+        .pretui-textcontrol-icon {
           position: absolute;
           top: calc(var(--_pretui-field-h) / 2);
           translate: 0 -50%;
           inset-inline-end: var(--boxel-sp-xs);
-          color: var(--destructive-ink);
           pointer-events: none;
+        }
+        .pretui-textcontrol-icon[data-beside-button] {
+          inset-inline-end: calc(
+            var(--_pretui-field-end-inset) + var(--_pretui-field-end-h) +
+              0.375rem
+          );
+        }
+        /* --pretui-invalid-icon-display: none hides an icon nobody asked for,
+           for a wrapper whose own message describes the field */
+        .pretui-textcontrol-icon[data-automatic] {
+          display: var(--pretui-invalid-icon-display, inline-grid);
         }
         /* a search field draws the kit's magnifier and, in SearchInput, its
            own clear button, so not the browser's */
@@ -215,15 +273,25 @@ export class TextControl extends Component<TextControlSignature> {
           color: var(--muted-foreground);
           opacity: 1;
         }
+        /* an example number keeps its own order too */
+        .pretui-textcontrol[type='tel']::placeholder {
+          unicode-bidi: plaintext;
+        }
         /* the kit's 2px --ring outline over a --ring edge; it replaces the
            error edge too, as GOV.UK, Carbon and Primer do */
         .pretui-textcontrol:focus {
           outline: 2px solid var(--ring);
           border-color: var(--ring);
         }
+        .pretui-textcontrol:is([data-prefixed], [data-suffixed]):focus {
+          outline: none;
+        }
         .pretui-textcontrol:disabled {
           opacity: var(--boxel-disabled-opacity);
           resize: none;
+        }
+        .pretui-textcontrol:disabled ~ .pretui-textcontrol-icon {
+          opacity: var(--boxel-disabled-opacity);
         }
       }
     </style>

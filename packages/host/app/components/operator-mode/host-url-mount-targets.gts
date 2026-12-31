@@ -8,7 +8,7 @@ import { tracked } from '@glimmer/tracking';
 
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
-import { InputGroup } from '@cardstack/pretui/components/input-group';
+import { Input as PretInput } from '@cardstack/pretui/components/input';
 import { Text } from '@cardstack/pretui/components/typography';
 
 import { legacyWorkspaceName } from '@cardstack/runtime-common';
@@ -266,16 +266,15 @@ export default class HostURLMountTargets extends Component<Signature> {
             <label for='host-url-site-name'>
               <Text @strong={{true}}>Site name</Text>
             </label>
-            <InputGroup
-              class='site-name'
-              @controlId='host-url-site-name'
-              @value={{this.siteName}}
-              @placeholder='your-site'
-              @onInput={{this.updateSiteName}}
-              data-test-site-name-input
-            >
-              <:end>.{{@siteDomain}}</:end>
-            </InputGroup>
+            <div class='site-name' data-test-site-name-input>
+              <PretInput
+                @controlId='host-url-site-name'
+                @value={{this.siteName}}
+                @placeholder='your-site'
+                @suffix={{concat '.' @siteDomain}}
+                @onInput={{this.updateSiteName}}
+              />
+            </div>
           </div>
           <Button
             @tone='primary'

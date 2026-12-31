@@ -81,7 +81,10 @@ const EntryItem: TOC<{ Args: { entry: PolicyShareAuditEntry } }> = <template>
 // The confirmation a policy save needs when it opens shared keys to people
 // who aren't signed in: which keys visitors will start using, and which will
 // refuse them until their owners allow it on the key. Saving tells each
-// key's owner.
+// key's owner. A workspace's direct writer is asked the same about what the
+// workspace's policy holds back because no save confirmed it: a change to
+// code the policy is computed by, a share bound or resumed under it, or a
+// policy that already opened it when holding began.
 export default class PolicyAuditConfirmationModal extends Component {
   @service
   declare private policyAuditConfirmation: PolicyAuditConfirmationService;
@@ -102,6 +105,10 @@ export default class PolicyAuditConfirmationModal extends Component {
 
   private get audit() {
     return this.policyAuditConfirmation.pending;
+  }
+
+  private get held() {
+    return this.policyAuditConfirmation.pendingHeld;
   }
 
   private get starting() {
@@ -131,10 +138,19 @@ export default class PolicyAuditConfirmationModal extends Component {
         <section class='policy-audit'>
           <header>
             <h2>Let people who aren't signed in use shared keys?</h2>
-            <p>
-              This change lets people who aren't signed in make calls that send
-              a key shared into the workspace.
-            </p>
+            {{#if this.held}}
+              <p data-test-policy-audit-held>
+                The workspace's policy lets people who aren't signed in make
+                calls that send a key shared into the workspace. No one has
+                confirmed that, so until you allow it, the workspace refuses
+                them.
+              </p>
+            {{else}}
+              <p>
+                This change lets people who aren't signed in make calls that
+                send a key shared into the workspace.
+              </p>
+            {{/if}}
           </header>
           {{#if this.starting.length}}
             <div class='group' data-test-policy-audit-starting>
@@ -164,8 +180,13 @@ export default class PolicyAuditConfirmationModal extends Component {
                 aren't signed in.
               {{/if}}
               {{#if this.starting.length}}
-                Keys that already allow it are used as soon as you save, and
-                their owners are told.
+                {{#if this.held}}
+                  Keys that already allow it are used as soon as you allow it,
+                  and their owners are told.
+                {{else}}
+                  Keys that already allow it are used as soon as you save, and
+                  their owners are told.
+                {{/if}}
               {{/if}}
             </p>
             <div class='buttons'>
@@ -175,7 +196,7 @@ export default class PolicyAuditConfirmationModal extends Component {
                 @kind='secondary-light'
                 {{on 'click' this.cancel}}
               >
-                Don't save
+                {{if this.held 'Not now' "Don't save"}}
               </BoxelButton>
               <BoxelButton
                 data-test-policy-audit-confirm
@@ -183,7 +204,7 @@ export default class PolicyAuditConfirmationModal extends Component {
                 @kind='primary'
                 {{on 'click' (fn this.answer true)}}
               >
-                Save
+                {{if this.held 'Allow' 'Save'}}
               </BoxelButton>
             </div>
           </footer>

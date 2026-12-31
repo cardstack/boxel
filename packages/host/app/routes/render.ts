@@ -934,6 +934,7 @@ export default class RenderRoute extends Route<Model> {
               relativeTo: rri(id),
               realm: realmURL,
               hydrateFieldsMs,
+              fromFile: true,
             },
           );
           // What the settle drains is attributed the same way module

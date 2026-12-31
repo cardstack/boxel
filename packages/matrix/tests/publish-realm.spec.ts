@@ -162,14 +162,14 @@ test.describe('Publish realm', () => {
     await claimButton.click();
 
     await expect(
-      page.locator('[data-test-boxel-input-group-error-message]'),
+      page.locator('[data-test-pretui-text-control-error]'),
     ).toHaveText('Punycode domains are not allowed for security reasons');
 
     await customSubdomainField.fill(subdomain);
     await claimButton.click();
 
     await expect(
-      page.locator('[data-test-boxel-input-group-error-message]'),
+      page.locator('[data-test-pretui-text-control-error]'),
     ).toHaveCount(0);
 
     await expect(

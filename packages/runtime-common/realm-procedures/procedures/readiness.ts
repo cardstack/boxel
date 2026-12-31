@@ -158,12 +158,14 @@ async function check(
     return { ready: false, stage: 'index' };
   }
 
+  // Reached only once the lane is clear, so a reindex that is queued or
+  // running answers `index` above and its poller keeps waiting.
   let unbuilt = await host.unbuiltIndexFailure();
   if (unbuilt) {
     return {
       ready: false,
       stage: 'index-failed',
-      detail: `The boot index of ${url} failed: ${unbuilt}`,
+      detail: `No full index of ${url} has completed; the last one failed: ${unbuilt}. Reindex the realm to clear this; a write or a restart won't.`,
     };
   }
 

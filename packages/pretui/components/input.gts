@@ -34,10 +34,22 @@ export interface InputSignature {
     optional?: boolean;
     /** additive — native readonly */
     readonly?: boolean;
+    /** fixed text before the entry, inside the field, such as `$` or
+     * `https://`; cut from its start when it is long */
+    prefix?: string;
+    /** fixed text after the entry, inside the field, such as `kg` or
+     * `.example.com`; cut from its end when it is long */
+    suffix?: string;
     /** alias — React Aria / Base UI spelling of @invalid */
     isInvalid?: boolean;
     /** alias for @helperText — the shadcn/Chakra Field spelling */
     description?: string;
+  };
+  Blocks: {
+    /** an icon or a button in place of @prefix */
+    prefix: [];
+    /** an icon or a button in place of @suffix, such as a form's submit */
+    suffix: [];
   };
   Element: HTMLInputElement;
 }
@@ -85,26 +97,35 @@ export class Input extends Component<InputSignature> {
       @errorMessage={{@errorMessage}}
       @announceErrors={{@announceErrors}}
       @helperText={{this.helperText}}
+      @prefix={{unless (has-block 'prefix') @prefix}}
+      @suffix={{unless (has-block 'suffix') @suffix}}
+      @hasPrefixBlock={{has-block 'prefix'}}
+      @hasSuffixBlock={{has-block 'suffix'}}
+      @controlId={{@controlId}}
+      @describedBy={{@describedBy}}
       data-test-pretui-input
-      as |field|
     >
-      <TextControl
-        @id={{@controlId}}
-        @type={{@type}}
-        @value={{@value}}
-        @placeholder={{@placeholder}}
-        @disabled={{this.disabled}}
-        @readonly={{this.readonly}}
-        @required={{this.required}}
-        @field={{field}}
-        @describedBy={{@describedBy}}
-        @hasStart={{this.isSearch}}
-        @onInput={{this.handleInput}}
-        ...attributes
-      />
-      {{#if this.isSearch}}
-        <SearchGlyph @dimmed={{field.disabled}} />
-      {{/if}}
+      <:prefix>{{yield to='prefix'}}</:prefix>
+      <:default as |field|>
+        <TextControl
+          @id={{@controlId}}
+          @type={{@type}}
+          @value={{@value}}
+          @placeholder={{@placeholder}}
+          @disabled={{this.disabled}}
+          @readonly={{this.readonly}}
+          @required={{this.required}}
+          @field={{field}}
+          @describedBy={{@describedBy}}
+          @hasStart={{this.isSearch}}
+          @onInput={{this.handleInput}}
+          ...attributes
+        />
+        {{#if this.isSearch}}
+          <SearchGlyph @dimmed={{field.disabled}} />
+        {{/if}}
+      </:default>
+      <:suffix>{{yield to='suffix'}}</:suffix>
     </FieldDress>
   </template>
 }

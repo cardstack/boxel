@@ -111,11 +111,9 @@ test.describe('The secure origin’s pages', () => {
     let taken = await createSubscribedUser('secure-taken');
     let secure = await openSecurePage(page, 'register');
     let usernameField = '[data-test-secure-field="username"]';
-    // A field's error, under its input, or under the username's input group.
+    // A field's error, under its input.
     let error = (field: string) =>
-      secure.locator(
-        `${field} :is([data-test-pretui-text-control-error], [data-test-boxel-input-group-error-message])`,
-      );
+      secure.locator(`${field} [data-test-pretui-text-control-error]`);
 
     // A field's error shows when it is left for another field.
     await secure.getByLabel('Your Name').focus();

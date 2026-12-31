@@ -10,7 +10,11 @@ import type {
   Unread,
 } from '../module-ir/types.ts';
 import { HelperTranslator } from '../translator/helpers.ts';
-import { asTrackedBxl, type CaughtFallback } from '../translator/translate.ts';
+import {
+  asTrackedBxl,
+  type CaughtFallback,
+  type UndefinedWhen,
+} from '../translator/translate.ts';
 import {
   canonical,
   exportedRefOf,
@@ -30,7 +34,8 @@ import {
   type Literal,
   type PassedHelper,
 } from './formula-reasons.ts';
-import { isDefinition, isUnread } from './reasons.ts';
+import { MemberReads } from './member-read.ts';
+import { isDefinition, isUnread, mayHideField } from './reasons.ts';
 import type { ComputedField, ResolvedHelper, Taint } from './types.ts';
 
 // What can be said of a formula from its source and its helpers' alone, so it
@@ -47,6 +52,8 @@ interface ReadFormula {
   as?: Target;
   shape?: Lineage;
   caught?: CaughtFallback;
+  // On a JavaScript body, which reads it converts where they may be `undefined`.
+  converts?: UndefinedWhen;
 }
 
 type RefOf = (target: Target) => CodeRef | undefined;
@@ -106,10 +113,12 @@ export class HelperTable {
 export class FormulaResolver {
   #graph: ClassGraph;
   #translator: HelperTranslator;
+  #memberReads: MemberReads;
   #formulas = new Map<FormulaIR | Unread, Promise<ReadFormula>>();
 
   constructor(graph: ClassGraph) {
     this.#graph = graph;
+    this.#memberReads = new MemberReads(graph);
     this.#translator = new HelperTranslator(
       (specifier, from) => graph.importedModule(specifier, from),
       [],
@@ -128,10 +137,59 @@ export class FormulaResolver {
     if (!formula) {
       return [];
     }
-    let { reasons, as } = await this.#read(formula, field, ir);
+    let { reasons, analysis, as, converts } = await this.#read(
+      formula,
+      field,
+      ir,
+    );
+    // An authored formula reads `null` there in the browser too.
+    if (isUnread(formula) && analysis) {
+      let { reads } = analysis;
+      let { span } = formula;
+      if (await this.#memberReads.readsMember(lineage.classes[0], reads)) {
+        reasons = [...reasons, { code: 'reads-getter', ir, span }];
+      } else if (await this.#convertsUndeclared(lineage, reads, converts)) {
+        reasons = [...reasons, { code: 'converts-undeclared', ir, span }];
+      }
+    }
     return as?.kind === 'class' && !canName(as, fields)
       ? [...reasons, { code: 'bxl-options', ir, span: formula.span }]
       : reasons;
+  }
+
+  // Whether JavaScript converts a value read from a name that no class of the
+  // type declares.
+  async #convertsUndeclared(
+    lineage: Lineage,
+    reads: string[],
+    converts: UndefinedWhen | undefined,
+  ): Promise<boolean> {
+    if (converts) {
+      for (let path of converts === true ? reads : converts) {
+        if (await this.#leadsToUndeclared(lineage, path)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async #leadsToUndeclared(start: Lineage, path: string): Promise<boolean> {
+    let from: Lineage | undefined = start;
+    for (let name of path === '' ? [] : path.split('.')) {
+      if (!from || isPrimitive(from)) {
+        return false;
+      }
+      let fields: Map<string, ResolvedField> | undefined = await orUnresolved(
+        this.#graph.fields(from),
+      );
+      let field: ResolvedField | undefined = fields?.get(name);
+      if (!field) {
+        return fields !== undefined && declaresAllItsFields(from);
+      }
+      from = field.type?.lineage;
+    }
+    return false;
   }
 
   // The `computed` entry of a definition's field, whose helpers it adds to
@@ -308,12 +366,15 @@ export class FormulaResolver {
         ],
       ),
     );
+    let built = await this.#shapeOf(as, ir);
     return {
       literal,
       helpers,
       ...analyzeFormula(literal, helpers, at),
-      ...(await this.#shapeOf(as, ir)),
+      // An object returned for a primitive field is the value itself.
+      ...(built.shape && isPrimitive(built.shape) ? {} : built),
       ...(translation.caught ? { caught: translation.caught } : {}),
+      converts: translation.converts,
     };
   }
 
@@ -418,10 +479,15 @@ export class FormulaResolver {
         // A primitive's value is plain data, whatever is in it.
         return taint;
       }
-      let resolved: ResolvedField | undefined =
-        from && (await orUnresolved(this.#graph.fields(from)))?.get(name);
+      let fields: Map<string, ResolvedField> | undefined =
+        from && (await orUnresolved(this.#graph.fields(from)));
+      let resolved: ResolvedField | undefined = fields?.get(name);
       if (!resolved) {
-        return unresolved(at);
+        // A name that no class of a type declares reads as `null`, as
+        // JavaScript reads `undefined`. A linked card or a contained value may
+        // be of a subtype that has the field, which the run then reads, or that
+        // has a getter by that name, which taints the run.
+        return fields && declaresAllItsFields(from!) ? taint : unresolved(at);
       }
       taint = worseTaint(
         taint,
@@ -630,6 +696,11 @@ function canName(node: ClassNode, fields: Map<string, ResolvedField>) {
 
 function isContained({ call }: FieldIR): boolean {
   return call === 'contains' || call === 'containsMany';
+}
+
+// Whether a name that no class of a type declares is one the type lacks.
+function declaresAllItsFields({ classes, end }: Lineage): boolean {
+  return end === 'base-def' && !classes.some(mayHideField);
 }
 
 function unresolved(path: string): Taint {

@@ -290,10 +290,15 @@ module('Integration | sign-in', function (hooks) {
         'Enter your email address or username.',
       );
       assert.strictEqual(fieldError('password'), 'Enter your password.');
+      let icon = (field: string) =>
+        `[data-test-secure-field="${field}"] [data-test-pretui-text-control-icon="danger"]`;
+      assert.dom(icon('username')).exists('its error icon is inside the field');
+      assert.dom(icon('password')).exists();
       await fillIn('[data-test-secure-username]', 'someone');
       assert
         .dom('[data-test-secure-username]')
         .doesNotHaveAttribute('aria-invalid', 'typing clears it');
+      assert.dom(icon('username')).doesNotExist('typing clears the icon');
       await click('[data-test-secure-password-submit]');
       assert.dom('[data-test-secure-password]').isFocused();
       assert.strictEqual(fieldError('password'), 'Enter your password.');

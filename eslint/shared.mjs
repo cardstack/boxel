@@ -221,6 +221,7 @@ export const NO_USER_JS_IN_NODE_RULES = {
 // UI replacement. They stay in boxel-ui for user-realm cards. A family whose
 // callers have all moved adds a line here.
 const DEPRECATED_BOXEL_UI_COMPONENTS = [
+  ['RadioInput', 'radio-input', 'Pret UI RadioGroup'],
   ['TabbedHeader', 'tabbed-header', 'Pret UI Tabs and your own header markup'],
   ['ViewSelector', 'view-selector', 'Pret UI SegmentedControl'],
 ];

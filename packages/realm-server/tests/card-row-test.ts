@@ -185,6 +185,7 @@ import DateTimeField from '@cardstack/base/datetime';
 import { bxl, fx } from '@cardstack/bxl';
 import { Line, Money, TaxedMoney } from './fields';
 import { Person } from './person';
+import { CodeRefField } from './refs';
 
 export class Item extends FieldDef {
   static displayName = 'Item';
@@ -410,6 +411,11 @@ export class Built extends CardDef {
   @field orNulls = containsMany(Money, {
     computeVia: function (this: Built) {
       return this.on ? [new Money({ amount: 1 })] : null;
+    },
+  });
+  @field ref = contains(CodeRefField, {
+    computeVia: function (this: Built) {
+      return { module: './spinner', name: this.on ? 'Slider' : 'Spinner' };
     },
   });
 }
@@ -850,6 +856,10 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     colors: [{ hasAlpha: true }, {}, { hasAlpha: null }],
     pages: [{ isInteractive: true }, {}, { isInteractive: null }],
     files: [{ path: 'src/a.ts' }, { path: 'src/' }, { path: '/' }, {}],
+  }),
+  'computeds/component-spec.json': card('@cardstack/base/spec', 'Spec', {
+    ref: { module: '@cardstack/boxel-ui/components', name: 'CardContainer' },
+    specType: 'component',
   }),
   'computeds/spec.json': card('@cardstack/base/spec', 'Spec', {
     ref: { module: '../computeds', name: 'Item' },
@@ -1740,6 +1750,40 @@ export class Contact extends CardDef {
     assert.strictEqual(listed.searchDoc.first, 'Oslo');
   });
 
+  test('tests the types of stored values as the JavaScript does', async function (assert) {
+    let modules = {
+      'task.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import BigIntegerField from '@cardstack/base/big-integer';
+import DateField from '@cardstack/base/date';
+import NumberField from '@cardstack/base/number';
+export class Task extends CardDef {
+  @field due = contains(DateField);
+  @field size = contains(NumberField);
+  @field serial = contains(BigIntegerField);
+  @field types = contains(StringField, {
+    computeVia: function (this: Task) {
+      return [
+        this.due instanceof Date ? 'date' : typeof this.due === 'string' ? 'text' : 'none',
+        typeof this.size === 'number' ? 'number' : 'none',
+        typeof this.serial === 'bigint' ? 'bigint' : 'none',
+      ].join(' ');
+    },
+  });
+}
+`,
+    };
+    let rowOf = (attributes: Record<string, unknown>) =>
+      computeCardRow(
+        inputFor('a.json', card('./task', 'Task', attributes), modules),
+      );
+    let full = await rowOf({ due: '2026-12-30', size: 0, serial: '10' });
+    assert.strictEqual(full.searchDoc.types, 'date number bigint');
+    let empty = await rowOf({});
+    assert.strictEqual(empty.searchDoc.types, 'none none none');
+    assert.deepEqual(empty.undefinedReads, []);
+  });
+
   test('leaves out a computed field that depends on a query', async function (assert) {
     let { attributes } = await cellsOf('computeds/full.json');
     assert.false('similarCount' in attributes);
@@ -1783,14 +1827,17 @@ import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/
 export class Game extends CardDef {
   @field nick = contains(StringField);
   @field home = linksTo(() => Game, { query: { filter: { eq: { nick: 'Home' } } } });
-  get area() { return 'North'; }
-  get zone() { return 'North'; }
+  @field place = linksTo(() => Place);
   @field byArea = contains(StringField, {
-    computeVia: function (this: Game) { return this.nick ? this.area : this.home?.nick; },
+    computeVia: function (this: Game) { return this.nick ? this.place?.area : this.home?.nick; },
   });
   @field byZone = contains(StringField, {
-    computeVia: function (this: Game) { return this.nick ? this.zone : this.home?.nick; },
+    computeVia: function (this: Game) { return this.nick ? this.place?.zone : this.home?.nick; },
   });
+}
+export class Place extends CardDef {
+  @field area = makeField();
+  @field zone = makeField();
 }
 `,
     };
@@ -1801,6 +1848,105 @@ export class Game extends CardDef {
       assert.false(name in serialized.data.attributes!, name);
       assert.false(name in searchDoc, name);
     }
+  });
+
+  test('reads a name no type declares as nothing, and as a value where the linked card has such a field', async function (assert) {
+    let modules = {
+      'slide.gts': `
+import { CardDef, FieldDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { bxl, jq } from '@cardstack/bxl';
+export class Slide extends CardDef {
+  @field heading = contains(StringField);
+  @field next = linksTo(() => Slide);
+  @field cardTitle = contains(StringField, {
+    computeVia: function (this: Slide) { return this.cardInfo?.title ?? this.heading ?? 'Untitled'; },
+  });
+  @field onlyUndeclared = contains(StringField, {
+    computeVia: function (this: Slide) { return this.cardInfo?.title; },
+  });
+  @field nextNote = contains(StringField, {
+    computeVia: bxl(jq\`.next.note // "none"\`),
+  });
+}
+export class NotedSlide extends Slide {
+  @field note = contains(StringField);
+}
+export class Inner extends FieldDef { @field a = contains(StringField); }
+export class GetterInner extends Inner { get deco() { return 'Getter'; } }
+export class GetterSlide extends Slide { get note() { return 'Getter'; } }
+export class Reader extends Slide {
+  @field inner = contains(Inner);
+  @field viaLink = contains(StringField, {
+    computeVia: function (this: Reader) { return this.next?.note ?? 'none'; },
+  });
+  @field viaContains = contains(StringField, {
+    computeVia: function (this: Reader) { return this.inner?.deco ?? 'none'; },
+  });
+  @field through = contains(StringField, {
+    computeVia: bxl(jq\`.viaLink\`),
+  });
+}
+`,
+    };
+    let links = linksOf({
+      'noted.json': card('./slide', 'NotedSlide', { note: 'Pause' }),
+      'plain.json': card('./slide', 'Slide'),
+      'getter.json': card('./slide', 'GetterSlide'),
+    });
+    let rowOf = (attributes: Record<string, unknown>, next: string) =>
+      computeCardRow({
+        ...inputFor(
+          'a.json',
+          card('./slide', 'Slide', attributes, { next: link(next) }),
+          modules,
+        ),
+        pass: passOf(links, modules),
+      });
+    let { serialized, searchDoc, undefinedReads } = await rowOf(
+      { heading: 'Intro' },
+      './noted',
+    );
+    assert.strictEqual(serialized.data.attributes!.cardTitle, 'Intro');
+    assert.strictEqual(searchDoc.cardTitle, 'Intro');
+    assert.strictEqual(serialized.data.attributes!.nextNote, 'Pause');
+    assert.deepEqual(undefinedReads, ['onlyUndeclared']);
+
+    let bare = await rowOf({}, './plain');
+    assert.strictEqual(bare.serialized.data.attributes!.cardTitle, 'Untitled');
+    assert.strictEqual(bare.serialized.data.attributes!.nextNote, 'none');
+
+    // JavaScript reads the getter of the class the value has, which Node can't.
+    let readerOf = async (next: string, inner: string) => {
+      let { serialized } = await computeCardRow({
+        ...inputFor(
+          'a.json',
+          card(
+            './slide',
+            'Reader',
+            { inner: {} },
+            { next: link(next) },
+            { inner: { adoptsFrom: { module: './slide', name: inner } } },
+          ),
+          modules,
+        ),
+        pass: passOf(links, modules),
+      });
+      let { viaLink, viaContains, through, nextNote } =
+        serialized.data.attributes!;
+      return { viaLink, viaContains, through, nextNote };
+    };
+    assert.deepEqual(await readerOf('./plain', 'Inner'), {
+      viaLink: 'none',
+      viaContains: 'none',
+      through: 'none',
+      nextNote: 'none',
+    });
+    assert.deepEqual(await readerOf('./getter', 'GetterInner'), {
+      viaLink: undefined,
+      viaContains: undefined,
+      through: undefined,
+      nextNote: 'none',
+    });
   });
 
   test("leaves out the base realm's computed fields that read one that depends on a query", async function (assert) {
@@ -1859,6 +2005,18 @@ export class Game extends CardDef {
     assert.false('orNull' in attributes);
     assert.deepEqual(attributes.orNothing, { amount: null, currency: null });
     assert.strictEqual(attributes.orNulls, null);
+    assert.deepEqual(attributes.ref, {
+      module: `${REALM}computeds/spinner`,
+      name: 'Spinner',
+    });
+  });
+
+  test('gives the address of a package component a spec names as a tab does', async function (assert) {
+    let { attributes } = await cellsOf('computeds/component-spec.json');
+    assert.strictEqual(
+      attributes.moduleHref,
+      'https://packages/@cardstack/boxel-ui/components',
+    );
   });
 
   test('tells an undefined from a null of the JavaScript through loops', async function (assert) {
