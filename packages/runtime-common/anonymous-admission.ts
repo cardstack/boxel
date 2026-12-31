@@ -153,6 +153,14 @@ export const ANONYMOUS_STYLESHEET: AnonymousDispatch = {
   operations: ['read', 'query'],
   counted: 'never',
 };
+// A card's declared capture, served to a caller who isn't signed in only as
+// the card's render as such a visitor drew it (ADR 062 §1.2), which that
+// render makes only where a grant opens the card to them. It streams stored
+// bytes, so it is counted once served, as a file's bytes are.
+export const ANONYMOUS_CAPTURE: AnonymousDispatch = {
+  operations: ['read'],
+  counted: 'once-served',
+};
 // An automation's status and runs, the realm's automations, and the webhooks
 // an automation may name. A caller who isn't signed in is admitted wherever
 // the policy opens `read` or `query` to such callers, on any type, since a

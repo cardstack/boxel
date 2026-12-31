@@ -5550,10 +5550,10 @@ function entryModeOf(method: string): EntryMode {
 // router route registers (see `#chooseRoute`). Each catch-all declares one
 // per entry mode.
 //
-// The capture serve (`CAPTURE_SERVE`), a `GET` only, which the ACL alone
-// admits a caller to, and the hashed stylesheet serve, a `GET` only, which is
-// served from its procedure (`readScopedCSS`), are declared beside the source
-// read, which reaches both on their paths (see `readFileFor`).
+// The capture serve (`CAPTURE_SERVE`), a `GET` only, and the hashed
+// stylesheet serve, a `GET` only, which is served from its procedure
+// (`readScopedCSS`), are declared beside the source read, which reaches both
+// on their paths (see `readFileFor`).
 //
 // A file the realm is part-way through writing, which is never served: its
 // `HEAD` is coarse-read-only, as the fallback serve's of the root is.
@@ -13401,8 +13401,8 @@ export class Realm {
     // table: the router keys routes on the Accept header, and the browser
     // requests this route must serve (`<img>` loads, og:image fetches)
     // send `image/*`-shaped Accept values that match no supported mime
-    // type. Placed after the authorization check so the route inherits
-    // realm-read auth exactly like any realm resource. GET only — the check
+    // type. Placed after the authorization check, whose outcome the route
+    // consumes (see `CAPTURE_SERVE`). GET only — the check
     // exempts HEAD from auth realm-wide, so admitting HEAD here would
     // hand unauthenticated callers an existence/size/content-hash oracle
     // over a private realm's captures; no consumer of this route (image
@@ -15497,8 +15497,9 @@ export class Realm {
   // the only public reference — MediaCache hashes surface solely as ETags —
   // so a re-capture changes what the URL serves, never the URL itself.
   //
-  // Beyond realm read (enforced by Clear before dispatch), the
-  // captured instance or file must be live: this gives per-instance ACLs a
+  // Beyond realm read (enforced by Clear before dispatch, except for a caller
+  // the realm ACL declines whose read the realm's policy may decide, served
+  // only as described below), the captured instance or file must be live: this gives per-instance ACLs a
   // place to land, and captures of a deleted source stop serving the moment
   // its index tombstone appears, ahead of GC reclaiming their artifacts. The
   // gate is a narrow index read that returns the live row's generation for
@@ -15525,8 +15526,15 @@ export class Realm {
     if (stagedRefusal) {
       return stagedRefusal;
     }
+    // A caller the realm ACL declined reaches the serve only where the
+    // realm's policy may open a card to them (`CAPTURE_SERVE`). What they are
+    // answered depends on the credential, so it varies on it, misses
+    // included: a reader whose browser first asked without one must not be
+    // answered from that.
+    let declined = this.#coarseDeclined(requestContext) === 'all';
+    let declinedVary = declined ? ['Authorization'] : undefined;
     if (!this.#mediaCacheAdapter) {
-      return mediaCacheMissResponse({ requestContext });
+      return mediaCacheMissResponse({ requestContext, varyOn: declinedVary });
     }
     let requestStart = Date.now();
     let instanceURL = this.paths.fileURL(
@@ -15553,6 +15561,17 @@ export class Realm {
     // manifest — a different addressing form from the capture-spec params,
     // so mixing them is a request with two contradictory identities.
     let name = searchParams.get('name');
+    // A declined caller is served only a card's declared capture drawn as a
+    // visitor who isn't signed in, which that render draws only where a grant
+    // opens the card to them: never a capture asked for by its parameters, which is drawn as
+    // the realm, nor a file's, which no grant here judges, and nothing to a
+    // signed-in caller. The picture isn't put to the grants that admitted
+    // this caller, so an address that one grant's blocklist refuses still
+    // sees the picture of a card that grant opens, when another grant lets
+    // that address in.
+    if (declined && (name === null || requestContext.authenticatedUser)) {
+      return mediaCacheMissResponse({ requestContext, varyOn: declinedVary });
+    }
     if (name !== null) {
       let extraParams = [...new Set(searchParams.keys())].filter(
         (key) => key !== 'name',
@@ -15606,8 +15625,11 @@ export class Realm {
       }
       let variesByReader =
         Boolean(requestContext.authenticatedUser) || visitorEpoch !== undefined;
-      let varyOn = variesByReader ? ['Authorization'] : undefined;
+      let varyOn = variesByReader || declined ? ['Authorization'] : undefined;
       let readInstance = async () => {
+        if (declined && visitorEpoch === undefined) {
+          return undefined;
+        }
         let row =
           visitorEpoch !== undefined
             ? await this.#realmIndexQueryEngine.livePubliclyReadableInstanceCaptures(
@@ -15624,9 +15646,11 @@ export class Realm {
           await this.#realmIndexQueryEngine.liveFileCaptures(rawFileURL);
         return row && ({ kind: 'file', ...row } as const);
       };
-      let reads = urlNamesFile(rawFileURL)
-        ? [readFileRow, readInstance]
-        : [readInstance, readFileRow];
+      let reads = declined
+        ? [readInstance]
+        : urlNamesFile(rawFileURL)
+          ? [readFileRow, readInstance]
+          : [readInstance, readFileRow];
       // The first live row whose manifest holds the name wins — a URL both
       // rows answer to (a `.json` file that is also a card) must resolve to
       // the row that actually captured this slot, not 404 against the other
@@ -15685,6 +15709,9 @@ export class Realm {
         contentType: entry.contentType as CaptureContentType,
       };
       let serveStart = Date.now();
+      // A caller who isn't signed in is counted for the picture once it is
+      // served, a revalidation included.
+      servedAnonymous(requestContext);
       let response = await serveMediaCacheEntry({
         request,
         requestContext,

@@ -89,16 +89,16 @@ const readProbes: Probe[] = [
     send: (r) => r.get('/_mtimes').set('Accept', SupportedMimeType.Mtimes),
   },
   {
-    label: 'GET /_capture/',
-    consumes: false,
-    send: (r) => r.get('/_capture/person-1').set('Accept', 'image/png'),
-  },
-  {
     label: 'GET a directory listing',
     consumes: false,
     send: (r) => r.get('/').set('Accept', SupportedMimeType.DirectoryListing),
   },
   // Routes that consume it.
+  {
+    label: 'GET /_capture/',
+    consumes: true,
+    send: (r) => r.get('/_capture/person-1').set('Accept', 'image/png'),
+  },
   {
     label: 'GET /_info',
     consumes: true,

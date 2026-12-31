@@ -755,6 +755,14 @@
       "vary": "Accept",
       "x-boxel-realm-url": "<realm>/"
     },
+    "e7ea4bcf51": {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
+      "cache-control": "private, max-age=60",
+      "content-type": "text/plain; charset=utf-8",
+      "vary": "Accept, Authorization",
+      "x-boxel-realm-url": "<realm>/"
+    },
     "ec46b0922a": {
       "access-control-allow-origin": "*",
       "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
@@ -21475,6 +21483,17 @@
       ],
       "telemetry": []
     },
+    "b657de4bd2": {
+      "status": 404,
+      "headers": "e7ea4bcf51",
+      "body": "Not Found",
+      "logs": [
+        "info realm:requests: <-- GET image/png <realm>/_capture/person-1",
+        "warn realm: auth failed for GET <realm>/_capture/person-1 (accept: image/png) missing auth header",
+        "info realm:requests: --> GET image/png <realm>/_capture/person-1: 404 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b6805b2a1a": {
       "status": 401,
       "headers": "891dcf7373",
@@ -24369,6 +24388,17 @@
         "info diagnostic-render: diagnostic session a-mint presented on GET <realm>/_publishability as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
         "info realm: publishability for <realm>/: drained incremental indexing in <n>ms; 2 instances scanned, 0 error rows, 0 private-dependency violations, publishable=true indexPending=false",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_publishability: 200 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "cfd4b6329d": {
+      "status": 404,
+      "headers": "e7ea4bcf51",
+      "body": "Not Found",
+      "logs": [
+        "info realm:requests: <-- GET image/png <realm>/_capture/person-1",
+        "warn realm: auth failed for GET <realm>/_capture/person-1 (accept: image/png), for user @matrix-stranger:localhost permissions insufficient. requires read, but user permissions: []",
+        "info realm:requests: --> GET image/png <realm>/_capture/person-1: 404 dur=<n>"
       ],
       "telemetry": []
     },
@@ -34738,13 +34768,13 @@
         "capture-URL token: reader": "89433b9a0f",
         "delegated session: reader, another realm": "ff774a693d",
         "delegated session: reader, this realm": "2b99d575c4",
-        "delegation signature": "c3166922b1",
+        "delegation signature": "b657de4bd2",
         "diagnostic session: reader": "e8337c0f2d",
         "failed token: JWT-shaped": "8337a6775d",
         "failed token: not a JWT": "812ca3a8ab",
         "Grafana secret": "32e3013fdc",
         "monitoring token": "812ca3a8ab",
-        "none": "c3166922b1",
+        "none": "b657de4bd2",
         "OAuth tab token: capture": "335e9d19cf",
         "OAuth tab token: run-command": "9b856c2552",
         "OAuth tab token: run-command, boxel:spend-credit": "9b856c2552",
@@ -34759,7 +34789,7 @@
         "realm session: reader": "2b99d575c4",
         "realm session: revoked": "40a5ffc5ee",
         "realm session: stale permissions": "1b9f2081ea",
-        "realm session: stranger": "01a9825392",
+        "realm session: stranger": "cfd4b6329d",
         "realm session: writer": "2b99d575c4",
         "realm-internal": "9fac84534d",
         "realm-server session: expired": "722efac001",
@@ -34768,7 +34798,7 @@
         "realm-server session: revoked": "40a5ffc5ee",
         "realm's own Matrix user": "2b99d575c4",
         "render session: owner": "2b99d575c4",
-        "webhook signature": "c3166922b1"
+        "webhook signature": "b657de4bd2"
       },
       "GET /_card-dependencies": {
         "assume-user: realm's own user as reader": "d84312d787",

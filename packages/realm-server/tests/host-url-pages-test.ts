@@ -221,6 +221,46 @@ const POSTER_MODULE = `
 `;
 const MAGENTA: [number, number, number] = [255, 0, 254];
 
+// The governed site's posters: a Home, which its policy opens to visitors,
+// and a card it doesn't open. Each declares a capture that shows a magenta
+// block where it links to a card.
+const BILLBOARD_MODULE = `
+  import { field, linksTo, CardDef, Component, type CaptureSpec } from "@cardstack/base/card-api";
+  import { Home } from "./home";
+  const POSTER: Record<string, CaptureSpec> = {
+    poster: { format: 'isolated', width: 200, height: 100, useAsThumbnail: true },
+  };
+  class PosterView extends Component<typeof Billboard> {
+    <template>
+      <div class="poster">
+        {{#if @model.memo}}<div class="memo"></div>{{/if}}
+      </div>
+      <style scoped>
+        .poster {
+          width: 100vw;
+          height: 100vh;
+          background: rgb(255, 255, 255);
+        }
+        .memo {
+          width: 100%;
+          height: 50%;
+          background: rgb(255, 0, 254);
+        }
+      </style>
+    </template>
+  }
+  export class Billboard extends Home {
+    @field memo = linksTo(() => CardDef);
+    static isolated = PosterView;
+    static captures = POSTER;
+  }
+  export class Placard extends CardDef {
+    @field memo = linksTo(() => CardDef);
+    static isolated = PosterView;
+    static captures = POSTER;
+  }
+`;
+
 const MEMBER_MODULE = `
   import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
@@ -303,6 +343,7 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
                 'secret.gts',
                 'shelf.gts',
                 'report.gts',
+                'billboard.gts',
               ],
             },
           ],
@@ -438,6 +479,27 @@ module(basename(import.meta.filename), function (hooks) {
                 attributes: { headline: 'Outer page' },
                 relationships: { kept: { links: { self: './front' } } },
                 meta: { adoptsFrom: { module: './front', name: 'Front' } },
+              },
+            }),
+            'billboard.gts': BILLBOARD_MODULE,
+            // Each links to a card visitors may not read.
+            'billboard.json': JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { headline: 'Billboard' },
+                relationships: { memo: { links: { self: './secret' } } },
+                meta: {
+                  adoptsFrom: { module: './billboard', name: 'Billboard' },
+                },
+              },
+            }),
+            'placard.json': JSON.stringify({
+              data: {
+                type: 'card',
+                relationships: { memo: { links: { self: './secret' } } },
+                meta: {
+                  adoptsFrom: { module: './billboard', name: 'Placard' },
+                },
               },
             }),
             'report.gts': REPORT_MODULE,
@@ -1369,8 +1431,8 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(markup(unhosted.text).includes('Realm markup'));
   });
 
-  // Asks for a capture until it answers 200, as the render jobs that draw it
-  // run in the background.
+  // Asks for a capture until it answers anything but the 404 of a capture
+  // not drawn yet, as the render jobs that draw it run in the background.
   async function captureOnceServed(
     path: string,
     { host, authorization }: { host?: string; authorization?: string } = {},
@@ -1381,7 +1443,7 @@ module(basename(import.meta.filename), function (hooks) {
       if (host) req = req.set('Host', host);
       if (authorization) req = req.set('Authorization', authorization);
       let response = await req;
-      if (response.status === 200 || Date.now() > deadline) {
+      if (response.status !== 404 || Date.now() > deadline) {
         return response;
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1484,6 +1546,163 @@ module(basename(import.meta.filename), function (hooks) {
     let unhosted = await request.get(POSTER_CAPTURE);
     assert.strictEqual(unhosted.status, 200, unhosted.text);
     assert.true(magentaCoverage(unhosted.headers.etag) > 0.2);
+  });
+
+  function ownerOfGoverned() {
+    return `Bearer ${createJWT(governedRealm(), OWNER, ['read', 'write', 'realm-owner'])}`;
+  }
+
+  const GOVERNED_PATH = new URL(GOVERNED).pathname;
+  const BILLBOARD_CAPTURE = `${GOVERNED_PATH}_capture/billboard?name=poster`;
+
+  test("a page's og:image in a realm whose policy alone opens its card to visitors is served to them, drawn as a visitor, while a signed-in reader is served the realm's own", async function (assert) {
+    let response = await pageOnceRendered('/billboard', GOVERNED_HOST, (text) =>
+      text.includes('og:image'),
+    );
+    let ogImage = attr(
+      response.text,
+      /<meta property="og:image"[^>]*>/,
+      'content',
+    );
+    assert.true(
+      Boolean(ogImage?.includes('_capture/billboard?name=poster')),
+      `the page's og:image is the card's poster capture: ${ogImage}`,
+    );
+    let url = new URL(ogImage!);
+    let visitor = await captureOnceServed(`${url.pathname}${url.search}`, {
+      host: url.host,
+    });
+    assert.strictEqual(
+      visitor.status,
+      200,
+      `a visitor is served a capture: ${visitor.status} ${visitor.text}`,
+    );
+    assert.strictEqual(
+      magentaCoverage(visitor.headers.etag),
+      0,
+      'the picture a visitor gets leaves out the card they may not read',
+    );
+    let direct = await request.get(BILLBOARD_CAPTURE);
+    assert.strictEqual(direct.status, 200, 'and on the realm URL too');
+    assert.strictEqual(magentaCoverage(direct.headers.etag), 0);
+    assert.true(
+      /\bAuthorization\b/.test(direct.headers.vary ?? ''),
+      'a shared cache keys the picture on the credential',
+    );
+
+    let owner = await captureOnceServed(BILLBOARD_CAPTURE, {
+      authorization: ownerOfGoverned(),
+    });
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.true(
+      magentaCoverage(owner.headers.etag) > 0.2,
+      "the realm's own picture, which a signed-in reader gets, shows it",
+    );
+  });
+
+  test("a visitor is served no capture in a realm whose policy alone opens it but a card it doesn't open, by parameters, or to a signed-in non-member", async function (assert) {
+    // The realm's own pictures exist for each of these.
+    let ownersPlacard = await captureOnceServed(
+      `${GOVERNED_PATH}_capture/placard?name=poster`,
+      { authorization: ownerOfGoverned() },
+    );
+    assert.strictEqual(ownersPlacard.status, 200, ownersPlacard.text);
+    let visitorsBillboard = await captureOnceServed(BILLBOARD_CAPTURE);
+    assert.strictEqual(visitorsBillboard.status, 200);
+
+    let placard = await request.get(
+      `${GOVERNED_PATH}_capture/placard?name=poster`,
+    );
+    assert.strictEqual(
+      placard.status,
+      404,
+      "a card the realm's policy doesn't open has no picture for visitors",
+    );
+    assert.true(
+      String(placard.headers.vary).includes('Authorization'),
+      `a reader whose browser first asked without a credential is not answered from this: ${placard.headers.vary}`,
+    );
+    let byParameters = await request.get(
+      `${GOVERNED_PATH}_capture/billboard?format=isolated&width=200&height=100`,
+    );
+    assert.strictEqual(
+      byParameters.status,
+      404,
+      'a capture asked for by its parameters is drawn as the realm, so it is not served to a visitor',
+    );
+    let nonMember = await request
+      .get(BILLBOARD_CAPTURE)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), '@stranger:localhost', [])}`,
+      );
+    assert.strictEqual(
+      nonMember.status,
+      404,
+      'a signed-in caller who may not read the realm is served nothing',
+    );
+  });
+
+  test("a visitor is served no capture once the realm's policy stops opening its card to them, while a signed-in reader still is", async function (assert) {
+    let before = await captureOnceServed(BILLBOARD_CAPTURE);
+    assert.strictEqual(before.status, 200, 'served before');
+
+    // The same policy without the grants that open Home cards to visitors.
+    let policy = JSON.parse(GOVERNED_POLICY_CARD);
+    policy.data.attributes.rules = policy.data.attributes.rules.filter(
+      (rule: { targetType?: { name?: string } }) =>
+        rule.targetType?.name !== 'Home',
+    );
+    let org = realms.find((realm) => realm.url === ORG)!;
+    await org.write('policies/governed-site.json', JSON.stringify(policy));
+    await org.indexing();
+
+    // The policy still opens Workspace cards to visitors, so they are let in
+    // to ask, and answered as for a picture that doesn't exist.
+    let after = await request.get(BILLBOARD_CAPTURE);
+    assert.strictEqual(
+      after.status,
+      404,
+      'the picture drawn while the card was open is not served',
+    );
+
+    // Waits for the card's render as a visitor under the realm's new epoch,
+    // which ends without a copy, since visitors may no longer read it.
+    await reconcilePrerenderedHtml(db, queuePublisher);
+    let deadline = Date.now() + 60_000;
+    for (;;) {
+      let [row] = (await query(db, [
+        `SELECT ph.publicly_readable_prerender_status AS status
+           FROM prerendered_html ph
+           JOIN realm_publicly_readable_prerender_epoch e ON e.realm_url =`,
+        param(GOVERNED),
+        `WHERE ph.url =`,
+        param(`${GOVERNED}billboard.json`),
+        `AND ph.type = 'instance'
+           AND ph.publicly_readable_prerender_epoch = e.epoch`,
+      ])) as { status: string | null }[];
+      if (row || Date.now() > deadline) {
+        assert.notStrictEqual(
+          row?.status,
+          'rendered',
+          'the render as a visitor under the new policy makes no copy',
+        );
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    let later = await request.get(BILLBOARD_CAPTURE);
+    assert.strictEqual(
+      later.status,
+      404,
+      'nor once the realm has rendered its cards as a visitor again',
+    );
+
+    let owner = await request
+      .get(BILLBOARD_CAPTURE)
+      .set('Authorization', ownerOfGoverned());
+    assert.strictEqual(owner.status, 200, 'a signed-in reader still is');
+    assert.true(magentaCoverage(owner.headers.etag) > 0.2);
   });
 
   test("a file's page on a host URL is served no stored markup, since only the realm's own rendering of it exists", async function (assert) {

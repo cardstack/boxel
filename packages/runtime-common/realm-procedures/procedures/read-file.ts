@@ -29,6 +29,7 @@
 
 import {
   ANONYMOUS_BYTES_READ,
+  ANONYMOUS_CAPTURE,
   ANONYMOUS_STYLESHEET,
 } from '../../anonymous-admission.ts';
 import type { AnonymousRequest } from '../../card-operations/anonymous-request.ts';
@@ -118,14 +119,22 @@ export const READ_SCOPED_CSS: RealmDescriptor = {
 
 // The paths a source read reaches that no file serve answers, each judged as
 // the realm's dispatch on that path judges it: the capture serve, a `GET`
-// only, which the ACL alone admits a caller to, and a file the realm is part
-// way through writing, which is never served. Over HTTP the capture serve
-// answers its path with a capture (`capture` is its own `RealmAccess` call);
-// a source read of either finds nothing.
+// only, and a file the realm is part way through writing, which is never
+// served. Over HTTP the capture serve answers its path with a capture
+// (`capture` is its own `RealmAccess` call); a source read of either finds
+// nothing.
+//
+// The capture serve consumes the ACL's outcome, so a caller who isn't signed
+// in reaches it wherever the realm's policy opens `read` to such callers, and
+// a signed-in caller the ACL refuses reaches it wherever the realm names a
+// policy. It serves anyone the ACL declined only a card's capture drawn as a
+// visitor who isn't signed in, which exists only for a card a grant opens to
+// such visitors, and nothing to a signed-in caller (see
+// `Realm.serveCapture`).
 export const CAPTURE_SERVE: RealmDescriptor = {
   name: 'capture.serve',
   level: 'read',
-  posture: {},
+  posture: { consumesCoarseOutcome: true, anonymous: ANONYMOUS_CAPTURE },
 };
 export const PARTIAL_WRITE_PATH_READ: RealmDescriptor = {
   name: 'partial-write-path.read',
