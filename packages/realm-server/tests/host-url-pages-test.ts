@@ -6,6 +6,7 @@ import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
   bumpPubliclyReadablePrerenderEpoch,
+  DURING_PRERENDER_HEADER,
   logger,
   param,
   prerenderHtmlReconcile,
@@ -53,11 +54,17 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 //   under a path prefix on another host.
 // - Plain: everyone may read it, and its config has no routing rules. It is
 //   served at the root of one host.
+// Beside them, Pantry has no host URL. Only its owner may read it, and its
+// policy, in the Org realm, opens its Candle cards to visitors who aren't
+// signed in. Each candle links to its supplier's prices, which visitors may
+// not read.
 const GOVERNED = 'http://127.0.0.1:4444/governed-site/';
 const OPEN = 'http://127.0.0.1:4444/open-site/';
 const PLAIN = 'http://127.0.0.1:4444/plain-site/';
+const PANTRY = 'http://127.0.0.1:4444/pantry/';
 const ORG = 'http://127.0.0.1:4444/org/';
 const GOVERNED_POLICY = `${ORG}policies/governed-site`;
+const PANTRY_POLICY = `${ORG}policies/pantry`;
 const OWNER = '@owner:localhost';
 
 const GOVERNED_HOST = 'governed.localhost';
@@ -198,6 +205,39 @@ const MEMBER_MODULE = `
   }
 `;
 
+const PRICES_MODULE = `
+  import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  export class Prices extends CardDef {
+    @field note = contains(StringField);
+    static embedded = class Embedded extends Component<typeof this> {
+      <template>
+        <p data-prices><@fields.note /></p>
+      </template>
+    };
+    static fitted = this.embedded;
+    static isolated = this.embedded;
+  }
+`;
+
+// A candle draws its supplier's prices beside its name in every format.
+const CANDLE_MODULE = `
+  import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  export class Candle extends CardDef {
+    @field name = contains(StringField);
+    @field supplier = linksTo(() => CardDef);
+    static embedded = class Embedded extends Component<typeof this> {
+      <template>
+        <p data-candle><@fields.name /></p>
+        <div data-supplier><@fields.supplier @format="embedded" /></div>
+      </template>
+    };
+    static fitted = this.embedded;
+    static isolated = this.embedded;
+  }
+`;
+
 // The open site's config: a field match for its Member cards, and the card
 // it shows as its 404 page.
 function openRealmConfig() {
@@ -276,6 +316,36 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
   },
 });
 
+// Opens the Pantry's candles to visitors who aren't signed in, to read and to
+// search, and the candle's module their browser loads to draw them.
+const PANTRY_POLICY_CARD = JSON.stringify({
+  data: {
+    type: 'card',
+    attributes: {
+      rules: [
+        {
+          targetType: { module: `${PANTRY}candle`, name: 'Candle' },
+          grants: [
+            { operation: 'read', where: 'actor() == "anonymous"' },
+            { operation: 'query', where: 'actor() == "anonymous"' },
+          ],
+        },
+        {
+          targetType: TS_FILE_DEF,
+          grants: [
+            {
+              operation: 'readSource',
+              where: 'actor() == "anonymous"',
+              paths: ['candle.gts'],
+            },
+          ],
+        },
+      ],
+    },
+    meta: { adoptsFrom: REALM_POLICY },
+  },
+});
+
 // The governed site's config: its policy, a routing rule that serves the
 // About card at `/about`, and card id routes for the cards under `docs/` and
 // `team/`.
@@ -305,6 +375,15 @@ function attr(html: string, tagPattern: RegExp, name: string) {
   let tag = html.match(tagPattern)?.[0];
   return tag?.match(new RegExp(`${name}="([^"]*)"`))?.[1];
 }
+
+// The part of a search response these tests read.
+type SearchBody = {
+  included?: {
+    id: string;
+    type: string;
+    attributes?: { html?: string | null };
+  }[];
+};
 
 function hostConfig(html: string): Record<string, any> {
   let content = html.match(
@@ -409,6 +488,29 @@ module(basename(import.meta.filename), function (hooks) {
           permissions: { ...ownerOnly },
         },
         {
+          realmURL: new URL(PANTRY),
+          fileSystem: {
+            'realm.json': realmConfigCardJSON({
+              name: 'Pantry',
+              policy: PANTRY_POLICY,
+            }),
+            'candle.gts': CANDLE_MODULE,
+            'prices.gts': PRICES_MODULE,
+            'prices.json': card('./prices', 'Prices', {
+              note: 'Supplier prices: 4 EUR',
+            }),
+            'vanilla.json': JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { name: 'Vanilla candle' },
+                relationships: { supplier: { links: { self: './prices' } } },
+                meta: { adoptsFrom: { module: './candle', name: 'Candle' } },
+              },
+            }),
+          },
+          permissions: { ...ownerOnly },
+        },
+        {
           realmURL: new URL(OPEN),
           fileSystem: {
             'realm.json': openRealmConfig(),
@@ -449,6 +551,7 @@ module(basename(import.meta.filename), function (hooks) {
           fileSystem: {
             'realm.json': realmConfigCardJSON({ name: 'Org' }),
             'policies/governed-site.json': GOVERNED_POLICY_CARD,
+            'policies/pantry.json': PANTRY_POLICY_CARD,
             'memo.json': card(`${GOVERNED}secret`, 'Secret', {
               note: 'Org memo',
             }),
@@ -1223,6 +1326,137 @@ module(basename(import.meta.filename), function (hooks) {
       markup(after.text),
       0,
       'the markup rendered before the move is not served, though the search was just answered',
+    );
+  });
+
+  test("a visitor's search of a realm with no host URL that only its policy opens to them is served no markup, on the realm, across realms and in a render, while its owner keeps the realm's own", async function (assert) {
+    let candles = {
+      filter: { 'item.on': { module: `${PANTRY}candle`, name: 'Candle' } },
+    };
+    let realmSearch = () =>
+      request
+        .post(`${new URL(PANTRY).pathname}_search`)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY');
+    let markup = (body: SearchBody) =>
+      (body.included ?? [])
+        .filter((resource) => resource.type === 'html')
+        .map((resource) => resource.attributes?.html ?? '')
+        .join('');
+    let cards = (body: SearchBody) =>
+      (body.included ?? [])
+        .filter((resource) => resource.type === 'card')
+        .map((resource) => resource.id.replace(/^.*\//, ''));
+
+    for (let [route, visitor] of [
+      [
+        'the realm',
+        await realmSearch().set('X-Forwarded-For', '203.0.113.9').send(candles),
+      ],
+      [
+        'across realms',
+        await request
+          .post('/_federated-search')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('X-Forwarded-For', '203.0.113.9')
+          .send({ ...candles, realms: [PANTRY] }),
+      ],
+      [
+        // As the render of a page on a host URL that lists the candles
+        // searches, with no session (ADR 062 §1.1). What it is served is drawn
+        // into the page.
+        'in a render as a visitor',
+        await request
+          .post('/_federated-search')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set(DURING_PRERENDER_HEADER, '1')
+          .send({ ...candles, realms: [PANTRY] }),
+      ],
+    ] as const) {
+      assert.strictEqual(visitor.status, 200, visitor.text);
+      assert.strictEqual(
+        markup(visitor.body),
+        '',
+        `searching ${route}, no markup is served, so the supplier's prices the realm's own markup draws stay out`,
+      );
+      assert.deepEqual(
+        cards(visitor.body),
+        ['vanilla'],
+        `searching ${route}, the candle is still found, served as its data`,
+      );
+    }
+
+    let owner = await realmSearch()
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(
+          realms.find((realm) => realm.url === PANTRY)!,
+          OWNER,
+          ['read', 'write', 'realm-owner'],
+        )}`,
+      )
+      .send(candles);
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.true(
+      markup(owner.body).includes('Supplier prices: 4 EUR'),
+      "the owner is served the realm's own markup",
+    );
+  });
+
+  test("a visitor's search of a realm with a host URL that only its policy opens to them is served the markup rendered for visitors", async function (assert) {
+    let response = await request
+      .post('/_federated-search')
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Content-Type', 'application/json')
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('X-Forwarded-For', '203.0.113.9')
+      .send({
+        filter: {
+          'item.on': { module: `${GOVERNED}front`, name: 'Front' },
+          eq: { htmlQuery: { eq: { format: 'isolated' } } },
+        },
+        fields: { entry: ['html'] },
+        realms: [GOVERNED],
+      });
+    assert.strictEqual(response.status, 200, response.text);
+    let markup = ((response.body as SearchBody).included ?? [])
+      .filter((resource) => resource.type === 'html')
+      .map((resource) => resource.attributes?.html ?? '')
+      .join('');
+    assert.true(markup.includes('Front page'), 'the markup is served');
+    assert.false(
+      markup.includes('Vault content'),
+      "it is the copy rendered for visitors, not the realm's own",
+    );
+  });
+
+  test("a visitor's search of a realm with no host URL that everyone may read is served the realm's own markup", async function (assert) {
+    await query(db, [
+      `DELETE FROM realm_host_urls WHERE realm_id =`,
+      param(await realmIdFor(OPEN)),
+    ]);
+    let response = await request
+      .post('/_federated-search')
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Content-Type', 'application/json')
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('X-Forwarded-For', '203.0.113.9')
+      .send({
+        filter: { 'item.on': { module: `${OPEN}home`, name: 'Home' } },
+        fields: { entry: ['html'] },
+        realms: [OPEN],
+      });
+    assert.strictEqual(response.status, 200, response.text);
+    assert.true(
+      ((response.body as SearchBody).included ?? []).some(
+        (resource) => resource.type === 'html' && resource.attributes?.html,
+      ),
+      'the markup is served',
     );
   });
 

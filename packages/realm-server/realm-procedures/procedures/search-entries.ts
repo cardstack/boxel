@@ -975,7 +975,9 @@ async function prepare(
   // Likewise carried only when the declaration withholds a format, and never
   // on a render's search: that keeps every format's markup, since what it
   // draws becomes part of the embedding card's own prerendered HTML, which
-  // that card's own declarations govern. It folds into the cache key below
+  // that card's own declarations govern. (A realm with no host URL that only
+  // its policy opens to a visitor serves every format data-only even then;
+  // see `admittedOnlyByPolicy`.) It folds into the cache key below
   // with the rest of these, because the two are different response bodies.
   // An OAuth caller's search is never a render's, whatever it says: a tab
   // token's tab answers its caller with what it draws, and an access

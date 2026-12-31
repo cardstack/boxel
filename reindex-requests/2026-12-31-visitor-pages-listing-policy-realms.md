@@ -1,0 +1,3 @@
+A visitor who isn't signed in is no longer served the owner-rendered markup of a realm that has no host URL and opens its cards to them only through its policy. A page on a host URL whose card lists such a realm's cards with the search component (`@context.searchResultsComponent`) was rendered for visitors with that realm's own markup, which draws linked cards visitors may not read. Those pages keep it until they are rendered again.
+
+To check: on a host URL page whose card lists cards from a policy-governed realm with no host URL through the search component, the linked cards visitors may not read no longer appear in the page's HTML.
