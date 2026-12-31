@@ -869,6 +869,9 @@ importers:
       '@cardstack/bxl':
         specifier: workspace:*
         version: link:../bxl
+      '@cardstack/pretui':
+        specifier: workspace:*
+        version: link:../pretui
       '@cardstack/runtime-common':
         specifier: workspace:*
         version: link:../runtime-common
@@ -3595,9 +3598,6 @@ importers:
       '@cardstack/boxel-icons':
         specifier: workspace:*
         version: link:../boxel-icons
-      '@cardstack/boxel-ui':
-        specifier: workspace:*
-        version: link:../boxel-ui
       '@cardstack/bxl':
         specifier: workspace:*
         version: link:../bxl
@@ -3607,6 +3607,9 @@ importers:
       '@cardstack/local-types':
         specifier: workspace:*
         version: link:../local-types
+      '@cardstack/pretui':
+        specifier: workspace:*
+        version: link:../pretui
       '@cardstack/runtime-common':
         specifier: workspace:*
         version: link:../runtime-common
@@ -4659,6 +4662,9 @@ importers:
       '@cardstack/postgres':
         specifier: workspace:*
         version: link:../postgres
+      '@cardstack/pretui':
+        specifier: workspace:*
+        version: link:../pretui
       '@cardstack/realm-test-harness':
         specifier: workspace:*
         version: link:../realm-test-harness

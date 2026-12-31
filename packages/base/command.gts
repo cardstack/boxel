@@ -36,7 +36,7 @@ import {
   SearchEntriesResult,
   SearchEntrySummaryField,
 } from './commands/search-entry-result';
-import { eq, gt } from '@cardstack/boxel-ui/helpers';
+import { eq, gt } from '@cardstack/pretui/helpers';
 import { SignedCaptureLink } from '@cardstack/boxel-host/lib/signed-capture';
 
 export type ToolCallStatus = 'applied' | 'ready' | 'applying';

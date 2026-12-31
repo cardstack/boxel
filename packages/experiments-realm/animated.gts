@@ -22,7 +22,7 @@ import { CardDef } from '@cardstack/base/card-api';
 import { Component } from '@cardstack/base/card-api';
 
 import { BoxelContainer, IconButton } from '@cardstack/boxel-ui/components';
-import { gte, lte } from '@cardstack/boxel-ui/helpers';
+import { gte, lte } from '@cardstack/pretui/helpers';
 
 import User from '@cardstack/boxel-icons/user';
 import CirclePlus from '@cardstack/boxel-icons/circle-plus';

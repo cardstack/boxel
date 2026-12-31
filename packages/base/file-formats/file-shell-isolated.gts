@@ -8,7 +8,8 @@ import { on } from '@ember/modifier';
 import { htmlSafe } from '@ember/template';
 import { tracked } from '@glimmer/tracking';
 
-import { copyCardURLToClipboard, eq, gt } from '@cardstack/boxel-ui/helpers';
+import { eq, gt } from '@cardstack/pretui/helpers';
+import { copyCardURLToClipboard } from '@cardstack/boxel-ui/helpers';
 import { IconSearch } from '@cardstack/boxel-ui/icons';
 
 import { isSampledContentHash } from '@cardstack/runtime-common';

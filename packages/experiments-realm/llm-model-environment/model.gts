@@ -5,7 +5,7 @@ import {
   contains,
   linksTo,
 } from '@cardstack/base/card-api';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import { on } from '@ember/modifier';
 import { Component } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';

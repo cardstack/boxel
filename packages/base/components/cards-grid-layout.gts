@@ -3,7 +3,7 @@ import Component from '@glimmer/component';
 import { modifier } from 'ember-modifier';
 
 import { FilterList, SortDropdown } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import {
   SegmentedControl,
   type SegmentOption,

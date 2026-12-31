@@ -2,12 +2,13 @@
 // derives the `data-boxel-theme-scope` value and `themeScopedCss` emits the
 // rules for it. They are the Pret UI counterparts of the same-named exports
 // of `@cardstack/boxel-ui/helpers` (ADR 009 §1.3) and keep their signatures
-// and their output. That equality carries weight: base's field-component
-// mints a card's scope with boxel-ui's copy, so a ThemeFrame previewing the
-// card's own theme mints the same scope here, and each stylesheet matches
-// both elements. Byte-identical, the two are harmless duplicates; any
-// difference would let one copy restyle the other's element. The host's
-// theme-scoped-css-parity test fails when the copies disagree.
+// and their output. That equality carries weight: base and host mint a card's
+// scope and emit its stylesheet with this copy, while a user-realm card can
+// still do either with boxel-ui's, so one theme gets the same scope from both
+// and each stylesheet matches both elements. Byte-identical, the two are
+// harmless duplicates; any difference would let one copy restyle the other's
+// element. The host's theme-scoped-css-parity test fails when the copies
+// disagree.
 import { type SafeString, htmlSafe } from '@ember/template';
 import { sanitizeHtml } from '@cardstack/runtime-common';
 

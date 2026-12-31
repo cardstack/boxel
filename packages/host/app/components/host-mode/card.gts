@@ -2,9 +2,7 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
-import { bool } from '@cardstack/pretui/helpers';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { bool, cn } from '@cardstack/pretui/helpers';
 
 import CardContainer from '@cardstack/host/components/card-container';
 

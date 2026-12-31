@@ -5,7 +5,7 @@ import {
   relativeTo,
 } from '@cardstack/runtime-common';
 import { TrackedObject } from 'tracked-built-ins';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 
 import {
   CardDef,

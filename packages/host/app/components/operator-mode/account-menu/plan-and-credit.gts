@@ -7,7 +7,7 @@ import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Popover } from '@cardstack/pretui/components/popover';
 import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 import WithSubscriptionData from '@cardstack/host/components/with-subscription-data';
 

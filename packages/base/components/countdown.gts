@@ -2,7 +2,7 @@ import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { on } from '@ember/modifier';
-import { and, not } from '@cardstack/boxel-ui/helpers';
+import { and, not } from '@cardstack/pretui/helpers';
 import { now } from '../helpers/clock';
 
 interface CountdownConfiguration {

@@ -7,7 +7,7 @@ import {
   containsMany,
 } from './card-api';
 import StringField from './string';
-import { eq, lt, gte } from '@cardstack/boxel-ui/helpers';
+import { eq, lt, gte } from '@cardstack/pretui/helpers';
 import PlayIcon from '@cardstack/boxel-icons/play';
 import StarIcon from '@cardstack/boxel-icons/star';
 import BookIcon from '@cardstack/boxel-icons/book';

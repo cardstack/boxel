@@ -1,7 +1,8 @@
 import { primitive, Component, useIndexBasedKey, FieldDef } from './card-api';
 import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { TextInputValidator } from './text-input-validator';
-import { markdownEscape, not } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import CurrencyEthereum from '@cardstack/boxel-icons/currency-ethereum';
 import {

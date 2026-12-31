@@ -22,7 +22,7 @@ import {
 } from './default-templates/theme-dashboard';
 
 import { GridContainer, FieldContainer } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 
 export const STYLE_GUIDE_SECTIONS = [
   {

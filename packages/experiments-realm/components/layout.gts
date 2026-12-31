@@ -5,7 +5,7 @@ import { type CardOrFieldTypeIcon } from '@cardstack/base/card-api';
 import ImageIcon from '@cardstack/boxel-icons/image';
 import { FilterList } from '@cardstack/boxel-ui/components';
 import type { Filter } from '@cardstack/boxel-ui/components';
-import { element } from '@cardstack/boxel-ui/helpers';
+import { element } from '@cardstack/pretui/helpers';
 import type { Query, ResolvedCodeRef } from '@cardstack/runtime-common';
 import type { SortOption } from './sort';
 

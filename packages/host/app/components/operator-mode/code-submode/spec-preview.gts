@@ -5,6 +5,7 @@ import { service } from '@ember/service';
 import { htmlSafe } from '@ember/template';
 import GlimmerComponent from '@glimmer/component';
 
+import { cn } from '@cardstack/pretui/helpers';
 import { consume, provide } from 'ember-provide-consume-context';
 import { resource, use } from 'ember-resources';
 
@@ -15,8 +16,6 @@ import {
   BoxelSelect,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   type ResolvedCodeRef,

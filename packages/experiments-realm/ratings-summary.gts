@@ -12,7 +12,7 @@ import {
 import BooleanField from '@cardstack/base/boolean';
 import NumberField from '@cardstack/base/number';
 
-import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 import { Star, StarHalfFill, StarFilled } from '@cardstack/boxel-ui/icons';
 
 const numberFormatter = new Intl.NumberFormat('en-US');

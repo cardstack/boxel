@@ -27,16 +27,9 @@ import {
   BoxelSelect,
 } from '@cardstack/boxel-ui/components';
 import CardContainer from '@cardstack/boxel-host/components/card-container';
-import {
-  and,
-  bool,
-  cn,
-  eq,
-  MenuItem,
-  sanitizeHtmlSafe,
-  themeScope,
-  themeScopedCss,
-} from '@cardstack/boxel-ui/helpers';
+import { and, bool, cn, eq } from '@cardstack/pretui/helpers';
+import { themeScope, themeScopedCss } from '@cardstack/pretui/theme-scoped-css';
+import { MenuItem, sanitizeHtmlSafe } from '@cardstack/boxel-ui/helpers';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Switch } from '@cardstack/pretui/components/switch';
 

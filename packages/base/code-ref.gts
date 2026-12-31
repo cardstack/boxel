@@ -15,7 +15,7 @@ import {
   resolveRRIReference,
   rri,
 } from '@cardstack/runtime-common';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
 import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { Button } from '@cardstack/pretui/components/button';
 import { ignoredByPasswordManagers } from './components/password-managers';

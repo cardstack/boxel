@@ -28,7 +28,7 @@ import {
   FieldContainer,
   GridContainer,
 } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 
 class Isolated extends Component<typeof StyleReference> {
   // Edit extends this template with the field editors swapped in

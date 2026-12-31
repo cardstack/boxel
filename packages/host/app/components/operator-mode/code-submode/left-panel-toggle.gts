@@ -5,10 +5,9 @@ import Component from '@glimmer/component';
 
 import FileCheck from '@cardstack/boxel-icons/file-check';
 import FolderTree from '@cardstack/boxel-icons/folder-tree';
-import { not } from '@cardstack/pretui/helpers';
+import { cn, not } from '@cardstack/pretui/helpers';
 
 import { Button as BoxelButton } from '@cardstack/boxel-ui/components';
-import { cn } from '@cardstack/boxel-ui/helpers';
 import { Download } from '@cardstack/boxel-ui/icons';
 
 import RealmDropdown from '@cardstack/host/components/realm-dropdown';

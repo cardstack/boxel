@@ -2,9 +2,8 @@ import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { cn } from '@cardstack/pretui/helpers';
 import { provide } from 'ember-provide-consume-context';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   DefaultFormatsContextName,

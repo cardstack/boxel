@@ -23,7 +23,7 @@ import PlusIcon from '@cardstack/boxel-icons/plus';
 import TriangleAlertIcon from '@cardstack/boxel-icons/triangle-alert';
 import XIcon from '@cardstack/boxel-icons/x';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 import { Component, FieldDef, instanceRealmId, type BaseDef } from './card-api';
 import { BrowseDialog } from './realm-path-browser';

@@ -14,7 +14,7 @@ import {
   type Format,
 } from '@cardstack/base/card-api';
 import { Button } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import SparklesIcon from '@cardstack/boxel-icons/sparkles';
 
 // Used by both `static embedded` and `static edit` so the field component

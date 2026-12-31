@@ -3,11 +3,9 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
-import { eq } from '@cardstack/pretui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 import Modifier from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   type Filter,

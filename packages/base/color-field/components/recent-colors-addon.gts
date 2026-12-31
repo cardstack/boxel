@@ -3,7 +3,7 @@ import { action } from '@ember/object';
 import { on } from '@ember/modifier';
 import { fn, concat } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
-import { gt, eq, not } from '@cardstack/boxel-ui/helpers';
+import { gt, eq, not } from '@cardstack/pretui/helpers';
 
 import { normalizeColorForHistory } from '../util/color-utils';
 

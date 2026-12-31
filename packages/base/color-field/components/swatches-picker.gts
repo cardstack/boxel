@@ -1,6 +1,6 @@
 import Component from '@glimmer/component';
 import type { ColorFieldConfiguration } from '../util/color-utils';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
 import { ColorPalette } from '@cardstack/boxel-ui/components';
 import type { ColorFieldSignature } from '../util/color-field-signature';
 import { ignoredByPasswordManagers } from '../../components/password-managers';

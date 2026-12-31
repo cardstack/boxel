@@ -9,8 +9,9 @@ import { Badge } from '@cardstack/pretui/components/badge';
 
 import { Button } from '@cardstack/pretui/components/button';
 
+import { cn } from '@cardstack/pretui/helpers';
+
 import { Avatar, BoxelButton } from '@cardstack/boxel-ui/components';
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import WithSubscriptionData from '@cardstack/host/components/with-subscription-data';
 import { secureWindowURL } from '@cardstack/host/lib/secure-window';

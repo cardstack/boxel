@@ -28,7 +28,7 @@ import {
   uuidv4,
   isCardInstance,
 } from '@cardstack/runtime-common';
-import { cn, coalesce } from '@cardstack/boxel-ui/helpers';
+import { cn, coalesce } from '@cardstack/pretui/helpers';
 import { IconTrash, FourLines, IconPlus } from '@cardstack/boxel-ui/icons';
 import { task } from 'ember-concurrency';
 import { startCase } from 'lodash-es';

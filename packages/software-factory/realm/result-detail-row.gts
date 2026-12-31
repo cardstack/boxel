@@ -1,5 +1,5 @@
 import GlimmerComponent from '@glimmer/component';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import CircleX from '@cardstack/boxel-icons/circle-x';
 import CircleAlert from '@cardstack/boxel-icons/circle-alert';
 

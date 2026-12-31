@@ -16,11 +16,10 @@ import { Button } from '@cardstack/pretui/components/button';
 import { Collapsible } from '@cardstack/pretui/components/collapsible';
 import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
 import { Spinner } from '@cardstack/pretui/components/spinner';
-import { add, and, eq, gt, not, or } from '@cardstack/pretui/helpers';
+import { add, and, cn, eq, gt, not, or } from '@cardstack/pretui/helpers';
 import { didCancel, dropTask, task } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
 import {
   FailureBordered as FailureIcon,
   WarningTriangleFilled as WarningIcon,

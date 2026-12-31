@@ -2,7 +2,7 @@ import GlimmerComponent from '@glimmer/component';
 
 import type { Format } from '@cardstack/base/card-api';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 interface PageLayoutArgs {
   Args: {

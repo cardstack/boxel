@@ -1,5 +1,5 @@
 import GlimmerComponent from '@glimmer/component';
-import { gt } from '@cardstack/boxel-ui/helpers';
+import { gt } from '@cardstack/pretui/helpers';
 
 export interface BusinessDaysSignature {
   Args: {

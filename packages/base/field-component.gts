@@ -26,11 +26,11 @@ import {
 } from '@cardstack/runtime-common';
 import type { ComponentLike } from '@glint/template';
 import CardContainer from '@cardstack/boxel-host/components/card-container';
-import { coalesce, themeScope } from '@cardstack/boxel-ui/helpers';
+import { coalesce, and, cn, eq, not } from '@cardstack/pretui/helpers';
+import { themeScope } from '@cardstack/pretui/theme-scoped-css';
 import Modifier from 'ember-modifier';
 import { isEqual, flatMap } from 'lodash-es';
 import { initSharedState } from './shared-state';
-import { and, cn, eq, not } from '@cardstack/boxel-ui/helpers';
 import { consume, provide } from 'ember-provide-consume-context';
 import Component from '@glimmer/component';
 import { concat } from '@ember/helper';

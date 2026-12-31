@@ -19,6 +19,8 @@ on:
       - "packages/host/**"
       - "packages/matrix/support/**"
       - "packages/postgres/**"
+      # run-log.test.ts type-checks the seeded module against this file.
+      - "packages/pretui/helpers.gts"
       - "packages/realm-server/**"
       # The realm server is this package's consumer (ADR 053 §1.5).
       - "packages/mcp-server/**"

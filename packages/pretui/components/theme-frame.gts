@@ -224,9 +224,9 @@ export class ThemeFrame extends Component<ThemeFrameSignature> {
   get themeCss() {
     return this.activeTheme?.cssVariables ?? undefined;
   }
-  // Theme id plus a content hash of the CSS, from Pret UI's copy of the scope
-  // helper. It stays equal to boxel-ui's copy, which mints the enclosing
-  // card's scope (theme-scoped-css.gts says why that matters). The hash
+  // Theme id plus a content hash of the CSS, from the scope helper that also
+  // mints the enclosing card's scope, so one theme gets one scope
+  // (theme-scoped-css.gts says why that matters). The hash
   // matters because the emitted rules are page-global — two cached renders
   // sharing a scope but carrying different theme CSS would restyle each
   // other. A hand-rolled `${id}-frame` string could not tell two versions of

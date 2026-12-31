@@ -1,10 +1,8 @@
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
-import { eq, gte } from '@cardstack/pretui/helpers';
+import { cn, eq, gte } from '@cardstack/pretui/helpers';
 import { provide } from 'ember-provide-consume-context';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   CardCrudFunctionsContextName,

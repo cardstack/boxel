@@ -2,7 +2,7 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import { UserBubble } from '@cardstack/pretui/components/user-bubble';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 import { sanitizedHtml } from '@cardstack/host/helpers/sanitized-html';
 

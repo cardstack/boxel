@@ -24,6 +24,7 @@ import {
 } from '@cardstack/boxel-ui/components';
 import { Field } from '@cardstack/pretui/components/field';
 import type { CssVariableEntry } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import {
   buildCssGroups,
   entriesToCssRuleMap,
@@ -31,7 +32,6 @@ import {
   getContrastColor,
   buildCssVariableName,
   sanitizeHtmlSafe,
-  eq,
 } from '@cardstack/boxel-ui/helpers';
 
 import { cardTypeDisplayName } from '@cardstack/runtime-common';

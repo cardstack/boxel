@@ -12,6 +12,7 @@
 // like `any` in value positions but evades `IsAny` in conditional types.)
 import type { Avatar } from '@cardstack/boxel-ui/components';
 import { BoxelButton } from '@cardstack/boxel-ui/components';
+// eslint-disable-next-line no-restricted-imports -- checks boxel-ui's own export
 import type { cn } from '@cardstack/boxel-ui/helpers';
 import type { ArrowLeft } from '@cardstack/boxel-ui/icons';
 import type { setCssVar } from '@cardstack/boxel-ui/modifiers';

@@ -38,7 +38,7 @@ import {
   type ToolContext,
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
 import { AiBw as AiBwIcon } from '@cardstack/boxel-ui/icons';
 
 import GlimmerComponent from '@glimmer/component';

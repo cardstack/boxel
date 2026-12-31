@@ -9,6 +9,8 @@ import { tracked } from '@glimmer/tracking';
 
 import UserScreen from '@cardstack/boxel-icons/user-screen';
 
+import { cn } from '@cardstack/pretui/helpers';
+
 import {
   BoxelDropdown,
   Button,
@@ -17,7 +19,6 @@ import {
 } from '@cardstack/boxel-ui/components';
 
 import type { MenuItem } from '@cardstack/boxel-ui/helpers';
-import { cn } from '@cardstack/boxel-ui/helpers';
 import { menuItemFunc } from '@cardstack/boxel-ui/helpers';
 import { DropdownArrowDown, Eye, IconCode } from '@cardstack/boxel-ui/icons';
 

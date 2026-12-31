@@ -11,9 +11,9 @@ import XIcon from '@cardstack/boxel-icons/x';
 import { Button } from '@cardstack/pretui/components/button';
 import { CopyButton } from '@cardstack/pretui/components/copy-button';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
+import { cn } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
 import { WarningTriangleFilled } from '@cardstack/boxel-ui/icons';
 
 type TipCorner = 'tl' | 'tr' | 'bl' | 'br';

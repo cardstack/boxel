@@ -1184,7 +1184,7 @@ export const RUN_LOG_GTS = `import { registerDestructor } from '@ember/destroyab
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { modifier } from 'ember-modifier';
-import { gte, lt } from '@cardstack/boxel-ui/helpers';
+import { gte, lt } from '@cardstack/pretui/helpers';
 import { bxl, jq } from '@cardstack/bxl';
 import {
   CardDef,

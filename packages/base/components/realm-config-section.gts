@@ -1,4 +1,4 @@
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import { Field, type FieldIcon } from '@cardstack/pretui/components/field';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 

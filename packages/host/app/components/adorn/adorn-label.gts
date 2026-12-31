@@ -1,6 +1,6 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 // AdornLabel: the teal flag-tab type label. Renders an outer div
 // shaped like a flag (sloped right edge, rounded left corners), with

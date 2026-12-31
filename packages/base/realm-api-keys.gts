@@ -4,7 +4,7 @@ import { isLiveRender } from './render-context';
 // The edit format's other rows are the card API's field containers, which
 // Pret UI has no counterpart for, so this row is one too.
 import { FieldContainer } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import KeyIcon from '@cardstack/boxel-icons/key';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';

@@ -1,6 +1,6 @@
 import GlimmerComponent from '@glimmer/component';
 import { CheckMark } from '@cardstack/boxel-ui/icons';
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 interface CheckBoxArgs {
   Args: {

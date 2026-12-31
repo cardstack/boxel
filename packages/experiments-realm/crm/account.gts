@@ -37,7 +37,7 @@ import {
   Pill,
   SkeletonPlaceholder,
 } from '@cardstack/boxel-ui/components';
-import { cn, not } from '@cardstack/boxel-ui/helpers';
+import { cn, not } from '@cardstack/pretui/helpers';
 import { on } from '@ember/modifier';
 
 import AccountIcon from '@cardstack/boxel-icons/building';

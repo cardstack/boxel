@@ -15,6 +15,7 @@ import { SpeakerLabel } from '@cardstack/pretui/components/speaker-label';
 import { StickToBottom } from '@cardstack/pretui/components/stick-to-bottom';
 import { formatToolDuration } from '@cardstack/pretui/components/tool-row';
 import { TurnChanges } from '@cardstack/pretui/components/turn-changes';
+import { cn } from '@cardstack/pretui/helpers';
 import { format as formatDate } from 'date-fns';
 import { task } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
@@ -22,7 +23,6 @@ import Modifier, { modifier } from 'ember-modifier';
 import { motion } from 'glimmer-motion';
 
 import { Alert } from '@cardstack/boxel-ui/components';
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   MINIMUM_AI_CREDITS_TO_CONTINUE,

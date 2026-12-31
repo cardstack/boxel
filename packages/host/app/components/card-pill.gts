@@ -5,6 +5,7 @@ import Component from '@glimmer/component';
 
 import { cached } from '@glimmer/tracking';
 
+import { cn } from '@cardstack/pretui/helpers';
 import { consume } from 'ember-provide-consume-context';
 
 import {
@@ -13,7 +14,6 @@ import {
   IconButton,
 } from '@cardstack/boxel-ui/components';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
 import { FailureBordered, IconX } from '@cardstack/boxel-ui/icons';
 
 import { type getCard, GetCardContextName } from '@cardstack/runtime-common';

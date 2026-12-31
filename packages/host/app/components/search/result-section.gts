@@ -8,13 +8,13 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 
 import HistoryIcon from '@cardstack/boxel-icons/history';
-import { eq } from '@cardstack/pretui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 import { trackedFunction } from 'reactiveweb/function';
 
 import { Button, GridContainer } from '@cardstack/boxel-ui/components';
-import { cn, type FittedFormatId } from '@cardstack/boxel-ui/helpers';
+import type { FittedFormatId } from '@cardstack/boxel-ui/helpers';
 
 import {
   ensureTrailingSlash,

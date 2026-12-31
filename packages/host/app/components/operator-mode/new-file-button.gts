@@ -1,12 +1,13 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
+import { cn } from '@cardstack/pretui/helpers';
+
 import {
   BoxelDropdown,
   Button,
   Menu,
   Tooltip,
 } from '@cardstack/boxel-ui/components';
-import { cn } from '@cardstack/boxel-ui/helpers';
 import type { MenuItem } from '@cardstack/boxel-ui/helpers';
 import type { MenuDivider } from '@cardstack/boxel-ui/helpers';
 import { DropdownArrowDown, IconPlus } from '@cardstack/boxel-ui/icons';
