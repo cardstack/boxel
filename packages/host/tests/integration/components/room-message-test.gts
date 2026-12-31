@@ -5,6 +5,7 @@ import {
   triggerEvent,
   waitUntil,
   render,
+  settled,
 } from '@ember/test-helpers';
 
 import GlimmerComponent from '@glimmer/component';
@@ -28,6 +29,8 @@ import RoomMessage, {
 } from '@cardstack/host/components/matrix/room-message';
 
 import { parseHtmlContent } from '@cardstack/host/lib/formatted-message/utils';
+import type { RoomMember } from '@cardstack/host/lib/matrix-classes/member';
+import { Message } from '@cardstack/host/lib/matrix-classes/message';
 import MessageTool from '@cardstack/host/lib/matrix-classes/message-tool';
 import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
@@ -671,6 +674,237 @@ module('Integration | Component | RoomMessage', function (hooks) {
         `[data-test-tool-call-id="invalid-call"] [data-test-tool-call-click-reason="realm.workspaces.delete"]`,
       )
       .exists('a call that offers Try Anyway still says what the click allows');
+
+    let refusal =
+      '[data-test-tool-call-id="invalid-call"] [data-test-boxel-alert]';
+    assert
+      .dom(refusal)
+      .hasAttribute('data-tone', 'failed', 'a refused call reads as an error');
+    assert.dom(`${refusal} [data-glyph="error"]`).exists({ count: 1 });
+  });
+
+  for (let mode of ['ask', 'act'] as const) {
+    test(`in ${mode} mode, a run-realm-code call repaired after it rendered names the risky call its repaired script makes`, async function (assert) {
+      let testScenario = await setupTestScenario({
+        isStreaming: false,
+        minutesAgoForCreated: 2,
+        minutesAgoForUpdated: 1,
+        messageContent: 'Running a script.',
+      });
+      let scenario = testScenario as any;
+      scenario.getActiveLLMModeForMessage = () => mode;
+      // Before the repair, act mode reads the call as one it runs itself.
+      scenario.wasEverStopped = () => false;
+      scenario.isDisplayingCode = () => false;
+      scenario.monacoSDK = { editor: { getEditors: () => [] } };
+      scenario.message.agentId = (
+        this.owner.lookup('service:matrix-service') as MatrixService
+      ).agentId;
+      let realm = 'http://test-realm/testuser/';
+      let code = `await realm.fs.delete('Pet/mango.json');`;
+      // `code` sits beside `attributes`, as a model sometimes sends it;
+      // validation moves it inside after the panel has rendered.
+      let call = new MessageTool(
+        scenario.message,
+        {
+          id: 'stray-code',
+          name: 'run-realm-code_abcd',
+          arguments: { description: 'Delete', attributes: { realm }, code },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'ready',
+        undefined,
+        this.owner,
+        undefined,
+        {
+          neverAutoExecutesFor:
+            RunRealmCodeTool.neverAutoExecutesFor.bind(RunRealmCodeTool),
+          clickReasonsFor: RunRealmCodeTool.clickReasonsFor,
+        },
+      );
+      scenario.message.tools = [call];
+      await renderRoomMessageComponent(testScenario);
+
+      call.setCoercedArguments({
+        description: 'Delete',
+        attributes: { realm, code },
+      });
+      await settled();
+
+      assert
+        .dom(
+          `[data-test-tool-call-id="stray-code"] [data-test-tool-call-click-reason="realm.fs.delete"]`,
+        )
+        .exists('the panel names the call the repaired script makes');
+      assert
+        .dom(
+          '[data-test-tool-call-id="stray-code"] [data-test-tool-call-approval]',
+        )
+        .containsText('Allow once', 'the panel offers the click');
+    });
+  }
+
+  test('a failed run-realm-code call leaves out what its report says for the model', async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 2,
+      minutesAgoForUpdated: 1,
+      messageContent: 'Running a script.',
+    });
+    let scenario = testScenario as any;
+    scenario.getActiveLLMModeForMessage = () => 'ask';
+    scenario.isDisplayingCode = () => false;
+    scenario.monacoSDK = { editor: { getEditors: () => [] } };
+    let shown =
+      'stop here. Files already saved by this run: http://test-realm/test/a.gts';
+    scenario.message.tools = [
+      new MessageTool(
+        scenario.message,
+        {
+          id: 'failed-call',
+          name: 'run-realm-code_abcd',
+          arguments: { attributes: { code: `throw new Error('stop here');` } },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'invalid',
+        undefined,
+        this.owner,
+        `${shown} Lint reported on the card definition syntax of http://test-realm/test/a.gts, which didn't stop the save: line 3 the form is not supported Research calls this run made: Exa searched for cats`,
+      ),
+    ];
+    await renderRoomMessageComponent(testScenario);
+
+    assert
+      .dom('[data-test-tool-call-id="failed-call"] [data-test-alert-message]')
+      .hasText(shown);
+  });
+
+  test('a script that mounts or unmounts a host URL offers no answer that covers the rest of the session', async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 2,
+      minutesAgoForUpdated: 1,
+      messageContent: 'Changing host URLs.',
+    });
+    let scenario = testScenario as any;
+    scenario.getActiveLLMModeForMessage = () => 'act';
+    scenario.isDisplayingCode = () => false;
+    scenario.monacoSDK = { editor: { getEditors: () => [] } };
+    scenario.message.agentId = getService('matrix-service').agentId;
+    let runCall = (id: string, code: string) =>
+      new MessageTool(
+        scenario.message,
+        {
+          id,
+          name: 'run-realm-code_abcd',
+          arguments: { attributes: { code } },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'ready',
+        undefined,
+        this.owner,
+        undefined,
+        {
+          neverAutoExecutesFor:
+            RunRealmCodeTool.neverAutoExecutesFor.bind(RunRealmCodeTool),
+          clickReasonsFor: RunRealmCodeTool.clickReasonsFor,
+        },
+      );
+    scenario.message.tools = [
+      runCall(
+        'mount',
+        `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+      ),
+      runCall('unmount', `await realm.hostURLs.unmount('my-site.example');`),
+    ];
+    await renderRoomMessageComponent(testScenario);
+
+    for (let id of ['mount', 'unmount']) {
+      let gate = `[data-test-tool-call-id="${id}"] [data-test-tool-call-approval]`;
+      assert
+        .dom(`${gate} [data-test-pretui-tool-gate-action="apply"]`)
+        .exists(`the ${id} can be allowed once`);
+      assert
+        .dom(`${gate} [data-test-pretui-tool-gate-action="always"]`)
+        .doesNotExist(`a standing yes never covers the ${id}`);
+    }
+    assert
+      .dom(
+        `[data-test-tool-call-id="unmount"] [data-test-tool-call-click-reason="realm.hostURLs.unmount"]`,
+      )
+      .containsText('the name is freed, and anyone can claim it');
+
+    let toolService = getService('tool-service');
+    toolService.allowAlways(scenario.message.roomId, [
+      'realm.hostURLs.mount',
+      'realm.hostURLs.unmount',
+    ]);
+    assert.false(
+      toolService.isAlwaysAllowed(
+        scenario.message.roomId,
+        'realm.hostURLs.mount',
+      ),
+      'the session allows no mount without a click',
+    );
+    assert.false(
+      toolService.isAlwaysAllowed(
+        scenario.message.roomId,
+        'realm.hostURLs.unmount',
+      ),
+      'nor an unmount',
+    );
+  });
+
+  test('a stopped run-realm-code call says what the run changed before the stop', async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 2,
+      minutesAgoForUpdated: 1,
+      messageContent: 'Running a script.',
+    });
+    let scenario = testScenario as any;
+    scenario.getActiveLLMModeForMessage = () => 'ask';
+    scenario.isDisplayingCode = () => false;
+    scenario.monacoSDK = { editor: { getEditors: () => [] } };
+    scenario.message.tools = [
+      new MessageTool(
+        scenario.message,
+        {
+          id: 'stopped-call',
+          name: 'run-realm-code_abcd',
+          arguments: { attributes: { code: `await realm.fs.readText('a');` } },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'invalid',
+        undefined,
+        this.owner,
+        'Stopped by you. Files already saved by this run: http://test-realm/test/a.json, http://test-realm/test/b.json Host URL changes this run already made: Mounted https://my-site.boxel.site/ The UI actions it asked for were not done. Research calls this run made: Exa searched for cats',
+      ),
+    ];
+    await renderRoomMessageComponent(testScenario);
+
+    assert
+      .dom('[data-test-tool-call-id="stopped-call"] [data-test-alert-message]')
+      .hasText(
+        'Stopped by you · Files already saved by this run: http://test-realm/test/a.json, http://test-realm/test/b.json · Host URL changes this run already made: Mounted https://my-site.boxel.site/',
+      );
+    assert
+      .dom(
+        '[data-test-tool-call-id="stopped-call"] [data-test-tool-failure-details]',
+      )
+      .exists('Details opens a line the clamp cuts off');
   });
 
   // A run-realm-code call that switches the automation at
@@ -1060,5 +1294,72 @@ module('Integration | Component | RoomMessage', function (hooks) {
     assert
       .dom(tip)
       .hasAttribute('data-open', 'true', 'keyboard focus shows the full date');
+  });
+
+  test('a javascript: link in a message loses its URL and runs nothing when clicked', async function (assert) {
+    let body =
+      '[click me](javascript:window.__javascriptLinkRan=true) and [docs](https://example.com/docs)';
+    let messageFrom = (author: typeof testUser) =>
+      new Message({
+        roomId: 'unused',
+        author: author as unknown as RoomMember,
+        created: new Date(),
+        updated: new Date(),
+        body,
+        eventId: 'event-js-link',
+        status: null,
+      });
+    let botMessage = messageFrom({
+      userId: aiBotUserId,
+      displayName: 'AI Assistant',
+      name: 'AI Assistant',
+    });
+    let personMessage = messageFrom(testUser);
+
+    for (let message of [botMessage, personMessage]) {
+      let html = [
+        message.bodyHTML,
+        ...message.htmlParts.map((part) => part.content),
+      ].join('\n');
+      assert.false(
+        html.includes('javascript:'),
+        `${message.author.name}'s message HTML has no javascript: URL`,
+      );
+      assert.true(
+        html.includes('href="https://example.com/docs"'),
+        `${message.author.name}'s message keeps its https link`,
+      );
+    }
+
+    // A person's message renders its bodyHTML; a bot reply renders its body
+    // through MarkdownStream. Each is what a reader clicks.
+    for (let message of [botMessage, personMessage]) {
+      let testScenario = await setupTestScenario({
+        isStreaming: false,
+        minutesAgoForCreated: 1,
+        minutesAgoForUpdated: 1,
+        messageContent: body,
+      });
+      (testScenario as any).messages = [message];
+      await renderRoomMessageComponent(testScenario);
+
+      let link = '[data-test-ai-message-content] a:not([href^="https:"])';
+      assert.dom(link).hasText('click me');
+      assert
+        .dom(link)
+        .doesNotHaveAttribute(
+          'href',
+          `${message.author.name}'s rendered link has no URL`,
+        );
+      await click(link);
+      // a javascript: URL runs as a navigation task after the click, not
+      // during it, so give it a turn of the event loop before checking
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.strictEqual(
+        (window as any).__javascriptLinkRan,
+        undefined,
+        `clicking the link in ${message.author.name}'s message ran no script`,
+      );
+    }
   });
 });

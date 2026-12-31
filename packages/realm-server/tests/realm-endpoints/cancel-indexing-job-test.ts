@@ -331,6 +331,45 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
+      test('a body that is not cancelPending: true cancels no pending job', async function (assert) {
+        let concurrencyGroup = `indexing:${testRealm.url}`;
+        let [{ id: pendingJobId }] = (await dbAdapter.execute(`INSERT INTO jobs
+        (args, job_type, concurrency_group, timeout, priority)
+        VALUES
+        (
+          '{"realmURL": "${testRealm.url}", "realmUsername":"node-test_realm"}',
+          'incremental-index',
+          '${concurrencyGroup}',
+          180,
+          0
+        ) RETURNING id`)) as { id: string }[];
+
+        for (let [label, body] of [
+          ['cancelPending as a string', '{ "cancelPending": "true" }'],
+          ['a body that is not JSON', '{ not json'],
+        ]) {
+          let response = await request
+            .post('/_cancel-indexing-job')
+            .set('Accept', 'application/json')
+            .set('Content-Type', 'application/json')
+            .set(
+              'Authorization',
+              `Bearer ${createJWT(testRealm, 'writer', ['read', 'write'])}`,
+            )
+            .send(body);
+
+          assert.strictEqual(response.status, 204, `${label}: HTTP 204`);
+          let [pendingJob] = await dbAdapter.execute(
+            `SELECT status FROM jobs WHERE id = ${pendingJobId}`,
+          );
+          assert.strictEqual(
+            pendingJob.status,
+            'unfulfilled',
+            `${label}: the pending job is not canceled`,
+          );
+        }
+      });
+
       test('does not treat expired reservations as running jobs', async function (assert) {
         let concurrencyGroup = `indexing:${testRealm.url}`;
         let [{ id: jobId }] = (await dbAdapter.execute(`INSERT INTO jobs

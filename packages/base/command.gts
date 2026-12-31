@@ -350,6 +350,14 @@ export class RealmKeySharesResult extends CardDef {
   @field shares = containsMany(RealmKeyShareField);
 }
 
+// The workspace whose waiting automations to list, or, with `automation` (its
+// card id), that one automation alone. The code covers exactly the automations
+// listed, so it matches a popup opened for the same ones.
+export class WaitingAutomationApprovalsInput extends CardDef {
+  @field realm = contains(StringField);
+  @field automation = contains(StringField);
+}
+
 // The automations of a workspace that wait for key approvals the user can
 // give, each by its card and title.
 export class WaitingAutomationField extends FieldDef {
@@ -799,6 +807,10 @@ export class RunRealmCodeResult extends CardDef {
   // or `Switched on <card> (active)`. Each spends, and stays done when the
   // run fails later.
   @field automationActions = containsMany(StringField);
+  // What the script's `realm.hostURLs` calls changed, in order, one line
+  // each, such as `Mounted <url>`. Each changes what visitors can open, and
+  // stays done when the run fails later.
+  @field hostURLActions = containsMany(StringField);
   // The `realm.index` calls the script made, in order, such as `reindex` or
   // `invalidate <paths>`. The realm server does the indexing after each call.
   @field indexActions = containsMany(StringField);
@@ -840,6 +852,7 @@ export class RunRealmCodeResult extends CardDef {
       !this.createdWorkspaces?.length &&
       !this.deletedWorkspaces?.length &&
       !this.automationActions?.length &&
+      !this.hostURLActions?.length &&
       !this.failedUiActions.length &&
       !this.showError
     );
@@ -884,6 +897,12 @@ export class RunRealmCodeResult extends CardDef {
         {{/each}}
         {{#each @model.automationActions as |line|}}
           <div class='line' data-test-realm-code-automation-action>
+            <span class='glyph done' aria-hidden='true'>✓</span>
+            <span class='text'>{{line}}</span>
+          </div>
+        {{/each}}
+        {{#each @model.hostURLActions as |line|}}
+          <div class='line' data-test-realm-code-host-url-action>
             <span class='glyph done' aria-hidden='true'>✓</span>
             <span class='text'>{{line}}</span>
           </div>
@@ -1541,6 +1560,10 @@ export class PublishRealmInput extends CardDef {
   // Bypass the pre-publish publishability gate (private-dependency and
   // error-document violations). Defaults to false.
   @field force = contains(BooleanField);
+  @field overwriteEdits = contains(BooleanField, {
+    description:
+      'Replace edits made to the published copy since it was last published. Without it, publishing over an edited copy is refused. Set it only after the user agrees to lose those edits.',
+  });
 }
 
 // Per-target outcome. 'status' is 'published' (the site is live),
@@ -1550,6 +1573,9 @@ export class PublishTargetResult extends FieldDef {
   @field publishedRealmURL = contains(StringField);
   @field status = contains(StringField);
   @field error = contains(StringField);
+  // Whether the 'error' is that the published copy was edited after it was last
+  // published. Publishing again with 'overwriteEdits' replaces those edits.
+  @field wasEdited = contains(BooleanField);
 }
 
 export class PublishRealmResult extends CardDef {

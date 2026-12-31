@@ -50,6 +50,7 @@ export class InputStream {
       `${msg} (${this.state.line}:${
         this.state.col
       })\n\n${this.getLine()}\n${this.getErrorPointer()}`,
+      this.state.pos,
     );
   }
 

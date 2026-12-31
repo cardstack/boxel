@@ -80,13 +80,15 @@ const ThemeControls: TemplateOnlyComponent<ThemeControlsSignature> = <template>
     data-test-pretui-theme-bar
     ...attributes
   >
-    <span class='pretui-theme-mode'>
+    {{! a label, so a click on either glyph toggles the switch }}
+    <label class='pretui-theme-mode'>
       <Sun
         class='pretui-theme-mode-icon'
         data-active={{unless @frame.isDarkMode 'true'}}
         width='14'
         height='14'
         aria-hidden='true'
+        data-test-pretui-theme-mode-sun
       />
       <Switch
         @checked={{@frame.isDarkMode}}
@@ -100,8 +102,9 @@ const ThemeControls: TemplateOnlyComponent<ThemeControlsSignature> = <template>
         width='14'
         height='14'
         aria-hidden='true'
+        data-test-pretui-theme-mode-moon
       />
-    </span>
+    </label>
     {{#if @frame.showThemeSelect}}
       <span class='pretui-theme-pick' data-test-pretui-theme-pick>
         <Select
@@ -132,6 +135,7 @@ const ThemeControls: TemplateOnlyComponent<ThemeControlsSignature> = <template>
         align-items: center;
         gap: var(--boxel-sp-2xs);
         color: var(--muted-foreground);
+        cursor: pointer;
       }
       .pretui-theme-mode-icon {
         flex: none;

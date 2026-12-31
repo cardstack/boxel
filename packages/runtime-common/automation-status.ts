@@ -378,6 +378,7 @@ export async function answerAutomationStatus({
       (
         await automationNotices(dbAdapter, [row], {
           viewer,
+          virtualNetwork,
           credentialNotices,
         })
       ).get(row.automationId) ?? null;

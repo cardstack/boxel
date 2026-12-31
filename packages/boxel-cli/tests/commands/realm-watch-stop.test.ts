@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawn } from 'child_process';
+import { once } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -7,6 +9,7 @@ import {
   registerProcess,
   unregisterCurrentProcess,
 } from '../../src/lib/watch-process-registry.ts';
+import { isProcessAlive } from '../../src/lib/watch-lock.ts';
 import { stopWatchProcesses } from '../../src/commands/realm/watch/stop.ts';
 
 const ORIGINAL_HOME = process.env.HOME;
@@ -139,5 +142,52 @@ describe('stopWatchProcesses', () => {
 
     const raw = readRegistryRaw();
     expect(raw.processes.some((p) => p.pid === DEAD_PID)).toBe(false);
+  });
+
+  // Stands in for a watch that is still saving when it is signalled: it exits
+  // `exitDelayMs` after SIGINT.
+  async function registerSlowWatch(exitDelayMs: number) {
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `process.on('SIGINT', () => setTimeout(() => process.exit(0), ${exitDelayMs}));
+         setInterval(() => {}, 1000);
+         console.log('ready');`,
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    await once(child.stdout, 'data');
+    writeRegistryRaw([
+      {
+        pid: child.pid,
+        workspace: '/tmp/slow',
+        startedAt: '2020-01-01T00:00:00Z',
+      },
+    ]);
+    return child;
+  }
+
+  it('returns once a watch that is still saving has exited', async () => {
+    const child = await registerSlowWatch(600);
+    try {
+      const result = await stopWatchProcesses();
+      expect(result.stopped.map((p) => p.pid)).toEqual([child.pid]);
+      expect(result.finishing).toEqual([]);
+      expect(isProcessAlive(child.pid!)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+
+  it('reports a watch that outlasts the wait as still finishing', async () => {
+    const child = await registerSlowWatch(60_000);
+    try {
+      const result = await stopWatchProcesses(100);
+      expect(result.stopped).toEqual([]);
+      expect(result.finishing.map((p) => p.pid)).toEqual([child.pid]);
+    } finally {
+      child.kill('SIGKILL');
+    }
   });
 });

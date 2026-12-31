@@ -10,9 +10,9 @@ import {
   unixTime,
   logger,
 } from './index.ts';
-import { rri } from './realm-identifiers.ts';
+import { isUrlLike, rri } from './realm-identifiers.ts';
 import { executableExtensions } from './constants.ts';
-import { isUrlLike, type VirtualNetwork } from './virtual-network.ts';
+import type { VirtualNetwork } from './virtual-network.ts';
 import { normalizeDependencyForLookup } from './index-runner/dependency-normalization.ts';
 import {
   getCreatedTime,
@@ -46,6 +46,7 @@ import {
 import { unwrittenTransientAttempts } from './prerender-html-reconcile.ts';
 import type { DBAdapter } from './db.ts';
 import type { CaptureManifest } from './capture-spec.ts';
+import type { PubliclyReadablePrerender } from './publicly-readable-prerender.ts';
 import type { RealmMetaTable } from './index-structure.ts';
 import {
   hostRouteTypeRefs,
@@ -187,6 +188,10 @@ export interface InstanceEntry {
   // so operators can retrospectively answer "why did this instance
   // take N seconds on the last reindex?".
   diagnostics?: Diagnostics;
+  // The `version` of the producer that visited the file (see
+  // `IndexVisitProducer`), persisted to `boxel_index.indexer_version`. Absent
+  // or null when the browser visited it, or nothing did.
+  indexerVersion?: string | null;
 }
 
 export interface IndexErrorEntry {
@@ -199,6 +204,8 @@ export interface IndexErrorEntry {
   // same payload is also copied into `error_doc.diagnostics` at
   // write time so the UI read path keeps working unchanged.
   diagnostics?: Diagnostics;
+  // See InstanceEntry.indexerVersion: the producer whose visit failed.
+  indexerVersion?: string | null;
 }
 
 export type InstanceErrorIndexEntry = IndexErrorEntry & {
@@ -246,6 +253,8 @@ export interface FileEntry {
   markdown?: string;
   // See InstanceEntry.diagnostics.
   diagnostics?: Diagnostics;
+  // See InstanceEntry.indexerVersion.
+  indexerVersion?: string | null;
 }
 
 // One prerendered_html row's declared-capture state, as
@@ -280,6 +289,10 @@ export interface PrerenderedHtmlEntry {
   // captured or carried forward. Absent/null clears the column: the
   // manifest always reflects what THIS pass captured, never a stale one.
   captures?: CaptureManifest | null;
+  // The card rendered as a visitor who isn't signed in, on a batch that makes
+  // publicly readable prerenders (`rendersPubliclyReadablePrerender`). Absent on
+  // a file row.
+  publiclyReadablePrerender?: PubliclyReadablePrerender;
 }
 
 export interface PrerenderedHtmlErrorEntry {
@@ -289,6 +302,11 @@ export interface PrerenderedHtmlErrorEntry {
   // breakdown. Also mirrored onto `error_doc.diagnostics` at write time,
   // matching the `boxel_index` error-row pattern.
   diagnostics?: Diagnostics;
+  // On an instance error of a batch that makes publicly readable prerenders,
+  // the row's copy when the read a visitor who isn't signed in sends didn't
+  // answer 200: such a visitor may no longer read the card, or whether they
+  // may couldn't be asked. Absent, the copy production holds is kept.
+  publiclyReadablePrerender?: PubliclyReadablePrerender;
 }
 
 // The invalidation set an index pass threads to its `prerender_html` job:
@@ -805,6 +823,9 @@ export class Batch {
   // The buffered rows' approximate size (see `approximateSize`), checked
   // against `WRITE_BUFFER_FLUSH_BYTES`.
   #writeBufferBytes = 0;
+  // The flush under way, if any, and those waiting behind it (see
+  // `flushWriteBuffer`). Never rejects.
+  #flushing: Promise<void> = Promise.resolve();
   // Monotonic counter behind `diagnostics.writeSeq`, reset alongside
   // `#currentInvalidationId` so the two stamps always describe the same
   // fan-out. Advanced where a row enters the write path (`bufferEntry` /
@@ -861,6 +882,8 @@ export class Batch {
   // a host URL is served from that stored HTML (ADR 033 §1.7). Always false
   // on SQLite, which has no host URLs.
   #realmHasHostURL = false;
+  // See `readPubliclyReadablePrerenderEpoch`.
+  #publiclyReadablePrerenderEpoch: number | undefined;
   // A `prerenderHtmlOnly` batch's per-row stamps: each URL's live
   // `boxel_index` generation by row type, read once the job's spawning passes
   // have committed. Undefined until `adoptIndexGenerations` runs.
@@ -979,6 +1002,47 @@ export class Batch {
   // `RenderRouteOptions.prerenderDefaultIndex`.
   get prerenderDefaultIndex(): boolean {
     return this.#realmHasHostURL;
+  }
+
+  // True when this batch renders each card a second time as a visitor who isn't
+  // signed in and stores that copy beside the realm's own (see
+  // `publicly-readable-prerender.ts`): an HTML batch of a realm with a host
+  // URL.
+  get rendersPubliclyReadablePrerender(): boolean {
+    return this.#prerenderHtmlOnly && this.#realmHasHostURL;
+  }
+
+  // The realm's publicly readable prerender epoch this batch's publicly
+  // readable prerenders are stamped with. Read once the job's spawning passes
+  // have committed and before any publicly readable prerender starts, so a
+  // change to what such a visitor may read that lands after it leaves the
+  // copies stale rather than current.
+  async readPubliclyReadablePrerenderEpoch(): Promise<number> {
+    let [row] = (await this.#query([
+      'SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =',
+      param(this.realmURL.href),
+    ])) as { epoch: number | string }[];
+    this.#publiclyReadablePrerenderEpoch = row ? Number(row.epoch) : 0;
+    return this.#publiclyReadablePrerenderEpoch;
+  }
+
+  // How the publicly readable prerender production holds for `url` ended, and
+  // under which epoch, for the visit to tell a card that such a visitor could
+  // read and no longer can.
+  async priorPubliclyReadablePrerender(
+    url: URL,
+  ): Promise<{ status: string | null; epoch: number | null } | undefined> {
+    let row = await this.getPrerenderedHtmlProductionVersion(url, 'instance');
+    if (!row) {
+      return undefined;
+    }
+    return {
+      status: row.publicly_readable_prerender_status ?? null,
+      epoch:
+        row.publicly_readable_prerender_epoch == null
+          ? null
+          : Number(row.publicly_readable_prerender_epoch),
+    };
   }
 
   // The URL this batch's renders are made against, which each rendering it
@@ -1542,11 +1606,11 @@ export class Batch {
   // can start the next file's render while these rows drain. The URL joins
   // `#invalidations` synchronously — the swap in `done()`, the resume marker,
   // and the dependency-error skip all key off it, so buffering must not defer
-  // that — while the physical upsert is held until `flushWriteBuffer`. The one
-  // mid-pass reader of buffered rows, dependency-error bookkeeping via
-  // `getDependencyRows`, flushes the buffer first when it queries a
-  // still-buffered URL, so a dependent never reads a stale row for a
-  // dependency written earlier in the same pass.
+  // that — while the physical upsert is held until `flushWriteBuffer`. The
+  // mid-pass readers of staged rows, dependency-error bookkeeping via
+  // `getDependencyRows` and a live pass's linked-card reader, flush the buffer
+  // first when they query a still-buffered URL (`flushRowsOf`), so a dependent
+  // never reads a stale row for a dependency written earlier in the same pass.
   async bufferEntry(url: URL, entry: SearchIndexEntry): Promise<void> {
     if (this.#prerenderHtmlOnly) {
       throw new Error(
@@ -1586,11 +1650,30 @@ export class Batch {
   // turning one round-trip per row into a handful per drain. In fused mode
   // (SQLite) each row also lands its HTML half on the `prerendered_html`
   // channel, so the proven per-row path runs instead.
+  //
+  // A visit's linked-card reads can ask for a flush while the rows of the visit
+  // before it are being buffered, so flushes run one at a time, each on the
+  // rows the buffer holds when it starts, and a row buffered meanwhile stays
+  // for the next.
   async flushWriteBuffer(): Promise<void> {
+    let flush = this.#flushing.then(() => this.#flushBufferedRows());
+    this.#flushing = flush.catch(() => undefined);
+    await flush;
+  }
+
+  // Lands the buffered rows of any of `urls` in `boxel_index_pending`, with the
+  // rest of the buffer, and leaves the buffer alone when it holds none of them.
+  async flushRowsOf(urls: string[]): Promise<void> {
+    if (urls.some((url) => this.#writeBufferUrls.has(url))) {
+      await this.flushWriteBuffer();
+    }
+  }
+
+  async #flushBufferedRows(): Promise<void> {
     if (this.#writeBuffer.length === 0) {
       return;
     }
-    let buffered = this.#writeBuffer;
+    let buffered = [...this.#writeBuffer];
     let start = Date.now();
     try {
       if (this.#splitPrerenderHtml) {
@@ -1636,9 +1719,14 @@ export class Batch {
       // surfaces there and aborts the batch before any swap — rather than
       // dropping the buffered rows while their URLs stay in the invalidation
       // set, which would let the swap promote tombstones or stale rows.
-      this.#writeBuffer = [];
-      this.#writeBufferUrls.clear();
-      this.#writeBufferBytes = 0;
+      this.#writeBuffer = this.#writeBuffer.slice(buffered.length);
+      this.#writeBufferUrls = new Set(
+        this.#writeBuffer.map(({ url }) => url.href),
+      );
+      this.#writeBufferBytes = this.#writeBuffer.reduce(
+        (bytes, { entry }) => bytes + approximateSize(entry),
+        0,
+      );
     } finally {
       this.#writeMs += Date.now() - start;
     }
@@ -2039,21 +2127,25 @@ export class Batch {
             : (errorEntry?.error ?? entry.error),
           has_error: !withholdFailure,
           // Restated after `...production`, which carries the previous row's
-          // whole shape — its generation included — and would otherwise win
-          // over the one assigned below, since `entryPayload` is spread last.
+          // whole shape — its producer's stamp included — and would otherwise
+          // win over the one assigned below, since `entryPayload` is spread
+          // last.
           //
           // Which of the two is right depends on whose content this row ends
           // up serving, and the two error paths differ. A withheld failure
-          // republishes the last good render untouched, so the row still shows
-          // that bundle's work and keeps its generation: restamping it with
-          // this render's would claim the withheld attempt produced content it
-          // did not. A published error is this render's own output, so it
-          // takes this render's generation — and that is the case a repair
-          // most needs to find, which carrying the previous number forward
+          // republishes the last good content untouched, so the row still
+          // shows the work of the producer that made it and keeps its stamp:
+          // restamping it with this visit's would claim the withheld attempt
+          // produced content it did not. A published error is this visit's own
+          // output, so it takes this visit's stamp — and that is the case a
+          // repair most needs to find, which carrying the previous one forward
           // would hide.
-          host_shell_generation: withholdFailure
-            ? (production.host_shell_generation ?? null)
-            : (diagnostics.warmedHostShellGeneration ?? null),
+          ...(withholdFailure
+            ? {
+                host_shell_generation: production.host_shell_generation ?? null,
+                indexer_version: production.indexer_version ?? null,
+              }
+            : producerStamp(entry, diagnostics)),
           diagnostics: diagnostics,
         };
         break;
@@ -2067,16 +2159,7 @@ export class Batch {
       url: href,
       file_alias: trimExecutableExtension(rri(url.href)).replace(/\.json$/, ''),
       generation: this.#provisionalGeneration,
-      // The host bundle that rendered this row, as an ordering rather than the
-      // hash beside it in `diagnostics`. Promoted out of the jsonb into its own
-      // indexed column because the query it exists for — every row below the
-      // shell now being served — is a range scan over the largest table here,
-      // and a jsonb extract has no index to walk.
-      //
-      // `null` when the render reported no number, which is unknown rather than
-      // old. `< current` excludes null, so such a row stays out of a repair
-      // instead of being swept into the first one that runs.
-      host_shell_generation: diagnostics.warmedHostShellGeneration ?? null,
+      ...producerStamp(entry, diagnostics),
       realm_url: this.realmURL.href,
       is_deleted: false,
       indexed_at: Date.now(),
@@ -2319,6 +2402,97 @@ export class Batch {
     );
   }
 
+  // The publicly readable prerender columns of an instance row this batch
+  // rendered, stamped with the epoch the batch read before rendering. A visit
+  // that made no publicly readable prerender render records that as an error,
+  // so the row is not served as current.
+  #publiclyReadablePrerenderColumns(
+    url: URL,
+    publiclyReadablePrerender: PubliclyReadablePrerender | undefined,
+  ): Record<string, unknown> {
+    let rendered =
+      publiclyReadablePrerender?.status === 'rendered'
+        ? publiclyReadablePrerender
+        : undefined;
+    return {
+      publicly_readable_prerender_isolated_html: rendered?.isolatedHtml ?? null,
+      publicly_readable_prerender_head_html: rendered?.headHtml ?? null,
+      publicly_readable_prerender_atom_html: rendered?.atomHtml ?? null,
+      publicly_readable_prerender_embedded_html: rendered?.embeddedHtml ?? null,
+      publicly_readable_prerender_fitted_html: rendered?.fittedHtml ?? null,
+      publicly_readable_prerender_deps: rendered?.deps
+        ? this.virtualNetwork.unresolveURLs([...new Set(rendered.deps)])
+        : null,
+      publicly_readable_prerender_status:
+        publiclyReadablePrerender?.status ?? 'error',
+      publicly_readable_prerender_epoch:
+        this.#currentPubliclyReadablePrerenderEpoch(url),
+      publicly_readable_prerender_diagnostics: publiclyReadablePrerender
+        ? (publiclyReadablePrerender.diagnostics ?? null)
+        : { message: 'the visit made no publicly readable prerender' },
+    };
+  }
+
+  // The publicly readable prerender columns of an instance row whose render
+  // failed, where a visitor who isn't signed in may still read the card. The
+  // copy production holds is kept while it is current, as the realm's own
+  // HTML is kept. One rendered under an earlier epoch is dropped
+  // and the row recorded as current with no copy, so the reconcile sweep, which
+  // renders stale copies again, does not render a failing card again every time
+  // it runs.
+  #keptPubliclyReadablePrerenderColumns(
+    production: PrerenderedHtmlTable | undefined,
+  ): Record<string, unknown> {
+    let epoch = this.#currentPubliclyReadablePrerenderEpoch();
+    if (
+      production?.publicly_readable_prerender_status &&
+      production.publicly_readable_prerender_epoch != null &&
+      Number(production.publicly_readable_prerender_epoch) === epoch
+    ) {
+      return {
+        publicly_readable_prerender_isolated_html:
+          production.publicly_readable_prerender_isolated_html ?? null,
+        publicly_readable_prerender_head_html:
+          production.publicly_readable_prerender_head_html ?? null,
+        publicly_readable_prerender_atom_html:
+          production.publicly_readable_prerender_atom_html ?? null,
+        publicly_readable_prerender_embedded_html:
+          production.publicly_readable_prerender_embedded_html ?? null,
+        publicly_readable_prerender_fitted_html:
+          production.publicly_readable_prerender_fitted_html ?? null,
+        publicly_readable_prerender_deps:
+          production.publicly_readable_prerender_deps ?? null,
+        publicly_readable_prerender_status:
+          production.publicly_readable_prerender_status,
+        publicly_readable_prerender_epoch: epoch,
+        publicly_readable_prerender_diagnostics:
+          production.publicly_readable_prerender_diagnostics ?? null,
+      };
+    }
+    return {
+      publicly_readable_prerender_isolated_html: null,
+      publicly_readable_prerender_head_html: null,
+      publicly_readable_prerender_atom_html: null,
+      publicly_readable_prerender_embedded_html: null,
+      publicly_readable_prerender_fitted_html: null,
+      publicly_readable_prerender_deps: null,
+      publicly_readable_prerender_status: 'error',
+      publicly_readable_prerender_epoch: epoch,
+      publicly_readable_prerender_diagnostics: {
+        message: 'the card failed to render',
+      },
+    };
+  }
+
+  #currentPubliclyReadablePrerenderEpoch(url?: URL): number {
+    if (this.#publiclyReadablePrerenderEpoch === undefined) {
+      throw new Error(
+        `the prerender-html batch for ${this.realmURL.href} wrote an publicly readable prerender${url ? ` of ${url.href}` : ''} before reading the realm's publicly readable prerender epoch`,
+      );
+    }
+    return this.#publiclyReadablePrerenderEpoch;
+  }
+
   // The prerendered_html row write shared by the two producers of renderings:
   // a `prerenderHtmlOnly` batch (via `updatePrerenderedHtmlEntry`) and a fused
   // batch (via `updateEntry`, which lands each visit's HTML half here inline).
@@ -2391,6 +2565,12 @@ export class Batch {
           diagnostics,
           captures: entry.captures ?? null,
           rendered_against_url: this.renderedAgainstURL,
+          ...(entry.type === 'instance' && this.rendersPubliclyReadablePrerender
+            ? this.#publiclyReadablePrerenderColumns(
+                url,
+                entry.publiclyReadablePrerender,
+              )
+            : {}),
         };
         break;
       }
@@ -2555,6 +2735,14 @@ export class Batch {
           // The kept HTML names the URL its own render was made against, so
           // the row keeps that URL with it.
           rendered_against_url: production?.rendered_against_url ?? null,
+          ...(type === 'instance' && this.rendersPubliclyReadablePrerender
+            ? entry.publiclyReadablePrerender
+              ? this.#publiclyReadablePrerenderColumns(
+                  url,
+                  entry.publiclyReadablePrerender,
+                )
+              : this.#keptPubliclyReadablePrerenderColumns(production)
+            : {}),
         };
         break;
       }
@@ -2563,7 +2751,11 @@ export class Batch {
           `Unsupported prerendered-html entry type: ${(entry as { type: string }).type}`,
         );
     }
-    for (let key of ['deps', 'last_known_good_deps'] as const) {
+    for (let key of [
+      'deps',
+      'last_known_good_deps',
+      'publicly_readable_prerender_deps',
+    ] as const) {
       if (Array.isArray(payload[key])) {
         payload[key] = await this.internScopedCSSDeps(payload[key] as string[]);
       }
@@ -2928,6 +3120,7 @@ export class Batch {
         await this.recordPeerCommittedTypes();
       }
       await this.applyBatchUpdates(columns);
+      await this.deleteIconsOfDeletedModules();
       // After the swap, so the summary is computed from the rows this commit
       // published and the realm's other committed rows — never from another
       // pass's rows still staged in the pending table.
@@ -4786,6 +4979,32 @@ export class Batch {
     ] as Expression);
   }
 
+  // A module this pass deleted takes the icons stored for its definitions with
+  // it. After the swap, so a module is deleted when no live file row is left
+  // for it, whether the pass staged a tombstone or the index never held a row.
+  // A module whose visit failed still has its row, and keeps its icons.
+  private async deleteIconsOfDeletedModules(): Promise<void> {
+    if (this.#invalidations.size === 0) {
+      return;
+    }
+    await this.#query([
+      'DELETE FROM definition_icons WHERE',
+      ...every([
+        ['realm_url =', param(this.realmURL.href)],
+        this.#urlIn('module_url', [...this.#invalidations]),
+        [
+          `NOT EXISTS (
+             SELECT 1 FROM boxel_index i
+             WHERE i.url = definition_icons.module_url
+               AND i.realm_url = definition_icons.realm_url
+               AND i.type = 'file'
+               AND (i.is_deleted = FALSE OR i.is_deleted IS NULL)
+           )`,
+        ],
+      ] as Expression[]),
+    ] as Expression);
+  }
+
   private async pruneObsoleteEntries() {
     // Delete every realm_meta row for this realm except the one this commit
     // just wrote. Cleaning by `!=` rather than `<` also sweeps rows numbered
@@ -5536,18 +5755,12 @@ export class Batch {
     }
 
     let uniqueUrls = [...new Set(urls)];
-    // Dependency-error bookkeeping is the only mid-pass reader of this pass's
-    // own writes. Flush the write-behind buffer when this query would touch a
+    // Flush the write-behind buffer when this query would touch a
     // still-buffered URL so the dependent sees the dependency's row. The check
     // matches on the same URL strings the SQL below binds into `url IN (...)`,
     // so it flushes exactly when the query could otherwise miss a held row —
     // and skips the flush (preserving batching) when it wouldn't.
-    if (
-      this.#writeBuffer.length > 0 &&
-      uniqueUrls.some((url) => this.#writeBufferUrls.has(url))
-    ) {
-      await this.flushWriteBuffer();
-    }
+    await this.flushRowsOf(uniqueUrls);
     // SQLite has a lower parameter limit than Postgres. Chunk URL lookups to
     // keep IN-clause parameter counts within safe bounds for both adapters.
     let urlBatchSize = this.#dbAdapter.kind === 'sqlite' ? 900 : 5000;
@@ -5706,7 +5919,7 @@ export class Batch {
       }: { column?: 'deps' | 'relationship_deps'; withLinks?: boolean } = {},
     ) => {
       let results: ScannedRow[] = [];
-      let rows: ScannedRow[] = [];
+      let rows: ScannedRow[];
       let pageNumber = 0;
       do {
         // SQLite does not support cursors when used in the worker thread since
@@ -6232,6 +6445,9 @@ export class Batch {
   // each be forgotten at the next write, and the row would get more attempts
   // than the cap allows. The dead retries are read from the jobs table, so only
   // on Postgres and only for a run within the cap, the one a retry continues.
+  // A run whose failing job the queue has since deleted is past its retries,
+  // as the sweep reads it (`transientFailureJobGoneSQL`), so an attempt now
+  // starts a new run rather than continuing one counted without them.
   async #priorTransientRun(
     table: 'boxel_index' | 'prerendered_html',
     prior: PriorTransientAttempt | undefined,
@@ -6247,9 +6463,19 @@ export class Batch {
     ) {
       return undefined;
     }
+    let failingJobId = prior.diagnostics?.transientRenderFailureJobId;
+    if (this.#dbAdapter.kind === 'pg' && failingJobId != null) {
+      let [failingJob] = await query(this.#dbAdapter, [
+        'SELECT 1 AS found FROM jobs WHERE id =',
+        param(failingJobId),
+      ]);
+      if (!failingJob) {
+        return undefined;
+      }
+    }
     if (
       this.#dbAdapter.kind === 'pg' &&
-      prior.diagnostics?.transientRenderFailureJobId != null &&
+      failingJobId != null &&
       failedRenders >= 1 &&
       failedRenders <= TRANSIENT_RENDER_FAILURE_RETRY_CAP
     ) {
@@ -6487,6 +6713,29 @@ function approximateSize(row: unknown): number {
 interface PreparedIndexRow {
   preparedEntry: Record<string, unknown>;
   htmlEntry: PrerenderedHtmlEntry | PrerenderedHtmlErrorEntry;
+}
+
+// Which producer made a row's content: the host bundle that rendered it, or the
+// version of the Node indexer that computed it. Each has its own indexed column
+// because the query it exists for — every row an outgoing deploy made — reads
+// the largest table here, and a jsonb extract has no index to walk.
+//
+// `host_shell_generation` is the bundle's ordering, not the hash beside it in
+// `diagnostics`. It is `null` when the render reported no number, which is
+// unknown rather than old: `< current` excludes null, so such a row stays out
+// of a repair instead of being swept into the first one that runs. It is also
+// `null` on every row Node computed, even when the same pass rendered the
+// row's HTML in a tab and so reported a generation.
+function producerStamp(
+  { indexerVersion }: SearchIndexEntry,
+  { warmedHostShellGeneration }: Diagnostics,
+): Pick<BoxelIndexTable, 'host_shell_generation' | 'indexer_version'> {
+  return indexerVersion != null
+    ? { host_shell_generation: null, indexer_version: indexerVersion }
+    : {
+        host_shell_generation: warmedHostShellGeneration ?? null,
+        indexer_version: null,
+      };
 }
 
 // Return a copy of `obj` with its keys in `keys` order, so a batch of rows

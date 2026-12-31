@@ -177,7 +177,7 @@ export class FilterChips extends Component<FilterChipsSignature> {
       data-test-pretui-filter-chips
       ...attributes
     >
-      {{#each this.visibleOptions as |option|}}
+      {{#each this.visibleOptions key='value' as |option|}}
         <label
           class='pretui-filterchip'
           data-state={{if (this.isActive option) 'active'}}

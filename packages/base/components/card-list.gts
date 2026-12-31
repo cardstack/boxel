@@ -9,10 +9,8 @@ import { isEqual } from 'lodash-es';
 import { consume } from 'ember-provide-consume-context';
 import { modifier } from 'ember-modifier';
 
-import {
-  CardContainer,
-  LoadingIndicator,
-} from '@cardstack/boxel-ui/components';
+import { LoadingIndicator } from '@cardstack/boxel-ui/components';
+import CardContainer from '@cardstack/boxel-host/components/card-container';
 
 import FileIcon from '@cardstack/boxel-icons/file';
 import TriangleAlert from '@cardstack/boxel-icons/triangle-alert';
@@ -331,6 +329,7 @@ export default class CardList extends Component<Signature> {
               (this.isSettled results)
               @page
             }}
+            data-test-card-list
           >
             {{#each (this.visibleEntries results) key='id' as |entry|}}
               {{! The click is delegated from the card cell inside, which is the

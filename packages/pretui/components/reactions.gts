@@ -51,7 +51,7 @@ export class Reactions extends Component<ReactionsSignature> {
       data-test-pretui-reactions
       ...attributes
     >
-      {{#each @reactions as |reaction|}}
+      {{#each @reactions key='key' as |reaction|}}
         {{#if @onToggle}}
           <button
             type='button'

@@ -93,14 +93,8 @@ const REALM_URL = OAUTH_TEST_SERVER_URL.href;
 const OWNER = '@oauth-owner:localhost';
 const READER = '@oauth-reader:localhost';
 const STRANGER = '@oauth-stranger:localhost';
-// The card a realm's policy pointer names in the tests of the policy guard.
-// The guard refuses a write to the path the pointer names whatever the card
-// there is, so it needn't be a RealmPolicy, which the catalog defines.
+// The card a realm's policy pointer names.
 const POLICY_CARD_URL = `${REALM_URL}policy`;
-const CARD_DEF = {
-  module: 'https://cardstack.com/base/card-api',
-  name: 'CardDef',
-};
 
 interface Started {
   server: Server;
@@ -518,6 +512,7 @@ module(basename(import.meta.filename), function (hooks) {
         ['get', '/_secure-window/realms'],
         // Minting a token.
         ['post', '/_realm-auth'],
+        ['post', '/_editable-published-realms'],
         // Connecting other services.
         ['get', '/_oauth/clients'],
         ['post', '/_oauth/connections'],
@@ -590,281 +585,104 @@ module(basename(import.meta.filename), function (hooks) {
       assertInvalidToken(assert, signed, '_sign-capture-urls');
     });
 
-    test('a realm.json write that changes the policy pointer, the config or the card’s type is refused, and other edits are not', async function (assert) {
+    test('a token that may write changes the realm’s policy: a policy module, the card, and the pointer (ADR 021 §1.6)', async function (assert) {
       let { token } = await oauthToken(OWNER);
-      await started!.realm.write(
-        'realm.json',
-        realmConfigCardJSON({ name: 'Test Workspace' }),
-      );
-      let renamed = await writeSource(
-        token,
-        '/realm.json',
-        realmConfigCardJSON({ name: 'Renamed' }),
-      );
-      assert.true(
-        succeeded(renamed),
-        `a name change is accepted: ${renamed.status} ${renamed.text}`,
-      );
-      let refused: [string, string][] = [
-        [
-          'the policy pointer',
-          realmConfigCardJSON({ name: 'Renamed', policy: POLICY_CARD_URL }),
-        ],
-        [
-          'the config',
-          realmConfigCardJSON({ name: 'Renamed', config: { anything: true } }),
-        ],
-        [
-          'the card’s type',
-          JSON.stringify({
-            data: {
-              type: 'card',
-              attributes: { cardInfo: { name: 'Renamed' } },
-              meta: {
-                adoptsFrom: { module: `${REALM_URL}my-config`, name: 'Mine' },
-              },
+      let original =
+        await started!.realm.operationCore.readFileAsText('realm.json');
+      let policyModule = `
+        import { contains, field, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        export class OpenPolicy extends CardDef {
+          @field rules = contains(StringField, {
+            computeVia: function () {
+              return 'anyone may read';
             },
-          }),
-        ],
-        ['a document the realm can’t read', 'not json'],
-      ];
-      for (let [label, content] of refused) {
-        let response = await writeSource(token, '/realm.json', content);
-        assert.strictEqual(
-          response.status,
-          403,
-          `a source write changing ${label}: ${response.text}`,
-        );
-      }
-      let atomic = await request()
-        .post('/_atomic')
-        .set('Accept', SupportedMimeType.JSONAPI)
-        .set('Authorization', `Bearer ${token}`)
-        .send(
-          JSON.stringify({
-            'atomic:operations': [
-              {
-                op: 'update',
-                href: './realm.json',
-                data: JSON.parse(
-                  realmConfigCardJSON({
-                    name: 'Renamed',
-                    policy: POLICY_CARD_URL,
-                  }),
-                ).data,
+          });
+        }
+      `;
+      try {
+        // Each goes as a source write, as boxel-cli sends files. The card is
+        // built from the base CardDef, so its write waits on no definition
+        // the module's write has yet to build. This realm's cards can't be
+        // indexed, and a policy compiles from its card's index row, so this
+        // proves the writes are admitted, not that a grant they add takes
+        // effect; `mcp-refusals-test.ts` proves that ("a grant the realm's
+        // owner adds through a boxel:write connection admits its user on the
+        // next call").
+        let writes: [string, string][] = [
+          ['/open-policy.gts', policyModule],
+          [
+            '/policy.json',
+            JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: {},
+                meta: {
+                  adoptsFrom: {
+                    module: 'https://cardstack.com/base/card-api',
+                    name: 'CardDef',
+                  },
+                },
               },
-            ],
-          }),
+            }),
+          ],
+        ];
+        for (let [path, content] of writes) {
+          let response = await writeSource(token, path, content);
+          assert.true(
+            succeeded(response),
+            `${path}: ${response.status} ${response.text}`,
+          );
+        }
+        assert.true(
+          (
+            await started!.realm.operationCore.readFileAsText('open-policy.gts')
+          )?.includes('anyone may read'),
+          'the policy module holds the write',
         );
-      assert.strictEqual(
-        atomic.status,
-        403,
-        `an /_atomic write changing the policy pointer: ${atomic.text}`,
-      );
-      let removal = await request()
-        .delete('/realm.json')
-        .set('Accept', SupportedMimeType.CardSource)
-        .set('Authorization', `Bearer ${token}`);
-      assert.strictEqual(removal.status, 403, `removal: ${removal.text}`);
-      let stored = JSON.parse(
-        (await started!.realm.operationCore.readFileAsText('realm.json'))!,
-      );
-      assert.strictEqual(
-        stored.data.attributes.cardInfo.name,
-        'Renamed',
-        'realm.json keeps the name change',
-      );
-      assert.strictEqual(
-        stored.data.attributes.policy,
-        undefined,
-        'and has no policy pointer',
-      );
-    });
 
-    test('a realm.json whose type is a RealmConfig subclass refuses every change, since the subclass may compute its config from any field', async function (assert) {
-      let { token } = await oauthToken(OWNER);
-      let subclassConfig = (attributes: Record<string, unknown>) =>
-        JSON.stringify({
-          data: {
-            type: 'card',
-            attributes,
-            meta: {
-              adoptsFrom: { module: './computed-config', name: 'Computed' },
-            },
-          },
-        });
-      let original = subclassConfig({
-        cardInfo: { name: 'Test Workspace' },
-        mode: 'strict',
-      });
-      await started!.realm.write('realm.json', original);
-      let refused: [string, string][] = [
-        [
-          'an attribute the subclass may read',
-          subclassConfig({
-            cardInfo: { name: 'Test Workspace' },
-            mode: 'open',
-          }),
-        ],
-        [
-          'the name',
-          subclassConfig({ cardInfo: { name: 'Renamed' }, mode: 'strict' }),
-        ],
-      ];
-      for (let [label, content] of refused) {
-        let response = await writeSource(token, '/realm.json', content);
-        assert.strictEqual(
-          response.status,
-          403,
-          `a source write changing ${label}: ${response.text}`,
-        );
-      }
-      let unchanged = await writeSource(token, '/realm.json', original);
-      assert.true(
-        succeeded(unchanged),
-        `rewriting the same document is accepted: ${unchanged.status} ${unchanged.text}`,
-      );
-      let stored = JSON.parse(
-        (await started!.realm.operationCore.readFileAsText('realm.json'))!,
-      );
-      assert.deepEqual(
-        stored.data.attributes,
-        { cardInfo: { name: 'Test Workspace' }, mode: 'strict' },
-        'realm.json is unchanged',
-      );
-    });
-
-    test('no write route writes or removes the policy card the realm points at', async function (assert) {
-      let { token } = await oauthToken(OWNER);
-      let policyCard = JSON.stringify({
-        data: {
-          type: 'card',
-          attributes: { cardInfo: { name: 'Policy' } },
-          meta: { adoptsFrom: CARD_DEF },
-        },
-      });
-      await started!.realm.write(
-        'realm.json',
-        realmConfigCardJSON({
-          name: 'Test Workspace',
-          policy: POLICY_CARD_URL,
-        }),
-      );
-      await started!.realm.write('policy.json', policyCard);
-      let changed = JSON.parse(policyCard);
-      changed.data.attributes.cardInfo.name = 'Taken';
-      let authed = (req: supertest.Test) =>
-        req.set('Authorization', `Bearer ${token}`);
-      let attempts: [string, () => supertest.Test][] = [
-        [
-          'a source write',
-          () => writeSource(token, '/policy.json', JSON.stringify(changed)),
-        ],
-        [
-          'a binary upload',
-          () =>
-            authed(
-              request()
-                .post('/policy.json')
-                .set('Accept', SupportedMimeType.OctetStream)
-                .set('Content-Type', SupportedMimeType.OctetStream),
-            ).send(Buffer.from(JSON.stringify(changed))),
-        ],
-        [
-          'an /_atomic update',
-          () =>
-            authed(
-              request()
-                .post('/_atomic')
-                .set('Accept', SupportedMimeType.JSONAPI),
-            ).send(
-              JSON.stringify({
-                'atomic:operations': [
-                  { op: 'update', href: './policy.json', data: changed.data },
-                ],
-              }),
-            ),
-        ],
-        [
-          'an /_operations update',
-          () =>
-            authed(
-              request()
-                .post('/_operations')
-                .set('Accept', SupportedMimeType.BoxelOperations)
-                .set('Content-Type', SupportedMimeType.BoxelOperations),
-            ).send(
-              JSON.stringify({
-                'boxel:operations': [
-                  {
-                    op: 'invoke',
-                    'boxel:name': 'update',
-                    href: POLICY_CARD_URL,
-                    data: changed.data,
-                  },
-                ],
-              }),
-            ),
-        ],
-        [
-          'an /_operations delete',
-          () =>
-            authed(
-              request()
-                .post('/_operations')
-                .set('Accept', SupportedMimeType.BoxelOperations)
-                .set('Content-Type', SupportedMimeType.BoxelOperations),
-            ).send(
-              JSON.stringify({
-                'boxel:operations': [
-                  {
-                    op: 'invoke',
-                    'boxel:name': 'delete',
-                    href: POLICY_CARD_URL,
-                  },
-                ],
-              }),
-            ),
-        ],
-        [
-          'a card PATCH',
-          () =>
-            authed(
-              request()
-                .patch('/policy')
-                .set('Accept', SupportedMimeType.CardJson),
-            ).send(JSON.stringify(changed)),
-        ],
-        [
-          'a card DELETE',
-          () =>
-            authed(
-              request()
-                .delete('/policy')
-                .set('Accept', SupportedMimeType.CardJson),
-            ),
-        ],
-        [
-          'a source DELETE',
-          () =>
-            authed(
-              request()
-                .delete('/policy.json')
-                .set('Accept', SupportedMimeType.CardSource),
-            ),
-        ],
-      ];
-      // Each attempt starts from the stored card, so each route is judged on
-      // its own rather than on what an earlier one left behind.
-      for (let [label, attempt] of attempts) {
-        await started!.realm.write('policy.json', policyCard);
-        let response = await attempt();
-        assert.strictEqual(response.status, 403, `${label}: ${response.text}`);
+        let removal = await request()
+          .delete('/policy.json')
+          .set('Accept', SupportedMimeType.CardSource)
+          .set('Authorization', `Bearer ${token}`);
+        assert.true(succeeded(removal), `${removal.status} ${removal.text}`);
         assert.strictEqual(
           await started!.realm.operationCore.readFileAsText('policy.json'),
-          policyCard,
-          `${label}: the policy card is untouched`,
+          undefined,
+          'the policy card is removed',
         );
+
+        // The pointer goes last: a card that is no RealmPolicy can't be loaded
+        // as the realm's policy, so no request follows it.
+        let pointed = await writeSource(
+          token,
+          '/realm.json',
+          realmConfigCardJSON({
+            name: 'Test Workspace',
+            policy: POLICY_CARD_URL,
+          }),
+        );
+        assert.true(succeeded(pointed), `${pointed.status} ${pointed.text}`);
+        assert.strictEqual(
+          JSON.parse(
+            (await started!.realm.operationCore.readFileAsText('realm.json'))!,
+          ).data.attributes.policy,
+          POLICY_CARD_URL,
+          'realm.json names the policy card',
+        );
+      } finally {
+        await started!.realm.write(
+          'realm.json',
+          original ?? realmConfigCardJSON({ name: 'Test Workspace' }),
+        );
+        for (let path of ['policy.json', 'open-policy.gts']) {
+          if (
+            (await started!.realm.operationCore.readFileAsText(path)) !==
+            undefined
+          ) {
+            await started!.realm.delete(path);
+          }
+        }
       }
     });
 
@@ -1088,6 +906,42 @@ module(basename(import.meta.filename), function (hooks) {
         .set('Accept', SupportedMimeType.CardSource)
         .set('Authorization', token);
       assert.notStrictEqual(unwritten.text, '# Changed by a tab');
+    });
+
+    test('a module check’s never writes, whatever its grant allows', async function (assert) {
+      let { token } = await tabToken(OWNER, { purpose: 'module-check' });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.strictEqual(refused.status, 403, refused.text);
+      let challenge = refused.headers['www-authenticate'] ?? '';
+      assert.true(
+        /error="insufficient_scope"/.test(challenge),
+        `refused by the module check's purpose: ${challenge}`,
+      );
+      assert.false(
+        /scope=/.test(challenge),
+        `no sign-in can change what a module check may do, so the challenge names no scope: ${challenge}`,
+      );
+      let unwritten = await request()
+        .get('/notes.md')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', token);
+      assert.notStrictEqual(unwritten.text, '# Changed by a tab');
+    });
+
+    test('from an /mcp grant’s module check reads as its grant’s user, never writes, and is refused on its next use once the app is disconnected', async function (assert) {
+      let { token, grantId } = await tabToken(OWNER, {
+        resource: OAUTH_TEST_MCP,
+        scope: 'boxel:read',
+        purpose: 'module-check',
+      });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      assert.strictEqual((await federatedInfoWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.true(refusedAsClientError(refused), refused.text);
+      await endGrant(dbAdapter, grantId, 'user');
+      assertNoCredential(assert, await readCardWith(token), 'realm');
+      assertInvalidToken(assert, await federatedInfoWith(token), 'federated');
     });
 
     test('from an /mcp grant’s command meets /mcp’s route map, which maps no write', async function (assert) {
@@ -1501,17 +1355,16 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(providerCalls, []);
     });
 
-    test('a capture’s tab token never spends, whatever its grant holds', async function (assert) {
-      let { token } = await tabToken(OWNER, {
-        scope: SPEND,
-        purpose: 'capture',
-      });
-      assertInvalidToken(assert, await forward(token), 'forward');
-      assertInvalidToken(
-        assert,
-        await passthrough(`Bearer ${token}`),
-        'passthrough',
-      );
+    test('a capture’s or module check’s tab token never spends, whatever its grant holds', async function (assert) {
+      for (let purpose of ['capture', 'module-check'] as const) {
+        let { token } = await tabToken(OWNER, { scope: SPEND, purpose });
+        assertInvalidToken(assert, await forward(token), `${purpose} forward`);
+        assertInvalidToken(
+          assert,
+          await passthrough(`Bearer ${token}`),
+          `${purpose} passthrough`,
+        );
+      }
       assert.deepEqual(providerCalls, []);
     });
 
@@ -1769,6 +1622,7 @@ module(basename(import.meta.filename), function (hooks) {
         /^\/_sign-capture-urls$/,
         /^\/_server-session$/,
         /^\/_realm-auth$/,
+        /^\/_editable-published-realms$/,
         /^\/_delegate-session$/,
         /^\/_diagnostic-render-token$/,
         /^\/_(user-keys|key-|user-key-grants|system-keys|data-keys|platform-)/,

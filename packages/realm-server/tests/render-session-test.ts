@@ -402,12 +402,14 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual((await readCard(session)).status, 200);
       await revokeUserSessions(dbAdapter, OWNER);
-      assert.strictEqual((await readCard(session)).status, 401, 'a realm');
-      assert.strictEqual(
-        (await federatedInfo(session)).status,
-        401,
-        'the federated endpoints',
-      );
+      // A render tells a session that is over from a card it may not read by
+      // these words (`CardError.fromFetchResponse`).
+      let fromRealm = await readCard(session);
+      assert.strictEqual(fromRealm.status, 401, 'a realm');
+      assert.strictEqual(fromRealm.text, 'Session revoked');
+      let fromServer = await federatedInfo(session);
+      assert.strictEqual(fromServer.status, 401, 'the federated endpoints');
+      assert.deepEqual(fromServer.body, { errors: ['Session revoked'] });
     });
 
     module('on a realm anyone may read and write', function (hooks) {

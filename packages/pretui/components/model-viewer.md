@@ -28,7 +28,7 @@ It is not routed by **MediaViewer** unless a host opts in: `installModelAdapter(
 
 **The phase is public** — poster, loading, ready, error — so a host can reflect it.
 
-**Failure is a state with a message and a link, not a grey box.** A model that will not load is the normal case offline, behind auth, or on a machine with no WebGL, so the error names itself and the file is still offered as a link.
+**Failure is a state with a message and a link, not a grey box.** The stage shows an **EmptyState** that names what went wrong, explains it, and offers the file as an outlined **Button**. A model that will not load is the normal case offline, behind auth, or on a machine with no WebGL, so the error names itself and the file is still offered as a link. A browser that can't create a WebGL2 context, such as one with hardware acceleration turned off, skips the load button and starts in the error phase.
 
 ## Prior art
 
@@ -50,7 +50,7 @@ Where it is thinner: one model at a time, no scene composition, no annotations o
 
 ## Theming
 
-`--pretui-model-h` (the stage height, from `@height`), `--pretui-model-ratio` (the stage ratio, from `@ratio`), `--pretui-primary-ink` (the AR and link affordances), `--destructive-ink` (the error state), `--pretui-shadow-hairline`, `--pretui-z-raised` (the overlay's layer).
+`--pretui-model-h` (the stage height, from `@height`), `--pretui-model-ratio` (the stage ratio, from `@ratio`), `--pretui-primary-ink`, falling back to `--primary-ink` (the ready status and the load button's glyph), `--destructive-ink` (the failed status), `--pretui-shadow-hairline`, `--pretui-z-raised` (the overlay's layer).
 
 The environment and lighting come from the engine rather than from tokens, which is the one place in the kit where the theme does not reach: a model lit by the theme would need a lighting model the component does not own. Everything around the stage — the poster, the error state, the AR button — is themed normally, so the frame follows the theme even though the scene inside it does not.
 

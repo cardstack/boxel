@@ -543,6 +543,7 @@ async function readUserRealmsFromMatrixAccountData(
         `Could not read the realm list from Matrix account data: ${
           e instanceof Error ? e.message : String(e)
         }`,
+        { cause: e },
       );
     }
     return [];

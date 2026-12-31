@@ -5,10 +5,11 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import {
   CLOUD_PROVIDER_SDK_RULE,
   DATA_TEST_SELECTORS,
-  ESLINT_10_RECOMMENDED_OFF,
+  DEPRECATED_BOXEL_UI_IMPORTS,
   GTS_LANGUAGE_OPTIONS,
   IMPORT_RECOMMENDED,
   IMPORT_TYPESCRIPT,
+  NO_DEPRECATED_BOXEL_UI_IMPORTS,
   QUNIT_DOM_RECOMMENDED,
   boxel,
   ember,
@@ -32,7 +33,6 @@ const withoutFiles = ({ files, ...config }) => config;
 // the ember preset for the file type.
 const sharedBrowserExtends = (emberPreset) => [
   js.configs.recommended,
-  ESLINT_10_RECOMMENDED_OFF,
   emberPreset,
   ...ts.configs.recommended,
   { rules: { 'ember/template-no-let-reference': 'error' } },
@@ -122,7 +122,11 @@ export default defineConfig([
     '**/.*/',
   ]),
   {
-    languageOptions: { globals: globals.browser },
+    languageOptions: {
+      globals: globals.browser,
+      // Set for the reason `rootConfig` in `eslint/shared.mjs` sets it.
+      parserOptions: { tsconfigRootDir: import.meta.dirname },
+    },
   },
   {
     // Cloud provider SDKs only in adapter modules, and host has none
@@ -144,8 +148,9 @@ export default defineConfig([
     },
   },
   {
-    // Truth and math helpers come from Pret UI (ADR 009 §1.3). externals.ts
-    // keeps shimming all of boxel-ui's helpers for card code.
+    // Truth and math helpers come from Pret UI (ADR 009 §1.3), and so do the
+    // replacements for deprecated boxel-ui components. externals.ts keeps
+    // shimming all of boxel-ui for card code.
     files: ['app/**/*.{js,ts,gts,gjs}'],
     ignores: ['app/lib/externals.ts'],
     rules: {
@@ -174,10 +179,16 @@ export default defineConfig([
               message:
                 'Import truth and math helpers from @cardstack/pretui/helpers (ADR 009 §1.3).',
             },
+            ...DEPRECATED_BOXEL_UI_IMPORTS.paths,
           ],
+          patterns: DEPRECATED_BOXEL_UI_IMPORTS.patterns,
         },
       ],
     },
+  },
+  {
+    files: ['tests/**/*.{js,ts,gts,gjs}'],
+    rules: NO_DEPRECATED_BOXEL_UI_IMPORTS,
   },
   {
     files: ['**/*.{js,ts,mts}'],

@@ -85,12 +85,15 @@ export interface FileWriteInput {
 // the realm recorded for the bytes now stored. A write an automation run
 // staged carries none of them: nothing is committed until the run is. Where
 // the card's type declared its own `create`, `minted` is where the card it
-// minted is stored, which need not be the path written.
+// minted is stored, which need not be the path written. `overridden` marks a
+// write the card's type carried out with its own `create` or `update`, whose
+// stored bytes need not be the ones sent.
 export interface FileWritten {
   lastModified?: number;
   created?: number;
   contentHash?: string;
   minted?: string;
+  overridden?: true;
 }
 
 // What the procedures read of the realm.

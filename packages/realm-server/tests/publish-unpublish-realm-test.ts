@@ -1272,6 +1272,16 @@ module(basename(import.meta.filename), function () {
           'ephemeral-card.json exists in published realm after first publish',
         );
 
+        // Compiled text the published realm holds for a file the republish
+        // drops, and for one it keeps.
+        let publishedRealmURL = 'http://testuser.localhost:4445/test-realm/';
+        for (let path of ['ephemeral-card.json', 'realm.json']) {
+          await dbAdapter.execute(
+            `INSERT INTO module_transpile_cache (realm_url, canonical_path, body) VALUES ($1, $2, 'compiled') ON CONFLICT DO NOTHING`,
+            { bind: [publishedRealmURL, `${publishedRealmURL}${path}`] },
+          );
+        }
+
         // Delete the file from the source realm filesystem
         removeSync(join(sourceRealmFsPath, 'ephemeral-card.json'));
         assert.notOk(
@@ -1304,6 +1314,23 @@ module(basename(import.meta.filename), function () {
         assert.notOk(
           existsSync(join(publishedRealmPath, 'ephemeral-card.json')),
           'ephemeral-card.json should not exist in published realm after republish',
+        );
+        let transpiled = (
+          await dbAdapter.execute(
+            `SELECT canonical_path FROM module_transpile_cache WHERE realm_url = $1 AND canonical_path IN ($2, $3)`,
+            {
+              bind: [
+                publishedRealmURL,
+                `${publishedRealmURL}ephemeral-card.json`,
+                `${publishedRealmURL}realm.json`,
+              ],
+            },
+          )
+        ).map(({ canonical_path }) => canonical_path);
+        assert.deepEqual(
+          transpiled,
+          [`${publishedRealmURL}realm.json`],
+          'module_transpile_cache drops the row of the removed file and keeps the other',
         );
       });
 
@@ -2151,6 +2178,38 @@ module(basename(import.meta.filename), function () {
           )
         )[0]?.current_generation as number | undefined;
 
+        await dbAdapter.execute(
+          `INSERT INTO shadow_row_history (definition, first_checked_at) VALUES ($1, 1), ($2, 1)`,
+          {
+            bind: [
+              `${publishedRealmURL}person/Person`,
+              `${sourceRealmUrlString}person/Person`,
+            ],
+          },
+        );
+        await dbAdapter.execute(
+          `INSERT INTO shadow_failing_cards (realm_url, url, definition, failed_at) VALUES ($1, $2, $3, 1)`,
+          {
+            bind: [
+              publishedRealmURL,
+              `${publishedRealmURL}mango.json`,
+              `${publishedRealmURL}person/Person`,
+            ],
+          },
+        );
+
+        await dbAdapter.execute(
+          `INSERT INTO shadow_index (realm_url, url, checked_at, verdict) VALUES ($1, $2, 1, 'mismatch'), ($3, $4, 1, 'mismatch')`,
+          {
+            bind: [
+              publishedRealmURL,
+              `${publishedRealmURL}mango.json`,
+              sourceRealmUrlString,
+              `${sourceRealmUrlString}mango.json`,
+            ],
+          },
+        );
+
         // Now unpublish the realm
         let unpublishResponse = await request
           .post('/_unpublish-realm')
@@ -2239,6 +2298,22 @@ module(basename(import.meta.filename), function () {
             `Entry ${entry.url} should be marked as deleted (tombstone)`,
           );
         }
+
+        assert.deepEqual(
+          await dbAdapter.execute(`SELECT definition FROM shadow_row_history`),
+          [{ definition: `${sourceRealmUrlString}person/Person` }],
+          'the history of the unpublished definitions is gone, and the source’s is kept',
+        );
+        assert.deepEqual(
+          await dbAdapter.execute(`SELECT url FROM shadow_failing_cards`),
+          [],
+          'and so are its failing cards',
+        );
+        assert.deepEqual(
+          await dbAdapter.execute(`SELECT realm_url FROM shadow_index`),
+          [{ realm_url: sourceRealmUrlString }],
+          'and its checks, which the history can be filled from again',
+        );
 
         // Verify that source realm info no longer includes lastPublishedAt
         let sourceRealmInfoResponse = await request

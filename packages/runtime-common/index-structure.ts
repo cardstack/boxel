@@ -20,6 +20,16 @@ export interface BoxelIndexTable {
   //
   // A write stamp. Nothing that decides row liveness may read it.
   host_shell_generation: number | null;
+  // Which version of the Node indexer computed this row's content, so what an
+  // older version computed can be found after a deploy. It doesn't cover the
+  // code that turns that content into a row (see `indexer-version.ts`). `null`
+  // means the browser rendered the row, or it holds an error recorded without a
+  // visit of its file. A deleted row keeps the version it had, so a search for
+  // old rows leaves out `is_deleted`. A row has at most one of this and
+  // `host_shell_generation`: no host renders what Node computes.
+  //
+  // A write stamp. Nothing that decides row liveness may read it.
+  indexer_version: string | null;
   realm_url: string;
   type: 'instance' | 'file';
   has_error: boolean | null;
@@ -153,6 +163,20 @@ export interface PrerenderedHtmlTable {
   // render after a failed one keeps that render's URL too. Null means the
   // realm's URL, as for every row written before the column existed.
   rendered_against_url: string | null;
+  // The card rendered as a visitor who isn't signed in, for a realm with a host
+  // URL (see `publicly-readable-prerender.ts`): its formats, what that render
+  // read, how it ended, and the realm's publicly readable prerender epoch it
+  // was rendered under. A copy is served only while that epoch is current. Null
+  // on a file row, and on a row of a realm with no host URL.
+  publicly_readable_prerender_isolated_html?: string | null;
+  publicly_readable_prerender_head_html?: string | null;
+  publicly_readable_prerender_atom_html?: string | null;
+  publicly_readable_prerender_embedded_html?: Record<string, string> | null;
+  publicly_readable_prerender_fitted_html?: Record<string, string> | null;
+  publicly_readable_prerender_deps?: string[] | null;
+  publicly_readable_prerender_status?: string | null;
+  publicly_readable_prerender_epoch?: number | string | null;
+  publicly_readable_prerender_diagnostics?: Record<string, unknown> | null;
   // Originating worker job id. Only present on the staging table
   // `prerendered_html_pending` — the production `prerendered_html` does not
   // carry this column, hence the field is optional.
@@ -227,6 +251,25 @@ export interface RealmTypeGenerationsTable {
   // pass, which is why it is a separate column rather than a second reading of
   // the index leg.
   html_generation: number;
+}
+
+// Each type's rendered icon, stored once for its definition (ADR 079). A
+// reader shows it ahead of the `icon_html` of the type's rows, and reads it
+// through `definition-icons.ts`, which leaves out the icons a reader may not
+// be able to read.
+export interface DefinitionIconsTable {
+  // The `internalKeyFor` spelling `boxel_index.types` stores.
+  type_key: string;
+  // The realm that holds the definition's module.
+  realm_url: string;
+  // The module's file URL, extension included, as `boxel_index.url` has it.
+  module_url: string;
+  icon_html: string;
+  // The hash of the module source the icon was rendered from.
+  source_hash: string;
+  // Epoch milliseconds. Every write sets it to the current time: the
+  // fingerprint in the search caches' keys is made from it.
+  rendered_at: number;
 }
 
 export interface CardTypeSummary {
@@ -362,4 +405,8 @@ export const coerceTypes = Object.freeze({
   value: 'JSON',
   diagnostics: 'JSON',
   captures: 'JSON',
+  publicly_readable_prerender_embedded_html: 'JSON',
+  publicly_readable_prerender_fitted_html: 'JSON',
+  publicly_readable_prerender_deps: 'JSON',
+  publicly_readable_prerender_diagnostics: 'JSON',
 });

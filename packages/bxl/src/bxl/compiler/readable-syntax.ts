@@ -119,11 +119,21 @@ export interface ReadableFunctionCallAnalysis {
 }
 
 export class ReadableSyntaxError extends Error {
-  constructor(message: string) {
+  /**
+   * Where in the source the error is, as a UTF-16 offset. Absent when that
+   * isn't known, or when the source was rewritten before it was read.
+   */
+  position?: number;
+
+  constructor(message: string, position?: number) {
     super(message);
     this.name = 'ReadableSyntaxError';
+    this.position = position;
   }
 }
+
+/** A `def` that calls can't reach, because a builtin has its name. */
+export class ShadowedHelperError extends ReadableSyntaxError {}
 
 const FORMULA_FUNCTIONS = new Set([
   'ABS',
@@ -428,22 +438,61 @@ const LOWERCASE_BXL_HELPERS = new Set([
   'js_abs',
   'js_add',
   'js_ceil',
+  'js_date',
+  'js_date_utc',
   'js_div',
+  'js_ends_with',
+  'js_eq',
+  'js_flat',
   'js_floor',
+  'js_get_time',
+  'js_get_utc_date',
+  'js_get_utc_day',
+  'js_get_utc_full_year',
+  'js_get_utc_hours',
+  'js_get_utc_milliseconds',
+  'js_get_utc_minutes',
+  'js_get_utc_month',
+  'js_get_utc_seconds',
+  'js_includes',
   'js_index',
+  'js_index_of',
+  'js_is_finite',
+  'js_is_nan',
+  'js_join',
   'js_le',
+  'js_length',
+  'js_lower',
   'js_lt',
   'js_max',
   'js_min',
   'js_mod',
   'js_mul',
   'js_neg',
+  'js_null',
   'js_number',
+  'js_number_is_finite',
+  'js_number_is_nan',
+  'js_pad_start',
+  'js_parse_float',
   'js_pow',
+  'js_replace',
   'js_round',
+  'js_slice',
+  'js_sort',
+  'js_split',
+  'js_spread',
+  'js_starts_with',
   'js_string',
   'js_sub',
+  'js_substring',
+  'js_to_fixed',
+  'js_to_iso_string',
+  'js_to_locale_string',
+  'js_trim',
+  'js_trunc',
   'js_truthy',
+  'js_upper',
   'like',
   'nonempty',
   'overlaps',
@@ -466,6 +515,7 @@ const CARD_INPUT_HELPERS = new Map(
     'cardMeta',
     'formatNumber',
     'markdownText',
+    'realmName',
     'resolveURL',
   ].map((name) => [name.toLowerCase(), name]),
 );
@@ -1257,6 +1307,7 @@ function tokenize(source: string): Token[] {
 
     throw new ReadableSyntaxError(
       `Cannot tokenize character '${char}' at position ${index}`,
+      index,
     );
   }
 
@@ -1425,7 +1476,7 @@ function findMatching(tokens: Token[], start: number): number {
       }
     }
   }
-  throw new ReadableSyntaxError(`Unclosed '${open.value}'`);
+  throw new ReadableSyntaxError(`Unclosed '${open.value}'`, open.start);
 }
 
 function splitTopLevel(
@@ -2634,7 +2685,7 @@ class Compiler {
       // Calls to a variadic builtin pack their arguments into one array
       // (`sum(a; b)` becomes `SUM([a, b])`), so they would reach the builtin
       // instead of a helper defined with separate parameters.
-      throw new ReadableSyntaxError(
+      throw new ShadowedHelperError(
         `def ${nameToken.value} with ${params.length} parameters would be shadowed by the builtin ${name}, whose calls pack their arguments into one array. Rename the helper.`,
       );
     }
@@ -2713,7 +2764,7 @@ class Compiler {
   ): PathCompileResult | null {
     const start = this.index;
     const first = this.tokens[this.index];
-    let out = '';
+    let out: string;
     let changed = false;
     const warnings: ReadableSyntaxWarning[] = [];
     let valueScope: ReadableSchema | undefined;
@@ -2764,7 +2815,6 @@ class Compiler {
           Boolean(fallbackKey);
       }
     } else if (first?.type === 'op' && first.value === '?.') {
-      out = '.';
       this.index++;
       const label = this.readLabelToken(dotScope);
       if (!label) {
@@ -2860,7 +2910,6 @@ class Compiler {
           out = `[${out}[]`;
           materialized = true;
           changed = true;
-          pendingImplicitArray = false;
         }
         this.index++;
         const label = this.readLabelToken(valueScope);
@@ -4048,12 +4097,18 @@ export function compileReadableSyntax(
 ): ReadableSyntaxCompileResult {
   const pre = preprocessReadableSource(source);
   const respelled = respellKeywordFields(pre.source);
-  const tokens = tokenize(respelled);
-  const compiler = new Compiler(tokens, {
-    schema: options.schema,
-    bindings: (options.boundHelpers ?? []).map((name) => [name, name]),
-  });
-  const compiled = compiler.compile(options.schema);
+  let compiled: CompileChunk;
+  try {
+    compiled = new Compiler(tokenize(respelled), {
+      schema: options.schema,
+      bindings: (options.boundHelpers ?? []).map((name) => [name, name]),
+    }).compile(options.schema);
+  } catch (error) {
+    if (error instanceof ReadableSyntaxError && respelled !== source) {
+      error.position = undefined;
+    }
+    throw error;
+  }
   const compiledSource = compiled.needsRootBinding
     ? `. as $root | ${compiled.source}`
     : compiled.source;

@@ -212,8 +212,9 @@ export async function unshareKey(
 // A workspace's automations that wait for key approvals the user can give,
 // as the realm server summarizes them for every surface that asks: each
 // automation, what changed since the user last approved it as short lines,
-// and the code the approve page shows. Undefined when the user isn't one of
-// the workspace's direct writers.
+// and the code the approve page shows. The code covers exactly the automations
+// listed, so an approval opened for one automation asks with `automation`.
+// Undefined when the user isn't one of the workspace's direct writers.
 export interface WaitingAutomationApprovals {
   realm: string;
   automations: {
@@ -236,9 +237,13 @@ export interface WaitingAutomationApprovals {
 export async function waitingAutomationApprovals(
   realmServer: RealmServerService,
   realm: string,
+  automation?: string,
 ): Promise<WaitingAutomationApprovals | undefined> {
   let url = new URL('_key-bindings/waiting', realmServer.url);
   url.searchParams.set('realm', realm);
+  if (automation) {
+    url.searchParams.set('automation', automation);
+  }
   let response = await realmServer.authedFetch(url.href, {
     headers: { Accept: 'application/vnd.api+json' },
   });

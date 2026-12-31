@@ -7,16 +7,15 @@ import {
 import StringField from '@cardstack/base/string';
 
 import { PaymentMethod } from './payment-method';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Vendor extends CardDef {
   @field name = contains(StringField);
   @field paymentMethods = containsMany(PaymentMethod);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Vendor) {
-      return this.name;
-    },
+    computeVia: bxl(jq`.name`),
   });
   @field cardDescription = contains(StringField, {
-    computeVia: () => 'Vendor',
+    computeVia: bxl(jq`"Vendor"`),
   });
 }

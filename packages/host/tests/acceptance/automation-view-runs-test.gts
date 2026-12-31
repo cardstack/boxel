@@ -989,6 +989,32 @@ module('Acceptance | automation view | runs', function (hooks) {
           .containsText('Cannot read the import file');
       });
 
+      test('a notice about too many files says how many an automation can keep and what the payer should do', async function (assert) {
+        view.answer = {
+          status: 200,
+          attributes: {
+            ...ACTIVE,
+            state: 'paused',
+            pauseReason: 'too-many-files',
+            notice: notice({ reason: 'too-many-files' }),
+          },
+        };
+        await openIsolated();
+        await waitFor('[data-test-automation-notice="too-many-files"]', {
+          timeout: 10000,
+        });
+        assert
+          .dom('[data-test-automation-notice]')
+          .containsText(
+            'Boxel paused Nightly import because the automation’s runs created too many files. An automation can keep up to 10,000 files in one folder, and 25,000 files in all.',
+          );
+        assert
+          .dom('[data-test-automation-notice-fix]')
+          .hasText(
+            'The payer should delete files the automation created, change the automation so that the automation creates fewer files, and then resume the automation.',
+          );
+      });
+
       test('a key approval notice opens the secure window’s approve page on the automation itself', async function (assert) {
         let windowOpen = stubWindowOpen(windowMock);
         view.answer = {
@@ -1021,6 +1047,16 @@ module('Acceptance | automation view | runs', function (hooks) {
           .containsText(
             'Boxel didn’t start a run of Nightly import because the operation “fetch” now sends a different request than the one the payer approved.',
           );
+        assert
+          .dom(
+            '[data-test-automation-notice] [data-test-automation-approval-code]',
+          )
+          .hasText('K7-4QF', 'the notice shows the code the popup shows');
+        assert
+          .dom(
+            '[data-test-automation-notice] [data-test-automation-approval-line]',
+          )
+          .exists({ count: 2 }, 'and the changes');
         await click('[data-test-automation-notice-action="approve"]');
         assert.strictEqual(
           windowOpen.calls.length,

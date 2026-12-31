@@ -28,22 +28,41 @@ export function failedResult(): CallToolResult {
   };
 }
 
+// A refusal a tool makes itself, before anything reaches the realm, for a
+// reason no realm call has: a code file whose lint found errors autofix
+// can't fix (`lint-errors`, which names them), one the lint didn't answer
+// for in time or at all (`lint-unavailable`), and one the caller may write
+// but the realm won't lint for them (`lint-unavailable-for-access`).
+export interface ToolRefusal {
+  refused: 'lint-errors' | 'lint-unavailable' | 'lint-unavailable-for-access';
+  message: string;
+  next?: string;
+  errors?: readonly Record<string, unknown>[];
+}
+
 // The refusal as the tool's answer, recorded on the call's report by its
-// code (ADR 054 §1.2). What it tells the model to do next, and when it may
-// call again, are passed on with it.
+// code (ADR 054 §1.2). What it tells the model to do next, when it may call
+// again, the errors a tool's own refusal names, and the cards a batch
+// found stale, are passed on with it.
 export function refusedResult(
-  refusal: RealmRefusal,
+  refusal: RealmRefusal | ToolRefusal,
   report: McpCallReport,
 ): CallToolResult {
   report.refused = refusal.refused;
-  let { refused, message, next, retryAfterSeconds } = refusal;
+  let { refused, message, next } = refusal;
+  let retryAfterSeconds =
+    'retryAfterSeconds' in refusal ? refusal.retryAfterSeconds : undefined;
+  let errors = 'errors' in refusal ? refusal.errors : undefined;
+  let stale = 'stale' in refusal ? refusal.stale : undefined;
   return {
     isError: true,
     ...toolResult({
       refused,
       message,
+      ...(stale !== undefined ? { stale } : {}),
       ...(next !== undefined ? { next } : {}),
       ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      ...(errors !== undefined ? { errors } : {}),
     }),
   };
 }

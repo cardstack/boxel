@@ -166,6 +166,15 @@
    diagnostics BLOB,
    captures BLOB,
    rendered_against_url TEXT,
+   publicly_readable_prerender_isolated_html TEXT,
+   publicly_readable_prerender_head_html TEXT,
+   publicly_readable_prerender_atom_html TEXT,
+   publicly_readable_prerender_embedded_html BLOB,
+   publicly_readable_prerender_fitted_html BLOB,
+   publicly_readable_prerender_deps BLOB,
+   publicly_readable_prerender_status TEXT,
+   publicly_readable_prerender_epoch,
+   publicly_readable_prerender_diagnostics BLOB,
    PRIMARY KEY ( url, realm_url, type ) 
 );
 
@@ -191,6 +200,15 @@
    staging_id TEXT NOT NULL,
    captures BLOB,
    rendered_against_url TEXT,
+   publicly_readable_prerender_isolated_html TEXT,
+   publicly_readable_prerender_head_html TEXT,
+   publicly_readable_prerender_atom_html TEXT,
+   publicly_readable_prerender_embedded_html BLOB,
+   publicly_readable_prerender_fitted_html BLOB,
+   publicly_readable_prerender_deps BLOB,
+   publicly_readable_prerender_status TEXT,
+   publicly_readable_prerender_epoch,
+   publicly_readable_prerender_diagnostics BLOB,
    PRIMARY KEY ( realm_url, staging_id, url, type ) 
 );
 

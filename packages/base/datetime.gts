@@ -1,9 +1,17 @@
 import { Component, primitive, FieldDef } from './card-api';
 import GlimmerComponent from '@glimmer/component';
 import { format, parseISO, isValid } from 'date-fns';
-import { fn } from '@ember/helper';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
-import { not, eq, formatDateTime } from '@cardstack/boxel-ui/helpers';
+import { concat } from '@ember/helper';
+import { action } from '@ember/object';
+import { on } from '@ember/modifier';
+import { tracked } from '@glimmer/tracking';
+import { fieldLabel } from './helpers/field-label';
+import { formatDateTime } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { Input } from '@cardstack/pretui/components/input';
+import { TimeInput } from '@cardstack/pretui/components/time-input';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import CalendarClockIcon from '@cardstack/boxel-icons/calendar-clock';
 import {
   fieldSerializer,
@@ -188,6 +196,151 @@ class AtomView extends GlimmerComponent<ViewSignature> {
   </template>
 }
 
+class DateTimeFieldEdit extends Component<typeof DateTimeField> {
+  // A time the field can't store yet: one typed before any date, kept across
+  // a cleared date, or '' while it is being retyped. It holds only while the
+  // stored value is the one it was typed against, so a change from outside
+  // the form shows instead.
+  @tracked heldTime: string | undefined;
+  @tracked heldFor: number | null = null;
+
+  <template>
+    <Field @reserveMessage={{false}} class='datetime-field-edit'>
+      <:default as |controlId|>
+        <VisuallyHidden>
+          <label for={{controlId}}>{{this.label}} date</label>
+        </VisuallyHidden>
+        <div class='datetime-inputs'>
+          <div class='date-part'>
+            <Input
+              @type='date'
+              @controlId={{controlId}}
+              @value={{this.datePart}}
+              @onInput={{this.setDate}}
+              @disabled={{not @canEdit}}
+              max='9999-12-31'
+              data-test-datetime-field-editor
+            />
+          </div>
+          <TimeInput
+            @value={{this.timePart}}
+            @onValueChange={{this.setTime}}
+            @label={{concat this.label ' time'}}
+            @hourCycle='12'
+            @disabled={{not @canEdit}}
+            {{on 'focusout' this.endRetype}}
+            data-test-datetime-field-time
+          />
+        </div>
+      </:default>
+    </Field>
+    <style scoped>
+      /* the app's full control size, beside the edit form's other inputs */
+      .datetime-field-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+      .datetime-inputs {
+        justify-self: stretch;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+      }
+      .date-part {
+        flex: 1 1 10rem;
+      }
+    </style>
+  </template>
+
+  // The form labels the field with an element that names no control, so
+  // each part names itself in the words the form shows.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'DateTime');
+  }
+
+  get formatted() {
+    if (!this.args.model || !isValidDate(this.args.model)) {
+      return;
+    }
+    return format(this.args.model, datetimeFormat);
+  }
+
+  get storedKey() {
+    return this.formatted ? this.args.model!.getTime() : null;
+  }
+
+  get held() {
+    return this.heldFor === this.storedKey ? this.heldTime : undefined;
+  }
+
+  get storedTime() {
+    return this.formatted?.slice(11, 16);
+  }
+
+  get datePart() {
+    return this.formatted?.slice(0, 10) ?? '';
+  }
+
+  get timePart() {
+    let held = this.held;
+    return held === '' ? '' : (this.storedTime ?? held ?? '');
+  }
+
+  private hold(time: string | undefined, key: number | null) {
+    this.heldTime = time;
+    this.heldFor = key;
+  }
+
+  // A date with no time yet starts at midnight, and a time being retyped
+  // leaves the stored time on a new date. Clearing the date clears the field
+  // but keeps its time for the next date.
+  @action setDate(date: string) {
+    if (!date) {
+      this.hold(this.timePart || this.storedTime, null);
+      this.args.set(null);
+      return;
+    }
+    let held = this.held;
+    let parsed = parseISO(`${date}T${held || this.storedTime || '00:00'}`);
+    if (isValid(parsed)) {
+      this.args.set(parsed);
+      this.hold(undefined, parsed.getTime());
+    }
+  }
+
+  // An incomplete time reports '', which leaves the stored time alone.
+  @action setTime(time: string) {
+    let date = this.datePart;
+    let parsed = parseISO(`${date}T${time}`);
+    if (time && date && isValid(parsed)) {
+      this.args.set(parsed);
+      this.hold(undefined, parsed.getTime());
+    } else {
+      this.hold(time, this.storedKey);
+    }
+  }
+
+  // A time left empty or unfinished when focus leaves the time control isn't
+  // stored, so the stored time shows again.
+  @action endRetype(event: Event) {
+    let control = event.currentTarget as HTMLElement;
+    let next = (event as FocusEvent).relatedTarget as Node | null;
+    if (control.contains(next)) {
+      return;
+    }
+    // With nowhere to go, focus that stays on a segment, as when the window
+    // loses focus, isn't leaving.
+    let root = control.getRootNode() as Document | ShadowRoot;
+    if (!next && control.contains(root.activeElement)) {
+      return;
+    }
+    if (this.held === '' && this.storedTime) {
+      this.hold(undefined, this.storedKey);
+    }
+  }
+}
+
 export default class DateTimeField extends FieldDef {
   static displayName = 'DateTime';
   static icon = CalendarClockIcon;
@@ -214,37 +367,5 @@ export default class DateTimeField extends FieldDef {
     <template>{{this.formatted}}</template>
   };
 
-  static edit = class Edit extends Component<typeof this> {
-    <template>
-      <BoxelInput
-        type='datetime-local'
-        @value={{this.formatted}}
-        @onInput={{fn this.parseInput @set}}
-        @max='9999-12-31T23:59:59'
-        @disabled={{not @canEdit}}
-        data-test-datetime-field-editor
-      />
-    </template>
-
-    parseInput(set: Function, date: string) {
-      if (!date?.length) {
-        return set(null);
-      }
-      let parsed = parseISO(date);
-      if (!isValid(parsed)) {
-        return;
-      }
-      return set(parsed);
-    }
-
-    get formatted() {
-      if (!this.args.model) {
-        return;
-      }
-      if (!isValidDate(this.args.model)) {
-        return;
-      }
-      return format(this.args.model, datetimeFormat);
-    }
-  };
+  static edit = DateTimeFieldEdit;
 }

@@ -115,6 +115,7 @@ function callerOf(user: string): RealmServerMcpCaller {
     scopes: oauthCaller.scopes,
     oauthCaller,
     requester: requesterFromOAuthCaller(oauthCaller, MCP),
+    callId: 'test-call',
   };
 }
 
@@ -187,6 +188,7 @@ module(basename(import.meta.filename), function (hooks) {
       ),
       limits: DEFAULT_LIMITS,
       docs: NO_DOCS,
+      deadline: Infinity,
     };
   }
 

@@ -1,6 +1,7 @@
 import { waitUntil, waitFor, click, triggerEvent } from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -113,9 +114,7 @@ module('Integration | card-delete', function (hooks) {
       static displayName = 'Pet';
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>

@@ -33,7 +33,9 @@ scope:
   - packages/runtime-common/automation-read-realms.ts
   - packages/runtime-common/automation-reader-list.ts
   - packages/realm-server/handlers/handle-archive-realm.ts
+  - packages/realm-server/realm-procedures/procedures/archive-realm.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/realm-procedures/procedures/delete-realm.ts
   - packages/realm-server/handlers/realm-destruction-utils.ts
 ---
 
@@ -301,9 +303,10 @@ lose it, and just before the writes land.
 A direct writer can change `realm.json` and the policy card (ADR 024 §1.3),
 and so can a run that acts as one. A run is unattended and handles
 third-party data and webhook payloads, so it must not be able to change who
-can reach its realm, or widen the declaration that bounds its next run.
-ADR 021 §1.6 sets the same limit for OAuth tokens, which also act as a
-person.
+can reach its realm, or widen the declaration that bounds its next run. An
+OAuth token, which also acts as a person, may change a realm's policy (ADR
+021 §1.6): its user approved the app at consent, which says a policy change
+can let other people in, while a run acts with no one present.
 
 A realm server knows who administers only the realms it serves, and a run's
 token is checked by the realm server that minted it, so a named realm is one

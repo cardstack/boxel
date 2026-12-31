@@ -496,25 +496,34 @@ model. The BXL function shape is convenient when authorization is one step in
 a larger deterministic expression, but each `auth_*` call prepares the supplied
 model and tuples again.
 
-### Using `auth_check` in `computeVia`
+### Previewing a decision on a card
 
-The authorization functions are permitted in the `derive` profile, so a realm
-can calculate preview evidence:
+A computed field can't call `auth_check`: the `authorization` library is off
+by default, and
+[`as` is the only option](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#bxl-options)
+a formula in a card definition takes. A getter can hold any JavaScript, so a
+card can calculate preview evidence there, with the `program` above and the
+`model` and `tuples` of the [first complete example](#first-complete-example).
+`party` and `document` hold `type:id` identifiers, such as `user:alice` and
+`document:budget`:
 
 ```ts
-@field mayView = contains(BooleanField, {
-  computeVia: expression(
-    'auth_check(.model; .tuples; .request)',
-    {
-      libraries: ['core', 'authorization'],
-      readableSyntax: false,
-    },
-  ),
-});
+export class AccessPreview extends CardDef {
+  @field party = contains(StringField);
+  @field document = contains(StringField);
+
+  get mayView() {
+    let request = {
+      subject: this.party,
+      relation: 'can_read',
+      object: this.document,
+    };
+    return program.run({ model, tuples, request }).outputs[0];
+  }
+}
 ```
 
-This does **not** make the computed field an enforcement boundary. A
-`computeVia` value may be authored, indexed, cached, serialized, or evaluated
+This does **not** make the getter an enforcement boundary. It is evaluated
 in a client-visible context. It also normally lacks a freshly authenticated
 request identity. Use it for playgrounds, policy previews, explanations, and
 test evidence. Perform real authorization in a trusted read/write/command path
@@ -815,7 +824,7 @@ Production additions:
 - `src/authorization/enumerate.ts` — ListObjects and ListUsers;
 - `src/authorization/conditions.ts` — typed BXL condition preparation;
 - `src/bxl/bridge/authorization-native.ts` — `auth_*` BXL functions;
-- eager registration in the realm bundle so synchronous `computeVia` can use
+- eager registration in the realm bundle so synchronous evaluation can use
   the library without a dynamic import.
 
 Test and learning surfaces:

@@ -45,7 +45,9 @@ export function deriveRealmName(realmURL: string): string {
     url = new URL(realmURL);
   } catch (error) {
     let message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to parse realm URL "${realmURL}": ${message}`);
+    throw new Error(`Failed to parse realm URL "${realmURL}": ${message}`, {
+      cause: error,
+    });
   }
   let segments = url.pathname.split('/').filter((segment) => segment);
   let lastSegment = segments[segments.length - 1];
@@ -53,6 +55,13 @@ export function deriveRealmName(realmURL: string): string {
     throw new Error(`Could not extract realm name from URL path "${realmURL}"`);
   }
   return lastSegment.toLowerCase();
+}
+
+// The name of the workspace that keeps a published copy's files once the
+// workspace it was published from takes over the copy's address. The app names
+// it before the realm server makes it.
+export function legacyWorkspaceName(sourceName: string): string {
+  return `${sourceName} (legacy published site)`;
 }
 
 // Parses a custom-domain target's name into a bare host (with port when

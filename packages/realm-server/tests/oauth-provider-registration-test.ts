@@ -224,6 +224,32 @@ module(basename(import.meta.filename), function () {
       ]);
     });
 
+    test('a client keeps only the grant types the provider serves, and one asking for none of them is refused', async function (assert) {
+      let response = await server.register({
+        ...loopbackClient,
+        grant_types: [
+          'authorization_code',
+          'refresh_token',
+          'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          'urn:ietf:params:oauth:grant-type:device_code',
+        ],
+      });
+      assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+      let stored = await server.storedClient(response.body.client_id);
+      assert.deepEqual(stored?.grant_types, [
+        'authorization_code',
+        'refresh_token',
+      ]);
+
+      let refused = await server.register({
+        ...loopbackClient,
+        grant_types: ['urn:ietf:params:oauth:grant-type:device_code'],
+      });
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error, 'invalid_client_metadata');
+      assert.strictEqual(await server.storedClientCount(), 1, 'one stored');
+    });
+
     test('the scopes a client names are kept only where the provider offers them', async function (assert) {
       let response = await server.register({
         ...loopbackClient,
@@ -276,6 +302,32 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(response.body.error, 'invalid_client_metadata');
       }
       assert.strictEqual(await server.storedClientCount(), 0, 'none stored');
+    });
+
+    test('a client preferring another authentication method is stored as public when it supports none, and refused when it does not', async function (assert) {
+      let response = await server.register({
+        ...loopbackClient,
+        token_endpoint_auth_method: 'private_key_jwt',
+        token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'],
+      });
+      assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+      assert.strictEqual(response.body.token_endpoint_auth_method, 'none');
+      assert.false('client_secret' in response.body, 'no secret is issued');
+      let stored = await server.storedClient(response.body.client_id);
+      assert.strictEqual(stored?.token_endpoint_auth_method, 'none');
+      assert.false(
+        'token_endpoint_auth_methods_supported' in (stored ?? {}),
+        'the supported methods are not stored',
+      );
+
+      let refused = await server.register({
+        ...loopbackClient,
+        token_endpoint_auth_method: 'private_key_jwt',
+        token_endpoint_auth_methods_supported: ['private_key_jwt'],
+      });
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error, 'invalid_client_metadata');
+      assert.strictEqual(await server.storedClientCount(), 1, 'one stored');
     });
 
     test('a redirect URI the rules refuse is refused', async function (assert) {

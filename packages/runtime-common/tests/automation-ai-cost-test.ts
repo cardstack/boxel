@@ -224,6 +224,22 @@ const tests = Object.freeze({
       'unpriced-input',
       'an :online model',
     );
+    assert.strictEqual(
+      refusalOf(
+        { ...base, model: 'perplexity/sonar', messages: MESSAGES },
+        { ...PRICE, modelId: 'perplexity/sonar' },
+      ),
+      'unpriced-input',
+      'a model that searches the web on every request, even with a listed price',
+    );
+    assert.strictEqual(
+      refusalOf(
+        { ...base, model: 'google/gemini-helium', messages: MESSAGES },
+        { ...PRICE, modelId: 'google/gemini-helium' },
+      ),
+      'priced',
+      'a model that searches only when the body asks is priced',
+    );
     for (let part of [
       { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
       { type: 'file', file: { filename: 'a.pdf', file_data: 'x' } },
@@ -282,6 +298,43 @@ const tests = Object.freeze({
       'text output alone is priced',
     );
   },
+
+  'a request to a model that can output images is refused even when it asks for text':
+    async (assert) => {
+      let imageModel = readOpenRouterModelPrice({
+        modelId: 'google/gemini-3.1-flash-image',
+        contextLength: 65536,
+        pricing: { prompt: '0.0000005', completion: '0.000003' },
+        architecture: {
+          inputModalities: ['image', 'text'],
+          outputModalities: ['image', 'text'],
+        },
+      })!;
+      let request = {
+        model: imageModel.modelId,
+        max_tokens: 2048,
+        messages: MESSAGES,
+      };
+      assert.strictEqual(
+        refusalOf(request, imageModel),
+        'unpriced-input',
+        'the model returns images when the body sets no modalities',
+      );
+      let textModel = readOpenRouterModelPrice({
+        modelId: 'google/gemini-helium',
+        contextLength: 1_048_576,
+        pricing: { prompt: '0.0000005', completion: '0.000003' },
+        architecture: {
+          inputModalities: ['image', 'text'],
+          outputModalities: ['text'],
+        },
+      })!;
+      assert.strictEqual(
+        refusalOf({ ...request, model: textModel.modelId }, textModel),
+        'priced',
+        'a model that reads images but outputs only text is priced',
+      );
+    },
 
   'reads a model’s price from its OpenRouterModel card': async (assert) => {
     assert.deepEqual(

@@ -1,5 +1,6 @@
 import { on } from '@ember/modifier';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { FieldContainer, GridContainer } from '@cardstack/boxel-ui/components';
@@ -74,12 +75,14 @@ export function setupInteractSubmodeTests(
     let cardsGrid: typeof import('@cardstack/base/cards-grid');
     let fileApi: typeof import('@cardstack/base/file-api');
     let imageFileApi: typeof import('@cardstack/base/image-file-def');
+    let month: typeof import('@cardstack/base/date/month');
     cardApi = await loader.import('@cardstack/base/card-api');
     string = await loader.import('@cardstack/base/string');
     spec = await loader.import('@cardstack/base/spec');
     cardsGrid = await loader.import('@cardstack/base/cards-grid');
     fileApi = await loader.import('@cardstack/base/file-api');
     imageFileApi = await loader.import('@cardstack/base/image-file-def');
+    month = await loader.import('@cardstack/base/date/month');
 
     let {
       field,
@@ -96,6 +99,7 @@ export function setupInteractSubmodeTests(
     let { CardsGrid } = cardsGrid;
     let { FileDef } = fileApi;
     let { default: ImageDef } = imageFileApi;
+    let { default: MonthField } = month;
 
     class Pet extends CardDef {
       static displayName = 'Pet';
@@ -103,9 +107,7 @@ export function setupInteractSubmodeTests(
       @field favoriteTreat = contains(StringField);
 
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static fitted = class Fitted extends Component<typeof this> {
         <template>
@@ -145,9 +147,7 @@ export function setupInteractSubmodeTests(
       @field preferredCarrier = contains(StringField);
       @field remarks = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: ShippingInfo) {
-          return this.preferredCarrier;
-        },
+        computeVia: bxl(jq`.preferredCarrier`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -205,17 +205,12 @@ export function setupInteractSubmodeTests(
       @field pet = linksTo(Pet);
       @field friends = linksToMany(Pet);
       @field firstLetterOfTheName = contains(StringField, {
-        computeVia: function (this: Person) {
-          if (!this.firstName) {
-            return;
-          }
-          return this.firstName[0];
-        },
+        computeVia: bxl(
+          jq`if (js_truthy(.firstName) | not) then null else js_index(.firstName; 0) end`,
+        ),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field primaryAddress = contains(Address);
       @field additionalAddresses = containsMany(Address);
@@ -321,6 +316,7 @@ export function setupInteractSubmodeTests(
     class FocusTest extends CardDef {
       static displayName = 'Focus test';
       @field names = containsMany(StringField);
+      @field month = contains(MonthField);
     }
 
     class FocusNestedItem extends FieldDef {

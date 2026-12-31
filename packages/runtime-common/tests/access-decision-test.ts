@@ -36,6 +36,7 @@ const now = () => Math.floor(Date.now() / 1000);
 interface FakeHost extends AccessDecisionHost {
   revoked: Set<string>;
   policy: boolean | 'unreadable';
+  hostURLs: string[];
 }
 
 // The realm as the decision sees it: its rows answer each user's permissions
@@ -49,9 +50,11 @@ function host(): FakeHost {
     matrixUserId: OWN_ACCOUNT,
     revoked: new Set(),
     policy: true,
+    hostURLs: [],
     sameRealmSpelling: (realm) =>
       realm.startsWith('http') ? ensureTrailingSlash(realm) : undefined,
     isSessionRevoked: async (user) => fake.revoked.has(user),
+    isHostURL: async (url) => fake.hostURLs.includes(url),
     permissions: (rows) => {
       let of = (user: string) => [
         ...new Set([...(rows[user] ?? []), ...(rows['*'] ?? [])]),
@@ -315,6 +318,50 @@ const tests = Object.freeze({
       );
     }
   },
+
+  'a session for a copy this realm replaced at its address writes nothing here':
+    async (assert) => {
+      let fake = host();
+      let forCopy = sessionUser(WRITER, { realm: OTHER_REALM });
+      assert.strictEqual(
+        (await decideAccess(forCopy, 'write', ROWS, call(), fake)).outcome,
+        'allowed',
+        'not before the realm is served there',
+      );
+      fake.hostURLs = [OTHER_REALM];
+      for (let level of ['write', 'administer'] as const) {
+        let decision = await decideAccess(forCopy, level, ROWS, call(), fake);
+        assert.strictEqual(
+          decision.outcome === 'refused' ? decision.error : decision.outcome,
+          'authorization',
+          level,
+        );
+      }
+      // The copy's permissions often differ from the realm's. The refusal must
+      // not be the one that has a client sign in again and repeat the write.
+      let stale = await decideAccess(
+        sessionUser(WRITER, { realm: OTHER_REALM, permissions: ['read'] }),
+        'write',
+        ROWS,
+        call(),
+        fake,
+      );
+      assert.strictEqual(
+        stale.outcome === 'refused' ? stale.error : stale.outcome,
+        'authorization',
+      );
+      assert.strictEqual(
+        (await decideAccess(forCopy, 'read', ROWS, call(), fake)).outcome,
+        'allowed',
+        'it still reads',
+      );
+      assert.strictEqual(
+        (await decideAccess(sessionUser(WRITER), 'write', ROWS, call(), fake))
+          .outcome,
+        'allowed',
+        'a session for the realm itself writes',
+      );
+    },
 
   'a session whose permission claim no longer matches is refused': async (
     assert,

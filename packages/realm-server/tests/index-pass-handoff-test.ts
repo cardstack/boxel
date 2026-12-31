@@ -37,6 +37,7 @@ import {
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 
 // One writer saves a module while the index pass for their earlier save — of
 // that module, or of another module the same cards read — is running. The running pass hands its
@@ -50,14 +51,13 @@ function personGts(version: string) {
   return `
     import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
     import StringField from "@cardstack/base/string";
-    import { label } from "./label";
+    import { bxl, jq } from "@cardstack/bxl";
+    import { versionLabel } from "./label";
 
     export class Person extends CardDef {
       @field name = contains(StringField);
       @field version = contains(StringField, {
-        computeVia: function () {
-          return label + " ${version}";
-        },
+        computeVia: bxl.with({ versionLabel })(jq\`versionLabel + " ${version}"\`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><p class="person">{{@model.name}} {{@model.version}}</p></template>
@@ -69,7 +69,9 @@ function personGts(version: string) {
 // A module every person's computed field reads, so a change to it re-indexes
 // the same cards a change to the person module does.
 function labelTs(label: string) {
-  return `export const label = "${label}";\n`;
+  return `import { jq } from "@cardstack/bxl";
+export const versionLabel = jq\`def versionLabel: "${label}";\`;
+`;
 }
 
 const petGts = `
@@ -374,6 +376,8 @@ module(basename(import.meta.filename), function () {
       },
     });
 
+    testRowParity(() => ({ realm, dbAdapter }));
+
     // A second worker, so the render job the held pass spawns and the queued
     // pass don't wait on each other for a worker.
     module('with two workers', function (hooks) {
@@ -457,13 +461,13 @@ module(basename(import.meta.filename), function () {
           },
         );
         let queuedJobId = queued!.id;
-        let ownCallers = queued!.args.coalescedCallers.length;
 
-        // The handoff merges the running pass's callers into the queued pass.
+        // The handoff may already have happened by the time the queued pass is
+        // first read, so wait for the mark it leaves rather than for a change.
         await waitUntil(
           async () =>
-            (await jobRow(dbAdapter, queuedJobId)).args.coalescedCallers
-              .length > ownCallers,
+            (await jobRow(dbAdapter, queuedJobId)).args.receivedHandOff ===
+            true,
           {
             timeout: 30_000,
             timeoutMessage:

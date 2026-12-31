@@ -1,69 +1,48 @@
-import { getOrCreateUser } from '@cardstack/runtime-common';
 import type Koa from 'koa';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   fetchRequestFromContext,
-  sendResponseForBadRequest,
-  sendResponseForSystemError,
   setContextResponse,
 } from '../middleware/index.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
-import type { CreateRoutesArgs } from '../routes.ts';
-import { addToCreditsLedger } from '@cardstack/billing/billing-queries';
-import { parseLowCreditThreshold } from '../lib/daily-credit-grant-config.ts';
+import {
+  callerTarget,
+  targetRefusal,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
+import type { CreateUserInput } from '../realm-procedures/procedures/user.ts';
 
-export default function handleCreateUserRequest({
-  dbAdapter,
-}: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let token = ctxt.state.token as RealmServerTokenClaim;
-    if (!token) {
-      await sendResponseForSystemError(
-        ctxt,
-        'token is required to create user',
-      );
-      return;
-    }
-
-    let { user: matrixUserId } = token;
-
-    let request = await fetchRequestFromContext(ctxt);
-    let body = await request.text();
-    let json: Record<string, any>;
-    try {
-      json = JSON.parse(body);
-    } catch (e) {
-      await sendResponseForBadRequest(
-        ctxt,
-        'Request body is not valid JSON-API - invalid JSON',
-      );
-      return;
-    }
-
-    let registrationToken = json.data.attributes.registrationToken;
-
-    let lowCreditThreshold: number;
-    try {
-      lowCreditThreshold = parseLowCreditThreshold();
-    } catch (error) {
-      await sendResponseForSystemError(ctxt, (error as Error).message);
-      return;
-    }
-
-    let { user, created } = await getOrCreateUser(
-      dbAdapter,
-      matrixUserId,
-      registrationToken,
-    );
-
-    if (created) {
-      await addToCreditsLedger(dbAdapter, {
-        userId: user.id,
-        creditAmount: lowCreditThreshold,
-        creditType: 'daily_credit',
-        subscriptionCycleId: null,
-      });
-    }
-
-    await setContextResponse(ctxt, new Response('ok'));
+// `POST /_user`: makes the caller's billing account. The route's codec
+// around `createUser` (`realm-procedures/procedures/user.ts`), which `serve`
+// runs: the body, a JSON:API document naming the registration token in its
+// attributes, is read only once Clear admits the call, and the account made
+// or found is answered `ok`.
+export const createUserCodec: ServeCodec<CreateUserInput, void, UserRequester> =
+  {
+    target: callerTarget,
+    input: createUserInput,
+    async encode(ctxt) {
+      await setContextResponse(ctxt, new Response('ok'));
+    },
   };
+
+// The registration token the body names, or why the body is no JSON. A body
+// that is JSON without `data.attributes` throws, which the route answers as
+// its own failure.
+async function createUserInput(
+  ctxt: Koa.Context,
+): Promise<CreateUserInput | Refusal> {
+  let request = await fetchRequestFromContext(ctxt);
+  let body = await request.text();
+  let json: Record<string, any>;
+  try {
+    json = JSON.parse(body);
+  } catch (e) {
+    return targetRefusal(
+      ctxt,
+      { code: 'invalid-input' },
+      'Request body is not valid JSON-API - invalid JSON',
+    );
+  }
+  return { registrationToken: json.data.attributes.registrationToken };
 }

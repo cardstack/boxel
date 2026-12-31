@@ -52,7 +52,7 @@ Gaps:
 
 ## Theming
 
-`--card` or `--inset` for the bar, `--border` and `--pretui-shadow-hairline` for its top edge, `--muted-foreground` for the clean state, `--destructive` for the error state, `--foreground` for the dirty state, plus **Button**'s full token set for the two actions.
+`--card` or `--inset` for the bar, `--border` and `--pretui-shadow-hairline` for its top edge, `--muted-foreground` for the clean state, `--destructive` for the error state, `--warning-ink` for the dirty state, plus **Button**'s full token set for the two actions.
 
 `data-dock` (`sticky`/`static`) and `data-state` (`clean`/`dirty`/`error`) are reflected on the root, so a stylesheet can tint the bar by state without reaching inside. A theme that gives the bar a transparent background will let form content show through while scrolling under it — give it an opaque `--card` or a backdrop.
 

@@ -21,6 +21,7 @@ import type {
   QueuePublisher,
   QueueRunner,
   Realm,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { setAnonymousRequestSink } from '@cardstack/runtime-common/card-operations/telemetry';
 import {
@@ -168,7 +169,7 @@ function personCard(firstName: string) {
 
 // The policy realm's own policy: anyone who isn't signed in may read its
 // people, and the stranger may read them, read their source, and change them.
-function policyCard(realmURL: string) {
+export function policyCard(realmURL: string) {
   let targetType = { module: `${realmURL}person`, name: 'Person' };
   return JSON.stringify({
     data: {
@@ -223,6 +224,8 @@ export interface MatrixServer {
   realmServer: RealmServer;
   dbAdapter: PgAdapter;
   realms: Record<RealmKind, Realm>;
+  // What the server fetches its realms' modules through.
+  virtualNetwork: VirtualNetwork;
 }
 
 // One realm server with one realm of each kind, indexed once per module into
@@ -249,8 +252,9 @@ export function setupMatrixServer(
     publisher: QueuePublisher;
     runner: QueueRunner;
   }): Promise<MatrixServer> {
+    let virtualNetwork = createVirtualNetwork();
     let result = await runTestRealmServerWithRealms({
-      virtualNetwork: createVirtualNetwork(),
+      virtualNetwork,
       realmsRootPath: join(dirSync().name, 'realm_server_refusal_matrix'),
       realms: REALM_KINDS.map((kind) => ({
         realmURL: new URL(realmURLOf(kind)),
@@ -278,6 +282,7 @@ export function setupMatrixServer(
       realmServer: result.testRealmServer,
       dbAdapter,
       realms,
+      virtualNetwork,
     };
   }
 
@@ -1077,7 +1082,7 @@ export function normalizer(target: string | undefined, secrets: Secret[]) {
         .replace(/\b1[6-9]\d{8}(\d{3})?\b/g, '<epoch>')
         .replace(/\b\d+(\.\d+)?\s?ms\b/g, '<n>ms')
         .replace(
-          /"(evaluationMs|predicateMs|lookupMs|ms)":\s*[\d.]+/g,
+          /"(evaluationMs|predicateMs|lookupMs|totalMs|ms)":\s*[\d.]+/g,
           '"$1":0',
         )
     );
@@ -1173,7 +1178,7 @@ export async function sendCell(
   let status = 0;
   let responseHeaders: Record<string, string> = {};
   let text = '';
-  let lines: { channel: string; level: string; message: string }[] = [];
+  let lines: { channel: string; level: string; message: string }[];
   let closingLine = watchClosingLine(started.server as HttpServer);
   try {
     lines = await withLogDefinition('realm:requests', 'info', () =>

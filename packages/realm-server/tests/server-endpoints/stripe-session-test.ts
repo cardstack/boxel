@@ -179,6 +179,24 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
+      test('answers 400 naming what went wrong when Stripe fails', async function (assert) {
+        await insertUser(dbAdapter, userId, 'cus_down', 'down@example.com');
+        createCheckoutSessionStub.rejects(new Error('Stripe is down'));
+
+        let response = await request
+          .post(
+            '/_stripe-session?returnUrl=http%3A//example.com/return&aiTokenAmount=2500',
+          )
+          .set('Accept', 'application/json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', jwtToken);
+
+        assert.strictEqual(response.status, 400, 'HTTP 400 status');
+        assert.deepEqual(response.body, {
+          errors: ['Failed to create Stripe session: Stripe is down'],
+        });
+      });
+
       test('creates checkout session for AI tokens when user already has Stripe customer', async function (assert) {
         let user = await insertUser(
           dbAdapter,

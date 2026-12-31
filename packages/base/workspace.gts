@@ -3,6 +3,7 @@ import { on } from '@ember/modifier';
 import { concat } from '@ember/helper';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
+import { schedule } from '@ember/runloop';
 import { htmlSafe, type SafeString } from '@ember/template';
 import GlimmerComponent from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
@@ -10,6 +11,7 @@ import { restartableTask, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 import { TrackedArray, TrackedObject, TrackedSet } from 'tracked-built-ins';
 
+import { bxl, jq } from '@cardstack/bxl';
 import {
   BoxelInput,
   Button,
@@ -17,6 +19,9 @@ import {
   Tooltip,
 } from '@cardstack/boxel-ui/components';
 import { and, bool, cn, eq } from '@cardstack/boxel-ui/helpers';
+import BrokenLink from '@cardstack/boxel-host/components/broken-link';
+import { Button as PretButton } from '@cardstack/pretui/components/button';
+import { Reorder } from '@cardstack/pretui/components/reorder';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import BooleanField from './boolean';
 // host-mode mutation: publishing and workspace pins use registered host tools
@@ -57,6 +62,7 @@ import {
   baseCardRef,
   baseFileRef,
   baseRealmRRI,
+  cardTypeName,
   executableExtensions,
   inferContentType,
   isCardInstance,
@@ -83,7 +89,10 @@ import {
   SidebarTrigger,
 } from './components/sidebar';
 import { Tooltip as PretTooltip } from './components/tooltip';
-import { isNonPresentLink } from './field-support';
+import {
+  getRelationshipMembershipState,
+  isNonPresentLink,
+} from './field-support';
 import { rawArrayValues } from './watched-array';
 import CardsGridLayout, {
   VIEW_OPTIONS,
@@ -97,6 +106,7 @@ import {
   contains,
   field,
   getCardMeta,
+  getStore,
   linksTo,
   linksToMany,
   Component,
@@ -299,29 +309,42 @@ function homeModulesOf(model: Partial<Workspace>): string[] {
   return configured;
 }
 
-// The edit view's chooser can link a Workspace card to itself, which the pin
-// tool and the card menus refuse. Such a pin isn't shown: the Home and the
-// Library are already that card. A pin is a loaded card, or the link of one
-// that isn't loaded, so both are compared; the realm's root URL names its
-// index card.
+// The id of a pin's card, the same before and after the card loads: the link
+// of one that isn't loaded can be relative to the Workspace card, or a URL.
+function pinId(
+  model: Partial<Workspace>,
+  pin: unknown,
+): RealmResourceIdentifier | undefined {
+  if (isCardInstance(pin)) {
+    return pin.id ? rri(pin.id) : undefined;
+  }
+  if (!isNonPresentLink(pin)) {
+    return undefined;
+  }
+  try {
+    let linked = resolveRRIReference(
+      pin.reference,
+      model.id ? rri(model.id) : undefined,
+    );
+    return rri(
+      getStore(model as Workspace).canonicalizeId(trimJsonExtension(linked)),
+    );
+  } catch {
+    return rri(pin.reference);
+  }
+}
+
+// A file edit or the AI can link a Workspace card to itself, which every way
+// to pin in the app refuses. Such a pin isn't shown: the Home and the
+// Library are already that card. The realm's root URL names its index card.
 function isSelfPin(model: Partial<Workspace>, pin: unknown): boolean {
   if (!model.id) {
     return false;
   }
-  if (isCardInstance(pin)) {
-    return pin.id === model.id;
-  }
-  if (!isNonPresentLink(pin)) {
-    return false;
-  }
-  try {
-    let id = rri(model.id);
-    let linked = trimJsonExtension(resolveRRIReference(pin.reference, id));
-    let folder = resolveRRIReference('./', id);
-    return linked === id || (linked === folder && id === `${folder}index`);
-  } catch {
-    return false;
-  }
+  let id = rri(model.id);
+  let linked = pinId(model, pin);
+  let folder = resolveRRIReference('./', id);
+  return linked === id || (linked === folder && id === `${folder}index`);
 }
 
 // The pins the Library lists: those whose card loaded, less a self-pin.
@@ -335,6 +358,31 @@ function listedPinsOf(model: Partial<Workspace>): CardDef[] {
 function pinCountOf(model: Partial<Workspace>): number {
   let pins = rawArrayValues(model.entryPoints ?? []);
   return pins.length - pins.filter((pin) => isSelfPin(model, pin)).length;
+}
+
+// Offers this realm's cards to pin, less its Workspace card and those `exclude`
+// leaves out.
+function choosePins(
+  model: Partial<Workspace>,
+  exclude: Filter[] = [],
+): Promise<string[] | undefined> {
+  return chooseCard(
+    {
+      filter: {
+        every: [
+          { type: baseCardRef },
+          ...excludeSelfReferentialCards(baseCardRef),
+          ...exclude,
+        ],
+      },
+      page: { size: SEARCH_PAGE_SIZE },
+    },
+    {
+      multiSelect: true,
+      consumingRealm: model[realmURL],
+      lockConsumingRealm: true,
+    },
+  );
 }
 
 interface PublishedSite {
@@ -2697,22 +2745,7 @@ class Isolated extends Component<typeof Workspace> {
     if (!toolContext) {
       return;
     }
-    let chosenIds = await chooseCard(
-      {
-        filter: {
-          every: [
-            { type: baseCardRef },
-            ...excludeSelfReferentialCards(baseCardRef),
-          ],
-        },
-        page: { size: SEARCH_PAGE_SIZE },
-      },
-      {
-        multiSelect: true,
-        consumingRealm: this.args.model[realmURL],
-        lockConsumingRealm: true,
-      },
-    );
+    let chosenIds = await choosePins(this.args.model);
     if (!chosenIds?.length) {
       return;
     }
@@ -3982,6 +4015,99 @@ export class Workspace extends CardDef {
       this.args.model.purpose = value;
     };
 
+    // The raw entries: a pin whose card is missing keeps its link when the list
+    // is saved.
+    private get pins(): unknown[] {
+      return rawArrayValues<unknown>(this.args.model.entryPoints ?? []);
+    }
+
+    private setPins = (pins: unknown[]) => {
+      this.args.model.entryPoints = pins as CardDef[];
+    };
+
+    pinKey = (pin: unknown) => pinId(this.args.model, pin) ?? '';
+
+    pinLabel = (pin: unknown) =>
+      isNonPresentLink(pin)
+        ? pin.reference
+        : ((pin as CardDef)?.cardTitle ?? 'card');
+
+    // Looked up by entry, not by row: rows move during a drag, before the
+    // field does.
+    pinCardComponent = (pin: unknown) =>
+      this.args.fields.entryPoints?.[this.pins.indexOf(pin)];
+
+    brokenPin = (pin: unknown) => {
+      let link = getRelationshipMembershipState(
+        this.args.model as Workspace,
+        'entryPoints',
+      ).membership?.[this.pins.indexOf(pin)];
+      return link?.kind === 'error' || link?.kind === 'not-found'
+        ? link
+        : undefined;
+    };
+
+    // The pressed button goes with its row. Focus left on the body would let
+    // the next Escape leave the edit view.
+    // The pin is found by key, not by row: a move shows its own order, and a
+    // pin can load during it.
+    removePin = (pin: unknown) => (event: Event) => {
+      let key = this.pinKey(pin);
+      let index = this.pins.findIndex((saved) => this.pinKey(saved) === key);
+      let editor = (event.currentTarget as HTMLElement).closest(
+        '[data-card-field]',
+      );
+      this.setPins(this.pins.filter((_, i) => i !== index));
+      schedule('afterRender', () => {
+        let buttons =
+          editor?.querySelectorAll<HTMLElement>('[data-remove-pin]') ?? [];
+        (
+          buttons[index] ??
+          buttons[index - 1] ??
+          editor?.querySelector<HTMLElement>('[data-add-pins]')
+        )?.focus();
+      });
+    };
+
+    // Interact mode's own Escape leaves the edit view, also when the key has
+    // cancelled a pin's move.
+    keepCancelledMove = (event: Event) => {
+      if ((event as KeyboardEvent).key === 'Escape' && event.defaultPrevented) {
+        event.stopPropagation();
+      }
+    };
+
+    addPins = () => {
+      this.addPinsTask.perform();
+    };
+
+    // Links the cards here rather than through the pin tool, which pins to the
+    // realm's index card: this form can be another Workspace card's.
+    private addPinsTask = restartableTask(async () => {
+      let chosenIds = await choosePins(
+        this.args.model,
+        this.pins.flatMap((pin) => {
+          let id = pinId(this.args.model, pin);
+          return id ? [{ not: { eq: { id } } }] : [];
+        }),
+      );
+      let cards = await Promise.all(
+        (chosenIds ?? []).map((id) => this.args.context?.store.get(id)),
+      );
+      // A card's URL pasted in the chooser gets past its filter.
+      let { pins } = this;
+      let pinnedIds = pins.map((pin) => pinId(this.args.model, pin));
+      let newPins = cards.filter(
+        (card) =>
+          isCardInstance(card) &&
+          !isSelfPin(this.args.model, card) &&
+          !pinnedIds.includes(pinId(this.args.model, card)),
+      );
+      if (newPins.length) {
+        this.setPins([...pins, ...newPins]);
+      }
+    });
+
     // module order & size
     get moduleList() {
       return homeModulesOf(this.args.model);
@@ -4027,7 +4153,10 @@ export class Workspace extends CardDef {
     private hosting = new TrackedObject<{
       sites: PublishedSite[] | undefined;
       error: string | undefined;
-    }>({ sites: undefined, error: undefined });
+      // Sites the last republish left alone because someone edited them after
+      // they were last published.
+      edited: string[];
+    }>({ sites: undefined, error: undefined, edited: [] });
 
     get publishedSites(): PublishedSite[] {
       return this.hosting.sites ?? publishedSitesOf(this.args.model);
@@ -4035,6 +4164,16 @@ export class Workspace extends CardDef {
 
     get hostingError() {
       return this.hosting.error;
+    }
+
+    get editedSites() {
+      return this.hosting.edited.map(hostOf).join(', ');
+    }
+
+    // With Host Mode v2 a workspace is served live at its host URLs, so there
+    // is nothing to publish again.
+    get canRepublish() {
+      return !this.args.context?.hostModeV2;
     }
 
     // Re-reads the authoritative list. The tool reports RealmService's own
@@ -4061,36 +4200,65 @@ export class Workspace extends CardDef {
     }
 
     republish = () => {
-      this.republishTask.perform();
+      this.republishTask.perform(
+        this.publishedSites.map((s) => s.url),
+        false,
+      );
     };
 
-    private republishTask = restartableTask(async () => {
-      let commandContext = this.args.context?.commandContext;
-      let realm = this.args.model[realmURL]?.href;
-      let urls = this.publishedSites.map((s) => s.url);
-      if (!commandContext || !realm || !urls.length) {
-        return;
-      }
-      this.hosting.error = undefined;
-      let { results } = await new PublishRealmTool(commandContext).execute(
-        new PublishRealmInput({
-          realmURL: realm,
-          publishedRealmURLs: urls,
-        }),
-      );
-      // Per-destination outcomes come back on the result rather than as a
-      // rejection, so a publish that didn't happen is only visible here.
-      let failure = (results ?? []).find(
-        (result: PublishTargetResult) => result.status === 'error',
-      );
-      if (failure) {
-        this.hosting.error = `Could not republish ${hostOf(
-          failure.publishedRealmURL,
-        )}: ${failure.error || 'unknown error'}`;
-      }
-      // Refresh either way: with the publish timestamps of whatever did land.
-      await this.reloadPublishedSites();
-    });
+    replaceEdits = (event: Event) => {
+      this.focusRepublish(event);
+      this.republishTask.perform(this.hosting.edited, true);
+    };
+
+    keepEdits = (event: Event) => {
+      this.focusRepublish(event);
+      this.hosting.edited = [];
+    };
+
+    // The question about the edits goes away with the button that answered it,
+    // so focus moves to the row that asked. Its button can be disabled.
+    private focusRepublish(event: Event) {
+      (event.currentTarget as HTMLElement)
+        .closest('[data-hosting-settings]')
+        ?.querySelector<HTMLElement>('[data-republish-row]')
+        ?.focus();
+    }
+
+    private republishTask = restartableTask(
+      async (urls: string[], overwriteEdits: boolean) => {
+        let commandContext = this.args.context?.commandContext;
+        let realm = this.args.model[realmURL]?.href;
+        if (!commandContext || !realm || !urls.length) {
+          return;
+        }
+        this.hosting.error = undefined;
+        this.hosting.edited = [];
+        let { results } = await new PublishRealmTool(commandContext).execute(
+          new PublishRealmInput({
+            realmURL: realm,
+            publishedRealmURLs: urls,
+            overwriteEdits,
+          }),
+        );
+        // Per-destination outcomes come back on the result rather than as a
+        // rejection, so a publish that didn't happen is only visible here.
+        this.hosting.edited = (results ?? [])
+          .filter((result: PublishTargetResult) => result.wasEdited)
+          .map((result: PublishTargetResult) => result.publishedRealmURL);
+        let failure = (results ?? []).find(
+          (result: PublishTargetResult) =>
+            result.status === 'error' && !result.wasEdited,
+        );
+        if (failure) {
+          this.hosting.error = `Could not republish ${hostOf(
+            failure.publishedRealmURL,
+          )}: ${failure.error || 'unknown error'}`;
+        }
+        // Refresh either way: with the publish timestamps of whatever did land.
+        await this.reloadPublishedSites();
+      },
+    );
 
     get publishBusy() {
       return this.republishTask.isRunning;
@@ -4171,7 +4339,73 @@ export class Workspace extends CardDef {
                 <p class='setting-help'>Add, remove, and reorder. Pins show as
                   large tiles at the top of Home.</p>
               </div>
-              <div class='setting-control'><@fields.entryPoints /></div>
+              <div class='setting-control'>
+                {{#if @canEdit}}
+                  <div
+                    class='pins'
+                    data-card-field='entryPoints'
+                    data-test-links-to-many='entryPoints'
+                  >
+                    {{#if this.pins.length}}
+                      <Reorder
+                        class='pin-list'
+                        @items={{this.pins}}
+                        @keyFor={{this.pinKey}}
+                        @labelFor={{this.pinLabel}}
+                        @label='Pinned cards'
+                        @onReorder={{this.setPins}}
+                        {{on 'keydown' this.keepCancelledMove}}
+                        as |pin index|
+                      >
+                        <div class='pin-row' data-test-item={{index}}>
+                          {{#let
+                            (this.brokenPin pin) (this.pinCardComponent pin)
+                            as |broken PinnedCard|
+                          }}
+                            {{#if broken}}
+                              <BrokenLink
+                                @brokenUrl={{broken.reference}}
+                                @errorDoc={{broken.errorDoc}}
+                                @state={{broken.kind}}
+                                @format='fitted'
+                                @displayName={{cardTypeName broken.reference}}
+                                @viewCard={{@viewCard}}
+                              />
+                            {{else if PinnedCard}}
+                              <PinnedCard
+                                @format='fitted'
+                                @displayContainer={{false}}
+                                class='pin-card'
+                              />
+                            {{/if}}
+                          {{/let}}
+                          <PretIconButton
+                            @icon={{XIcon}}
+                            @label='Remove {{this.pinLabel pin}}'
+                            @appearance='plain'
+                            @size='s'
+                            {{on 'click' (this.removePin pin)}}
+                            data-remove-pin
+                            data-test-remove={{index}}
+                          />
+                        </div>
+                      </Reorder>
+                    {{/if}}
+                    <PretButton
+                      @tone='neutral'
+                      @appearance='outlined'
+                      {{on 'click' this.addPins}}
+                      data-add-pins
+                      data-test-add-new='entryPoints'
+                    >
+                      <PlusIcon width='14' height='14' aria-hidden='true' />
+                      Add cards
+                    </PretButton>
+                  </div>
+                {{else}}
+                  <@fields.entryPoints />
+                {{/if}}
+              </div>
             </div>
             <div class='setting'>
               <div class='setting-text'>
@@ -4412,7 +4646,7 @@ export class Workspace extends CardDef {
               name in the app frame, the icon, and where this space is
               published.</p>
           </div>
-          <div class='group-card'>
+          <div class='group-card' data-hosting-settings>
             {{#if @model.workspace}}
               <div class='setting stack'>
                 <div class='setting-text'>
@@ -4499,30 +4733,64 @@ export class Workspace extends CardDef {
                   </div>
                 </div>
               {{/each}}
-              <div class='setting'>
-                <div class='setting-text'>
-                  <span class='setting-label'>Republish</span>
-                  <p class='setting-help'>Updates the live site with the current
-                    content.</p>
+              {{#if this.canRepublish}}
+                <div class='setting' tabindex='-1' data-republish-row>
+                  <div class='setting-text'>
+                    <span class='setting-label'>Republish</span>
+                    <p class='setting-help'>Updates the live site with the
+                      current content.</p>
+                  </div>
+                  <div class='setting-control'>
+                    <Button
+                      @kind='default'
+                      @size='extra-small'
+                      @rectangular={{true}}
+                      @disabled={{this.hostingBusy}}
+                      class='publish-btn'
+                      {{on 'click' this.republish}}
+                      data-test-republish
+                    >{{if this.publishBusy 'Publishing…' 'Republish'}}</Button>
+                  </div>
                 </div>
-                <div class='setting-control'>
-                  <Button
-                    @kind='default'
-                    @size='extra-small'
-                    @rectangular={{true}}
-                    @disabled={{this.hostingBusy}}
-                    class='publish-btn'
-                    {{on 'click' this.republish}}
-                    data-test-republish
-                  >{{if this.publishBusy 'Publishing…' 'Republish'}}</Button>
-                </div>
-              </div>
+                {{#if this.hosting.edited.length}}
+                  <div class='setting' role='alert' data-test-edited-sites>
+                    <div class='setting-text'>
+                      <span class='setting-label'>Replace edits?</span>
+                      <p class='setting-help'>Someone edited the published copy
+                        at
+                        {{this.editedSites}}. If you republish, those edits are
+                        lost.</p>
+                    </div>
+                    <div class='setting-control site'>
+                      <Button
+                        @kind='default'
+                        @size='extra-small'
+                        @rectangular={{true}}
+                        class='publish-btn'
+                        {{on 'click' this.keepEdits}}
+                        data-test-keep-edits
+                      >Cancel</Button>
+                      <Button
+                        @kind='default'
+                        @size='extra-small'
+                        @rectangular={{true}}
+                        class='publish-btn'
+                        {{on 'click' this.replaceEdits}}
+                        data-test-replace-edits
+                      >Replace edits</Button>
+                    </div>
+                  </div>
+                {{/if}}
+              {{/if}}
             {{else if this.isPublishable}}
               <div class='setting'>
                 <div class='setting-text'>
                   <span class='setting-label'>Publishing</span>
-                  <p class='setting-help'>Not published. Use Publish in the Host
-                    submode toolbar to put this space on the web.</p>
+                  <p class='setting-help'>{{if
+                      this.canRepublish
+                      'Not published. Use Publish in the Host submode toolbar to put this space on the web.'
+                      'Use Host URLs in the Host submode toolbar to put this space on the web.'
+                    }}</p>
                 </div>
               </div>
             {{else}}
@@ -4645,6 +4913,23 @@ export class Workspace extends CardDef {
           font-weight: 400;
           color: var(--muted-foreground);
         }
+        .pins {
+          display: grid;
+          justify-items: start;
+          gap: var(--boxel-sp-sm);
+        }
+        .pin-list {
+          justify-self: stretch;
+        }
+        .pin-row {
+          display: grid;
+          grid-template: 4.0625rem / minmax(0, 1fr) auto;
+          align-items: center;
+          gap: var(--boxel-sp-xs);
+        }
+        .pin-card {
+          height: 100%;
+        }
         .choice {
           display: inline-flex;
           padding: var(--boxel-sp-4xs);
@@ -4737,14 +5022,10 @@ export class Workspace extends CardDef {
   @field pinnedSize = contains(StringField); // 'regular' | 'compact'
 
   @field realmName = contains(StringField, {
-    computeVia: function (this: Workspace) {
-      return this[realmInfo]?.name;
-    },
+    computeVia: bxl(jq`realmName`),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Workspace) {
-      return this.realmName;
-    },
+    computeVia: bxl(jq`.realmName`),
   });
 
   static getDisplayName(instance: BaseDef) {

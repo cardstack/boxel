@@ -18,6 +18,7 @@ import { gt } from '@cardstack/boxel-ui/helpers';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import BookOpenIcon from '@cardstack/boxel-icons/book-open';
+import { bxl, jq } from '@cardstack/bxl';
 
 // Slugify a wiki name to a URL-safe path segment
 function slugify(name: string): string {
@@ -193,11 +194,9 @@ export class Wiki extends CardDef {
   @field sourceCardUrl = contains(StringField);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Wiki) {
-      return this.cardInfo.name?.trim()?.length
-        ? this.cardInfo.name
-        : 'Untitled Page';
-    },
+    computeVia: bxl(
+      jq`if js_truthy(js_length(js_trim(.cardInfo.name))) then .cardInfo.name else "Untitled Page" end`,
+    ),
   });
 
   static embedded = class Embedded extends Component<typeof this> {

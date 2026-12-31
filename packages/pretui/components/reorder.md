@@ -19,6 +19,8 @@ A list whose rows can be moved, by drag **and** by keyboard, with every move ann
 
 **`@onReorder` is called once per completed move, never during one.** A caller is never handed an intermediate order.
 
+**Changing `@items` during a move ends it.** The list shows the new items, `@onReorder` is not called, and the cancellation is announced. The items are compared by `@keyFor`, or by identity without it, so a new array of the same items keeps the move going, and so does an item replaced under the same key, such as one that finishes loading.
+
 **The component never mutates `@items`.** The list is the caller's; the component reports where a row should go.
 
 ## Prior art

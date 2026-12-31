@@ -510,7 +510,6 @@ module('Acceptance | theme-card-test', function (hooks) {
       });
       let cardSelector = `[data-test-card="${styleRefCardId}"]`;
       assert.dom(`${cardSelector} h1`).hasText('Starry Night');
-      assert.dom(cardSelector).hasClass('boxel-card-container--themed');
       assert.dom(cardSelector).hasAttribute('data-boxel-theme-scope');
       assert.strictEqual(
         computedProperty(cardSelector, '--background'),
@@ -538,7 +537,6 @@ module('Acceptance | theme-card-test', function (hooks) {
       let cardSelector = `[data-test-card="${themeCardId}"]`;
       assert.dom(`${cardSelector} h1`).hasText('Starry Night');
       assert.dom('[data-test-css-field]').containsText('--radius: 0.75rem;');
-      assert.dom(cardSelector).hasClass('boxel-card-container--themed');
       assert.dom(cardSelector).hasAttribute('data-boxel-theme-scope');
 
       // the card container and the theme dashboard inside it derive their
@@ -652,6 +650,20 @@ module('Acceptance | theme-card-test', function (hooks) {
         computedProperty(dashboardSelector, '--background'),
         ROOT_CSS_VARS.background,
         'dashboard shows root variables again after toggling light',
+      );
+
+      await click('[data-test-mode-moon]');
+      assert.strictEqual(
+        computedProperty(dashboardSelector, '--background'),
+        DARK_MODE_VARS.background,
+        'a click on the moon toggles the switch',
+      );
+
+      await click('[data-test-mode-sun]');
+      assert.strictEqual(
+        computedProperty(dashboardSelector, '--background'),
+        ROOT_CSS_VARS.background,
+        'a click on the sun toggles the switch',
       );
     });
 
@@ -967,7 +979,7 @@ module('Acceptance | theme-card-test', function (hooks) {
 
       assert
         .dom(`[data-test-card="${cardId}"]`)
-        .hasClass('boxel-card-container--themed');
+        .hasAttribute('data-boxel-theme-scope');
 
       let container = document.querySelector<HTMLElement>(
         `[data-test-card="${cardId}"]`,
@@ -1049,7 +1061,7 @@ module('Acceptance | theme-card-test', function (hooks) {
 
       assert
         .dom(`[data-test-card="${cardId}"]`)
-        .hasClass('boxel-card-container--themed');
+        .hasAttribute('data-boxel-theme-scope');
 
       let container = document.querySelector<HTMLElement>(
         `[data-test-card="${cardId}"]`,
@@ -1131,7 +1143,7 @@ module('Acceptance | theme-card-test', function (hooks) {
 
       assert
         .dom(`[data-test-card="${cardId}"]`)
-        .hasClass('boxel-card-container--themed');
+        .hasAttribute('data-boxel-theme-scope');
 
       let container = document.querySelector<HTMLElement>(
         `[data-test-card="${cardId}"]`,

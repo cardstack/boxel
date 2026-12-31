@@ -1,29 +1,18 @@
 import { isEqual } from 'lodash-es';
 
 import { realmPolicyRef } from '@cardstack/runtime-common';
+import {
+  isVisitorRule,
+  type VisitorAccessRule,
+} from '@cardstack/runtime-common/visitor-rules';
 
 import type CardService from '@cardstack/host/services/card-service';
-import type { VisitorAccessRule } from '@cardstack/host/services/realm-server';
 
-// Writes the policy rules the Host URLs dialog opens a realm to visitors who
-// aren't signed in with, and finds the ones it wrote before.
-//
-// The dialog marks each rule it writes with `source: VISITOR_RULE_SOURCE`. A
-// rule is the dialog's when it carries that mark and still has the one form
-// the dialog writes: a type, some paths, and only `read`, `query` or
-// `readSource` grants, each with either exactly the condition that admits a
-// visitor who isn't signed in or no condition, and nothing else. The dialog
-// writes each grant in both forms, so a signed-in user who isn't a member of
-// the realm sees what a visitor who isn't signed in sees. A rule without the
-// mark, or one someone has changed in any other way, is theirs, and the dialog
-// leaves it alone.
+// Writes the policy rules the Host URLs wizard makes a realm's home page public
+// with, in place of the ones it wrote before (`isVisitorRule`).
 
-export const ANONYMOUS_VISITOR = 'actor() == "anonymous"';
-
-export const VISITOR_RULE_SOURCE = 'host-urls-dialog' as const;
-
-// Where the dialog puts a realm's policy card when the realm names none.
-export const NEW_POLICY_CARD_PATH = 'policy';
+// Where the wizard puts a realm's policy card when the realm names none.
+const NEW_POLICY_CARD_PATH = 'policy';
 
 interface PolicyDocument {
   data: {
@@ -31,96 +20,7 @@ interface PolicyDocument {
   } & Record<string, unknown>;
 }
 
-// A predicate is stored either as its source or as `{ bxl, snapshot }`.
-function predicateSource(where: unknown): string | undefined {
-  if (typeof where === 'string') {
-    return where;
-  }
-  if (where && typeof where === 'object' && 'bxl' in where) {
-    let bxl = (where as { bxl: unknown }).bxl;
-    return typeof bxl === 'string' ? bxl : undefined;
-  }
-  return undefined;
-}
-
-function isUnset(value: unknown): boolean {
-  return value === undefined || value === null || value === '';
-}
-
-export function isVisitorRule(rule: unknown): boolean {
-  if (!rule || typeof rule !== 'object') {
-    return false;
-  }
-  let { targetType, paths, grants, source, ...rest } = rule as Record<
-    string,
-    unknown
-  >;
-  if (
-    source !== VISITOR_RULE_SOURCE ||
-    Object.values(rest).some((value) => !isUnset(value))
-  ) {
-    return false;
-  }
-  if (
-    !targetType ||
-    typeof targetType !== 'object' ||
-    !Array.isArray(paths) ||
-    paths.length === 0 ||
-    !Array.isArray(grants) ||
-    grants.length === 0
-  ) {
-    return false;
-  }
-  return grants.every((grant) => {
-    if (!grant || typeof grant !== 'object') {
-      return false;
-    }
-    let { operation, where, ...others } = grant as Record<string, unknown>;
-    return (
-      (operation === 'read' ||
-        operation === 'query' ||
-        operation === 'readSource') &&
-      (isUnset(where) ||
-        isUnset(predicateSource(where)?.trim()) ||
-        predicateSource(where) === ANONYMOUS_VISITOR) &&
-      Object.values(others).every(isUnset)
-    );
-  });
-}
-
-// The dialog's rules in a policy, as the dialog would have written them, for
-// comparing with what it proposes now.
-export function visitorRulesIn(rules: unknown[]): VisitorAccessRule[] {
-  return rules.filter(isVisitorRule).map((rule) => {
-    let { targetType, paths, grants } = rule as {
-      targetType: { module: string; name: string };
-      paths: string[];
-      grants: { operation: 'read' | 'query' | 'readSource'; where?: unknown }[];
-    };
-    return {
-      targetType: { module: targetType.module, name: targetType.name },
-      paths: [...paths],
-      grants: grants.map(({ operation, where }) =>
-        predicateSource(where) === ANONYMOUS_VISITOR
-          ? { operation, where: ANONYMOUS_VISITOR }
-          : { operation },
-      ),
-      source: VISITOR_RULE_SOURCE,
-    };
-  });
-}
-
-// Whether two sets of the dialog's rules open the same things, whatever their
-// order.
-export function sameRules(a: VisitorAccessRule[], b: VisitorAccessRule[]) {
-  let key = (rule: VisitorAccessRule) =>
-    JSON.stringify({ ...rule, paths: [...rule.paths].sort() });
-  let left = a.map(key).sort();
-  let right = b.map(key).sort();
-  return isEqual(left, right);
-}
-
-export interface PolicyCardSource {
+interface PolicyCardSource {
   // The URL the card's source is stored at, with `.json`.
   url: string;
   doc: PolicyDocument;
@@ -131,7 +31,7 @@ function sourceURL(cardId: string): string {
   return cardId.endsWith('.json') ? cardId : `${cardId}.json`;
 }
 
-export async function readPolicyCard(
+async function readPolicyCard(
   cardService: CardService,
   cardId: string,
 ): Promise<PolicyCardSource> {
@@ -145,10 +45,10 @@ export async function readPolicyCard(
   return { url, doc, rules: Array.isArray(rules) ? rules : [] };
 }
 
-// Replaces the dialog's rules in the realm's policy with `rules`, and leaves
+// Replaces the wizard's rules in the realm's policy with `rules`, and leaves
 // every other rule as it is. With no policy card, creates one at
-// `NEW_POLICY_CARD_PATH` and points the realm's `realm.json` at it; with no
-// rules to write and no policy card, writes nothing.
+// `NEW_POLICY_CARD_PATH` and points the realm's `realm.json` at it. Returns
+// the policy card's URL.
 export async function writeVisitorRules(
   cardService: CardService,
   {
@@ -161,13 +61,13 @@ export async function writeVisitorRules(
     policyCard: string | undefined;
     rules: VisitorAccessRule[];
   },
-): Promise<void> {
+): Promise<string> {
   if (policyCard) {
     let source = await readPolicyCard(cardService, policyCard);
     let kept = source.rules.filter((rule) => !isVisitorRule(rule));
     let next = [...kept, ...rules];
     if (isEqual(next, source.rules)) {
-      return;
+      return policyCard;
     }
     source.doc.data.attributes = { ...source.doc.data.attributes, rules: next };
     await cardService.saveSource(
@@ -175,10 +75,20 @@ export async function writeVisitorRules(
       JSON.stringify(source.doc, null, 2),
       'editor',
     );
-    return;
+    return policyCard;
   }
-  if (rules.length === 0) {
-    return;
+  let settingsURL = new URL('realm.json', realmURL);
+  let settings = await cardService.getSource(settingsURL);
+  if (settings.status !== 200) {
+    throw new Error(`Could not read the realm's settings: ${settings.status}`);
+  }
+  let doc = JSON.parse(settings.content) as PolicyDocument;
+  // Pointing the realm at a new card would put the rules in this one out of
+  // force.
+  if (doc.data.attributes?.policy) {
+    throw new Error(
+      'Someone gave this workspace a policy card after you opened this dialog. Close it and open it again.',
+    );
   }
   let cardURL = new URL(`${NEW_POLICY_CARD_PATH}.json`, realmURL);
   let existing = await cardService.getSource(cardURL);
@@ -202,24 +112,12 @@ export async function writeVisitorRules(
     ),
     'create-file',
   );
-  await pointRealmAtPolicy(
-    cardService,
-    realmURL,
-    new URL(NEW_POLICY_CARD_PATH, realmURL).href,
+  let created = new URL(NEW_POLICY_CARD_PATH, realmURL).href;
+  doc.data.attributes = { ...doc.data.attributes, policy: created };
+  await cardService.saveSource(
+    settingsURL,
+    JSON.stringify(doc, null, 2),
+    'editor',
   );
-}
-
-async function pointRealmAtPolicy(
-  cardService: CardService,
-  realmURL: string,
-  policyCard: string,
-): Promise<void> {
-  let url = new URL('realm.json', realmURL);
-  let { status, content } = await cardService.getSource(url);
-  if (status !== 200) {
-    throw new Error(`Could not read the realm's settings: ${status}`);
-  }
-  let doc = JSON.parse(content) as PolicyDocument;
-  doc.data.attributes = { ...doc.data.attributes, policy: policyCard };
-  await cardService.saveSource(url, JSON.stringify(doc, null, 2), 'editor');
+  return created;
 }

@@ -32,17 +32,6 @@ export {
 
 const require = createRequire(import.meta.url);
 
-// ESLint 10 added these to `eslint:recommended`. They are off until the
-// code they report is fixed; a config that extends `eslint:recommended`
-// spreads this after it.
-export const ESLINT_10_RECOMMENDED_OFF = {
-  rules: {
-    'no-unassigned-vars': 'off',
-    'no-useless-assignment': 'off',
-    'preserve-caught-error': 'off',
-  },
-};
-
 // Dotfiles and dot-directories are not linted.
 export const DOTFILE_IGNORES = globalIgnores(['**/.*'], 'dotfiles');
 
@@ -141,14 +130,20 @@ export function rootConfig(pkg) {
   return [
     DOTFILE_IGNORES,
     js.configs.recommended,
-    ESLINT_10_RECOMMENDED_OFF,
     ...ts.configs.recommended,
     prettierRecommended,
     {
       languageOptions: {
         ecmaVersion: 2020,
         sourceType: 'module',
-        parserOptions: { ecmaFeatures: { legacyDecorators: true } },
+        parserOptions: {
+          ecmaFeatures: { legacyDecorators: true },
+          // Unset, typescript-eslint infers it from the config files loaded,
+          // and fails to parse when one run loads two, as a package with a
+          // nested config does. Only type-aware rules read files from it, and
+          // a package that uses them sets its own.
+          tsconfigRootDir: import.meta.dirname,
+        },
       },
       plugins: { ember: ember.plugin, '@cardstack/boxel': boxel },
       rules: TS_RULES,
@@ -221,6 +216,43 @@ export const NO_USER_JS_IN_NODE_RULES = {
   ],
 };
 
+// boxel-ui components that host, base and the monorepo's realms have stopped
+// using (ADR 009 §1.4), each with its module under `components/` and its Pret
+// UI replacement. They stay in boxel-ui for user-realm cards. A family whose
+// callers have all moved adds a line here.
+const DEPRECATED_BOXEL_UI_COMPONENTS = [
+  ['TabbedHeader', 'tabbed-header', 'Pret UI Tabs and your own header markup'],
+  ['ViewSelector', 'view-selector', 'Pret UI SegmentedControl'],
+];
+
+function deprecatedComponentMessage(name, replacement) {
+  return `boxel-ui's ${name} is deprecated; use ${replacement} (ADR 009 §1.1).`;
+}
+
+// For core `no-restricted-imports`, which also rejects type imports and
+// re-exports. A block that sets the rule for the same files replaces this
+// setting, so such a block spreads these into its own options.
+export const DEPRECATED_BOXEL_UI_IMPORTS = {
+  paths: DEPRECATED_BOXEL_UI_COMPONENTS.map(([name, , replacement]) => ({
+    name: '@cardstack/boxel-ui/components',
+    importNames: [name],
+    message: deprecatedComponentMessage(name, replacement),
+  })),
+  patterns: DEPRECATED_BOXEL_UI_COMPONENTS.map(
+    ([name, module, replacement]) => ({
+      group: [
+        `@cardstack/boxel-ui/components/${module}`,
+        `@cardstack/boxel-ui/components/${module}/*`,
+      ],
+      message: deprecatedComponentMessage(name, replacement),
+    }),
+  ),
+};
+
+export const NO_DEPRECATED_BOXEL_UI_IMPORTS = {
+  'no-restricted-imports': ['error', DEPRECATED_BOXEL_UI_IMPORTS],
+};
+
 // QUnit's recommended rules for a package's test modules.
 export function qunitTests(files) {
   return {
@@ -239,12 +271,14 @@ export const NODE_GLOBALS = {
   languageOptions: { globals: globals.node },
 };
 
-// For a realm whose source ESLint checks for one thing: a base-realm module is
+// For a realm whose source ESLint checks for three things. A base-realm module is
 // imported by its `@cardstack/base/` prefix, never the
-// `https://cardstack.com/base/` alias. The repository's style rules stay out
-// of a realm that has never been formatted to them. The `@typescript-eslint`
-// and `import` plugins are registered, with no rules of theirs turned on, so
-// inline disables that name their rules still resolve.
+// `https://cardstack.com/base/` alias. No deprecated boxel-ui component is
+// imported. Card definitions use the supported syntax, with the severity the
+// indexing rollout stage gives. The repository's style rules stay out of a realm
+// that has never been formatted to them. The `@typescript-eslint` and `import`
+// plugins are registered, with no rules of theirs turned on, so inline disables
+// that name their rules still resolve.
 export function baseImportsOnlyConfig({ ignores = [] } = {}) {
   return [
     // Only `.ts` and `.gts` files are realm source here.
@@ -253,6 +287,10 @@ export function baseImportsOnlyConfig({ ignores = [] } = {}) {
       // The same files are linted with the rules these directives name
       // elsewhere (the realm lint engine), so they are not unused there.
       linterOptions: { reportUnusedDisableDirectives: 'off' },
+      // Set for the reason `rootConfig` sets it.
+      languageOptions: {
+        parserOptions: { tsconfigRootDir: import.meta.dirname },
+      },
       plugins: {
         '@cardstack/boxel': boxel,
         '@typescript-eslint': ts.plugin,
@@ -273,7 +311,11 @@ export function baseImportsOnlyConfig({ ignores = [] } = {}) {
     },
     {
       files: ['**/*.ts', '**/*.gts'],
-      rules: { '@cardstack/boxel/no-url-form-base-imports': 'error' },
+      rules: {
+        '@cardstack/boxel/no-url-form-base-imports': 'error',
+        ...NO_DEPRECATED_BOXEL_UI_IMPORTS,
+        ...boxel.configs.definitions.rules,
+      },
     },
   ];
 }
@@ -292,7 +334,6 @@ export function gtsBlock({
     ...(ignores ? { ignores } : {}),
     extends: [
       js.configs.recommended,
-      ESLINT_10_RECOMMENDED_OFF,
       ...ts.configs.recommended,
       ember.configs.gts,
       prettierRecommended,
@@ -304,6 +345,124 @@ export function gtsBlock({
     },
     rules,
   };
+}
+
+// Card code is compiled by the realm's transform pipeline rather than run
+// directly by Node, so decorators (`@field`, `@tracked`, `@action`) are valid
+// in it and only the `Decorator` selector is lifted from the erasable-syntax
+// guards. The remaining guards (enum, `import =`, `export =`, runtime
+// namespaces) still apply, for consistency with the rest of the repo.
+const ERASABLE_MINUS_DECORATOR = NO_COMPILATION_REQUIRED_TS_SELECTORS.filter(
+  (s) => s.selector !== 'Decorator',
+);
+
+// The realm pipeline does not strip `data-test-*` attributes, so a selector on
+// one would keep working in production — but it couples behavior to a hook
+// that exists for tests and may be deleted with them. Banned in card code as it
+// is in catalog contents, and allowed in a realm's tests.
+const CARD_TEST_SELECTORS = [
+  ...ERASABLE_MINUS_DECORATOR,
+  ...AMBIENT_CLOCK_SELECTORS,
+];
+const CARD_CODE_SELECTORS = [...CARD_TEST_SELECTORS, ...DATA_TEST_SELECTORS];
+
+// Rules that apply to `.ts` and `.gts` alike.
+const CARD_CODE_RULES = {
+  'no-restricted-syntax': ['error', ...CARD_CODE_SELECTORS],
+  // A field descriptor builds its component class inside a method, and that
+  // class (and its template) can only reach the field through a captured
+  // alias of the outer `this`.
+  '@typescript-eslint/no-this-alias': 'off',
+  // `requestAnimationFrame` callbacks that write tracked state run outside
+  // Glimmer's render loop and are invisible to the test waiters.
+  '@cardstack/boxel/no-raf-for-state': 'error',
+  // Named here because only the `.gts` block extends the boxel recommended
+  // config, which sets it.
+  '@cardstack/boxel/no-url-form-base-imports': 'error',
+  ...NO_DEPRECATED_BOXEL_UI_IMPORTS,
+};
+
+// For a realm held to the repository's own rules, formatting included, and to
+// the card definition syntax, with the severity the indexing rollout stage
+// gives. `pkg` is the realm's directory under `packages/`. The realm's config
+// passes the result through `defineConfig`, which resolves `extends`.
+export function cardCodeConfig(pkg) {
+  return [
+    // `.ts` modules get the monorepo-wide config (parser, type-import rules,
+    // erasable-syntax guards); only the card-code adjustments above are
+    // layered on.
+    ...rootConfig(pkg),
+    {
+      files: ['**/*.ts'],
+      rules: CARD_CODE_RULES,
+    },
+    {
+      files: ['**/*.ts', '**/*.gts'],
+      extends: [boxel.configs.definitions],
+    },
+    gtsBlock({
+      extraExtends: [boxel.configs.recommended],
+      rules: {
+        ...CARD_CODE_RULES,
+        // A type-only import that lacks the `type` keyword asks the module
+        // system for a binding that does not exist at runtime. Whether a
+        // consumer's compiler elides that binding or fails on it depends on its
+        // settings, so the distinction is enforced here as it is everywhere
+        // else in the repo.
+        ...TYPE_IMPORT_RULES,
+        '@typescript-eslint/no-explicit-any': 'off',
+        '@typescript-eslint/no-unused-vars': NO_UNUSED_VARS,
+        '@typescript-eslint/ban-ts-comment': 'off',
+        // This block re-extends `@typescript-eslint/recommended`, which resets
+        // whatever the monorepo-wide config turned off — so the rules card code
+        // relies on have to be turned off again here. `{}` type plumbing and
+        // bare member reads that register a tracked dependency are both
+        // ordinary in card code.
+        '@typescript-eslint/no-empty-object-type': 'off',
+        '@typescript-eslint/no-unsafe-function-type': 'off',
+        '@typescript-eslint/no-wrapper-object-types': 'off',
+        '@typescript-eslint/no-require-imports': 'off',
+        '@typescript-eslint/no-unused-expressions': 'off',
+        '@typescript-eslint/no-non-null-assertion': 'off',
+        // `@typescript-eslint/eslint-recommended` turns these core rules off for
+        // `.ts` because the type checker already covers them (function overloads
+        // read as redeclarations, for instance), but it selects by file
+        // extension and never sees `.gts`. Off here for the same reason.
+        'getter-return': 'off',
+        'no-dupe-class-members': 'off',
+        'no-redeclare': 'off',
+        'no-undef': 'off',
+        // This repo declares with `let` (`prefer-const` is off repo-wide), and
+        // this rule flags every `let` binding a template reads, whether or not
+        // it is ever reassigned.
+        'ember/template-no-let-reference': 'off',
+        // `schedule('afterRender', …)` is how card code defers a DOM read past
+        // Glimmer's commit; the suggested replacements are not dependencies of
+        // card code.
+        'ember/no-runloop': 'off',
+        'ember/no-empty-glimmer-component-classes': 'off',
+        'ember/no-test-support-import': 'off',
+      },
+    }),
+    {
+      files: ['**/*.test.{ts,gts}'],
+      rules: { 'no-restricted-syntax': ['error', ...CARD_TEST_SELECTORS] },
+    },
+    {
+      // `executableExtensions` in runtime-common counts `.js` and `.gjs` as
+      // realm modules as well, so a card could be authored in either. The
+      // card-code rules above are deliberately scoped to the extensions realms
+      // use today; the clock guard is not, because a renderer that reads the
+      // wall clock directly drifts wherever it lives.
+      files: ['**/*.js', '**/*.gjs'],
+      rules: { 'no-restricted-syntax': ['error', ...AMBIENT_CLOCK_SELECTORS] },
+    },
+    {
+      // Node-run tooling at the realm's root, not card code.
+      ...NODE_GLOBALS,
+      files: ['eslint.config.mjs'],
+    },
+  ];
 }
 
 // `plugin:qunit-dom/recommended`. eslint-plugin-qunit-dom 1.0.0 calls rule

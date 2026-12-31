@@ -1699,7 +1699,7 @@ async function compileDocument(
       issue(
         'invalid-rule',
         `${policyRulePath}.targetType`,
-        '`targetType` needs both a module and a name',
+        '`targetType` needs the type this rule governs: a `module` and the `name` it exports the type under, such as module `./post` and name `Post`',
       );
       continue;
     }

@@ -1,4 +1,5 @@
 import { isCodeRef } from '../card-document-shape.ts';
+import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import { jsonNestsDeeperThan } from '../json-validation.ts';
 import { MAX_SEARCH_PAYLOAD_DEPTH } from '../search-utils.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
@@ -1542,7 +1543,7 @@ async function explainUnstoredCreate(
     placementRefusal = {
       status: 409,
       code: 'invalid-params',
-      title: 'Resource already exists',
+      title: RESOURCE_ALREADY_EXISTS_TITLE,
       detail: '',
     };
   }

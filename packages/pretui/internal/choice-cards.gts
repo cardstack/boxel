@@ -31,6 +31,9 @@ interface OptionCardSignature {
     name?: string;
     selected: boolean;
     disabled: boolean;
+    /** marks the input aria-disabled, not natively disabled: for a disabled
+     * option that is a radio group's selection, so Tab still reaches it */
+    ariaDisabled?: boolean;
     onChange: (ev: Event) => void;
     /** the owner has a default block that replaces the generated body */
     custom: boolean;
@@ -63,6 +66,7 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
       value={{@option.value}}
       checked={{@selected}}
       disabled={{@disabled}}
+      aria-disabled={{if @ariaDisabled 'true'}}
       {{on 'change' @onChange}}
     />
     {{#if @hasMedia}}
@@ -135,9 +139,16 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
         outline: 2px solid var(--ring);
         outline-offset: 2px;
       }
-      .pretui-optioncard[data-disabled='true'] {
-        opacity: 0.45;
+      .pretui-optioncard:has(.pretui-optioncard-input:is(:disabled, [aria-disabled='true'])) {
         cursor: default;
+      }
+      .pretui-optioncard[data-disabled='true'] {
+        opacity: var(--boxel-disabled-opacity);
+      }
+      /* the contents dim rather than the card, so the focus ring of an
+         aria-disabled selection keeps focus-indicator contrast */
+      .pretui-optioncard-input[aria-disabled='true'] ~ * {
+        opacity: var(--boxel-disabled-opacity);
       }
       /* the real control: in the tree and in the tab order, painted by the mark */
       .pretui-optioncard-input {
@@ -217,7 +228,7 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
         inset-block-start: calc(50% - var(--oc-mark) / 2);
       }
       .pretui-optioncard[data-kind='checkbox'] .pretui-optioncard-mark {
-        border-radius: 0.3125rem;
+        border-radius: 0.1875rem;
       }
       .pretui-optioncard[data-selected='true'] .pretui-optioncard-mark {
         background-color: var(--oc-tone);
@@ -240,7 +251,18 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
         inline-size: 0.5625rem;
         block-size: 0.5625rem;
         background-color: var(--primary-foreground);
-        clip-path: polygon(14% 47%, 38% 70%, 86% 18%, 96% 30%, 39% 89%, 4% 58%);
+        clip-path: polygon(15% 46%, 38% 68%, 83% 0%, 99% 11%, 41% 100%, 1% 60%);
+      }
+      /* forced colors drop the shadow edge and the painted tick, so the
+         checkbox mark draws both in system colors there */
+      @media (forced-colors: active) {
+        .pretui-optioncard[data-kind='checkbox'] .pretui-optioncard-mark {
+          border: 1px solid CanvasText;
+        }
+        .pretui-optioncard[data-kind='checkbox'][data-selected='true'] .pretui-optioncard-mark::before {
+          forced-color-adjust: none;
+          background-color: CanvasText;
+        }
       }
     }
   </style>

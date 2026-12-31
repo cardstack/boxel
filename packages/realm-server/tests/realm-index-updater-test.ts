@@ -7,6 +7,8 @@ import {
   RealmIndexUpdater,
   identityResultMapper,
   makeQueueWaiter,
+  systemInitiatedPriority,
+  userInitiatedPriority,
   type DBAdapter,
   type IndexChange,
   type PgPrimitive,
@@ -49,16 +51,19 @@ function makeStubQueue() {
   // The lane each job was published to, in publish order.
   let lanes: { concurrencyGroup: string | null; laneFamily?: string | null }[] =
     [];
+  let priorities: (number | undefined)[] = [];
   let queue: QueuePublisher = {
     publish: async <TResult>(args: {
       concurrencyGroup: string | null;
       laneFamily?: string | null;
+      priority?: number;
       mapResult?: (result: PgPrimitive) => TResult;
     }) => {
       lanes.push({
         concurrencyGroup: args.concurrencyGroup,
         laneFamily: args.laneFamily,
       });
+      priorities.push(args.priority);
       let deferred = new Deferred<TResult>();
       waiters.push(
         makeQueueWaiter(
@@ -71,7 +76,7 @@ function makeStubQueue() {
     },
     destroy: async () => {},
   };
-  return { queue, waiters, lanes };
+  return { queue, waiters, lanes, priorities };
 }
 
 // A definition phase the test settles by hand, recording the module changes
@@ -603,6 +608,83 @@ module(basename(import.meta.filename), function (hooks) {
       updater.incrementalIndexingAffectingIndexedValues(),
       undefined,
       'the gate drains once the module pass settles',
+    );
+
+    waiters[0].rejectFromResult(serializedWorkerError);
+    await updater.incrementalIndexing();
+  });
+
+  test('a pass is queued at the priority it is given, and at the user tier without one', async function (assert) {
+    let { queue, waiters, priorities } = makeStubQueue();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+    });
+
+    for (let opts of [undefined, { priority: systemInitiatedPriority }]) {
+      (
+        await updater.enqueueUpdate(
+          [new URL(`${realmURL}Person/mango.json`)],
+          opts,
+        )
+      ).settled.catch(() => {});
+    }
+
+    assert.deepEqual(priorities, [
+      userInitiatedPriority,
+      systemInitiatedPriority,
+    ]);
+    for (let waiter of waiters) {
+      waiter.rejectFromResult(serializedWorkerError);
+    }
+    await updater.incrementalIndexing();
+  });
+
+  test('a module pass queued below the user tier holds a write that reads index rows only through its definition phase', async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+      definitionPhase,
+    });
+
+    let enqueued = updater.enqueueUpdate([new URL(`${realmURL}person.gts`)], {
+      priority: systemInitiatedPriority,
+    });
+    await settleMicrotasks();
+    assert.notStrictEqual(
+      updater.incrementalIndexingAffectingStaging(),
+      undefined,
+      'the definitions may still be the old ones',
+    );
+
+    runs[0].done.fulfill();
+    let { settled } = await enqueued;
+    settled.catch(() => {});
+    await updater.incrementalIndexingAffectingStaging();
+
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues(),
+      undefined,
+      'the pass can sit behind a backlog, so no write waits for it to land',
+    );
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues({
+        dependsOnModules: {
+          modules: new Set([`${realmURL}person`]),
+          asOf: 0,
+        },
+      }),
+      undefined,
+      'nor does one that depends on the module',
+    );
+    assert.notStrictEqual(
+      updater.incrementalIndexing(),
+      undefined,
+      'while the pass is still pending',
     );
 
     waiters[0].rejectFromResult(serializedWorkerError);

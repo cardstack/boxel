@@ -1,5 +1,6 @@
 import { visit } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -117,19 +118,13 @@ module('Acceptance | prerender | html', function (hooks) {
       @field sitters = containsMany(PetSitter);
       @field cliques = containsMany(PetClique);
       @field cardTitle = contains(StringField, {
-        computeVia(this: Pet) {
-          return `${this.name}`;
-        },
+        computeVia: bxl(jq`"\(js_string(.name))"`),
       });
       @field friendName = contains(StringField, {
-        computeVia(this: Pet) {
-          return this.petFriend?.name;
-        },
+        computeVia: bxl(jq`.petFriend.name`),
       });
       @field friendOfFriend = linksTo(() => Pet, {
-        computeVia(this: Pet) {
-          return this.petFriend?.petFriend;
-        },
+        computeVia: bxl(jq`.petFriend.petFriend`),
       });
       static embedded = class Embedded extends Component<typeof Pet> {
         <template>
@@ -166,24 +161,19 @@ module('Acceptance | prerender | html', function (hooks) {
       @field pets = linksToMany(() => Pet);
       @field friends = linksToMany(() => Person);
       @field cardTitle = contains(StringField, {
-        computeVia(this: Person) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       @field numberOfPets = contains(StringField, {
-        computeVia(this: Person) {
-          return String(this.pets ? this.pets.length : 0);
-        },
+        computeVia: bxl(
+          jq`js_string(if js_truthy(.pets) then js_length(.pets) else 0 end)`,
+        ),
       });
       @field friendsOfFriend = linksToMany(() => Person, {
-        computeVia(this: Person) {
-          if (Array.isArray(this.friends) && this.friends.length > 0) {
-            // Per-slot access is `Card | undefined`: a not-loaded/broken first
-            // slot reads as `undefined`, so optional-chain before traversing.
-            return this.friends[0]?.friends;
-          }
-          return [];
-        },
+        // A first friend that isn't loaded, or whose link is broken, reads as
+        // null, and so do that friend's friends.
+        computeVia: bxl(
+          jq`if (((.friends | type) == "array") and js_lt(0; js_length(.friends))) then (((js_index(.friends; 0)).friends) as $value | if $value == null then [] else $value end) else [] end`,
+        ),
       });
     }
 
@@ -210,10 +200,24 @@ module('Acceptance | prerender | html', function (hooks) {
       };
     }
 
+    // A card whose instance sits beside its module under the same name, so
+    // the instance's extensionless id also names the module.
+    class Greeting extends CardDef {
+      static displayName = 'Greeting';
+      @field message = contains(StringField);
+    }
+
     await setupAcceptanceTestRealm({
       mockMatrixUtils,
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
+        'Greeting/greeting.gts': { Greeting },
+        'Greeting/greeting.json': {
+          data: {
+            attributes: { message: 'Hello from the instance' },
+            meta: { adoptsFrom: { module: './greeting', name: 'Greeting' } },
+          },
+        },
         'person.gts': { Person },
         'pet.gts': { Pet },
         'cat.gts': { Cat },
@@ -717,6 +721,20 @@ module('Acceptance | prerender | html', function (hooks) {
     );
   });
 
+  test('prerenders a card by its extensionless id when its module shares that path', async function (assert) {
+    // A capture renders a card by its id, which has no `.json`. Resolved as a
+    // file, `Greeting/greeting` names the module `Greeting/greeting.gts` first,
+    // so the render must read the instance file rather than the bare id.
+    let url = `${testRealmURL}Greeting/greeting`;
+    await visit(renderPath(url, '/html/isolated/0'));
+    let { status, value } = await capturePrerenderResult('innerHTML');
+    assert.strictEqual(status, 'ready', 'the render reaches ready');
+    assert.ok(
+      value.includes('Hello from the instance'),
+      `the instance's field renders in isolated HTML: ${value.slice(0, 500)}`,
+    );
+  });
+
   test('prerender icon html', async function (assert) {
     let url = `${testRealmURL}Cat/paper.json`;
     await visit(renderPath(url, '/icon'));
@@ -990,8 +1008,8 @@ module('Acceptance | prerender | html', function (hooks) {
       'message includes enough information for AI to fix the problem',
     );
     assert.ok(
-      error.stack?.includes('at transpileJS'),
-      `stack should include "at transpileJS" but was ${error.stack}`,
+      error.stack?.includes('at transpileModule'),
+      `stack should include "at transpileModule" but was ${error.stack}`,
     );
     assert.strictEqual(
       error.additionalErrors,

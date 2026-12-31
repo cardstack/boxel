@@ -112,3 +112,4 @@ A plain-text log line doesn't carry its channel name, so a channel such as `boxe
 
 - `packages/observability/README.md` — full label schema, LogQL cookbook, Loki vs CloudWatch decision table
 - The script itself — `packages/observability/scripts/tail-logs.sh`
+- `mcp-diagnosis` — a connector's tool call at `/mcp`, followed by its `callId` across `boxel:mcp`, `boxel:procedures` and `boxel:operations`

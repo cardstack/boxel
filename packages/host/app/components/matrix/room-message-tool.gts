@@ -84,6 +84,7 @@ import {
 import { STOPPED_BY_USER } from '@cardstack/host/lib/realm-runner/types';
 
 import { runDeliveryId } from '@cardstack/host/lib/run-delivery';
+import { skillNameFromId } from '@cardstack/host/lib/skill-tools';
 import { isAutoExecutableTool } from '@cardstack/host/lib/tool-auto-execute';
 import { plainTitle, settledTitle } from '@cardstack/host/lib/tool-title';
 import type { ChangedFile } from '@cardstack/host/lib/turn-summary';
@@ -101,6 +102,7 @@ import type RealmServerService from '@cardstack/host/services/realm-server';
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 import { DENIED_BY_USER } from '@cardstack/host/services/tool-service';
+import { isHostURLCall } from '@cardstack/host/utils/host-urls';
 
 import CardRenderer from '../card-renderer';
 
@@ -164,6 +166,18 @@ interface FileDiff {
   lines?: DiffLine[];
   // read from the result, where there is no before or after to tell by
   status?: ChangedFile['status'];
+}
+
+// A result card load of one tool's result file (see `resultCardLoad`).
+interface ResultCardLoad {
+  messageTool: MessageTool;
+  url: string;
+  // the live card id it took a store reference to, if any
+  referencedId?: string;
+  // its store reference, if it took one, has been dropped
+  released: boolean;
+  promise: Promise<{ card: CardDef; isRealmCard: boolean } | undefined>;
+  result?: { card: CardDef; isRealmCard: boolean };
 }
 
 // The run card's fields the row reads: its state and where it is.
@@ -290,6 +304,49 @@ const PLAN_LINE = new RegExp('^Plan · ');
 const STEP_LINE = new RegExp('^Step (\\d+) of \\d+');
 // the model a search ran through is the runner's business, not the reader's
 const THROUGH_MODEL = new RegExp(' through [\\w./:-]+(?=:|$)');
+// Where a failed run's report turns to what only the model needs, through its
+// end (`failureReport` in run-realm-code.ts).
+const MODEL_ONLY_REPORT = new RegExp(
+  ' (?:Lint reported on the card definition syntax of|Research calls this run made:) .*$',
+  's',
+);
+// The parts of a run's failure report (`failureReport` in
+// `tools/run-realm-code.ts`) that a stopped run's row shows: what the run
+// changed before the stop, which stays changed. Each part runs to the start
+// of the next one, since a list of URLs holds dots.
+const STOPPED_RUN_CHANGES = [
+  'Files already saved by this run:',
+  'Workspaces already created by this run:',
+  'Automation actions this run already took:',
+  'Host URL changes this run already made:',
+  'Workspaces already deleted by this run:',
+];
+const REPORT_PART_STARTS = [
+  ...STOPPED_RUN_CHANGES,
+  'No file was saved.',
+  'Files this run created and already deleted:',
+  'Files that existed before this run and that it already deleted:',
+  'Index actions already started by this run:',
+  'Operations already run by this run:',
+  'The room changes it asked for',
+  'The UI actions it asked for',
+  'The card updates it asked for',
+  'Lint reported on the card definition syntax of',
+  'Research calls this run made:',
+];
+function stoppedRunChanges(message: string): string[] {
+  let next = REPORT_PART_STARTS.map(escapeRegExp).join('|');
+  return STOPPED_RUN_CHANGES.flatMap((label) => {
+    let part = message.match(
+      new RegExp(`${escapeRegExp(label)} .*?(?= (?:${next})|$)`, 's'),
+    )?.[0];
+    return part ? [part.trim()] : [];
+  });
+}
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // The calls a run cut short reports it made: "… Research calls this run
 // made: Step 1 of 5 · Searching Manhattan; Exa searched for …"
 const REPORTED_CALLS = new RegExp('Research calls this run made: (.*)$', 's');
@@ -322,7 +379,8 @@ function briefDetail(text: string): string {
   return briefActivity(text.replace(THROUGH_MODEL, ''));
 }
 // a realm call that can't be taken back: realm.fs.delete, realm.cards.remove
-const DESTRUCTIVE_CALL = new RegExp('\\.(delete|remove)', 'i');
+// An unmount takes a site down at once, and gives up its site name.
+const DESTRUCTIVE_CALL = new RegExp('\\.(delete|remove|unmount)', 'i');
 // the runner's tally of what a script read ("Read 2 files · 13 KB"): an
 // incidental of the call, said in its meta line, not as a step it took
 const READ_SIZE_LINE = new RegExp('^Read \\d+ files? · [\\d.]+ KB$');
@@ -346,7 +404,7 @@ function roomChangeLine(line: string): string {
   }
   let names = match[2]!
     .split(/,\s*(?=https?:)/)
-    .map((url) => skillName(url.trim()));
+    .map((url) => skillNameFromId(url.trim()));
   let verb = match[1] === 'Enabled' ? 'Turned on' : 'Turned off';
   let list =
     names.length > 1
@@ -355,17 +413,6 @@ function roomChangeLine(line: string): string {
   return `${verb} the ${list} ${names.length > 1 ? 'skills' : 'skill'}`;
 }
 const ROOM_SKILLS_LINE = new RegExp('^(Enabled|Disabled) skills: (.+)$');
-
-// a skill's URL as its name: …/skills/boxel-showcase-director/SKILL.md →
-// "showcase director"
-function skillName(url: string): string {
-  let parts = url.replace(/\/(SKILL\.md|index)?$/i, '').split('/');
-  let last = parts.pop() || parts.pop() || url;
-  return decodeURIComponent(last)
-    .replace(/\.(md|json)$/i, '')
-    .replace(/^boxel-/, '')
-    .replace(/[-_]+/g, ' ');
-}
 
 // a markdown table's row, and its header rule (|---|:--:|)
 const TABLE_ROW = new RegExp('^\\s*\\|');
@@ -608,58 +655,130 @@ export default class RoomMessageTool extends Component<Signature> {
       isRealmCard: boolean;
     };
     let state = new TrackedObject(initialState);
-    let referencedId: string | undefined;
+    let { messageTool } = this.args;
+    let load = this.resultCardLoadFor(
+      messageTool,
+      messageTool.toolResultFileDef?.url,
+    );
+    // A code change resets the store and loads every referenced card again
+    // as a new instance, so a live card is read from the store each time,
+    // falling back to the instance the load returned.
+    let { store } = this;
+    let shown = {
+      get card(): CardDef | undefined {
+        let id = load?.referencedId;
+        let current = id ? store.peek(id) : undefined;
+        return isCardInstance(current) ? (current as CardDef) : state.card;
+      },
+      get isRealmCard() {
+        return state.isRealmCard;
+      },
+    };
+    if (!load) {
+      return shown;
+    }
     let isTornDown = false;
-    let isLoading = false;
     on.cleanup(() => {
       isTornDown = true;
-      if (isLoading && isTesting()) {
-        // Every re-run of this resource starts the result card's load over,
-        // so a run torn down mid-load delays the card. Logged so a test that
-        // times out waiting for the card shows whether loads kept restarting.
-        console.log(
-          `[tool-result-card] discarded an in-flight result card load for tool call ${this.args.messageTool.toolRequest.id}`,
-        );
-      }
-      if (referencedId) {
-        this.store.dropReference(referencedId);
+      // Released here, after render, rather than when a newer load replaces
+      // it during the resource's run: dropping a store reference writes the
+      // store's tracked save state, which the same render may already have
+      // read.
+      if (this.resultCardLoad !== load) {
+        this.releaseResultCard(load);
       }
     });
-    if (this.args.messageTool.toolResultFileDef) {
-      isLoading = true;
-      let loadStartedAt = performance.now();
-      this.args.messageTool.getCommandResultCard().then(
-        (result) => {
-          isLoading = false;
-          if (!result && isTesting()) {
-            console.log(
-              `[tool-result-card] result card load for tool call ${this.args.messageTool.toolRequest.id} produced no card`,
-            );
-          }
-          if (isTornDown || !result) {
-            return;
-          }
-          let { card, isRealmCard } = result;
-          if (card.id) {
-            referencedId = card.id;
-            this.store.addReference(card.id);
-          }
-          state.isRealmCard = isRealmCard;
-          state.card = card;
-        },
-        (error) => {
-          isLoading = false;
-          // A load that throws leaves the result card hidden, so say so rather
-          // than leave a timed-out test with no trace of the failure.
+    if (load.result) {
+      state.isRealmCard = load.result.isRealmCard;
+      state.card = load.result.card;
+    } else {
+      load.promise.then((result) => {
+        if (!isTornDown && result) {
+          state.isRealmCard = result.isRealmCard;
+          state.card = result.card;
+        }
+      });
+    }
+    return shown;
+  });
+
+  // The result card's load, kept across re-runs of `toolResultCard`. The
+  // resource re-runs whenever anything upstream of `@messageTool` changes,
+  // which in a busy room is nearly every room event, while the tool and its
+  // result file stay the same. Starting the load over on each re-run would
+  // deserialize the result again every time, so only a new tool or a new
+  // result file starts a new load. The load holds the store reference to a
+  // live result card until it is replaced or this component is torn down.
+  private resultCardLoad: ResultCardLoad | undefined;
+
+  private resultCardLoadFor(
+    messageTool: MessageTool,
+    url: string | undefined,
+  ): ResultCardLoad | undefined {
+    let current = this.resultCardLoad;
+    if (current?.messageTool === messageTool && current.url === url) {
+      return current;
+    }
+    // The replaced load is released by the cleanup of the runs that used it.
+    this.resultCardLoad = undefined;
+    if (!url) {
+      return undefined;
+    }
+    let loadStartedAt = performance.now();
+    let load: ResultCardLoad = {
+      messageTool,
+      url,
+      released: false,
+      promise: messageTool
+        .getCommandResultCard()
+        .catch((error) => {
+          // A load that throws leaves the result card hidden, so say so
+          // rather than leave a timed-out test with no trace of the failure.
           console.warn(
-            `[tool-result-card] result card load for tool call ${this.args.messageTool.toolRequest.id} failed after ${Math.round(performance.now() - loadStartedAt)}ms:`,
+            `[tool-result-card] result card load for tool call ${messageTool.toolRequest.id} failed after ${Math.round(performance.now() - loadStartedAt)}ms:`,
             error,
           );
-        },
-      );
+          return undefined;
+        })
+        .then((result) => {
+          if (!result) {
+            if (isTesting()) {
+              console.log(
+                `[tool-result-card] result card load for tool call ${messageTool.toolRequest.id} produced no card`,
+              );
+            }
+            // Forgotten, so the next run of the resource tries again: a
+            // download can fail on a poor connection.
+            if (this.resultCardLoad === load) {
+              this.resultCardLoad = undefined;
+            }
+            return undefined;
+          }
+          // A newer load, or this component's teardown, replaced this one.
+          if (load.released || this.resultCardLoad !== load) {
+            return undefined;
+          }
+          if (result.card.id) {
+            load.referencedId = result.card.id;
+            this.store.addReference(result.card.id);
+          }
+          load.result = result;
+          return result;
+        }),
+    };
+    this.resultCardLoad = load;
+    return load;
+  }
+
+  private releaseResultCard(load: ResultCardLoad | undefined) {
+    if (!load || load.released) {
+      return;
     }
-    return state;
-  });
+    load.released = true;
+    if (load.referencedId) {
+      this.store.dropReference(load.referencedId);
+    }
+  }
 
   private get isDisplayingCode() {
     return this.args.roomResource.isDisplayingCode(
@@ -1422,8 +1541,12 @@ export default class RoomMessageTool extends Component<Signature> {
     }
     if (named) {
       // A standing yes never covers a run that spends on an automation:
-      // each one is confirmed at its own gate.
-      if (!this.isDestructive && !spends) {
+      // each one is confirmed at its own gate. Nor one that mounts or
+      // unmounts a host URL, which changes what visitors can open at once.
+      let changesHostURLs = this.clickReasons.some((reason) =>
+        isHostURLCall(reason.call),
+      );
+      if (!this.isDestructive && !spends && !changesHostURLs) {
         actions.push({
           id: 'always',
           label: 'Always for this session',
@@ -2801,6 +2924,8 @@ export default class RoomMessageTool extends Component<Signature> {
 
   willDestroy() {
     super.willDestroy();
+    this.releaseResultCard(this.resultCardLoad);
+    this.resultCardLoad = undefined;
     clearTimeout(this.pauseTimer);
     let id = this.toolCallId;
     if (id && this.toolService.liveRunToolIds.has(id)) {
@@ -2848,6 +2973,17 @@ export default class RoomMessageTool extends Component<Signature> {
   private get failureHasDetails() {
     let message = this.failureMessage;
     return Boolean(message && message.trim() !== this.failureHeadline);
+  }
+
+  // A stopped row offers Details only when it lists what the run changed
+  // before the stop, which the one-line clamp can cut off.
+  private get offersFailureDetails() {
+    if (!this.failureHasDetails) {
+      return false;
+    }
+    return (
+      !this.isStopped || stoppedRunChanges(this.failureMessage ?? '').length > 0
+    );
   }
 
   // A tool's own record shows unwrapped; a script's steps show even when its
@@ -3023,13 +3159,14 @@ export default class RoomMessageTool extends Component<Signature> {
       return message;
     }
     if (!this.isStopped) {
-      // the list of research calls already made is for the model's retry,
-      // not the reader: the row's lines already show each one
-      return message.replace(/ Research calls this run made: .*$/s, '');
+      // what lint said about the saved files and the list of research calls
+      // already made are for the model, not the reader: the row's lines
+      // already show each call
+      return message.replace(MODEL_ONLY_REPORT, '');
     }
-    let saved = message.match(/Files already saved by this run: [^.]*/)?.[0];
-    return saved
-      ? `${STOPPED_BY_USER} · ${saved}`
+    let left = stoppedRunChanges(message);
+    return left.length > 0
+      ? [STOPPED_BY_USER, ...left].join(' · ')
       : `${STOPPED_BY_USER} · nothing was saved`;
   }
 
@@ -3168,12 +3305,12 @@ export default class RoomMessageTool extends Component<Signature> {
                 @tone={{if
                   (or this.isSuperseded this.isStopped)
                   'muted'
-                  (if this.invalidToolCallState 'attention' 'failed')
+                  'failed'
                 }}
                 @glyph={{if
                   this.isStopped
                   'stop'
-                  (if this.invalidToolCallState 'warning' 'failed')
+                  (if this.invalidToolCallState 'error' 'failed')
                 }}
                 data-test-boxel-alert={{if
                   this.invalidToolCallState
@@ -3290,7 +3427,6 @@ export default class RoomMessageTool extends Component<Signature> {
                   >
                     <:trigger as |_open toggle|>
                       <IconButton
-                        class='tool-result-options'
                         @label='Result options'
                         @icon={{Ellipsis}}
                         @appearance='plain'
@@ -3510,7 +3646,7 @@ export default class RoomMessageTool extends Component<Signature> {
                 }}
               />
             {{/unless}}
-            {{#if (and this.failureHasDetails (not this.isStopped))}}
+            {{#if this.offersFailureDetails}}
               <ToolReceiptAction
                 @label={{if this.showFailureDetails 'Less' 'Details'}}
                 @onAct={{this.toggleFailureDetails}}
@@ -3604,11 +3740,6 @@ export default class RoomMessageTool extends Component<Signature> {
         align-items: center;
         gap: var(--step-4, 4px);
         min-width: 0;
-      }
-      .room-message-tool:hover .tool-result-meta,
-      .tool-result-options {
-        border-radius: 0;
-        color: var(--boxel-450);
       }
       /* one line until the reader asks for the rest */
       .tool-failure-message:not([data-open]) {

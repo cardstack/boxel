@@ -18,6 +18,7 @@ import {
   waitUntil,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import {
   maxPrerenderHtmlJobId,
   settlePrerenderHtmlJobs,
@@ -126,6 +127,24 @@ module(basename(import.meta.filename), function (hooks) {
       serverRequest = args.request;
       testRealmHttpServer = args.testRealmHttpServer;
       dir = args.dir;
+    },
+  });
+
+  testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
+    write: {
+      'mango.json': JSON.stringify({
+        data: {
+          attributes: { firstName: 'Mango', hourlyRate: 5 },
+          meta: { adoptsFrom: { module: './person', name: 'Person' } },
+        },
+      }),
+      'van-gogh.json': JSON.stringify({
+        data: {
+          attributes: { firstName: 'Van Gogh' },
+          relationships: { friend: { links: { self: './mango' } } },
+          meta: { adoptsFrom: { module: './person', name: 'Person' } },
+        },
+      }),
     },
   });
 

@@ -97,6 +97,7 @@ export const RegisterForm: TemplateOnlyComponent<RegisterFormSignature> =
             @value={{@name}}
             placeholder='Enter your name'
             @errorMessage={{@nameError}}
+            @announceErrors={{true}}
             @onInput={{@onNameInput}}
             {{on 'blur' @onNameBlur}}
             {{focusWhen (if @autofocus true false)}}
@@ -117,6 +118,7 @@ export const RegisterForm: TemplateOnlyComponent<RegisterFormSignature> =
             @value={{@email}}
             placeholder='Enter your email'
             @errorMessage={{@emailError}}
+            @announceErrors={{true}}
             @onInput={{@onEmailInput}}
             {{on 'blur' @onEmailBlur}}
           />

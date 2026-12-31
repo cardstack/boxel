@@ -21,10 +21,8 @@ import {
   type RenderableSearchEntryLike,
   type SearchEntryWireQuery,
 } from '@cardstack/runtime-common';
-import {
-  BrokenLinkTemplate,
-  FittedCardContainer,
-} from '@cardstack/boxel-ui/components';
+import BrokenLinkTemplate from '@cardstack/boxel-host/components/broken-link';
+import { FittedCardContainer } from '@cardstack/boxel-ui/components';
 import { fittedFormatById } from '@cardstack/boxel-ui/helpers';
 import LayoutDashboardIcon from '@cardstack/boxel-icons/layout-dashboard';
 import { RigState, SurfaceRig, type PanSession } from './rig';

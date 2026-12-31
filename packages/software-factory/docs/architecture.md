@@ -10,7 +10,9 @@ sequenceDiagram
     UserClaudeCode->>Factory: Bootstrap process (factory:go)
     alt Is Target Realm Missing
         Factory->>HostedBoxel: Create target realm + test realm
-        Factory->>HostedBoxel: Write RealmDashboard dashboard (index.json) + CardsGrid
+    end
+    alt Is the realm that tracks the run new (control realm, or target without one)
+        Factory->>HostedBoxel: Write RealmDashboard home (index.json) + CardsGrid,<br>linked to the board, run log, and telemetry
     end
     alt Is Target Realm Empty
         HostedBoxel-->>Factory: Reads brief

@@ -6,6 +6,8 @@ import {
   focus,
   doubleClick,
   typeIn,
+  settled,
+  rerender,
 } from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
 
@@ -486,6 +488,105 @@ module('Integration | card-chooser', function (hooks) {
         .doesNotExist(
           'field-type spec is excluded even though its description matches',
         );
+    });
+  });
+
+  module('typing in the search field', function (hooks) {
+    let searchWires: string[] = [];
+    let spy = async (request: Request) => {
+      let path = new URL(request.url).pathname;
+      if (path.endsWith('/_federated-search') || path.endsWith('/_search')) {
+        searchWires.push(
+          decodeURIComponent(request.url) + (await request.clone().text()),
+        );
+      }
+      return null;
+    };
+    hooks.beforeEach(function () {
+      searchWires = [];
+      getService('network').virtualNetwork.mount(spy, { prepend: true });
+    });
+    hooks.afterEach(function () {
+      getService('network').virtualNetwork.unmount(spy);
+    });
+
+    test('shows it is searching right away and searches once when typing pauses', async function (assert) {
+      await waitFor('[data-test-card-chooser-modal]');
+      await waitFor(`[data-test-item-button="${testRealmURL}Spec/author"]`);
+      await settled();
+      searchWires = [];
+
+      let field = document.querySelector(
+        '[data-test-search-field]',
+      ) as HTMLInputElement;
+      field.value = 'o';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await rerender();
+      assert
+        .dom('[data-test-search-label]')
+        .hasText(
+          'Searching…',
+          'the first keystroke shows a search is underway',
+        );
+
+      await typeIn('[data-test-search-field]', 'rnithologists');
+      await waitFor(
+        `[data-test-realm="${realmName}"] [data-test-item-button="${testRealmURL}Spec/author"]`,
+      );
+      assert.deepEqual(
+        searchWires.filter((wire) => /ornith(?!ologists)/.test(wire)),
+        [],
+        'no search ran for the text part-way through typing',
+      );
+      assert.ok(
+        searchWires.some((wire) => wire.includes('ornithologists')),
+        'the full typed text is searched',
+      );
+    });
+
+    test('clearing the field drops the selection at once', async function (assert) {
+      await waitFor('[data-test-card-chooser-modal]');
+      await click(`[data-test-item-button="${testRealmURL}Spec/author"]`);
+      assert.dom('[data-test-card-chooser-go-button]').isEnabled();
+
+      let field = document.querySelector(
+        '[data-test-search-field]',
+      ) as HTMLInputElement;
+      field.value = 'ornith';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.value = '';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      // rerender, not settled: settled would wait out the typing delay.
+      await rerender();
+      assert
+        .dom('[data-test-card-chooser-go-button]')
+        .isDisabled('the selection is gone without waiting for a pause');
+    });
+
+    test('a chooser reopened after closing mid-typing starts empty', async function (assert) {
+      await waitFor('[data-test-card-chooser-modal]');
+      await waitFor(`[data-test-item-button="${testRealmURL}Spec/author"]`);
+      await settled();
+      searchWires = [];
+
+      let field = document.querySelector(
+        '[data-test-search-field]',
+      ) as HTMLInputElement;
+      field.value = 'ornith';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await click('[data-test-card-chooser-cancel-button]');
+      await waitFor('[data-test-card-chooser-modal]', { count: 0 });
+
+      await click('[data-test-create-new-card-button]');
+      await waitFor(`[data-test-item-button="${testRealmURL}Spec/author"]`);
+      assert
+        .dom('[data-test-search-field]')
+        .hasValue('', 'the reopened chooser starts with an empty search');
+      assert.deepEqual(
+        searchWires.filter((wire) => wire.includes('ornith')),
+        [],
+        'the text typed before closing was never searched',
+      );
     });
   });
 

@@ -32,7 +32,7 @@
 // reduced-motion` suppresses it entirely") is satisfied by construction, and
 // `@onIndexChange` is the seam a host outside the realm can drive.
 //
-// Pretui — shared helpers for Scroller, Carousel and ZoomableFrame: reduced motion, scroll behaviour, clamp.
+// Pretui — shared helpers for Scroller, Carousel, ZoomableFrame and Drawer: reduced motion, scroll behaviour, clamp, overflow watching.
 
 // ── Shared helpers ───────────────────────────────────────────────────────
 
@@ -70,3 +70,53 @@ export function scrollParent(el: HTMLElement): HTMLElement | null {
 }
 
 const SCROLLS = /(auto|scroll|overlay)/;
+
+/** Calls `update` a frame after the element's scrollable overflow may have
+ * changed, and once after it starts watching. Returns the teardown. */
+export function watchContentSize(
+  element: HTMLElement,
+  update: () => void,
+): () => void {
+  // Content can change size without a scroll ever happening — a lazy image
+  // landing, a theme change altering the type scale. Observing the viewport
+  // AND its content covers both directions. Content inserted later can grow
+  // the scroll extent while every observed box keeps its size (a slide
+  // appended to a full-width flex track), so DOM changes re-measure too and
+  // hand new direct children to the resize observer.
+  // observer callbacks coalesce into one measurement per frame; the frame
+  // is owned here and cancelled on teardown
+  let frame: number | undefined;
+  let schedule = () => {
+    if (frame !== undefined) {
+      return;
+    }
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      update();
+    });
+  };
+  let observer = new ResizeObserver(schedule);
+  let observeChildren = () => {
+    for (let child of Array.from(element.children)) {
+      observer.observe(child);
+    }
+  };
+  observer.observe(element);
+  observeChildren();
+  let mutations = new MutationObserver(() => {
+    observeChildren();
+    schedule();
+  });
+  mutations.observe(element, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+  return () => {
+    observer.disconnect();
+    mutations.disconnect();
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame);
+    }
+  };
+}

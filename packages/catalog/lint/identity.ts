@@ -1,11 +1,11 @@
 // Finds the exported card and field definitions that have no identity because
 // they are made by a call the module doesn't wrap in `markDefinition`.
 //
-// A class a module writes gets its identity from the compiler. A definition a
-// module makes by calling a function, such as `enumField(...)` or a realm's
-// own factory, gets one only when the module wraps the call in
-// `markDefinition`, imported from `@cardstack/base/mark-definition` (ADR 010
-// §1.4.5). Without the wrap the module compiles, lints and type-checks, and
+// A class a module writes gets its identity from the compiler, and so does a
+// direct `enumField(...)` call. A definition a module makes by calling any
+// other function, such as a realm's own factory, gets one only when the
+// module wraps the call in `markDefinition`, imported from
+// `@cardstack/base/mark-definition` (ADR 010 §1.4.5). Without the wrap the module compiles, lints and type-checks, and
 // the definition fails only when something has to name it, with "has no
 // identity". This check reports it at lint time instead.
 //
@@ -37,6 +37,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 import {
+  enumModule,
   markDefinitionModule,
   otherBaseSpelling,
 } from '../../runtime-common/export-identity-plugin.ts';
@@ -207,10 +208,13 @@ function decodeMappings(mappings: string): Segment[][] {
 // module is imported as. The compiler recognizes it by exactly these forms.
 // An import of it from another spelling of a base module is one the compiler
 // refuses; a call through that name counts as wrapped here, so the import
-// itself is what gets reported.
+// itself is what gets reported. Also the local names and namespaces of
+// `enumField`, a direct call to which the compiler tags without the wrap.
 function markDefinitionImports(sourceFile: ts.SourceFile) {
   let names = new Set<string>();
   let namespaces = new Set<string>();
+  let enumNames = new Set<string>();
+  let enumNamespaces = new Set<string>();
   let misspelled: { specifier: ts.ImportSpecifier; source: string }[] = [];
   for (let statement of sourceFile.statements) {
     if (
@@ -221,6 +225,21 @@ function markDefinitionImports(sourceFile: ts.SourceFile) {
     }
     let source = statement.moduleSpecifier.text;
     let bindings = statement.importClause?.namedBindings;
+    if (enumModule.test(source)) {
+      if (statement.importClause?.name) {
+        enumNames.add(statement.importClause.name.text);
+      }
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        enumNamespaces.add(bindings.name.text);
+      } else if (bindings) {
+        for (let element of bindings.elements) {
+          if ((element.propertyName ?? element.name).text === 'default') {
+            enumNames.add(element.name.text);
+          }
+        }
+      }
+      continue;
+    }
     if (bindings && ts.isNamespaceImport(bindings)) {
       if (source === markDefinitionModule) {
         namespaces.add(bindings.name.text);
@@ -241,7 +260,7 @@ function markDefinitionImports(sourceFile: ts.SourceFile) {
       }
     }
   }
-  return { names, namespaces, misspelled };
+  return { names, namespaces, enumNames, enumNamespaces, misspelled };
 }
 
 function unwrap(expression: ts.Expression): ts.Expression {
@@ -257,19 +276,23 @@ function unwrap(expression: ts.Expression): ts.Expression {
   return expression;
 }
 
+// Whether the compiler tags the call's value without help: a call to
+// `markDefinition` or a direct call to `enumField`.
 function isMarked(
   call: ts.CallExpression,
   imports: ReturnType<typeof markDefinitionImports>,
 ) {
   let callee = call.expression;
   if (ts.isIdentifier(callee)) {
-    return imports.names.has(callee.text);
+    return imports.names.has(callee.text) || imports.enumNames.has(callee.text);
   }
   return (
     ts.isPropertyAccessExpression(callee) &&
     ts.isIdentifier(callee.expression) &&
-    imports.namespaces.has(callee.expression.text) &&
-    callee.name.text === markDefinitionName
+    ((imports.namespaces.has(callee.expression.text) &&
+      callee.name.text === markDefinitionName) ||
+      (imports.enumNamespaces.has(callee.expression.text) &&
+        callee.name.text === 'default'))
   );
 }
 

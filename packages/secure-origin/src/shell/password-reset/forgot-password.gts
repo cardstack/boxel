@@ -7,6 +7,7 @@ import {
   ResetEmailSent,
 } from '../../screens/password-reset.gts';
 import { navigation } from '../navigation.js';
+import { submittedForm } from '../submitted-form.ts';
 import {
   clientSecret as newClientSecret,
   requestEmailToken,
@@ -41,12 +42,6 @@ export default class ForgotPassword extends Component<Signature> {
   private clientSecret = '';
   private sendAttempt = 0;
 
-  private get submitDisabled() {
-    return (
-      this.state.sending || !this.state.email || Boolean(this.state.emailError)
-    );
-  }
-
   private goToSignIn = () => {
     navigation.assign(this.args.signInURL);
   };
@@ -68,10 +63,17 @@ export default class ForgotPassword extends Component<Signature> {
 
   private submit = async (event: Event) => {
     event.preventDefault();
-    if (this.submitDisabled) {
+    if (this.state.sending) {
       return;
     }
-    let email = this.state.email;
+    let form = submittedForm(event);
+    let email = form.value('email');
+    this.state.email = email;
+    if (!email.trim()) {
+      this.state.emailError = 'Enter your email address.';
+      form.focus('email');
+      return;
+    }
     this.clientSecret = newClientSecret();
     this.sendAttempt = 0;
     this.state.sending = true;
@@ -113,7 +115,7 @@ export default class ForgotPassword extends Component<Signature> {
         <ForgotPasswordForm
           @email={{this.state.email}}
           @emailError={{this.state.emailError}}
-          @submitDisabled={{this.submitDisabled}}
+          @submitDisabled={{this.state.sending}}
           @submitting={{this.state.sending}}
           @autofocus={{true}}
           @onEmailInput={{this.setEmail}}

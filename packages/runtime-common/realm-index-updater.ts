@@ -98,6 +98,9 @@ export interface IncrementalIndexOptions {
   // the read endpoints' read-your-writes drain — see
   // #incrementalIndexingDeferreds.
   initiatedBy?: string | null;
+  // The priority the pass is queued at, which its render job derives its own
+  // from. Absent, it is `userInitiatedPriority`.
+  priority?: number;
   // The signed-in user whose request this pass indexes, recorded on its
   // caller entry for policy watchers (see `WriteOptions.requestActor`).
   // Absent, it is `initiatedBy`.
@@ -154,6 +157,11 @@ type IncrementalPass = PendingPass & {
   // The changed modules' URLs without their extensions, the way a card's
   // index row names the modules it was built from.
   changedModuleHrefs?: string[];
+  // Whether the pass is queued below the user-initiated tier, where it can
+  // wait behind a backlog for hours, so no write waits for it to settle. That
+  // includes the automation tier: the queue's lane rules count an index pass
+  // there as system work (see `automationInitiatedPriority`).
+  background?: boolean;
   // This process's count of incremental passes when the pass registered, so
   // a gate can tell the passes registered after some read from the ones it
   // saw. See `incrementalIndexingAffectingIndexedValues`.
@@ -575,6 +583,12 @@ export class RealmIndexUpdater {
   // can have added an import the read could not see, and a pass over that
   // import is one of these. Absent, every module pass is waited for to its
   // end.
+  //
+  // A background pass is waited for only until its definition phase has run,
+  // whatever it touches. It is queued at the system tier, behind work such as
+  // a reindex of every realm, and a user's write must not wait that out. Such
+  // a pass follows a platform rewrite (`Realm.rewriteFiles`), and until it
+  // lands a program reads the values the module computed before the rewrite.
   incrementalIndexingAffectingIndexedValues(opts?: {
     dependsOnModules?: { modules: Set<string>; asOf: number };
   }): Promise<void> | undefined {
@@ -583,9 +597,10 @@ export class RealmIndexUpdater {
       .map(
         ([
           deferred,
-          { changesModules, changedModuleHrefs, seq, stagingHold },
+          { changesModules, changedModuleHrefs, background, seq, stagingHold },
         ]) =>
           changesModules &&
+          !background &&
           (!dependsOn ||
             seq > dependsOn.asOf ||
             (changedModuleHrefs ?? []).some((href) =>
@@ -815,8 +830,10 @@ export class RealmIndexUpdater {
     let changesRealmConfig = changes.some(({ url }) =>
       this.#isRealmConfigDocument(url),
     );
+    let priority = opts?.priority ?? userInitiatedPriority;
     let pendingPass: IncrementalPass = {
       jobType: 'incremental-index',
+      ...(priority < userInitiatedPriority ? { background: true } : {}),
       registeredAt: Date.now(),
       fileCount: changes.length,
       firstFile: changes[0]?.url.href,
@@ -886,7 +903,7 @@ export class RealmIndexUpdater {
           ? indexingFanOutLane(this.#realm.url, opts?.initiatedBy)
           : indexingWriterLane(this.#realm.url, opts?.initiatedBy)),
         timeout: INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
-        priority: userInitiatedPriority,
+        priority,
         args: jobArgs,
         // Onto the row, so a gate in another replica can see whose pass this
         // is. The in-memory deferred below records the same thing for this
@@ -998,6 +1015,7 @@ export class RealmIndexUpdater {
       | 'announcesPass'
       | 'realmEvents'
       | 'initiatedBy'
+      | 'priority'
       | 'requestActor'
       | 'deferPrerenderHtml'
       | 'carriedPrerenderHtmlChanges'

@@ -1,22 +1,24 @@
 /**
- * The card-input builtins: `cardDisplayName`, `cardMeta`, `resolveURL`,
- * `formatNumber` and `markdownText`.
+ * The card-input builtins: `cardDisplayName`, `cardMeta`, `realmName`,
+ * `resolveURL`, `formatNumber` and `markdownText`.
  *
  * Each expected value comes from the JavaScript a computed field wrote
  * before the builtin existed, run here on the same value: the class's
- * `displayName`, the card's `[meta]`, `new URL(reference, base)`,
+ * `displayName`, the card's `[meta]` and `[realmInfo]`, `new URL(reference, base)`,
  * `toLocaleString('en-US', …)`. `markdownText` has no JavaScript original,
  * so its expectations are written out by hand from the Markdown.
  *
  * The card stand-ins carry what a card-api instance carries: the `getFields`
  * stamp that marks a value as a card, a class with a `displayName`, its
- * metadata under `cardstack-meta` (a prototype getter, as card-api's is), and
+ * metadata under `cardstack-meta` and its realm's under `cardstack-realm-info`
+ * (prototype getters, as card-api's are), and
  * for a field value its location under `cardstack-relative-to`.
  */
 import type { CoverageCase } from './case.ts';
 
 const GET_FIELDS = Symbol.for('cardstack.getFields');
 const META = Symbol.for('cardstack-meta');
+const REALM_INFO = Symbol.for('cardstack-realm-info');
 const RELATIVE_TO = Symbol.for('cardstack-relative-to');
 
 class StubCard {
@@ -25,6 +27,9 @@ class StubCard {
   logoURL = '../images/logo.png';
   get [META]() {
     return { lastModified: 1765000000, realmURL: 'https://realm.example/' };
+  }
+  get [REALM_INFO]() {
+    return { name: 'Front Desk', visibility: 'private' };
   }
 }
 Object.defineProperty(StubCard.prototype, GET_FIELDS, {
@@ -113,6 +118,25 @@ export const cardInputCases: CoverageCase[] = [
     covers: 'cardMeta/0',
     source: 'cardMeta()',
     input: 'not a card',
+    expected: null,
+  },
+  {
+    covers: 'realmName/0',
+    source: 'realmName() & " bookings"',
+    input: card,
+    expected: `${card[REALM_INFO].name} bookings`,
+  },
+  {
+    // A field value doesn't know its realm.
+    covers: 'realmName/0',
+    source: 'realmName()',
+    input: venue,
+    expected: null,
+  },
+  {
+    covers: 'realmName/0',
+    source: 'realmName()',
+    input: { name: 'plain data, not a card' },
     expected: null,
   },
   {
@@ -288,8 +312,15 @@ export const cardInputCases: CoverageCase[] = [
     // Unclosed openers in a large body stay as written, in linear time.
     covers: 'markdownText/1',
     source: 'markdownText(.)',
+    input: '*a _a ~~a [a <a '.repeat(2000),
+    expected: '*a _a ~~a [a <a '.repeat(2000).trim(),
+  },
+  {
+    // A body too long for the step budget is refused before it is read.
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
     input: '*a _a ~~a [a <a '.repeat(20000),
-    expected: '*a _a ~~a [a <a '.repeat(20000).trim(),
+    throws: /step runtime limit/,
   },
   {
     covers: 'markdownText/1',

@@ -67,9 +67,6 @@ module(basename(import.meta.filename), function (hooks) {
           path: name,
         };
       },
-      async readStream() {
-        return undefined;
-      },
       async mtimes() {
         return {};
       },
@@ -183,7 +180,7 @@ module(basename(import.meta.filename), function (hooks) {
       definitionLookup: {} as DefinitionLookup,
       virtualNetwork: new VirtualNetwork(),
       prerenderer,
-      auth: 'auth',
+      auth: () => 'auth',
       fetch: (async () => {
         throw new Error('this pass fetches nothing');
       }) as unknown as typeof globalThis.fetch,

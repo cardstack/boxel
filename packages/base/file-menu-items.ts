@@ -1,7 +1,4 @@
-import {
-  copyCardURLToClipboard,
-  type MenuItemOptions,
-} from '@cardstack/boxel-ui/helpers';
+import { copyCardURLToClipboard } from '@cardstack/boxel-ui/helpers';
 
 import ArrowLeft from '@cardstack/boxel-icons/arrow-left';
 import ClipboardCopy from '@cardstack/boxel-icons/clipboard-copy';
@@ -17,7 +14,7 @@ import ShowFileTool from '@cardstack/boxel-host/commands/show-file';
 import SwitchSubmodeTool from '@cardstack/boxel-host/commands/switch-submode';
 
 import { openableURLOf, type FileDef } from './card-api';
-import type { GetMenuItemParams } from './menu-items';
+import type { GetMenuItemParams, MenuItemOptions } from './menu-items';
 
 export function getDefaultFileMenuItems(
   fileDefInstance: FileDef,
@@ -59,16 +56,18 @@ export function getDefaultFileMenuItems(
       // Files are read-only in interact-mode (no edit format). The "Open in
       // Code Mode" entry is the canonical way for a user who opened a file
       // via CardsGrid's All Files group to jump to the editing surface.
-      menuItems.push({
-        label: 'Open in Code Mode',
-        action: async () => {
-          await new SwitchSubmodeTool(params.toolContext).execute({
-            submode: 'code',
-            codePath: fileDefInstanceId,
-          });
-        },
-        icon: CodeIcon,
-      });
+      if (params.canOpenInCodeMode) {
+        menuItems.push({
+          label: 'Open in Code Mode',
+          action: async () => {
+            await new SwitchSubmodeTool(params.toolContext).execute({
+              submode: 'code',
+              codePath: fileDefInstanceId,
+            });
+          },
+          icon: CodeIcon,
+        });
+      }
       if (params.canEdit) {
         // `deleteCard` ultimately routes through `store.delete(id)`, which
         // calls the realm's source-delete endpoint — the endpoint doesn't
@@ -118,8 +117,7 @@ export function getDefaultFileMenuItems(
       icon: Eye,
     });
   }
-  // No "Open in Code Mode" for the code-mode-playground context: that panel
-  // already lives inside code submode, so the entry would be a no-op switch to
-  // the mode we're in.
+  // No "Open in Code Mode" for the code-mode-playground context: the
+  // playground shows no header menu for a file.
   return menuItems;
 }

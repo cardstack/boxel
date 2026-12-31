@@ -244,7 +244,7 @@ export default class LoaderService extends Service {
     middlewareStack.push(authorizationMiddleware(this.realm));
     middlewareStack.push(authErrorEventMiddleware());
     let fetch = fetcher(
-      this.network.fetch,
+      this.network.countedFetch,
       middlewareStack,
       this.network.virtualNetwork,
     );

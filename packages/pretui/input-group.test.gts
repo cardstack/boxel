@@ -186,10 +186,10 @@ module('Pretui | input family on boxel-ui', function (hooks) {
       '[data-test-pretui-password-input] input',
     ) as HTMLInputElement;
     assert.strictEqual(input.getAttribute('type'), 'password', 'starts masked');
-    await click('.pretui-reveal');
+    await click('[data-test-pretui-password-reveal]');
     input = q('[data-test-pretui-password-input] input') as HTMLInputElement;
     assert.strictEqual(input.getAttribute('type'), 'text', 'reveal shows text');
-    await click('.pretui-reveal');
+    await click('[data-test-pretui-password-reveal]');
     input = q('[data-test-pretui-password-input] input') as HTMLInputElement;
     assert.strictEqual(input.getAttribute('type'), 'password', 'toggles back');
   });

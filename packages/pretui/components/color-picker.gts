@@ -641,11 +641,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
             var(--warning, var(--boxel-warning)) 12%,
             var(--card)
           );
-          color: color-mix(
-            in oklch,
-            var(--foreground) 22%,
-            var(--warning, var(--boxel-warning))
-          );
+          color: var(--warning-ink);
           font-size: var(--text-ui-sm, 11px);
           line-height: 1.35;
         }

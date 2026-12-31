@@ -189,6 +189,9 @@ function enumField<BaseT extends FieldDefConstructor>(
       </template>
     };
 
+    // The base field's embedded view prints the stored value, not its label.
+    static embedded = this.atom;
+
     static selectedItem = class SelectedItem extends GlimmerComponent<{
       Args: { selected: any; configuration?: any };
     }> {

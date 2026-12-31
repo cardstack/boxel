@@ -5,11 +5,13 @@ import Component from '@glimmer/component';
 import { and, bool, not } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 
-import { BoxelInput, RealmIcon } from '@cardstack/boxel-ui/components';
+import { BoxelInput } from '@cardstack/boxel-ui/components';
 
 import { IconGlobe, Warning as IconWarning } from '@cardstack/boxel-ui/icons';
 
 import { rri } from '@cardstack/runtime-common';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import type URLBarResource from '@cardstack/host/resources/url-bar';
@@ -166,7 +168,7 @@ export default class CardURLBar extends Component<Signature> {
         display: flex;
         align-items: center;
         justify-content: center;
-        background-color: var(--boxel-yellow);
+        background-color: var(--boxel-warning-200);
         width: 40px;
         height: 100%;
       }

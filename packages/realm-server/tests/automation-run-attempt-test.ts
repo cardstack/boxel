@@ -1,7 +1,8 @@
 import QUnit from 'qunit';
 import type { Readable } from 'stream';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { mkdirSync } from 'fs';
+import { basename, join } from 'path';
 import { createHash, randomUUID } from 'crypto';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -35,6 +36,10 @@ import {
 } from '@cardstack/runtime-common';
 import type { JobEventContent } from '@cardstack/base/matrix-event';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import {
+  partialWritePath,
+  type LocalPath,
+} from '@cardstack/runtime-common/paths';
 import { presentsAsRunToken } from '@cardstack/runtime-common/run-token';
 import {
   setAutomationRunTelemetrySink,
@@ -66,6 +71,7 @@ import {
 import {
   TEST_AUTOMATION_PATH,
   automationFixture,
+  collectAutomationRunEvents,
   ROOMY_AUTOMATION_CAPS,
   ensureTestUser,
   waitUntil,
@@ -222,6 +228,7 @@ module(basename(import.meta.filename), function (hooks) {
       commit,
       meteredCharges,
       failuresBeforePause,
+      fileLimits,
       workerLog = log,
       reportRunChange,
     }: {
@@ -238,6 +245,7 @@ module(basename(import.meta.filename), function (hooks) {
       commit?: (send: () => Promise<Response>) => Promise<Response>;
       meteredCharges?: MeteredCharges;
       failuresBeforePause?: number;
+      fileLimits?: { folder: number; total: number };
       reportRunChange?: ReportRunChange;
     } = {},
   ) {
@@ -281,6 +289,7 @@ module(basename(import.meta.filename), function (hooks) {
         admissionChecks: testAutomationAdmissionChecks,
         meteredCharges,
         failuresBeforePause,
+        fileLimits,
         reportRunChange,
         log: workerLog,
       },
@@ -699,8 +708,7 @@ module(basename(import.meta.filename), function (hooks) {
   test('a run gives its tab call what is left of its time limit to wait for a tab, and one that never gets a tab fails as a platform failure, saying why', async function (assert) {
     let run = await newRun();
     let calls: TabCall[] = [];
-    let events: AutomationRunEvent[] = [];
-    setAutomationRunTelemetrySink((event) => events.push(event));
+    let events = collectAutomationRunEvents();
     try {
       await attempt(
         run,
@@ -750,8 +758,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a tab call that never gets a tab adds no tab time, however long the call takes and whatever measure its answer lacks', async function (assert) {
     let run = await newRun();
-    let events: AutomationRunEvent[] = [];
-    setAutomationRunTelemetrySink((event) => events.push(event));
+    let events = collectAutomationRunEvents();
     try {
       await attempt(
         run,
@@ -1008,6 +1015,90 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a run that takes its automation past the file limit completes, and pauses the automation', async function (assert) {
+    let automationId = rri(`${realm.url}${TEST_AUTOMATION_PATH}`);
+    await query(dbAdapter, [
+      'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
+      param(automationId),
+      ',',
+      param(ri(realm.url)),
+      ',',
+      param(OWNER),
+      ", 'active', '{}'::jsonb, '{}'::jsonb, now())",
+    ]);
+    let states: string[] = [];
+    for (let name of ['first', 'second']) {
+      let run = await newRun({ trigger: 'nightly' });
+      let result = await attempt(
+        run,
+        stubTab([], {
+          writes: { [`out/${name}.txt`]: name },
+          answer: { state: 'complete' },
+        }),
+        {
+          input: { triggerKind: undefined },
+          fileLimits: { folder: 1, total: 100 },
+        },
+      );
+      let [row] = await query(dbAdapter, [
+        'SELECT state, pause_reason FROM automations WHERE automation_id =',
+        param(automationId),
+      ]);
+      states.push(`${result.state}: ${row?.pause_reason ?? row?.state}`);
+    }
+    assert.deepEqual(states, ['complete: active', 'complete: too-many-files']);
+    assert.strictEqual(
+      await readFile('out/second.txt'),
+      'second',
+      'the run that passed the limit keeps what it wrote',
+    );
+  });
+
+  test('a run whose commit fails partway pauses its automation for the files it had written', async function (assert) {
+    let automationId = rri(`${realm.url}${TEST_AUTOMATION_PATH}`);
+    await query(dbAdapter, [
+      'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
+      param(automationId),
+      ',',
+      param(ri(realm.url)),
+      ',',
+      param(OWNER),
+      ", 'active', '{}'::jsonb, '{}'::jsonb, now())",
+    ]);
+    // A directory where the realm assembles the run's last file before moving
+    // it into place, so writing that file fails after the others are written.
+    mkdirSync(
+      join(
+        realm.dir!,
+        partialWritePath('out/c.txt' as LocalPath),
+        'in-the-way',
+      ),
+      { recursive: true },
+    );
+    let run = await newRun({ trigger: 'nightly' });
+    let result = await attempt(
+      run,
+      stubTab([], {
+        writes: { 'out/a.txt': 'a', 'out/b.txt': 'b', 'out/c.txt': 'c' },
+        answer: { state: 'complete' },
+      }),
+      {
+        input: { triggerKind: undefined },
+        fileLimits: { folder: 1, total: 100 },
+      },
+    );
+    assert.strictEqual(result.state, 'error');
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.errorReason,
+      'commit-failed',
+    );
+    let [row] = await query(dbAdapter, [
+      'SELECT pause_reason FROM automations WHERE automation_id =',
+      param(automationId),
+    ]);
+    assert.strictEqual(row?.pause_reason, 'too-many-files');
+  });
+
   test("five runs in a row that end on a realm call the script didn't catch pause the automation", async function (assert) {
     let automationId = rri(`${realm.url}${TEST_AUTOMATION_PATH}`);
     await query(dbAdapter, [
@@ -1243,7 +1334,6 @@ module(basename(import.meta.filename), function (hooks) {
     jobId = Number(jobId);
     reservationId = Number(reservationId);
 
-    let events: AutomationRunEvent[] = [];
     let milestones: AutomationMilestoneEvent[] = [];
     let lokiLines: string[] = [];
     let workerLines: string[] = [];
@@ -1257,7 +1347,7 @@ module(basename(import.meta.filename), function (hooks) {
       error: record('error'),
     };
     let scriptStartedAt = Date.now();
-    setAutomationRunTelemetrySink((event) => events.push(event));
+    let events = collectAutomationRunEvents();
     setAutomationMilestoneSink((event) => milestones.push(event));
     setRunLogLokiSink((line) => lokiLines.push(line));
     try {

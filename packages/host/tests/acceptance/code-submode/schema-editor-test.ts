@@ -1,5 +1,6 @@
 import {
   click,
+  settled,
   waitFor,
   fillIn,
   triggerEvent,
@@ -10,7 +11,14 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import { baseRealm, baseRealmRRI, Deferred } from '@cardstack/runtime-common';
+import {
+  baseRealm,
+  baseRealmRRI,
+  Deferred,
+  REALM_EVENTS_HEADER,
+  type Realm,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 
 import type MonacoService from '@cardstack/host/services/monaco-service';
 
@@ -87,15 +95,14 @@ const personTotalFieldCount = `${cardDefFieldCount + personOwnFieldCount}`;
 const personCardSource = `
   import { contains, containsMany, field, linksToMany, CardDef, Component, StringField } from "@cardstack/base/card-api";
   import { Friend } from './friend';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     @field friends = linksToMany(Friend);
     @field address = containsMany(StringField);
@@ -230,15 +237,14 @@ const inThisFileSource = `
 const friendCardSource = `
   import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Friend extends CardDef {
     static displayName = 'Friend';
     @field name = contains(StringField);
     @field friend = linksTo(() => Friend);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
       <template>
@@ -283,6 +289,7 @@ const ambiguousDisplayNamesCardSource = `
 
 module('Acceptance | code submode | schema editor tests', function (hooks) {
   let monacoService: MonacoService;
+  let realm: Realm;
 
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
@@ -307,7 +314,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     // this seeds the loader used during index which obtains url mappings
     // from the global loader
     await withCachedRealmSetup(async () => {
-      await setupAcceptanceTestRealm({
+      ({ realm } = await setupAcceptanceTestRealm({
         mockMatrixUtils,
         contents: {
           ...SYSTEM_CARD_FIXTURE_CONTENTS,
@@ -435,7 +442,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
             iconURL: '/test-fixtures/realm-images/boxel-logo.png',
           }),
         },
-      });
+      }));
     });
 
     monacoService = getService('monaco-service');
@@ -790,6 +797,48 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     assert.ok(getMonacoContent().includes('birthdate = contains(DateField)'));
   });
 
+  test('adding a field to a file that changed after it was opened is refused, and the edited source is kept', async function (assert) {
+    let file = `${testRealmURL}person.gts`;
+    await visitOperatorMode({ submode: 'code', codePath: file });
+    await waitFor('[data-test-add-field-button]');
+
+    let newer = `${personCardSource}\n// from elsewhere\n`;
+    let { authedFetch } = getService('network');
+    await authedFetch(file, {
+      method: 'POST',
+      headers: {
+        Accept: SupportedMimeType.CardSource,
+        [REALM_EVENTS_HEADER]: 'none',
+      },
+      body: newer,
+    });
+    // Indexing runs in this page and resets its loader, which would close the
+    // modal.
+    await realm.incrementalIndexing();
+    await settled();
+    await waitFor('[data-test-add-field-button]');
+
+    await click('[data-test-add-field-button]');
+    await waitFor('[data-test-selected-type-display-name]');
+    await fillIn('[data-test-field-name-input]', 'nickname');
+    await click('[data-test-save-field-button]');
+    await waitFor('[data-test-refused-save]');
+
+    assert.dom('[data-test-edit-field-modal]').doesNotExist();
+    assert.true(getMonacoContent().includes('nickname = contains('));
+    let stored = await authedFetch(file, {
+      headers: { Accept: SupportedMimeType.CardSource },
+    });
+    assert.strictEqual(await stored.text(), newer);
+    assert
+      .dom('[data-test-add-field-button]')
+      .doesNotExist('fields wait until the edits are settled');
+
+    await click('[data-test-load-newer-version]');
+    await waitFor('[data-test-add-field-button]');
+    assert.strictEqual(getMonacoContent(), newer);
+  });
+
   test('adding a field from schema editor - cardinality test', async function (assert) {
     let waitForOpts = { timeout: 2000 }; // Helps mitigating flaky tests since Writing to a file + reflecting that in the UI can be a bit slow
     await visitOperatorMode({
@@ -1068,15 +1117,14 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
         `
   import { contains, containsMany, field, linksToMany, CardDef, Component, StringField } from "@cardstack/base/card-api";
   import { Friend } from './friend';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     @field friends = linksToMany(Friend);
     @field address = containsMany(StringField);
@@ -1132,15 +1180,14 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
         `
   import { contains, containsMany, field, linksToMany, CardDef, Component, StringField } from "@cardstack/base/card-api";
   import { Friend } from './friend';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field givenName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     @field friends = linksToMany(Friend);
     @field address = containsMany(StringField);

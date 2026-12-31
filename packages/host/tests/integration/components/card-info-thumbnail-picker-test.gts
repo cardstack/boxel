@@ -1,6 +1,7 @@
 import type { RenderingTestContext } from '@ember/test-helpers';
 import { click, fillIn } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -253,9 +254,7 @@ module('Integration | card-info | thumbnail picker edit', function (hooks) {
       static displayName = 'Book';
       @field bookCover = contains(StringField);
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: function (this: Book) {
-          return this.bookCover;
-        },
+        computeVia: bxl(jq`.bookCover`),
       });
     }
     let instance = new Book({

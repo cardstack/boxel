@@ -4,23 +4,24 @@ import DeselectIcon from '@cardstack/boxel-icons/deselect';
 import SelectAllIcon from '@cardstack/boxel-icons/select-all';
 
 import {
-  SelectionCheckmark,
-  SelectionMenu,
-  SortDropdown,
-  ViewSelector,
-} from '@cardstack/boxel-ui/components';
+  SegmentedControl,
+  type SegmentOption,
+} from '@cardstack/pretui/components/segmented-control';
+
+import { SelectionMenu, SortDropdown } from '@cardstack/boxel-ui/components';
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
+
+import SelectionCheckmark from '@cardstack/host/components/selection-checkmark';
 
 import type { NewCardArgs } from '@cardstack/host/utils/search/types';
 
 import type { SortOption } from './constants';
-import type { ViewOption } from './constants';
 
 interface Signature {
   Element: HTMLElement;
   Args: {
     summaryText: string;
-    viewOptions: ViewOption[];
+    viewOptions: SegmentOption[];
     activeViewId: string;
     activeSort: SortOption;
     sortOptions: SortOption[];
@@ -102,10 +103,13 @@ export default class SearchResultHeader extends Component<Signature> {
           />
         {{/if}}
         {{#unless @hideViewSelector}}
-          <ViewSelector
-            @items={{@viewOptions}}
-            @selectedId={{@activeViewId}}
-            @onChange={{@onChangeView}}
+          <SegmentedControl
+            @options={{@viewOptions}}
+            @value={{@activeViewId}}
+            @onValueChange={{@onChangeView}}
+            @display='icon'
+            @appearance='plain'
+            @label='View as'
           />
         {{/unless}}
         <SortDropdown
@@ -133,14 +137,6 @@ export default class SearchResultHeader extends Component<Signature> {
         align-items: center;
         flex-wrap: wrap;
         gap: var(--boxel-sp-lg);
-        --boxel-view-option-column-gap: var(--boxel-sp-xs);
-        --boxel-radio-input-option-padding: var(--boxel-sp-xs);
-      }
-      .controls :deep(.view-options-label) {
-        display: none;
-      }
-      .controls :deep(.view-option) {
-        --boxel-radio-input-option-padding: 0;
       }
       .controls :deep(.sort-options-group) {
         gap: var(--boxel-sp-xs);

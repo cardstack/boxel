@@ -82,7 +82,7 @@ export type FieldIcon = ComponentLike<{ Element: SVGSVGElement }>;
 // side-by-side fields never shift when an error appears (alignment law).
 //
 // The message line is a `Cue`, so its tone sets the color and a status
-// announces itself. Its glyph keeps the tone from being color alone.
+// announces itself. An error is text alone, with no icon.
 // `<:inlineStart>` / `<:inlineEnd>` hold accessories at the LOGICAL edges of
 // the control row (a currency prefix, a unit suffix, a verified tick). The
 // message line's id is the block's second param, so a control can point
@@ -368,15 +368,20 @@ export class Field extends Component<FieldSignature> {
           ) {
           --input: var(--destructive-ink);
         }
-        /* boxel-ui-wrapped controls: the invalid dress travels through the
-           token channel — repoint the wrapper's --border/--background and the
-           inner BoxelInput re-dresses itself; no CSS reaches boxel markup.
+        /* Input's family and the boxel-ui-wrapped controls: the invalid
+           dress travels through tokens — repoint the wrapper's
+           --border/--background and the control inside draws from them.
            A control sets --pretui-invalid-border/-background on its wrapper
            to choose its own dress. */
         .pretui-fieldw[data-invalid] :deep(.pretui-inputwrap),
         .pretui-fieldw[data-invalid] :deep(.pretui-boxelwrap) {
           --border: var(--pretui-invalid-border, var(--destructive-ink));
           --background: var(--pretui-invalid-background, var(--field));
+        }
+        /* Field's error line describes the control, so Input's invalid
+           icon is redundant. The hidden icon's end padding remains. */
+        .pretui-fieldw[data-invalid] {
+          --pretui-invalid-icon-display: none;
         }
       }
     </style>

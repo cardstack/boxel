@@ -354,6 +354,17 @@ SELECT id, charge_kind, credit_amount, pricing_version, created_at
 - AI: each `resolve` call, as it is made; `ai_credits_spent` on the run row is
   their sum.
 - Storage is charged daily per automation, not per run.
+- `file_traffic`: what runs read from and wrote to the shared filesystem,
+  charged daily per automation and person (the payer for the automation's own
+  runs, whoever started it for a Preview or a Run now). Nothing records it per
+  run. The bytes and credits of each day are in `automation_file_traffic_days`,
+  where they show within seconds, before any charge:
+
+  ```sql
+  SELECT day, payer, by_hand, read_bytes, written_bytes, credits
+    FROM automation_file_traffic_days
+   WHERE automation_id = '<automation>' ORDER BY day DESC;
+  ```
 
 A `charged` event with `result: "no-prices"` means the process's pricing check
 failed and nothing was written; `no-payer` means the payer has no `users` row.
@@ -421,7 +432,8 @@ _Prerender run capacity_, which reads Loki.
 
 The cost panels attribute charges the way step 7 does: `run`, `run_indexing`
 and `batched_ai` by the run each charge names, `ai` when a run made the
-request, and `storage` by the automation. The last index pass of a run writes
+request, and `storage` and `file_traffic` by the automation, so neither shows
+on a run. The last index pass of a run writes
 the run's indexing charge, so a recently finished run can still gain credits.
 AWS cost prices each charge's usage at the unit rates of the charge's own
 pricing version (the `credit_charge_costs` view), so a charge with no usage

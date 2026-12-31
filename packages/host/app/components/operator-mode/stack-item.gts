@@ -19,17 +19,12 @@ import { motion } from 'glimmer-motion';
 import pluralize from 'pluralize';
 import { TrackedSet } from 'tracked-built-ins';
 
-import {
-  CardContainer,
-  CardHeader,
-  LoadingIndicator,
-  SelectionCheckmark,
-} from '@cardstack/boxel-ui/components';
+import { CardHeader, LoadingIndicator } from '@cardstack/boxel-ui/components';
+
 import {
   MenuDivider,
   MenuItem,
   getContrastColor,
-  type MenuItemOptions,
 } from '@cardstack/boxel-ui/helpers';
 import { cn, cssVar, optional } from '@cardstack/boxel-ui/helpers';
 
@@ -57,6 +52,9 @@ import {
   CardCrudFunctionsContextName,
   baseCardRef,
 } from '@cardstack/runtime-common';
+
+import CardContainer from '@cardstack/host/components/card-container';
+import SelectionCheckmark from '@cardstack/host/components/selection-checkmark';
 
 import {
   stackItemTypeToStoreReadType,
@@ -94,6 +92,7 @@ import type {
   CardContext,
   CardCrudFunctions,
   CardDef,
+  MenuItemOptions,
 } from '@cardstack/base/card-api';
 
 export interface StackItemComponentAPI {
@@ -645,6 +644,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
             canReadHistory: this.url
               ? this.operatorModeStateService.canReadCardHistory(rri(this.url))
               : false,
+            canOpenInCodeMode: this.codeSubmodeOffered,
             cardCrudFunctions: this.cardCrudFunctions,
             menuContext: 'interact',
             toolContext: this.args.toolContext,

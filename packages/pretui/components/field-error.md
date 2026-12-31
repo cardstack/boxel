@@ -8,8 +8,6 @@ One validation issue, rendered. It is the atom of the forms territory's messagin
 @issue: FormIssue   (required)
 @announce?          — add role='alert'. Default false.
 @showRuleId?        — print issue.ruleId as a mono Token
-@glyph?             — false drops the error glyph, for a caller whose control
-                      already shows the error; warnings and info keep theirs
 ```
 
 `FormIssue` is `{ targetPath, severity, message, ruleId? }`.
@@ -28,12 +26,12 @@ Ported from **React Spectrum's `<FieldError>`**, which is errors-only and unstyl
 
 Pretui's improvements, each concrete:
 
-- **Three severities** on the kit's Law 2 hue treatment — one hue in, a complete treatment out — so error, warning and info are one recipe rather than three stylesheets.
+- **Three severities**, each in its own ink, with a glyph on warning and info.
 - **Fail-closed normalisation** (above). Neither reference normalises at all; an unknown severity in SLDS is simply an unstyled message.
 - **Optional rule provenance** as a Law 3 Token.
 - **A deliberate live-region policy**, which is the part everyone gets wrong.
 
-The glyph vocabulary (boxel-icons `x`, `!` and `i`) is shared with **Alert** and **Cue**, so a field message and a banner about the same thing read as one system.
+An error is text alone, as in **Input**'s error row and **Cue**. A warning carries **Cue**'s filled triangle with a dark exclamation, and info its `i`. Rule authors write the messages, so nothing guarantees a warning's text says it is only a warning; the triangle does.
 
 ## Accessibility
 
@@ -53,9 +51,9 @@ Gaps and cautions:
 
 ## Theming
 
-Severity hues: `--destructive` (error), `--warning`, `--pretui-info`, which fill the glyph. The text is the severity's ink: `--destructive-ink`, `--warning-ink`, `--info-ink`. Type: `--text-ui-sm`. Provenance: **Token**'s `--font-mono`, `--inset`, `--muted-foreground`, `--pretui-shadow-hairline`.
+`--warning` and `--pretui-info` fill the warning and info glyphs. The text is the severity's ink: `--destructive-ink`, `--warning-ink`, `--info-ink`. Type: `--text-ui-sm`. Provenance: **Token**'s `--font-mono`, `--inset`, `--muted-foreground`, `--pretui-shadow-hairline`.
 
-Because severity is carried by **glyph and hue together**, it survives WCAG 1.4.1 (Use of Color) even in a theme whose warning and error hues are close. That is why `@glyph={{false}}` drops only the error glyph: an error without a glyph still differs from a warning or info, which keep theirs.
+The three severities stay apart without relying on color (WCAG 1.4.1): a warning shows a triangle, info shows `i`, and an error shows no glyph.
 
 A theme must define `--warning` and `--pretui-info` legibly at 11.5px against `--card`; amber and pale blue at small sizes are the two most common contrast failures in this territory.
 

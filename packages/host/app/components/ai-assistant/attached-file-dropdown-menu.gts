@@ -13,11 +13,7 @@ import { dropTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 
-import {
-  BoxelDropdown,
-  ContextButton,
-  Menu,
-} from '@cardstack/boxel-ui/components';
+import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { IconCode } from '@cardstack/boxel-ui/icons';
@@ -25,6 +21,7 @@ import { IconCode } from '@cardstack/boxel-ui/icons';
 import { hasExecutableExtension } from '@cardstack/runtime-common';
 
 import RestorePatchedFileModal from '@cardstack/host/components/ai-assistant/restore-file-modal';
+import ContextButton from '@cardstack/host/components/context-button';
 import type CardService from '@cardstack/host/services/card-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -171,7 +168,7 @@ export default class AttachedFileDropdownMenu extends Component<{
       <:trigger as |bindings|>
         <ContextButton
           @size='extra-small'
-          @label='file options'
+          @label='File options'
           @icon='context-menu-vertical'
           data-test-attached-file-dropdown-button={{@file.name}}
           data-test-copy-file-content={{this.fileContent}}

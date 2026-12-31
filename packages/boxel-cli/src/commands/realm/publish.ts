@@ -3,6 +3,7 @@ import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import {
   fetchSettledPublishabilityReport,
   publishRealm as publishRealmOperation,
+  PublishedCopyEditedError,
   type PublishProgress,
   type PublishRealmOutput,
   RealmOperationError,
@@ -22,11 +23,17 @@ import {
   resolveMatrixServerName,
   deriveRealmServerUrl,
 } from '../../lib/seed-auth.ts';
-import { resolveRealmSecretSeed } from '../../lib/prompt.ts';
+import { prompt, resolveRealmSecretSeed } from '../../lib/prompt.ts';
 import { HOST_URLS_REPLACE_PUBLISH, unpublishRealm } from './unpublish.ts';
 import { cliLog } from '../../lib/cli-log.ts';
 import { createPublishProgressReporter } from '../../lib/publish-progress-reporter.ts';
-import { FG_CYAN, FG_GREEN, FG_RED, RESET } from '../../lib/colors.ts';
+import {
+  FG_CYAN,
+  FG_GREEN,
+  FG_RED,
+  FG_YELLOW,
+  RESET,
+} from '../../lib/colors.ts';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 
@@ -48,6 +55,14 @@ export interface PublishOptions {
    * Default: false — the gate runs and blocks publishing on violations.
    */
   force?: boolean;
+  /**
+   * Replace edits made to the published copy since it was last published.
+   * Default: false — a publish that would replace them asks
+   * `confirmOverwriteEdits`, and is refused with `PublishedCopyEditedError`
+   * when that is absent or declines.
+   */
+  overwriteEdits?: boolean;
+  confirmOverwriteEdits?: (error: PublishedCopyEditedError) => Promise<boolean>;
   profileManager?: ProfileManager;
   /**
    * Called with each fresh indexing/prerendering reading while waiting for
@@ -141,18 +156,34 @@ export async function publishRealm(
     }
   }
 
-  let output: PublishRealmOutput;
-  try {
-    output = await publishRealmOperation(client, {
+  let publish = (refuseIfEdited: boolean) =>
+    publishRealmOperation(client, {
       sourceRealmURL: normalizedSource,
       publishedRealmURL: normalizedPublished,
+      refuseIfEdited,
     });
+  let output: PublishRealmOutput;
+  try {
+    try {
+      output = await publish(!options.overwriteEdits);
+    } catch (err) {
+      if (
+        !(err instanceof PublishedCopyEditedError) ||
+        !(await options.confirmOverwriteEdits?.(err))
+      ) {
+        throw err;
+      }
+      output = await publish(false);
+    }
   } catch (err) {
-    // The server returns 400/409 when an existing publication conflicts;
-    // unpublish the target and retry once before giving up.
+    // The server returns 409 when an existing publication conflicts; unpublish
+    // the target and retry once before giving up. A copy with edits is a 409
+    // too, but unpublishing it would delete them. Any other refusal is about
+    // the request, which removing the copy doesn't change, so the copy stays.
     if (
       err instanceof RealmOperationError &&
-      (err.status === 400 || err.status === 409) &&
+      !(err instanceof PublishedCopyEditedError) &&
+      err.status === 409 &&
       options.republish !== false
     ) {
       // Progress, not payload: route to stderr via cliLog.info so it never
@@ -173,6 +204,7 @@ export async function publishRealm(
           `Conflict on publish; unpublish-then-retry also failed: ${
             unpublishResult.error ?? 'unknown'
           }`,
+          { cause: err },
         );
       }
       output = await publishRealmOperation(client, {
@@ -224,6 +256,7 @@ export interface PublishCliOptions {
   timeout?: number;
   republish?: boolean;
   force?: boolean;
+  overwriteEdits?: boolean;
   json?: boolean;
   realmSecretSeed?: boolean;
   asUser?: string;
@@ -237,6 +270,34 @@ export function publishCliOptsToOptions(
     timeoutMs: opts.timeout,
     republish: opts.republish !== false,
     force: opts.force === true,
+    overwriteEdits: opts.overwriteEdits === true,
+  };
+}
+
+// How the command confirms replacing a published copy's edits: a terminal is
+// asked, and anything else is refused with a pointer to `--overwrite-edits`,
+// which skips the question. Everything goes to stderr, so `--json` output
+// stays JSON.
+export function confirmOverwriteEditsFor({
+  print = (line) => process.stderr.write(`${line}\n`),
+  isTTY = Boolean(process.stdin.isTTY),
+  ask = (question) => prompt(question, { output: process.stderr }),
+}: {
+  print?: (line: string) => void;
+  isTTY?: boolean;
+  ask?: (question: string) => Promise<string>;
+} = {}): NonNullable<PublishOptions['confirmOverwriteEdits']> {
+  return async (error) => {
+    print(`${FG_YELLOW}${error.message}.${RESET}`);
+    if (!isTTY) {
+      print(
+        'Not published: stdin is not a TTY. Pass --overwrite-edits to replace the edits.',
+      );
+      return false;
+    }
+    return /^y(es)?$/i.test(
+      (await ask('Publish and replace the edits? [y/N] ')).trim(),
+    );
   };
 }
 
@@ -266,6 +327,10 @@ export function registerPublishCommand(realm: Command): void {
       'Publish even if the realm has publishability violations (skips the gate)',
     )
     .option(
+      '--overwrite-edits',
+      'Replace edits made to the published copy since it was last published, without asking',
+    )
+    .option(
       '--realm-secret-seed',
       'Administrative auth: prompt for a realm secret seed and mint a JWT for --as-user locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
     )
@@ -287,6 +352,7 @@ export function registerPublishCommand(realm: Command): void {
           );
           let result = await publishRealm(sourceRealmURL, publishedRealmURL, {
             ...publishCliOptsToOptions(opts),
+            confirmOverwriteEdits: confirmOverwriteEditsFor(),
             realmSecretSeed,
             asUser: opts.asUser,
           });

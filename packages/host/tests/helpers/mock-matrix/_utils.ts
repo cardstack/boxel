@@ -56,6 +56,7 @@ export class MockUtils {
               event_id: event.event_id,
             })),
           ),
+        { cause: e },
       );
     }
     return messages();

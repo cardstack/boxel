@@ -81,6 +81,7 @@ function parseRealmsEnv(): RealmConfig[] | undefined {
   } catch (e) {
     throw new Error(
       `TEST_HARNESS_REALMS is not valid JSON: ${e instanceof Error ? e.message : e}`,
+      { cause: e },
     );
   }
   if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -119,6 +120,7 @@ async function main(): Promise<void> {
     } catch (e) {
       throw new Error(
         `TEST_HARNESS_PERMISSIONS is not valid JSON: ${e instanceof Error ? e.message : e}`,
+        { cause: e },
       );
     }
   }

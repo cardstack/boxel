@@ -1620,23 +1620,23 @@ CONVERT(1024, "byte", "kibyte") // 1 (binary prefix)
 
 ## Computed Fields
 
-In Boxel, BXL expressions live inside `computeVia` on a field definition. The field type acts as the output contract. `expression()` validates the source against the `derive` profile when it is constructed, so volatile calls, request/mutation context, authored jq `try` / `catch`, recursive jq `def` helpers, `error`, and runtime metadata helpers are rejected before the field runs.
+In Boxel, BXL expressions live inside `computeVia` on a field definition. The field type acts as the output contract. A formula is a tagged literal, `` bxl`…` ``, or ``bxl(fx`…`, { as: SomeField })`` when it builds a compound field; [card definition syntax](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#computed-fields) has the rules. `bxl` validates the source against the `derive` profile when it is constructed, so volatile calls, request/mutation context, authored jq `try` / `catch`, recursive jq `def` helpers, `error`, and runtime metadata helpers are rejected before the field runs.
 
 _Basic pattern_
 
-```
-import { expression } from '@cardstack/bxl';
+```ts
+import { bxl } from '@cardstack/bxl';
 
 @field total = contains(NumberField, {
-  computeVia: expression('ROUND(.subtotal * (1 + .taxRate), 2)'),
+  computeVia: bxl`ROUND(.subtotal * (1 + .taxRate), 2)`,
 });
 ```
 
 _Structured result_
 
-```
+```ts
 @field summary = contains(SummaryField, {
-  computeVia: expression(`
+  computeVia: bxl(fx`
     (.items | map(.qty * .price) | add) as $sub
     | {
         subtotal: $sub,
@@ -1649,9 +1649,9 @@ _Structured result_
 
 _Array result_
 
-```
+```ts
 @field alerts = containsMany(AlertField, {
-  computeVia: expression(`
+  computeVia: bxl(fx`
     .issues
     | map(select(.severity == "high"))
     | map({ label: .title, owner: (.owner.name // "unassigned") })
@@ -1674,13 +1674,13 @@ _Array result_
 
 _One field references another_
 
-```
+```ts
 @field subtotal = contains(NumberField, {
-  computeVia: expression('.lineItems | map(.qty * .unitPrice) | add'),
+  computeVia: bxl`.lineItems | map(.qty * .unitPrice) | add`,
 });
 
 @field total = contains(NumberField, {
-  computeVia: expression('ROUND(.subtotal * 1.0825, 2)'),
+  computeVia: bxl`ROUND(.subtotal * 1.0825, 2)`,
 });
 ```
 

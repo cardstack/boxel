@@ -7,12 +7,16 @@ scope:
   - packages/runtime-common/clock.ts
   - packages/base/**
   - packages/school-example-realm/**
+  - packages/openrouter-realm/**
+  - packages/software-factory/realm/**
+  - packages/software-factory/test-fixtures/**
   - packages/host/app/**
   - packages/pretui/components/**
   - packages/boxel-ui/src/components/**
   - packages/host/tests/helpers/test-clock.ts
   - packages/host/tests/test-helper.js
   - eslint/ambient-clock-selectors.cjs
+  - eslint/shared.mjs
 ---
 
 # 023. Read the current time for rendering through a clock that tests pin
@@ -70,8 +74,9 @@ caller that renders such a component MUST pass the time from the seam.
 
 ### 1.7. Card code
 
-In `packages/base` and `packages/school-example-realm`, every read of the
-current time MUST go through the seam, including a read for timing.
+In `packages/base`, and in each realm whose ESLint config is `cardCodeConfig`
+from `eslint/shared.mjs`, every read of the current time MUST go through the
+seam, including a read for timing.
 
 ## 2. Rationale
 
@@ -123,10 +128,9 @@ browser [#6043].
 In card code, the seam covers timing reads too (§1.7). #6022 also routed the
 reads that nothing displays, such as a parser's reference date, so that the
 lint rule that guards the seam stays a flat rule with no exceptions [#6022].
-That rule is `eslint/ambient-clock-selectors.cjs`, which both
-`packages/base` and `packages/school-example-realm` apply. The host has no
-such rule, because most host reads are §1.3 cases, where a blanket rule would
-be wrong [`clock.ts`].
+That rule is `eslint/ambient-clock-selectors.cjs`, which `packages/base` and
+`cardCodeConfig` apply. The host has no such rule, because most host reads are
+§1.3 cases, where a blanket rule would be wrong [`clock.ts`].
 
 ## 3. Considered options
 

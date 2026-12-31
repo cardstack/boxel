@@ -371,7 +371,7 @@ export async function isIndexedCardInstance(
     `
       SELECT 1
       FROM modules
-      WHERE
+      WHERE builder = 'tab' AND
     `,
     ...indexCandidateExpressions(candidates, undefined, { hashedURL: true }),
     `

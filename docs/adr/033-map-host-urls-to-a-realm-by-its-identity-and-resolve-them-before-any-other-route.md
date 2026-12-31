@@ -6,8 +6,12 @@ scope:
   - packages/realm-server/lib/realm-host-urls*.ts
   - packages/realm-server/handlers/handle-*host-url*.ts
   - packages/realm-server/handlers/handle-publish-realm.ts
+  - packages/realm-server/realm-procedures/procedures/publish-realm.ts
   - packages/realm-server/handlers/handle-*boxel*domain*.ts
+  - packages/realm-server/realm-procedures/procedures/host-urls.ts
+  - packages/realm-server/realm-procedures/procedures/boxel-domains.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/realm-procedures/procedures/delete-realm.ts
   - packages/realm-server/handlers/serve-index.ts
   - packages/realm-server/middleware/*.ts
   - packages/realm-server/server.ts
@@ -23,6 +27,16 @@ scope:
   - packages/host/app/lib/workspace-list.ts
   - packages/host/app/lib/workspace-actions.ts
   - packages/host/app/services/realm.ts
+  - packages/host/app/services/realm-server.ts
+  - packages/realm-server/handlers/handle-editable-published-realms.ts
+  - packages/realm-server/realm-procedures/procedures/editable-published-realms.ts
+  - packages/realm-server/realm-procedures/procedures/unpublish-realm.ts
+  - packages/realm-server/lib/keep-published-copy.ts
+  - packages/realm-server/lib/visitor-access.ts
+  - packages/realm-server/realm-procedures/procedures/visitor-access.ts
+  - packages/host/app/utils/visitor-access-policy.ts
+  - packages/runtime-common/visitor-rules.ts
+  - packages/runtime-common/db-queries/realm-permission-queries.ts
 ---
 
 # 033. Map host URLs to a realm by its identity, and resolve them before any other route
@@ -58,7 +72,8 @@ to that host URL's realm, before it looks for a realm by URL. When more than
 one host URL contains the request, the one with the longest path prefix MUST
 win. The realm itself MUST answer the request, under its own permissions and
 policy, which a host URL neither widens nor narrows. The realm server MUST NOT
-copy a realm in order to serve it.
+copy a realm in order to serve it. §1.10 covers the copies that v1 publishing
+made.
 
 ### 1.3. A change takes effect when its request returns
 
@@ -71,9 +86,9 @@ a stale entry. A removed host URL MUST answer 404, and MUST NOT redirect.
 A page on a host that a host URL can be on (§1.6), which names no host URL
 and no realm, MUST answer 404, and MUST NOT be stored by a cache, so that a
 host URL added there later is served when its request returns.
-When a removed host URL's address is also a published realm's URL, removing
-the host URL MUST also remove that published realm, so that the lookup by URL
-cannot serve it. Deleting a realm MUST delete its host URLs.
+A host URL whose address is also a published realm's URL MUST NOT be removed
+while that published realm exists, so that the lookup by URL cannot serve it.
+Deleting a realm MUST delete its host URLs.
 
 ### 1.4. Exactly one host URL is canonical
 
@@ -165,9 +180,56 @@ can read (§1.6). The realm info stamped on card and file responses SHOULD NOT
 carry them, so that a change to a realm's host URLs leaves its cards'
 validators as they were. A process that caches them MUST drop and read them
 again as §1.3 requires of any cache of host URLs. Code in the app that shows
-whether a realm is on the web, or links to its site, MUST count the realm's
-host URLs as well as its published copies, and MUST link the canonical host
-URL ahead of any copy.
+whether a realm is on the web MUST go by the realm's host URLs alone: a
+published copy is on the web as a realm of its own (§1.10), and MUST NOT make
+its source count as on the web. Code that links to a realm's site MUST link
+the canonical host URL ahead of any copy.
+
+### 1.10. A legacy published copy stays until its editors remove it
+
+A copy that v1 publishing made is a realm of its own, at its own URL. The
+realm server MUST keep serving it until someone who may remove it does: by
+unpublishing it, by deleting its source realm, or by giving the source a host
+URL at its address (§1.3). It MUST NOT remove a copy, or turn one into a host
+URL, on its own.
+
+When a source takes over its copy's address, the realm server MUST keep the
+copy's files, with every edit made while the copy still answered there, as a
+workspace that only the administrator who asked can open. The workspace MUST
+NOT take the copy's policy. The copy MUST NOT be removed before that workspace
+exists, and the address MUST answer throughout. A takeover run again after it
+failed MUST keep one workspace, MUST NOT take another copy's workspace for it,
+and MUST tell its caller whose it is. A session issued for the copy MUST NOT
+write to the source, which now answers at the copy's address.
+
+A copy's editors are its first publisher and every administrator of its source
+realm (ADR 024 §1.3). They MUST be able to write the copy, through a
+permission row of their own there. An administrator who stops being one MUST
+lose `write` on the copy with it, unless they published it first. The realm
+server MUST NOT give `write` on a copy to a service account, to everyone, or to
+a user who only reads the copy or its source.
+
+The app MUST list a copy to its editors alone, among the workspaces on the web
+and marked as a legacy published workspace. It MUST NOT offer a copy in a
+search, a chooser or a default for new cards unless the user is working in
+that copy. Publishing the source again replaces what was edited in the copy,
+so a client that publishes on a user's behalf MUST ask the realm server to
+refuse that until the user agrees to it.
+
+### 1.11. Going on the web gives visitors the home page, and no card it links to
+
+When the app helps an administrator put a realm on the web, it MUST make public
+only the home card, the realm's code that card loads, and the images it links
+to itself. It MUST leave an image that a policy rule it didn't write names to
+that rule. The app MUST tell the administrator when the home card links to
+cards, or finds them with a query field, that visitors can't see and no policy
+rule names, and MUST NOT call those cards private: a signed-in user may be able
+to read a card the home card links to. The default home page lists every card
+in the realm, so there the app MUST count them all. It MUST NOT make those
+cards public itself, and SHOULD NOT stop the administrator from going on.
+
+The policy rules the app writes MUST name each file by its own path. The app
+MUST NOT change or remove a rule it didn't write.
 
 ## 2. Rationale
 
@@ -184,11 +246,10 @@ storing it: whether a site name is claimed, whether a domain is allowed. A
 file in the realm can prove neither. Routing must also find a host URL before
 it knows which realm to mount.
 
-Host URLs are resolved first because, while v1 sites are migrated, an address
-can be both a published copy's registry URL and a host URL for the copy's
-source. Resolving the registry first would keep serving the copy. For the same
-reason, removing such a host URL also removes the copy, or the lookup by URL
-would serve the copy again instead of a 404.
+Host URLs are resolved first because an address can be both a published copy's
+registry URL and a host URL for the copy's source. Resolving the registry first
+would keep serving the copy. For the same reason, such a host URL stays until
+the copy is gone, or the lookup by URL would serve the copy again instead of a 404.
 
 Stored markup is rendered with the realm owner's authority, and a host URL
 serves it to every visitor. Asking the realm for the visitor's own read keeps
@@ -249,6 +310,28 @@ the realm can be mounted at. A card's response carries the realm's info too,
 and its validator folds that info in, so host URLs stay out of it: mounting a
 site would otherwise change the validator of every card in the realm.
 
+A legacy copy can hold a site that differs from its source, which may have
+changed for reasons that were never meant for the site. Only the people who
+run the site can tell whether the two may be merged, so the copy stays theirs
+to edit and to remove. The copy has the same name and the same cards as its
+source, so a list that showed both side by side would lead users to edit the
+wrong one, and an edit to a copy is public at once.
+
+An administrator who gives the source the copy's address wants the address, and
+may not know that the copy holds edits its source lacks. Deleting it then would
+lose work with no way back. Its policy opens cards on a public site, so a kept
+workspace that took it could be read by others. The price is one more workspace
+in the administrator's list, which they can delete.
+
+The home page is the one page a site can't do without: a realm whose home page is
+closed can't be mounted (§1.6). Which other cards belong on the site only its
+administrator knows. Opening them on the administrator's behalf can't be put
+right by a rule: a policy only ever adds access (ADR 024), so a rule that lets
+signed-in users read a card changes nothing once another rule lets everyone. A
+card that starts hidden can be opened to either group with one rule. A rule for
+a type or a folder is shorter, but it also makes public a draft that sits beside
+a published post, and nobody is told.
+
 ## 3. Considered options
 
 - **A stored mapping keyed by the registry id, resolved first (chosen).**
@@ -260,6 +343,23 @@ site would otherwise change the validator of every card in the realm.
   realm to learn whether a host belongs to it.
 - **Key host URLs by the realm's URL.** The mapping breaks when the realm's
   URL changes.
+- **Replace every legacy copy with a host URL on its source.** No copies would
+  be left to serve. But a site would change without its owner acting, to show
+  whatever its source holds, and a source its visitors can't read would lose
+  its site (§1.6).
+- **Turn each legacy copy into an ordinary workspace.** Renders, the indexer
+  and policy sessions leave published realms out by their registry kind, and
+  every reader of the copy would find it in their own workspace list.
+- **Delete a copy when its source takes over its address.** It leaves nothing to
+  clean up, but edits made only in the copy are lost for good.
+- **Leave the copy in place behind the host URL.** Nothing is copied, but nobody
+  can open the copy, and the host URL can't be removed while it exists (§1.3).
+- **Make everything the home page leads to public.** A site with several pages
+  works at once. But a card meant for signed-in users is public until somebody
+  notices, and the rule its administrator then writes for it has no effect.
+- **Ask an AI model which cards to make public.** It would read the cards'
+  titles and text to guess which are private. The guess can be wrong, and a
+  wrong one can't be taken back once a visitor has read the card.
 - **Route hosts in proxy or load-balancer configuration.** Each change becomes
   an infrastructure change that can't take effect when its request returns,
   and that realm-server tests cannot reach.

@@ -103,6 +103,7 @@ export { createJWT, testRealmSecretSeed } from './test-auth';
 export {
   registerRealmAuthSessionRoomEnsurer,
   resetCatalogRealmURL,
+  setEditablePublishedRealm,
   setRealmArchived,
   setRealmAuthFailure,
   setRealmAuthNamesPolicy,
@@ -687,6 +688,7 @@ export async function waitForLoadedImage(
           timeoutMessage,
           originalError,
         ),
+        { cause: originalError },
       );
     }
     throw originalError;

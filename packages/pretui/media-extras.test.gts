@@ -6,8 +6,10 @@
 // throws inside a modifier is invisible to every other gate. Headless
 // Chromium also has no real media pipeline and no reliable GPU, so these
 // assertions deliberately target each component's OWN state contract — the
-// phase machine, the slider semantics, the teardown — and never a decode, a
-// WebGL context or a network fetch.
+// phase machine, the slider semantics, the teardown — and never a decode or
+// a network fetch. ModelViewer's poster tests do need a WebGL2 context, which
+// headless Chromium gets from SwiftShader; without one the component starts
+// in its error phase.
 import { module, test } from 'qunit';
 import { render, clearRender, click, triggerKeyEvent } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
@@ -19,7 +21,13 @@ import { waveDelta } from './internal/media-wave';
 import { formatClock } from './internal/reading-format';
 import { Filmstrip, evenFrames, frameAt } from './components/filmstrip';
 import { CROP_RATIOS, ImageCropper } from './components/image-cropper';
-import { ModelViewer, orbitAttribute, orbitValueText, wrapAzimuth } from './components/model-viewer';
+import {
+  ModelViewer,
+  orbitAttribute,
+  orbitValueText,
+  resetWebGL2Check,
+  wrapAzimuth,
+} from './components/model-viewer';
 import { resolveAsset } from './internal/media-viewer';
 import type { MediaAssetSpec } from './internal/media-viewer';
 import { TONE_SECONDS, TONE_WAV, platePoster } from './media-examples';
@@ -431,13 +439,175 @@ module('Pretui | media extras', function (hooks) {
     assert.notOk(document.querySelector('model-viewer'), 'torn down');
   });
 
-  test('ModelViewer keyboard turns the camera without a GPU', async function (assert) {
+  test('several ModelViewers share one WebGL2 check', async function (assert) {
+    // The engine creates its own shared context when its first element
+    // mounts, so mount one before counting.
+    await render(
+      <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+    );
+    await clearRender();
+    resetWebGL2Check();
+
+    let contexts = 0;
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      kind: string,
+      ...rest: unknown[]
+    ) {
+      if (kind === 'webgl2') {
+        contexts++;
+      }
+      return (getContext as (...a: unknown[]) => unknown).call(
+        this,
+        kind,
+        ...rest,
+      );
+    } as typeof getContext;
+    try {
+      await render(
+        <template>
+          <ModelViewer @src='one.glb' @alt='One' />
+          <ModelViewer @src='two.glb' @alt='Two' />
+          <ModelViewer @src='three.glb' @alt='Three' />
+        </template>,
+      );
+    } finally {
+      HTMLCanvasElement.prototype.getContext = getContext;
+    }
+    assert.strictEqual(
+      document.querySelectorAll(
+        '[data-test-pretui-model-viewer][data-phase="poster"]',
+      ).length,
+      3,
+      'all three rest at their posters',
+    );
+    assert.strictEqual(contexts, 1, 'only one context was created');
+  });
+
+  test('ModelViewer shows its error state when the browser has no WebGL', async function (assert) {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      kind: string,
+      ...rest: unknown[]
+    ) {
+      if (kind === 'webgl' || kind === 'webgl2') {
+        return null;
+      }
+      return (getContext as (...a: unknown[]) => unknown).call(
+        this,
+        kind,
+        ...rest,
+      );
+    } as typeof getContext;
+    resetWebGL2Check();
+    try {
+      await render(
+        <template>
+          <ModelViewer
+            @src='https://example.com/crate.glb'
+            @alt='A crate'
+            @poster={{PLATE}}
+          />
+        </template>,
+      );
+    } finally {
+      HTMLCanvasElement.prototype.getContext = getContext;
+    }
+    const root = document.querySelector('[data-test-pretui-model-viewer]');
+    assert.strictEqual(
+      root?.getAttribute('data-phase'),
+      'error',
+      'starts failed',
+    );
+    assert.notOk(
+      root?.querySelector('model-viewer'),
+      'the engine is never mounted',
+    );
+    assert.notOk(
+      root?.querySelector('[data-test-pretui-model-gate]'),
+      'no load button',
+    );
+    assert.ok(
+      root
+        ?.querySelector('[data-test-pretui-model-error]')
+        ?.textContent?.includes('WebGL'),
+      'the message names WebGL',
+    );
+    assert.strictEqual(
+      root
+        ?.querySelector('[data-test-pretui-model-file-link]')
+        ?.getAttribute('href'),
+      'https://example.com/crate.glb',
+      'and the file is still offered',
+    );
+    assert.strictEqual(
+      root
+        ?.querySelector('[data-test-pretui-model-orbit]')
+        ?.getAttribute('aria-disabled'),
+      'true',
+      'the camera slider is disabled',
+    );
+    const cameraButtons = [
+      ...(root?.querySelectorAll('[data-test-pretui-model-camera] button') ??
+        []),
+    ] as HTMLButtonElement[];
+    assert.strictEqual(cameraButtons.length, 5, 'the camera buttons render');
+    assert.ok(
+      cameraButtons.every((b) => b.disabled),
+      'and are disabled',
+    );
+
+    await clearRender();
+    await render(
+      <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+    );
+    assert.strictEqual(
+      document
+        .querySelector('[data-test-pretui-model-viewer]')
+        ?.getAttribute('data-phase'),
+      'poster',
+      'a viewer rendered once WebGL is back can load its model',
+    );
+  });
+
+  test('ModelViewer checks for WebGL2 again after a viewer loses its context', async function (assert) {
+    await render(
+      <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+    );
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      null) as typeof getContext;
+    try {
+      document
+        .querySelector('[data-test-pretui-model-viewer] model-viewer')
+        ?.dispatchEvent(
+          new CustomEvent('error', { detail: { type: 'webglcontextlost' } }),
+        );
+      await clearRender();
+      await render(
+        <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+      );
+    } finally {
+      HTMLCanvasElement.prototype.getContext = getContext;
+    }
+    assert.strictEqual(
+      document
+        .querySelector('[data-test-pretui-model-viewer]')
+        ?.getAttribute('data-phase'),
+      'error',
+      'the next viewer shows the no-WebGL state',
+    );
+  });
+
+  test('ModelViewer keyboard turns the camera before the model loads', async function (assert) {
     await render(
       <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
     );
     await click('.pretui-model-gate');
-    // Elevation and azimuth are OUR state, so they move whether or not a
-    // WebGL context ever existed — which is exactly why they are our state.
+    // Elevation and azimuth are OUR state, so they move whether or not the
+    // model ever loads — which is exactly why they are our state.
     await triggerKeyEvent('.pretui-model-orbit', 'keydown', 'PageUp');
     const orbit = document.querySelector('.pretui-model-orbit');
     const text = orbit?.getAttribute('aria-valuetext') ?? '';

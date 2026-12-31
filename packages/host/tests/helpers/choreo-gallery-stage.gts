@@ -4,10 +4,10 @@ import { render } from '@ember/test-helpers';
 import { setupChoreo } from '@cardstack/choreo/test-support';
 import { getService } from '@universal-ember/test-support';
 
-import { CardContainer } from '@cardstack/boxel-ui/components';
-
 import { CardCrudFunctionsContextName, rri } from '@cardstack/runtime-common';
 import type { Loader } from '@cardstack/runtime-common/loader';
+
+import CardContainer from '@cardstack/host/components/card-container';
 
 import { setupBaseRealm } from './base-realm';
 import { choreoGalleryContents } from './choreo-gallery';
@@ -287,7 +287,6 @@ export function setupChoreoGalleryTest(
       await render(
         <template>
           <CardContainer
-            @isThemed={{true}}
             @themeCss={{themeCss}}
             @themeScope='choreo-gallery-theme'
             @cssImports={{cssImports}}

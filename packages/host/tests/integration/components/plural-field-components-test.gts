@@ -178,6 +178,7 @@ module('Integration | plural field components', function (hooks) {
     class Calendar extends CardDef {
       @field dayCount = contains(NumberField);
       @field days = containsMany(Day, {
+        // @js-compute-fixture: it counts its own calls
         computeVia: function (this: Calendar) {
           evaluations++;
           return Array.from(

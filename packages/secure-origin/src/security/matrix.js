@@ -67,8 +67,9 @@ async function request(path, { method = 'POST', body, accessToken } = {}) {
 
 export async function isUsernameAvailable(username) {
   try {
+    // Registration lowercases a username; this endpoint refuses uppercase.
     let json = await request(
-      `register/available?username=${encodeURIComponent(username)}`,
+      `register/available?username=${encodeURIComponent(username.toLowerCase())}`,
       { method: 'GET' },
     );
     return json.available === true;

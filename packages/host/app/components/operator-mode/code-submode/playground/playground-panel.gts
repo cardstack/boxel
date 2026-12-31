@@ -14,10 +14,8 @@ import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { consume, provide } from 'ember-provide-consume-context';
 import { resource, use } from 'ember-resources';
 
-import {
-  CardContainer,
-  LoadingIndicator,
-} from '@cardstack/boxel-ui/components';
+import { LoadingIndicator } from '@cardstack/boxel-ui/components';
+
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { Folder, IconPlusThin } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
@@ -50,6 +48,7 @@ import {
   trimJsonExtension,
   uuidv4,
   realmURL,
+  resolveAdoptsFrom,
   searchEntryWireQueryFromQuery,
   type LooseSingleCardDocument,
   type Query,
@@ -57,6 +56,8 @@ import {
   type RenderableSearchEntryLike,
   type SearchEntryWireQuery,
 } from '@cardstack/runtime-common';
+
+import CardContainer from '@cardstack/host/components/card-container';
 
 import Overlays from '@cardstack/host/components/operator-mode/overlays';
 import consumeContext from '@cardstack/host/helpers/consume-context';
@@ -229,8 +230,25 @@ export default class PlaygroundPanel extends Component<Signature> {
         toolContext: this.toolService.toolContext,
         format: this.format,
         workspacePin: this.workspacePins.pinStateFor(rri(cardId)),
+        canOpenInCodeMode:
+          this.operatorModeStateService.codeSubmodeOffered(cardId),
+        canOpenDefinitionInCodeMode: this.canOpenCardDefinition,
       }) || [],
       { subject: this.card?.cardTitle },
+    );
+  }
+
+  // The playground also shows instances of the open definition's subclasses,
+  // whose own definition is a different one.
+  private get canOpenCardDefinition(): boolean {
+    let definition = this.card && resolveAdoptsFrom(this.card);
+    if (!definition) {
+      return false;
+    }
+    return (
+      internalKeyFor(definition, undefined, this.network.virtualNetwork) !==
+        this.moduleId &&
+      this.operatorModeStateService.codeSubmodeOffered(definition.module)
     );
   }
 

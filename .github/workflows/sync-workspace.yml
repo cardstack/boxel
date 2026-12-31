@@ -1,7 +1,7 @@
 name: Sync to Boxel workspace (reusable)
 
-# Reusable workflow that consumer repos (boxel-home, boxel-skills,
-# boxel-catalog) call to sync their content to a Boxel workspace. The
+# Reusable workflow that consumer repos (boxel-home, boxel-skills)
+# call to sync their content to a Boxel workspace. The
 # caller's `on:` block decides which events fire; this workflow maps
 # events to actions:
 #   pull_request (open/sync, not closed) -> dry-run against staging
@@ -176,9 +176,16 @@ jobs:
           set -e
           echo "$OUTPUT"
 
+          # Reports get the end of the output: a GitHub comment holds 65,536
+          # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            echo "$OUTPUT"
+            if [ "$(wc -c <<< "$OUTPUT")" -gt 60000 ]; then
+              echo "[Start of the output omitted. The job log has all of it.]"
+              tail -c 60000 <<< "$OUTPUT" | tail -n +2
+            else
+              echo "$OUTPUT"
+            fi
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -226,9 +233,16 @@ jobs:
           set -e
           echo "$OUTPUT"
 
+          # Reports get the end of the output: a GitHub comment holds 65,536
+          # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            echo "$OUTPUT"
+            if [ "$(wc -c <<< "$OUTPUT")" -gt 60000 ]; then
+              echo "[Start of the output omitted. The job log has all of it.]"
+              tail -c 60000 <<< "$OUTPUT" | tail -n +2
+            else
+              echo "$OUTPUT"
+            fi
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -277,9 +291,16 @@ jobs:
           set -e
           echo "$OUTPUT"
 
+          # Reports get the end of the output: a GitHub comment holds 65,536
+          # characters and one environment variable 128 KiB.
           {
             echo "SYNC_OUTPUT<<BOXEL_EOF"
-            echo "$OUTPUT"
+            if [ "$(wc -c <<< "$OUTPUT")" -gt 60000 ]; then
+              echo "[Start of the output omitted. The job log has all of it.]"
+              tail -c 60000 <<< "$OUTPUT" | tail -n +2
+            else
+              echo "$OUTPUT"
+            fi
             echo "BOXEL_EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -307,9 +328,12 @@ jobs:
             echo "short_sha=${GITHUB_SHA::7}"
           } >> "$GITHUB_OUTPUT"
 
+      # A sync that succeeded stays successful when its report can't be posted,
+      # so the failure steps below only report failed syncs.
       - name: Find merged PR for push event
         if: success() && inputs.report-method == 'comment' && github.event_name == 'push'
         id: merged_pr
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -324,6 +348,7 @@ jobs:
 
       - name: Sticky comment - dry-run success
         if: success() && inputs.report-method == 'comment' && github.event_name == 'pull_request' && github.event.action != 'closed' && inputs.enable-pr-dry-run
+        continue-on-error: true
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4
         with:
           header: ${{ inputs.sticky-header }}
@@ -345,6 +370,7 @@ jobs:
 
       - name: Sticky comment - staging success on PR
         if: success() && inputs.report-method == 'comment' && github.event_name == 'push' && steps.merged_pr.outputs.result != ''
+        continue-on-error: true
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4
         with:
           header: ${{ inputs.sticky-header }}
@@ -364,10 +390,13 @@ jobs:
 
       - name: Commit comment - staging success without PR
         if: success() && inputs.report-method == 'comment' && github.event_name == 'push' && steps.merged_pr.outputs.result == ''
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SYNC_OUTPUT: ${{ steps.sync_staging.outputs.SYNC_OUTPUT }}
         with:
           script: |
-            const syncOutput = `${{ steps.sync_staging.outputs.SYNC_OUTPUT }}`;
+            const syncOutput = process.env.SYNC_OUTPUT;
             const body = `## Staging Workspace Sync Successful\n\nSuccessfully synced changes to staging workspace\n**Workspace:** ${{ inputs.staging-workspace-url }}\n**Commit:** [\`${context.sha.substring(0, 7)}\`](https://github.com/${context.repo.owner}/${context.repo.repo}/commit/${context.sha})\n**Synced at:** ${{ steps.report.outputs.now }} UTC\n\n### Sync Details\n\`\`\`\n${syncOutput}\n\`\`\``;
 
             await github.rest.repos.createCommitComment({
@@ -379,10 +408,13 @@ jobs:
 
       - name: Commit comment - production success
         if: success() && inputs.report-method == 'comment' && github.event_name == 'release' && inputs.enable-release-sync
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SYNC_OUTPUT: ${{ steps.sync_production.outputs.SYNC_OUTPUT }}
         with:
           script: |
-            const syncOutput = `${{ steps.sync_production.outputs.SYNC_OUTPUT }}`;
+            const syncOutput = process.env.SYNC_OUTPUT;
             const body = `## Production Workspace Sync Successful\n\nSuccessfully synced release to production workspace\n**Workspace:** ${{ inputs.production-workspace-url }}\n**Tag:** ${{ github.ref_name }}\n**Commit:** [\`${context.sha.substring(0, 7)}\`](https://github.com/${context.repo.owner}/${context.repo.repo}/commit/${context.sha})\n**Synced at:** ${{ steps.report.outputs.now }} UTC\n\n### Sync Details\n\`\`\`\n${syncOutput}\n\`\`\``;
 
             await github.rest.repos.createCommitComment({
@@ -395,6 +427,12 @@ jobs:
       - name: Compose failure summary
         if: failure() && inputs.report-method == 'comment'
         id: fail
+        # The CLI's output can contain quotes, backticks and `$`, so it reaches
+        # scripts through the environment, never as part of their source.
+        env:
+          STAGING_OUT: ${{ steps.sync_staging.outputs.SYNC_OUTPUT }}
+          PROD_OUT: ${{ steps.sync_production.outputs.SYNC_OUTPUT }}
+          DRY_OUT: ${{ steps.dry_run.outputs.SYNC_OUTPUT }}
         run: |
           {
             echo "short_sha=${GITHUB_SHA::7}"
@@ -405,9 +443,6 @@ jobs:
               echo "environment=staging"
               echo "workspace=${{ inputs.staging-workspace-url }}"
             fi
-            STAGING_OUT='${{ steps.sync_staging.outputs.SYNC_OUTPUT }}'
-            PROD_OUT='${{ steps.sync_production.outputs.SYNC_OUTPUT }}'
-            DRY_OUT='${{ steps.dry_run.outputs.SYNC_OUTPUT }}'
             OUT="${STAGING_OUT:-${PROD_OUT:-${DRY_OUT:-No output captured}}}"
             echo "output<<BOXEL_EOF"
             echo "$OUT"
@@ -434,9 +469,11 @@ jobs:
       - name: Commit comment - failure on push/release
         if: failure() && inputs.report-method == 'comment' && github.event_name != 'pull_request'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SYNC_OUTPUT: ${{ steps.fail.outputs.output }}
         with:
           script: |
-            const syncOutput = `${{ steps.fail.outputs.output }}`;
+            const syncOutput = process.env.SYNC_OUTPUT;
             const environment = '${{ steps.fail.outputs.environment }}';
             const workspace = '${{ steps.fail.outputs.workspace }}';
             const title = environment.charAt(0).toUpperCase() + environment.slice(1);

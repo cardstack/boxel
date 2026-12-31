@@ -1,6 +1,7 @@
 // Realm source that ESLint checks only for base-realm import specifiers, for
-// imports of boxel-ui, which Pret UI must not depend on (ADR 009 §1.6), and for
-// Pret UI files that import each other through `@cardstack/pretui/`.
+// the card definition syntax, for imports of boxel-ui, which Pret UI must not
+// depend on (ADR 009 §1.6), and for Pret UI files that import each other
+// through `@cardstack/pretui/`.
 import { defineConfig, globalIgnores } from 'eslint/config';
 
 import { baseImportsOnlyConfig } from '../../eslint/shared.mjs';

@@ -551,6 +551,20 @@ export function assembleIteratePrompt(
 }
 
 /**
+ * A turn's user prompt, followed by what the last validation warned about, if
+ * anything. The warnings can come with any of the turn prompts, so no
+ * template has a slot for them.
+ */
+export function withValidationWarnings(
+  prompt: string,
+  context: AgentContext,
+): string {
+  return context.validationWarnings
+    ? `${prompt}\n\n# Validation Warnings\n\n${context.validationWarnings}\n`
+    : prompt;
+}
+
+/**
  * Build the complete [system, user] message pair for a one-shot LLM call.
  */
 export function buildOneShotMessages(

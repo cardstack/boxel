@@ -278,6 +278,7 @@ module(basename(import.meta.filename), function (hooks) {
       scopes: oauthCaller.scopes,
       oauthCaller,
       requester: requesterFromOAuthCaller(oauthCaller, mcp),
+      callId: 'test-call',
     };
     let access = inProcessRealmAccess(
       inProcessHostFor(dbAdapter, origin, async (url) =>
@@ -301,8 +302,11 @@ module(basename(import.meta.filename), function (hooks) {
     let read = await access.readCard({ url }, caller);
     assert.false(isRealmRefusal(read), JSON.stringify(read));
     assert.strictEqual(
-      (read as unknown as { data: { attributes: { cardTitle: string } } }).data
-        .attributes.cardTitle,
+      (
+        read as unknown as {
+          document: { data: { attributes: { cardTitle: string } } };
+        }
+      ).document.data.attributes.cardTitle,
       'Model 1',
     );
   });

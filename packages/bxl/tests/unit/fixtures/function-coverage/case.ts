@@ -72,7 +72,9 @@ export interface Expectation {
  * Every case is evaluated under a spread of host time zones and has to give
  * the same answer in all of them. Indexing runs server-side in UTC while a
  * browser runs in the viewer's zone and CI's is neither, so a result that
- * shifts with the host is both a flaky test and a product bug.
+ * shifts with the host is both a flaky test and a product bug. The exception
+ * is a filter whose job is to read the zone, such as one that prints a date as
+ * JavaScript does: its case uses `check`.
  *
  * The zone is switched by assigning `process.env.TZ` between runs, which is
  * to say after this package's modules have loaded. A host-zone value hoisted

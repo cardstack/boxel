@@ -10,9 +10,11 @@ import {
 import {
   setupPermissionedRealmCached,
   createJWT,
+  waitUntil,
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { ModuleCompilePool } from '../lib/module-compile-pool.ts';
 
 // The transpiled module serve: a `GET` for a `.gts`, `.ts` or `.js` path under
 // an `Accept` the realm's router does not claim. What comes back is not the
@@ -723,6 +725,124 @@ module(basename(import.meta.filename), function () {
           conditional.headers['etag'],
           etag,
           'under a validator of its own',
+        );
+      });
+    });
+
+    // The realm server compiles on worker threads, so that a large module's
+    // compile, which takes seconds and runs synchronously, holds up only its
+    // own request.
+    module('compiled on worker threads', function (hooks) {
+      let pool = new ModuleCompilePool({ threads: 1 });
+      // The compiles this realm has handed to the pool and that haven't
+      // settled, by the path the realm compiles them under.
+      let inFlight = new Set<string>();
+
+      setupPermissionedRealmCached(hooks, {
+        fixture: 'simple',
+        realmURL,
+        mode: 'before',
+        permissions: {
+          '*': ['read', 'write'],
+          '@node-test_realm:localhost': ['read', 'realm-owner'],
+        },
+        moduleCompiler: async (source, debugFilename, identity, hooks) => {
+          inFlight.add(debugFilename);
+          try {
+            return await pool.compile(source, debugFilename, identity, hooks);
+          } finally {
+            inFlight.delete(debugFilename);
+          }
+        },
+        onRealmSetup: (args) => {
+          testRealm = args.testRealm;
+          request = withRealmPath(args.request, realmURL);
+        },
+      });
+
+      hooks.after(async function () {
+        await pool.close();
+      });
+
+      // A bundle of about 2 million characters, which takes a second or two
+      // to compile.
+      function bundleSource() {
+        let lines = [`function helper(y) { return y; }`];
+        for (let i = 0; i < 20_000; i++) {
+          lines.push(
+            `export function f${i}(x) { let y = x * ${i}; if (y > ${i}) { return [y, "s${i}", { k: y }]; } return helper(y); }`,
+          );
+        }
+        return lines.join('\n');
+      }
+
+      test('another request is answered while a large module compiles', async function (assert) {
+        await testRealm.write('unrelated.gts', cardSource('Unrelated'));
+        await testRealm.write('bundle.js', bundleSource());
+
+        let moduleSettled = false;
+        let moduleResponse = request
+          .get('/bundle.js')
+          .set('Accept', SupportedMimeType.All)
+          // Indexing the write above may have compiled the bundle already;
+          // this request compiles it again.
+          .set('X-Boxel-Disable-Module-Cache', 'true')
+          .then((response) => {
+            moduleSettled = true;
+            return response;
+          });
+        // Handed to the pool and not waiting for a thread: the bundle is
+        // compiling.
+        await waitUntil(
+          async () => inFlight.has('/bundle.js') && pool.stats().queued === 0,
+          { timeout: 30_000, interval: 5 },
+        );
+
+        let unrelated = await request
+          .get('/unrelated.gts')
+          .set('Accept', SupportedMimeType.CardSource);
+
+        assert.strictEqual(unrelated.status, 200, 'HTTP 200 status');
+        assert.true(
+          unrelated.text.includes('class Unrelated'),
+          'the other request is answered',
+        );
+        assert.false(moduleSettled, 'while the bundle is still compiling');
+
+        let response = await moduleResponse;
+        assert.strictEqual(response.status, 200, 'HTTP 200 status');
+        assert.true(
+          response.text.includes('export function f19999('),
+          'and the bundle is served compiled once its compile finishes',
+        );
+      });
+
+      test('a module the compiler rejects on a thread is a 406 carrying the failure', async function (assert) {
+        await testRealm.write(
+          'uncompilable-on-thread.gts',
+          `export class Broken extends {{{ {`,
+        );
+
+        let response = await request
+          .get('/uncompilable-on-thread.gts')
+          .set('Accept', SupportedMimeType.All)
+          .set('X-Boxel-Disable-Module-Cache', 'true');
+
+        assert.strictEqual(response.status, 406, 'HTTP 406 status');
+        let payload = JSON.parse(response.text) as {
+          errors?: { status?: number; title?: string; message?: string }[];
+        };
+        let error = payload.errors?.[0];
+        assert.strictEqual(
+          error?.title,
+          'Module transpilation failed',
+          'under the title an in-process compile failure has',
+        );
+        assert.true(
+          (error?.message ?? '').includes(
+            'Parse Error at uncompilable-on-thread.gts',
+          ),
+          "and whose message is the compiler's own",
         );
       });
     });

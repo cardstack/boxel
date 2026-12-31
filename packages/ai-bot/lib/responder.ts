@@ -38,7 +38,12 @@ function addUsage(
     return later;
   }
   let sum = (
-    key: 'promptTokens' | 'completionTokens' | 'cachedTokens' | 'costUsd',
+    key:
+      | 'promptTokens'
+      | 'completionTokens'
+      | 'cachedTokens'
+      | 'cacheWriteTokens'
+      | 'costUsd',
   ) =>
     earlier[key] === undefined && later[key] === undefined
       ? {}
@@ -48,6 +53,7 @@ function addUsage(
     ...sum('promptTokens'),
     ...sum('completionTokens'),
     ...sum('cachedTokens'),
+    ...sum('cacheWriteTokens'),
     ...sum('costUsd'),
   };
 }
@@ -357,6 +363,8 @@ export class Responder {
       // the inline cost (see the `usage: { include: true }` request option).
       let cachedTokens = (chunk.usage as any).prompt_tokens_details
         ?.cached_tokens;
+      let cacheWriteTokens = (chunk.usage as any).prompt_tokens_details
+        ?.cache_write_tokens;
       let costUsd = (chunk.usage as any).cost;
       // OpenRouter also stamps each chunk with the provider that served the
       // request and the generation id. Recording them alongside the counts
@@ -372,6 +380,7 @@ export class Responder {
         promptTokens: chunk.usage.prompt_tokens,
         completionTokens: chunk.usage.completion_tokens,
         ...(typeof cachedTokens === 'number' ? { cachedTokens } : {}),
+        ...(typeof cacheWriteTokens === 'number' ? { cacheWriteTokens } : {}),
         ...(typeof costUsd === 'number' ? { costUsd } : {}),
         ...(typeof provider === 'string' ? { provider } : {}),
         ...(typeof generationId === 'string' ? { generationId } : {}),
@@ -380,9 +389,11 @@ export class Responder {
       this.promptTokens = usage.promptTokens;
       this.completionTokens = usage.completionTokens;
       log.info(
-        `Request used ${chunk.usage.prompt_tokens} prompt tokens (${
+        `Request in room ${this.matrixResponsePublisher.roomId} used ${chunk.usage.prompt_tokens} prompt tokens (${
           typeof cachedTokens === 'number' ? cachedTokens : 'unknown'
-        } cached) and ${chunk.usage.completion_tokens} completion tokens`,
+        } cached, ${
+          typeof cacheWriteTokens === 'number' ? cacheWriteTokens : 'unknown'
+        } written to the cache) and ${chunk.usage.completion_tokens} completion tokens`,
       );
     }
 

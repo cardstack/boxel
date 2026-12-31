@@ -13,6 +13,7 @@ import {
   type RunCommandArgs,
 } from '@cardstack/runtime-common/tasks/run-command';
 import type { GitHubClient } from '../lib/github.ts';
+import type { LintOutcome } from '../lib/pr-listing/lint-submission-files.ts';
 import { CommandRunner, makeEnqueueRunCommand } from '../lib/command-runner.ts';
 import {
   PrListingWorkflowHandler,
@@ -27,6 +28,8 @@ const passThroughLint: LintSubmissionFilesFn = async (files) => ({
     contents: f.contents ?? '',
   })),
   lintErrors: [],
+  lintWarnings: [],
+  lintWarningCount: 0,
   fixedFileCount: 0,
   lintRanOutOfMemory: false,
 });
@@ -597,7 +600,12 @@ module('command runner', () => {
         commandInput: {
           cardId: submissionCardUrl,
           patch: {
-            attributes: { lintStatus: 'in-progress', lintErrors: [] },
+            attributes: {
+              lintStatus: 'in-progress',
+              lintErrors: [],
+              lintWarnings: [],
+              lintWarningCount: null,
+            },
           },
         },
       },
@@ -618,6 +626,8 @@ module('command runner', () => {
             attributes: {
               lintStatus: 'passed',
               lintErrors: [],
+              lintWarnings: [],
+              lintWarningCount: 0,
               lintFixedCount: 0,
             },
           },
@@ -1435,8 +1445,15 @@ module('command runner', () => {
         );
       assert.deepEqual(
         patchAttrs[0],
-        { prCreationError: null, failedStep: null },
-        'retry clears the stale error before running the steps',
+        {
+          prCreationError: null,
+          failedStep: null,
+          lintStatus: 'pending',
+          lintErrors: [],
+          lintWarnings: [],
+          lintWarningCount: null,
+        },
+        'retry clears the stale error and lint findings before running the steps',
       );
       assert.strictEqual(createdBranches.length, 1, 'creates GitHub branch');
       assert.strictEqual(branchWrites.length, 1, 'writes files to branch');
@@ -1817,6 +1834,8 @@ module('command runner', () => {
         contents: f.contents ?? '',
       })),
       lintErrors: [lintError],
+      lintWarnings: [],
+      lintWarningCount: 0,
       fixedFileCount: 0,
       lintRanOutOfMemory: false,
     });
@@ -1961,12 +1980,22 @@ module('command runner', () => {
       );
     assert.deepEqual(
       patchAttrs[0],
-      { lintStatus: 'in-progress', lintErrors: [] },
+      {
+        lintStatus: 'in-progress',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: null,
+      },
       'lint marked in-progress before running',
     );
     assert.deepEqual(
       patchAttrs[1],
-      { lintStatus: 'failed', lintErrors: [lintError] },
+      {
+        lintStatus: 'failed',
+        lintErrors: [lintError],
+        lintWarnings: [],
+        lintWarningCount: 0,
+      },
       'lint failure and errors recorded on the workflow card',
     );
     let failurePatch = patchAttrs[patchAttrs.length - 1];
@@ -1974,6 +2003,186 @@ module('command runner', () => {
       failurePatch.failedStep,
       'lint',
       'failedStep tagged as lint',
+    );
+  });
+
+  test('each lint run replaces the definition warnings on the workflow card', async (assert) => {
+    let workflowCardUrl =
+      'http://localhost:4201/test/SubmissionWorkflowCard/abc-123';
+    let prCardUrl = 'http://localhost:4201/submissions/PrCard/pr-1';
+    let warning = (line: number) => ({
+      file: 'component.gts',
+      line,
+      message: 'Write this as a BXL formula.',
+      referenceUrl: 'https://example.com/reference#js-compute',
+    });
+    let outcome = (overrides: Partial<LintOutcome>): LintOutcome => ({
+      passed: true,
+      fixedFiles: [],
+      lintErrors: [],
+      lintWarnings: [],
+      lintWarningCount: 0,
+      fixedFileCount: 0,
+      lintRanOutOfMemory: false,
+      ...overrides,
+    });
+
+    // The workflow card as the patches leave it.
+    let card: Record<string, unknown> = {
+      roomId: '!abc123:localhost',
+      branchName: 'a1b2c3-my-listing',
+    };
+    let lintFields = () => ({
+      lintStatus: card.lintStatus,
+      lintErrors: card.lintErrors,
+      lintWarnings: card.lintWarnings,
+      lintWarningCount: card.lintWarningCount,
+    });
+
+    let patches: Record<string, unknown>[] = [];
+    let collects = true;
+    let lint: () => LintOutcome;
+    let duringLint: unknown;
+    let handler = new PrListingWorkflowHandler({
+      submissionBotUserId: SUBMISSION_BOT_USER_ID,
+      enqueueRunCommand: async ({ command, commandInput }) => {
+        let ready = (attributes: object): RunCommandResponse => ({
+          status: 'ready',
+          cardResultString: JSON.stringify({ data: { attributes } }),
+        });
+        if (command.endsWith('/collect-submission-files/default')) {
+          if (!collects) {
+            return {
+              status: 'error',
+              error: 'could not collect',
+              cardResultString: null,
+            };
+          }
+          return ready({
+            allFileContents: [{ filename: 'component.gts', contents: '' }],
+          });
+        }
+        if (command.endsWith('/fetch-card-json/default')) {
+          return ready({
+            document: {
+              data: {
+                attributes: card,
+                relationships: {
+                  listing: { links: { self: '../Listing/1' } },
+                  prCard: { links: { self: prCardUrl } },
+                },
+              },
+            },
+          });
+        }
+        if (command.endsWith('/patch-card-instance/default')) {
+          let { patch } = commandInput as {
+            patch: { attributes?: Record<string, unknown> };
+          };
+          Object.assign(card, patch.attributes);
+          patches.push(patch.attributes ?? {});
+        }
+        return { status: 'ready', cardResultString: null };
+      },
+      githubClient: {
+        createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+        writeFileToBranch: async () => ({ commitSha: 'def456' }),
+        writeFilesToBranch: async () => ({ commitSha: 'def456' }),
+        openPullRequest: async () => ({
+          number: 1,
+          html_url: 'https://example/pr/1',
+        }),
+      },
+      lintSubmissionFiles: async () => {
+        duringLint = lintFields();
+        return lint();
+      },
+      linkCheckDelayMs: 0,
+    });
+    let retry = () =>
+      handler.handle('@alice:localhost', {
+        type: 'pr-listing-retry',
+        realm: 'http://localhost:4201/test/',
+        userId: '@alice:localhost',
+        input: { workflowCardUrl },
+      });
+
+    lint = () =>
+      outcome({
+        passed: false,
+        lintErrors: ['component.gts:3:7 [some-rule] Fix this'],
+        lintWarnings: [warning(5), warning(9)],
+        lintWarningCount: 2,
+      });
+    await assert.rejects(retry(), /Lint failed with 1 unfixable error/);
+    assert.deepEqual(
+      lintFields(),
+      {
+        lintStatus: 'failed',
+        lintErrors: ['component.gts:3:7 [some-rule] Fix this'],
+        lintWarnings: [warning(5), warning(9)],
+        lintWarningCount: 2,
+      },
+      'a failure records its errors and its warnings',
+    );
+
+    collects = false;
+    await assert.rejects(retry(), /could not collect/);
+    assert.deepEqual(
+      { ...lintFields(), failedStep: card.failedStep },
+      {
+        lintStatus: 'pending',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: null,
+        failedStep: 'collect-files',
+      },
+      'a retry that fails before it lints shows no earlier findings',
+    );
+    collects = true;
+
+    lint = () => {
+      throw new Error('lint job timed out');
+    };
+    await assert.rejects(retry(), /lint job timed out/);
+    assert.deepEqual(
+      duringLint,
+      {
+        lintStatus: 'in-progress',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: null,
+      },
+      'a retry clears the last run’s warnings before it lints',
+    );
+    // The patch itself, because the card was already cleared.
+    assert.deepEqual(
+      patches.findLast((patch) => patch.lintStatus === 'failed'),
+      {
+        lintStatus: 'failed',
+        lintErrors: ['lint job timed out'],
+        lintWarnings: [],
+        lintWarningCount: null,
+      },
+      'a lint that crashes records no warnings',
+    );
+
+    lint = () => outcome({ lintWarnings: [warning(5)], lintWarningCount: 73 });
+    await retry();
+    assert.deepEqual(
+      lintFields(),
+      {
+        lintStatus: 'passed',
+        lintErrors: [],
+        lintWarnings: [warning(5)],
+        lintWarningCount: 73,
+      },
+      'a pass records its warnings, and how many there were',
+    );
+    assert.strictEqual(
+      card.prCreationError,
+      null,
+      'warnings don’t stop the submission',
     );
   });
 
@@ -1991,6 +2200,8 @@ module('command runner', () => {
           contents: f.contents ?? '',
         })),
         lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: 0,
         fixedFileCount: 0,
         lintRanOutOfMemory: false,
       };
@@ -2199,6 +2410,8 @@ module('command runner', () => {
         contents: 'export const x = 1; // fixed',
       })),
       lintErrors: [],
+      lintWarnings: [],
+      lintWarningCount: 0,
       fixedFileCount: 1,
       lintRanOutOfMemory: false,
     });
@@ -2374,7 +2587,13 @@ module('command runner', () => {
       .find((attrs) => attrs?.lintStatus === 'passed');
     assert.deepEqual(
       passedPatch,
-      { lintStatus: 'passed', lintErrors: [], lintFixedCount: 1 },
+      {
+        lintStatus: 'passed',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: 0,
+        lintFixedCount: 1,
+      },
       'lintFixedCount recorded and a prior run’s errors cleared, so a passing card never carries stale findings',
     );
   });

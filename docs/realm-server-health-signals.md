@@ -210,8 +210,8 @@ no per-request timeout of their own.
 Blocking is therefore the correct behavior, not a symptom. The endpoint holds the
 request open while work is outstanding and answers 503 with `Retry-After` plus an
 `X-Boxel-Not-Ready: startup | index | prerender-html` header naming the stage.
-Every caller retries on a non-ok status, so a 503 costs a poll rather than an
-error — which is also why the hold is short by design: a hold that outlives a
+Every caller retries on these, so a 503 costs a poll rather than an error —
+which is also why the hold is short by design: a hold that outlives a
 caller's own deadline converts its poll loop into a single failed attempt, so the
 budget stays under the shortest deadline any caller brings.
 
@@ -220,15 +220,10 @@ the worker gave up, or the job hit its wall-clock limit — is mounted over an e
 index. Readiness answers 503 with `X-Boxel-Not-Ready: index-failed`, the failure
 in the body, and no `Retry-After`: a false ready would hand the caller a realm that
 serves nothing, and `index` would keep it polling for work that is not coming.
-The publish flow's poll and the CI realm wait both stop on it. The state is read
-from the same rows every replica reads — the newest from-scratch job for the realm
-was rejected, and none for it has ever completed — so a reindex from any path
-clears it the moment it lands. A write does not: its incremental pass indexes only
-the files it names, so the rest of the realm stays unindexed and the realm stays
-`index-failed`. While a reindex is queued or running, readiness answers `index`
-with `Retry-After` instead, so a poller waits through it however long it takes.
-A realm whose full index once completed stays ready when a later one fails, since
-it still serves what the earlier pass indexed.
+The publish flow's poll, the CI realm wait and `boxel realm wait-for-ready` all
+stop on it. The state is read from the same rows every replica reads — the realm
+has no index, and the newest from-scratch job for it was rejected — so a reindex
+from any path clears it the moment it lands.
 
 The gating has to read shared state, because in a multi-replica deployment the poll
 need not reach the replica that did the work. In-process indexing state is

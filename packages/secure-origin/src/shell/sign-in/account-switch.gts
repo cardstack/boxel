@@ -12,7 +12,9 @@
 // accounts as it may. The window keeps its session until another signs in,
 // so opening this page alone sets nothing aside. Signing in as an
 // account the browser already has switches to it and says so; signing in as
-// the account the app is on goes back to the app.
+// the account the app is on says so, and offers to sign in as another or go
+// back. The app names that account (`current`), since the window may hold no
+// session of its own to tell by.
 //
 // `switch=1` with no account shows the kept accounts to pick from.
 //
@@ -34,9 +36,11 @@ import { trackedObject } from '@ember/reactive/collections';
 import {
   MAX_ACCOUNTS,
   adoptSession,
+  appAccount,
   atLimit,
   beginSwitch,
   displayNameOf,
+  forgetAlreadyHere,
   forgetSwitchRequest,
   isInBrowser,
   noteAlreadyHere,
@@ -80,6 +84,7 @@ type State =
   | { name: 'sign-in-again'; user: string }
   | { name: 'other-account'; signedInAs: string; wanted: string }
   | { name: 'add' }
+  | { name: 'already-using'; user: string }
   | { name: 'at-limit' }
   | { name: 'choose' };
 
@@ -176,6 +181,28 @@ export default class AccountSwitch extends Component {
           </:intro>
         </SignInForm>
       </AuthContainer>
+    {{else if this.alreadyUsing}}
+      <MessagePage @heading='This account is already signed in' @focus={{true}}>
+        <p class='info' data-test-secure-switch-already-using>
+          <span class='user-id'>{{this.alreadyUsing.user}}</span>
+          is already signed in here. To add another account, sign in with a
+          different one.
+        </p>
+        <div class='button-wrapper'>
+          <AuthButton
+            type='button'
+            @variant='primary'
+            data-test-secure-switch-add-different
+            {{on 'click' this.addDifferent}}
+          >Sign in with a different account</AuthButton>
+          <AuthButton
+            type='button'
+            @variant='secondary'
+            data-test-secure-switch-cancel
+            {{on 'click' this.goBack}}
+          >Go back</AuthButton>
+        </div>
+      </MessagePage>
     {{else if (this.is 'at-limit')}}
       <MessagePage @heading='This browser has {{MAX_ACCOUNTS}} accounts'>
         <p class='info' data-test-secure-switch-at-limit>
@@ -295,6 +322,12 @@ export default class AccountSwitch extends Component {
       : undefined;
   }
 
+  private get alreadyUsing() {
+    return this.page.state.name === 'already-using'
+      ? this.page.state
+      : undefined;
+  }
+
   private get choices() {
     return otherAccounts();
   }
@@ -410,10 +443,13 @@ export default class AccountSwitch extends Component {
   };
 
   // An add signed in as `session`'s account. The account the app is already
-  // on goes back to the app; any other is switched to.
+  // on is no account to add, and the page says so; any other is switched to.
+  // The app names its account (`current`); the window's own account stands in
+  // only when it doesn't, since after a failed switch the window holds an
+  // account the app never took.
   private addedAccount(session: Session, from: string | undefined) {
-    if (session.user === from) {
-      this.leave();
+    if (session.user === (appAccount() ?? from)) {
+      this.page.state = { name: 'already-using', user: session.user };
       return;
     }
     this.handOff(
@@ -422,6 +458,15 @@ export default class AccountSwitch extends Component {
         : undefined,
     );
   }
+
+  // The add starts again from the account the window now holds, so a reload
+  // shows the form rather than this page again. A browser already at its
+  // limit shows the limit instead, as opening the add does.
+  private addDifferent = () => {
+    forgetAlreadyHere();
+    beginSwitch(storedSession()?.user);
+    this.page.state = { name: atLimit() ? 'at-limit' : 'add' };
+  };
 
   private tryAgain = () => {
     let wanted = this.wanted;

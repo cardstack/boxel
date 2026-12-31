@@ -61,6 +61,7 @@ import {
   removeSpecSelection,
   setPlaygroundSelections,
 } from '../helpers/playground';
+import { setRecentFiles } from '../helpers/recent-files-cards';
 import { setupApplicationTest } from '../helpers/setup';
 
 const indexCardSource = `
@@ -142,14 +143,13 @@ const countryCardSource = `
     CardDef,
   } from '@cardstack/base/card-api';
   import StringField from '@cardstack/base/string';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Country extends CardDef {
     static displayName = 'Country';
     @field name = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia(this: Country) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
 
     static embedded = class Embedded extends Component<typeof this> {
@@ -192,15 +192,14 @@ const personCardSource = `
   import { Pet } from "./pet";
   import { Address } from './address';
   import { Trips } from './trips';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     @field pet = linksTo(Pet);
     @field friends = linksToMany(Friend);
@@ -230,14 +229,13 @@ const personCardSource = `
 const petCardSource = `
   import { contains, field, Component, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Pet extends CardDef {
     static displayName = 'Pet';
     @field name = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
     static embedded = class Embedded extends Component<typeof this> {
       <template>
@@ -369,15 +367,14 @@ const inThisFileSource = `
 const friendCardSource = `
   import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Friend extends CardDef {
     static displayName = 'Friend';
     @field name = contains(StringField);
     @field friend = linksTo(() => Friend);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Friend) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
       <template>
@@ -405,8 +402,11 @@ const txtSource = `
 const brokenSource = 'some text to make the code broken' + friendCardSource;
 
 const brokenCountryCardSource = countryCardSource.replace(
-  'return this.name',
-  'return intentionalError(this.name)',
+  'computeVia: bxl(jq`.name`)',
+  `// @js-compute-fixture: it throws, and a formula gives null instead of an error
+      computeVia(this: Country) {
+        return intentionalError(this.name);
+      }`,
 );
 
 const brokenAdoptionInstance = `{
@@ -2633,15 +2633,14 @@ module('Acceptance | code submode tests', function (_hooks) {
         import { Pet } from "./pet";
         import { Address } from './address';
         import { Trips } from './trips';
+        import { bxl, jq } from '@cardstack/bxl';
 
         export class Person extends CardDef {
           static displayName = 'Person';
           @field firstName = contains(StringField);
           @field lastName = contains(StringField);
           @field cardTitle = contains(StringField, {
-            computeVia: function (this: Person) {
-              return [this.firstName, this.lastName].filter(Boolean).join(' ');
-            },
+            computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
           });
           @field pet = linksTo(Pet);
           @field friends = linksToMany(Friend);
@@ -2985,7 +2984,7 @@ module('Acceptance | code submode tests', function (_hooks) {
       await click('[data-test-edit-template-button]');
 
       // Verify that the code path was updated to the template file
-      await waitFor('[data-test-card-url-bar-input]');
+      await waitFor('[data-test-in-this-file-selector]');
       assert
         .dom('[data-test-card-url-bar-input]')
         .hasValue(`${testRealmURL}person.gts`);
@@ -3011,13 +3010,133 @@ module('Acceptance | code submode tests', function (_hooks) {
       await waitFor('[data-test-card-resource-loaded]');
       await click('[data-test-edit-template-button]');
 
-      await waitFor('[data-test-card-url-bar-input]');
+      await waitFor('[data-test-in-this-file-selector]');
       assert
         .dom('[data-test-card-url-bar-input]')
         .hasValue(
           baseRRI('spec.gts'),
           "the base realm's spec source opened, shown in its prefix form",
         );
+      assert.strictEqual(
+        getService('operator-mode-state-service').state.codeSelection,
+        'Spec',
+        "the card's class is selected in the base realm's module",
+      );
+    });
+
+    test("Edit Template selects the card's class in a module that declares several things", async function (assert) {
+      await realm.write(
+        'Employee/maya.json',
+        JSON.stringify({
+          data: {
+            attributes: { firstName: 'Maya', department: 'Design' },
+            meta: {
+              adoptsFrom: {
+                module: `${testRealmURL}employee`,
+                name: 'Employee',
+              },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      // The module was last left with the cursor inside `isHourly`, its last
+      // declaration, and the selection belongs to another module.
+      setRecentFiles([
+        [testRealmURL, 'employee.gts', { line: 35, column: 5 }, Date.now()],
+      ]);
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Employee/maya.json`,
+        codeSelection: 'Pet',
+      });
+
+      await waitFor('[data-test-card-resource-loaded]');
+      await click('[data-test-edit-template-button]');
+      await waitFor(
+        '[data-test-in-this-file-selector] [data-test-boxel-selector-item-selected]',
+      );
+
+      assert
+        .dom('[data-test-card-url-bar-input]')
+        .hasValue(`${testRealmURL}employee.gts`);
+      assert.strictEqual(
+        getService('operator-mode-state-service').state.codeSelection,
+        'Employee',
+      );
+      assert
+        .dom(
+          '[data-test-in-this-file-selector] [data-test-boxel-selector-item-selected]',
+        )
+        .hasText('Employee card def');
+    });
+
+    test("Edit Template selects the card's class in a .ts module whose saved cursor is in another declaration", async function (assert) {
+      await realm.write(
+        'vehicles.ts',
+        `import { CardDef } from '@cardstack/base/card-api';
+
+export class Car extends CardDef {
+  static displayName = 'Car';
+}
+
+export class Truck extends CardDef {
+  static displayName = 'Truck';
+}
+`,
+      );
+      await realm.write(
+        'Car/one.json',
+        JSON.stringify({
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: { module: `${testRealmURL}vehicles`, name: 'Car' },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      let lineInTruck = 8;
+      setRecentFiles([
+        [
+          testRealmURL,
+          'vehicles.ts',
+          { line: lineInTruck, column: 5 },
+          Date.now(),
+        ],
+      ]);
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Car/one.json`,
+      });
+
+      await waitFor('[data-test-card-resource-loaded]');
+      await click('[data-test-edit-template-button]');
+      await waitFor(
+        '[data-test-in-this-file-selector] [data-test-boxel-selector-item-selected]',
+      );
+      await settled();
+
+      assert
+        .dom('[data-test-card-url-bar-input]')
+        .hasValue(`${testRealmURL}vehicles.ts`);
+      assert.notStrictEqual(
+        getService('recent-files-service').findRecentFileByURL(
+          `${testRealmURL}vehicles.ts`,
+        )?.cursorPosition?.line,
+        lineInTruck,
+        'the saved cursor is not kept',
+      );
+      assert.strictEqual(
+        getService('operator-mode-state-service').state.codeSelection,
+        'Car',
+      );
+      assert
+        .dom(
+          '[data-test-in-this-file-selector] [data-test-boxel-selector-item-selected]',
+        )
+        .hasText('Car card def');
     });
   });
 });

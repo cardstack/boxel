@@ -62,6 +62,19 @@ export function isAbsoluteIdentifier(identifier: string): boolean {
   );
 }
 
+/**
+ * Whether a module identifier is an `http:`/`https:` URL or a reference
+ * relative to one, rather than prefix form or a bare package specifier.
+ */
+export function isUrlLike(moduleIdentifier: string): boolean {
+  return (
+    moduleIdentifier.startsWith('.') ||
+    moduleIdentifier.startsWith('/') ||
+    moduleIdentifier.startsWith('http://') ||
+    moduleIdentifier.startsWith('https://')
+  );
+}
+
 // Synthetic origin used to borrow the URL parser's path-normalization for
 // prefix-form RRI bases. The host is invalid-by-construction so it can never
 // collide with a real realm URL.

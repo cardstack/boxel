@@ -31,6 +31,7 @@ import {
   checkAutomationPayer,
   getAutomation,
   pauseAfterRepeatedFailures,
+  pauseForTooManyFiles,
   pauseAutomation,
   pauseForInvalidDeclaration,
   pauseForPayerLostAccess,
@@ -62,6 +63,10 @@ import {
   endRunAtCap,
 } from '@cardstack/runtime-common/automation-run-limits';
 import type { ReportRunChange } from '@cardstack/runtime-common';
+import {
+  recordAutomationFiles,
+  type AutomationFileLimits,
+} from '@cardstack/runtime-common/automation-files';
 import { stageRunOverlayFile } from '@cardstack/runtime-common/run-overlay';
 import { syncAutomationsAfterIndex } from '@cardstack/runtime-common/automation-index-hook';
 import type { DefinitionLookup } from '@cardstack/runtime-common';
@@ -260,6 +265,69 @@ module(basename(import.meta.filename), function () {
       )) as { path: string }[];
       return rows.map(({ path }) => path);
     }
+
+    module('pause for too many files', function () {
+      let runId = '7d0a4a52-6a57-4b1f-8f6e-4f6a7f8f0c11';
+
+      async function created(paths: string[], automationId = AUTOMATION) {
+        await recordAutomationFiles(
+          dbAdapterQuerier(dbAdapter),
+          REALM_URL,
+          { runId, automationId },
+          paths,
+        );
+      }
+
+      async function pausedBy(limits: AutomationFileLimits) {
+        await pauseForTooManyFiles(dbAdapter, AUTOMATION, limits);
+        let automation = await getAutomation(dbAdapter, AUTOMATION);
+        return automation?.pauseReason ?? automation?.state;
+      }
+
+      test('the files of one folder pause it, not counting its subfolders or another automation’s files', async function (assert) {
+        await switchOn();
+        await created(['Block/1.json', 'Block/2.json', 'Block/old/1.json']);
+        await created(['Transaction/1.json', 'index.json']);
+        await created(
+          ['Block/3.json', 'Block/4.json'],
+          rri(`${REALM_URL}Automation/other`),
+        );
+        let limits = { folder: 2, total: 100 };
+        assert.strictEqual(await pausedBy(limits), 'active');
+
+        await created(['Block/5.json']);
+        let pending = await pendingRun();
+        assert.strictEqual(await pausedBy(limits), 'too-many-files');
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, pending.id))?.state,
+          'canceled',
+          'the pause cancels the pending run',
+        );
+      });
+
+      test('the files of every folder together pause it', async function (assert) {
+        await switchOn();
+        let limits = { folder: 100, total: 2 };
+        await created(['a/1.json', 'b/1.json']);
+        assert.strictEqual(await pausedBy(limits), 'active');
+        await created(['c/1.json']);
+        assert.strictEqual(await pausedBy(limits), 'too-many-files');
+      });
+
+      test('an automation someone already paused keeps that reason', async function (assert) {
+        await switchOn();
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options,
+        );
+        await created(['a/1.json']);
+        assert.strictEqual(
+          await pausedBy({ folder: 0, total: 0 }),
+          'requested',
+        );
+      });
+    });
 
     module('pause after repeated failures', function () {
       let slotCount = 0;

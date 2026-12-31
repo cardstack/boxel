@@ -81,6 +81,10 @@ export interface BackgroundKind {
   // (`BackgroundJob.outsideQueue`), and so runs whether or not the realm has
   // events in hand.
   outsideQueue?: boolean;
+  // Whether the job removes loose objects (`BackgroundJob.removesObjects`),
+  // and so starts only while the realm holds nothing uncommitted, then runs
+  // alongside its events.
+  removesObjects?: boolean;
   // Asked every `pollEveryMs` which of the task's realms the kind is due on,
   // by registry id. Each realm it names is requested (`request`). The first
   // poll comes with the first dispatch.
@@ -105,7 +109,9 @@ export interface BackgroundOptions {
 export interface BackgroundSchedulerOptions extends BackgroundOptions {
   // The recorder that runs a job on the realm, started if the realm has
   // none; undefined when the task no longer records the realm.
-  recorderFor: (realm: RecordedRealm) => ManagedRecorder | undefined;
+  recorderFor: (
+    realm: RecordedRealm,
+  ) => ManagedRecorder | undefined | Promise<ManagedRecorder | undefined>;
   now?: () => number;
 }
 
@@ -477,7 +483,7 @@ export class BackgroundScheduler {
       if (kind.isDue && !(await kind.isDue(realm))) {
         return { outcome: 'ran' };
       }
-      let recorder = this.#stopped ? undefined : this.#recorderFor(realm);
+      let recorder = this.#stopped ? undefined : await this.#recorderFor(realm);
       if (!recorder?.runBackground) {
         return { outcome: 'unavailable' };
       }
@@ -486,6 +492,7 @@ export class BackgroundScheduler {
         kind: kind.name,
         stallOnFailure: kind.stallOnFailure,
         outsideQueue: kind.outsideQueue,
+        removesObjects: kind.removesObjects,
         run: async (context) => {
           ran.result = await kind.run(realm, context);
         },

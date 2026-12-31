@@ -6,8 +6,8 @@ import {
   BoxelInput,
   Button,
   Menu,
-  RealmIcon,
 } from '@cardstack/boxel-ui/components';
+import RealmIcon from '@cardstack/boxel-host/components/realm-icon';
 import { not, MenuItem } from '@cardstack/boxel-ui/helpers';
 import { DropdownArrowDown } from '@cardstack/boxel-ui/icons';
 import { ignoredByPasswordManagers } from './components/password-managers';

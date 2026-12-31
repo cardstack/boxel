@@ -25,6 +25,8 @@ export type RealmRunnerCallMethod =
   | 'images.generate'
   | 'workspaces.create'
   | 'workspaces.delete'
+  | 'hostURLs.mount'
+  | 'hostURLs.unmount'
   | 'automations.estimate'
   | 'automations.preview'
   | 'automations.runNow'

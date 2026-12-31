@@ -24,6 +24,7 @@ import ListChecks from '@cardstack/boxel-icons/list-checks';
 import CircleCheck from '@cardstack/boxel-icons/circle-check';
 import CircleX from '@cardstack/boxel-icons/circle-x';
 import CircleAlert from '@cardstack/boxel-icons/circle-alert';
+import { bxl, jq } from '@cardstack/bxl';
 
 export const LintViolationSeverityField = enumField(StringField, {
   options: [
@@ -62,17 +63,15 @@ export class LintFileResult extends FieldDef {
   @field violations = containsMany(LintViolation);
 
   @field errorCount = contains(NumberField, {
-    computeVia: function (this: LintFileResult) {
-      return (this.violations ?? []).filter((v) => v.severity === 'error')
-        .length;
-    },
+    computeVia: bxl(
+      jq`js_length([(if .violations == null then [] else .violations end)[] as $v | if ($v.severity == "error") then $v else empty end])`,
+    ),
   });
 
   @field warningCount = contains(NumberField, {
-    computeVia: function (this: LintFileResult) {
-      return (this.violations ?? []).filter((v) => v.severity === 'warning')
-        .length;
-    },
+    computeVia: bxl(
+      jq`js_length([(if .violations == null then [] else .violations end)[] as $v | if ($v.severity == "warning") then $v else empty end])`,
+    ),
   });
 
   get passed() {
@@ -115,32 +114,22 @@ export class LintResult extends ValidationResult {
   @field fileResults = containsMany(LintFileResult);
 
   @field totalErrors = contains(NumberField, {
-    computeVia: function (this: LintResult) {
-      return (this.fileResults ?? []).reduce(
-        (sum, fr) => sum + (fr.errorCount ?? 0),
-        0,
-      );
-    },
+    computeVia: bxl(
+      jq`reduce (if .fileResults == null then [] else .fileResults end)[] as $fr (0; . as $sum | js_add($sum; if $fr.errorCount == null then 0 else $fr.errorCount end))`,
+    ),
   });
 
   @field totalWarnings = contains(NumberField, {
-    computeVia: function (this: LintResult) {
-      return (this.fileResults ?? []).reduce(
-        (sum, fr) => sum + (fr.warningCount ?? 0),
-        0,
-      );
-    },
+    computeVia: bxl(
+      jq`reduce (if .fileResults == null then [] else .fileResults end)[] as $fr (0; . as $sum | js_add($sum; if $fr.warningCount == null then 0 else $fr.warningCount end))`,
+    ),
   });
 
   @field filesChecked = contains(NumberField, {
-    computeVia: function (this: LintResult) {
-      return this.fileResults?.length ?? 0;
-    },
+    computeVia: bxl(
+      jq`((js_length(.fileResults)) as $value | if $value == null then 0 else $value end)`,
+    ),
   });
-
-  get resultLabel() {
-    return 'LintResult';
-  }
 
   get filesWithErrors() {
     return (this.fileResults ?? []).filter((fr) => !fr.passed).length;

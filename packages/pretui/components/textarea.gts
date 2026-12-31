@@ -1,12 +1,9 @@
-// Pretui — Textarea: BoxelInput @type='textarea' in Pretui control dress.
+// Pretui — Textarea: the kit's multi-line text control.
 import Component from '@glimmer/component';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';
 import { FieldDress } from '../internal/field-dress';
-import { alsoDescribedBy } from '../internal/described-by';
-import { keepStyle, type KeptProperty } from '../internal/keep-style';
+import { TextControl } from '../internal/text-control';
 
 export interface TextareaSignature {
   Args: ControlAliasArgs & {
@@ -19,6 +16,7 @@ export interface TextareaSignature {
     disabled?: boolean;
     helperText?: string;
     errorMessage?: string;
+    announceErrors?: boolean;
     describedBy?: string;
     required?: boolean;
     optional?: boolean;
@@ -30,21 +28,8 @@ export interface TextareaSignature {
   Element: HTMLTextAreaElement;
 }
 
-// Same retrofit as Input, on BoxelInput @type='textarea', in the shared
-// FieldDress. `keepStyle` writes the textarea metrics through the CSSOM (a
-// 4rem min-height, its block padding, vertical-only resize), so the textarea
-// renders no `style` attribute — boxel defines its 10rem --boxel-input-height
-// ON the textarea element itself, so the wrapper channel cannot override it;
-// a declaration on the element can. The inline inset is left to FieldDress,
-// so BoxelInput can reserve the validation icon's column.
-const TEXTAREA_METRICS: KeptProperty[] = [
-  { property: 'font', value: 'inherit', strength: 'arg' },
-  { property: 'letter-spacing', value: 'inherit', strength: 'arg' },
-  { property: '--boxel-input-height', value: '4rem', strength: 'arg' },
-  { property: 'padding-block', value: 'calc(0.5rem - 1px)', strength: 'arg' },
-  { property: 'resize', value: 'vertical', strength: 'arg' },
-];
-
+// Input's TextControl as a `<textarea>`, 4rem tall at least and resizable
+// in the block direction only, in the same FieldDress.
 export class Textarea extends Component<TextareaSignature> {
   get invalid() {
     return firstDefined(this.args.invalid, this.args.isInvalid) ?? false;
@@ -68,9 +53,6 @@ export class Textarea extends Component<TextareaSignature> {
   get helperText() {
     return firstDefined(this.args.helperText, this.args.description);
   }
-  get state() {
-    return this.invalid ? 'invalid' : 'none';
-  }
   handleInput = (value: string) => {
     emit(
       [this.args.onInput, this.args.onChange, this.args.onValueChange],
@@ -78,30 +60,29 @@ export class Textarea extends Component<TextareaSignature> {
     );
   };
   <template>
-    <FieldDress @optional={{this.showOptional}} data-test-pretui-textarea>
-      <BoxelInput
+    <FieldDress
+      @optional={{this.showOptional}}
+      @invalid={{this.invalid}}
+      @disabled={{this.disabled}}
+      @errorMessage={{@errorMessage}}
+      @announceErrors={{@announceErrors}}
+      @helperText={{this.helperText}}
+      data-test-pretui-textarea
+      as |field|
+    >
+      <TextControl
+        @multiline={{true}}
         @id={{@controlId}}
-        @type='textarea'
         @value={{@value}}
         @placeholder={{@placeholder}}
         @disabled={{this.disabled}}
         @readonly={{this.readonly}}
-        @state={{this.state}}
-        @errorMessage={{unless this.disabled @errorMessage}}
-        @helperText={{this.helperText}}
         @required={{this.required}}
+        @field={{field}}
+        @describedBy={{@describedBy}}
         @onInput={{this.handleInput}}
-        {{alsoDescribedBy
-          @describedBy
-          this.invalid
-          @errorMessage
-          this.helperText
-          this.disabled
-        }}
-        {{keepStyle TEXTAREA_METRICS}}
         ...attributes
       />
     </FieldDress>
   </template>
 }
-

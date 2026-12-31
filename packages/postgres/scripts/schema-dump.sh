@@ -18,12 +18,14 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=migrations_removal \
   --exclude-table-and-children=job_statuses \
   --exclude-table-and-children=jobs \
+  --exclude-table-and-children=full_reindex_sweeps \
   --exclude-table-and-children=realm_change_events \
   --exclude-table-and-children=realm_change_event_paths \
   --exclude-table-and-children=realm_history_state \
   --exclude-table-and-children=realm_history_path_state \
   --exclude-table-and-children=realm_historian_leases \
   --exclude-table-and-children=realm_host_urls \
+  --exclude-table-and-children=realm_publicly_readable_prerender_epoch \
   --exclude-table-and-children=realm_connections \
   --exclude-table-and-children=realm_connect_codes \
   --exclude-table-and-children=realm_connect_consents \
@@ -75,6 +77,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=ai_batch_submits \
   --exclude-table-and-children=automation_files \
   --exclude-table-and-children=automation_storage_days \
+  --exclude-table-and-children=automation_file_traffic_days \
   --exclude-table-and-children=key_policy_notices \
   --exclude-table-and-children=oauth_clients \
   --exclude-table-and-children=platform_oauth_clients \
@@ -100,6 +103,11 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=host_shell_generation \
   --exclude-table-and-children=crash_recovery_sentinels \
   --exclude-table-and-children=shadow_index \
+  --exclude-table-and-children=shadow_definitions \
+  --exclude-table-and-children=shadow_row_history \
+  --exclude-table-and-children=shadow_failing_cards \
+  --exclude-table-and-children=realm_codemods \
+  --exclude-table-and-children=codemod_batches \
   --no-tablespaces \
   --no-table-access-method \
   --no-owner \
