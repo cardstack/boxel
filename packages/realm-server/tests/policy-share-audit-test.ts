@@ -43,6 +43,7 @@ import {
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { upsertSessionRoom } from '@cardstack/runtime-common/db-queries/session-room-queries';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
 import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
 import {
@@ -168,7 +169,8 @@ function computedPolicyModule(anonymousOperations: string[] = []) {
     `new OperationGrant({ operation: 'alerts' })`,
     ...anonymousOperations.map(
       (operation) =>
-        `new OperationGrant({ operation: '${operation}', where: ${JSON.stringify(ANONYMOUS)} })`,
+        // A predicate assigned in code takes its in-memory shape.
+        `new OperationGrant({ operation: '${operation}', where: { source: ${JSON.stringify(ANONYMOUS)}, snapshot: false } })`,
     ),
   ];
   return `import { containsMany, field } from '@cardstack/base/card-api';
@@ -276,6 +278,9 @@ module(basename(import.meta.filename), function (hooks) {
     request = supertest(server);
     team = result.realms.find((realm) => realm.url === TEAM)!;
     org = result.realms.find((realm) => realm.url === ORG)!;
+    // The held-openings routes name the team realm, which a realm built up
+    // front leaves out of the registry they look it up in.
+    await registerServedRealm(adapter, TEAM);
   }
 
   async function stop() {
