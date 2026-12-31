@@ -212,6 +212,11 @@ export class StatusIcon extends Component<StatusIconSignature> {
         .pretui-statusicon[data-style='filled'][data-tone='danger'] .pretui-statusicon-icon {
           rotate: 180deg;
         }
+        /* the circle forced-colors mode keeps, since it drops the background */
+        .pretui-statusicon[data-style='filled']:not([data-tone='warning']) {
+          outline: 1px solid transparent;
+          outline-offset: -1px;
+        }
         /* thin lines, so the tone's ink rather than its fill */
         .pretui-statusicon[data-style='outline']:is([data-tone='info'], [data-tone='running']) {
           color: var(--info-ink);
