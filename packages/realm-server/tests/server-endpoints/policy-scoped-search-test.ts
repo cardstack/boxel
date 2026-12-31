@@ -2387,18 +2387,29 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           realms: [GRANTS],
           page: { number: 0, size: 3 },
         };
-        // The compiled policy is revalidated on its first read once a few
-        // seconds have passed since it was last validated, and that
-        // revalidation is an index read of its own rather than the search's.
-        // Read it here, outside the window measured, so what is counted below
-        // is the search's statements alone.
-        await realms[GRANTS].getCompiledPolicy();
-        let { reads: scoped } = await indexQueriesDuring(() =>
-          federatedSearch(body, PROVIDER_A),
-        );
-        let { reads: unscoped } = await indexQueriesDuring(() =>
-          federatedSearch(body, OWNER),
-        );
+        // The compiled policy is revalidated once a few seconds have passed
+        // since it was last validated, by a read or in the background, and
+        // that revalidation is an index read of its own rather than the
+        // search's. So the policy cache's clock is pinned past its bound: the
+        // read here, outside the window measured, waits for a revalidation,
+        // and the entry it leaves stays fresh while the clock stands still.
+        // What is counted below is then the search's statements alone.
+        let pinned = globalThis as { __boxelNow?: number };
+        pinned.__boxelNow = Date.now() + 10_000;
+        type Reads = Awaited<ReturnType<typeof indexQueriesDuring>>['reads'];
+        let scoped: Reads;
+        let unscoped: Reads;
+        try {
+          await realms[GRANTS].getCompiledPolicy();
+          ({ reads: scoped } = await indexQueriesDuring(() =>
+            federatedSearch(body, PROVIDER_A),
+          ));
+          ({ reads: unscoped } = await indexQueriesDuring(() =>
+            federatedSearch(body, OWNER),
+          ));
+        } finally {
+          delete pinned.__boxelNow;
+        }
 
         assert.true(unscoped.length > 0, 'the unscoped search read the index');
         assert.strictEqual(
