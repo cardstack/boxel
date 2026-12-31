@@ -31,9 +31,9 @@ const REASONS = {
   'options-not-literal':
     "A field's options must be an object literal with no spread, written in the field call.",
   'unknown-option':
-    'A field takes only the options `computeVia`, `searchable`, `query`, `description`, `eager` and `configuration`.',
+    'A field takes only the options `computeVia`, `searchable`, `query`, `description`, `eager`, `configuration` and, on a `linksTo` without `computeVia` or `query`, `ownRealm`.',
   'non-literal-option':
-    '`searchable`, `query`, `description` and `eager` must be literal values. `searchable` is never `false`.',
+    '`searchable`, `query`, `description`, `eager` and `ownRealm` must be literal values. `searchable` and `ownRealm` are never `false`.',
   'non-literal-display-name':
     '`displayName` must be a string literal, and the second argument of `enumField` an object literal with no spread.',
   'non-literal-icon':

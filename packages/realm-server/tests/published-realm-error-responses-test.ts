@@ -240,10 +240,12 @@ module(basename(import.meta.filename), function () {
       let router = new Router(new URL('http://published.example/')).get(
         '/boom',
         SupportedMimeType.Session,
-        async () => {
-          throw thrown;
+        {
+          descriptor: { name: 'boom.read', level: 'read', posture: {} },
+          handle: async () => {
+            throw thrown;
+          },
         },
-        { name: 'boom.read', level: 'read', posture: {} },
       );
       let request = new Request('http://published.example/boom', {
         headers: { Accept: SupportedMimeType.Session },

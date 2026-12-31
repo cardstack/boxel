@@ -69,14 +69,14 @@ const testResource: OAuthResourceDefinition = {
       description: 'Read.',
       label: 'Read',
       caution: false,
-      routes: [{ on: 'server', method: 'GET', path: '/_test-resource' }],
+      routes: [{ on: 'server', name: 'GET /_test-resource' }],
     },
     {
       name: 'test:probe',
       description: 'Probe.',
       label: 'Probe',
       caution: false,
-      routes: [{ on: 'server', method: 'POST', path: '/_test-resource' }],
+      routes: [{ on: 'server', name: 'POST /_test-resource' }],
     },
   ],
   clients: 'pre-registered',
@@ -522,7 +522,7 @@ module(basename(import.meta.filename), function () {
           for (let route of scope.routes) {
             assert.true(
               Object.isFrozen(route),
-              `${resource.id} ${scope.name} ${route.method} ${route.path}`,
+              `${resource.id} ${scope.name} ${route.on} ${route.name}`,
             );
           }
         }
@@ -533,8 +533,7 @@ module(basename(import.meta.filename), function () {
       assert.throws(() => {
         (registry[0].scopes[0].routes as OAuthRoute[]).push({
           on: 'server',
-          method: 'DELETE',
-          path: '/_delete-realm',
+          name: 'deleteRealm',
         });
       }, TypeError);
       assert.false(

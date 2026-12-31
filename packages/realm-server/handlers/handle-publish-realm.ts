@@ -14,7 +14,7 @@ import {
 } from '@cardstack/runtime-common';
 import { fetchSessionRoom } from '@cardstack/runtime-common/db-queries/session-room-queries';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
-import { guardOf, tagGuard } from '../lib/route-guards.ts';
+import { standsInFor } from '../lib/route-guards.ts';
 import {
   fetchRequestFromContext,
   requesterOfRequest,
@@ -247,18 +247,17 @@ export default function handlePublishRealm(
   let codec = publishRealmCodec(server);
   let usual = serve(publishRealm, server, codec);
   let override = serve(publishRealmOverride, server, codec);
-  let guard = guardOf(usual);
-  if (!guard) {
-    throw new Error('serve() returned a handler without its guard tag');
-  }
-  let dispatch = tagGuard(async function (ctxt: Koa.Context, next: Koa.Next) {
-    let read = await publishRequestOf(ctxt, server);
-    if ('override' in read && read.override) {
-      await override(ctxt, next);
-    } else {
-      await usual(ctxt, next);
-    }
-  }, guard);
+  let dispatch = standsInFor(
+    usual,
+    async function (ctxt: Koa.Context, next: Koa.Next) {
+      let read = await publishRequestOf(ctxt, server);
+      if ('override' in read && read.override) {
+        await override(ctxt, next);
+      } else {
+        await usual(ctxt, next);
+      }
+    },
+  );
   return answeringFailures(dispatch, async (ctxt, error: any) => {
     if (error instanceof PublishedRealmURLTakenError) {
       await sendResponseForError(ctxt, 409, 'Conflict', error.message);

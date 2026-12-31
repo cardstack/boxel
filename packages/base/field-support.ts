@@ -274,7 +274,9 @@ export function getter<CardT extends BaseDefConstructor>(
   // this establishes that our field should rerender when cardTracking for this card changes
   cardTracking.get(instance);
 
-  if (field.computeVia) {
+  // An `ownRealm` link is read as a declared one is: its `emptyValue` is the
+  // link to the realm's config, which loads into the data bucket.
+  if (field.computeVia && !field.ownRealm) {
     // No pass open (a format render, or any other read in the host): the
     // turn memo collapses repeated reads until the next microtask checkpoint
     // into a single `computeVia`, and leaves the pass counters alone.
@@ -1164,8 +1166,9 @@ export interface BrokenLinkFinding {
 // `'not-loaded'` slot is an in-flight fetch, so callers must scan only after
 // the store has settled.
 //
-// Computed relationship fields are skipped: `lazilyLoadLink` only plants
-// sentinels on a declared field's bucket, and a computed read derives from its
+// Computed fields are skipped, apart from an `ownRealm` link, which loads as a
+// declared link does: `lazilyLoadLink` only plants sentinels on such a field's
+// bucket, and a computed read derives from its
 // declared fields anyway, so the declared field is the single place a real
 // broken-link state can live.
 export function getBrokenLinks(
@@ -1178,9 +1181,11 @@ export function getBrokenLinks(
   visited.add(instance);
   let findings: BrokenLinkFinding[] = [];
   let bucket = getDataBucket(instance);
-  let fields = getFields(instance);
+  let fields = getFields(instance, { includeComputeds: true });
   for (let [fieldName, field] of Object.entries(fields)) {
-    if (!field || field.computeVia) {
+    // An `ownRealm` link keeps its target in the data bucket, as a declared
+    // link does, so its broken state is found here too.
+    if (!field || (field.computeVia && !field.ownRealm)) {
       continue;
     }
     // Query-backed `linksTo` / `linksToMany` fields (the `{ query }` form

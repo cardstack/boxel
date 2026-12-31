@@ -127,7 +127,6 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/host-package-names.ts',
   'packages/runtime-common/internal-key.ts',
   'packages/runtime-common/paths.ts',
-  'packages/runtime-common/realm-name.ts',
   'packages/runtime-common/relationship-utils.ts',
   'packages/runtime-common/searchable-routes.ts',
   'packages/runtime-common/url.ts',

@@ -195,6 +195,14 @@ export async function fetchEffectiveRealmPermissions(
 // Boxel account).
 const wildcardUsernames = new Set(['*', 'users']);
 
+// Whether a permission row may be stored under `username`: `*`, `users`, or
+// one user by their full Matrix id (ADR 006 §1.1). A row under any other
+// name, such as a bare `mary` or an email address, names an account no one
+// can sign in as, so it grants nothing.
+export function isPermissionSubject(username: string): boolean {
+  return wildcardUsernames.has(username) || isMatrixUserId(username);
+}
+
 // The platform's service accounts, by matrix localpart. `realm_server` is the
 // account a deployed realm server signs in as.
 const botLocalparts = new Set([
