@@ -843,10 +843,15 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // realms whose recording is on, and create-realm appends a new realm's
   // `scan` event through it. `REALM_HISTORY_JOURNAL=off` is the kill switch:
   // no realm and no create-realm gets a journal, so nothing touches it.
+  // `REALM_HISTORY_RECORD_NEW_REALMS=true` turns recording on for each realm
+  // created from here on, once the rollout reaches this environment.
   let changeJournal =
     process.env.REALM_HISTORY_JOURNAL === 'off'
       ? undefined
-      : new PostgresChangeJournal();
+      : new PostgresChangeJournal({
+          recordNewRealms:
+            process.env.REALM_HISTORY_RECORD_NEW_REALMS === 'true',
+        });
   // One history reader for every realm this server mounts, so its cap on git
   // processes is this task's. It reads the repos realm-historian writes under
   // `REALM_HISTORY_ROOT`, read-only, and never calls realm-historian. Without
