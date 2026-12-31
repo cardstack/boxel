@@ -29,10 +29,10 @@ import {
   type ImportedTargets,
 } from './imported-targets.ts';
 import {
+  classesWith,
   codeOf,
   declaresField,
   hasDefinitionMembers,
-  isMarkerOf,
   isRedeclared,
 } from './reasons.ts';
 import type { RejectCode } from './types.ts';
@@ -51,7 +51,7 @@ export function definitionMarkers(
 ): Unread[] {
   let reached = reachedClasses(ir, imported);
   return ir.unread.filter((marker) => {
-    let holders = ir.classes.filter((cls) => isMarkerOf(cls, marker));
+    let holders = classesWith(ir, marker);
     return (
       marker.reason === 'platform-name-not-static' ||
       holders.length === 0 ||

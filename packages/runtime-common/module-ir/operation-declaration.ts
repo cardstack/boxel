@@ -153,9 +153,12 @@ class OperationEvaluator {
           if (
             'value' in value &&
             value.value !== null &&
-            typeof value.value === 'object'
+            typeof value.value === 'object' &&
+            // One that only renames another const holds the same object, which
+            // is checked under the other's name.
+            unwrap(binding.init).type !== 'Identifier'
           ) {
-            this.#change ??= this.#ctx.changeTo(node.name);
+            this.#change ??= this.#ctx.changeTo(node.name, value.value);
           }
           if (this.#change) {
             return { unreadable: this.#change };

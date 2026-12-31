@@ -188,11 +188,16 @@ object or list held by a constant the declaration uses, is rejecting with
 `operation-form`, marked at that code. That covers a write to a property and a
 call that changes its argument or receiver, such as `Object.assign` or `push`,
 through the class's name, `this` or `super` in a static member, or a variable
-set to any of them. Reading from the operation, passing it to a function, as
+set to the class, the operation or a part of it. When the class inherits the
+operation from another module, the resolver MUST reject the class it is
+changed through. Reading from the operation, passing it to a function, as
 cards do to derive one operation from another, and setting the class's static
 to another object, which the browser ignores, are not rejecting. The parser
 can't see a change another module makes, one made inside a function that is
-passed the class or the operation, or one made through `getDeclaredOperations`.
+passed the class or the operation, or one made through an array or object the
+class or the operation is put in, `this.constructor`, or
+`getDeclaredOperations`. Lint, which reads one module, can't report a change to
+an operation inherited from another.
 
 Of `static captures`, only the names and each `useAsThumbnail` are read, because
 a card's row holds the URL of the capture that feeds its thumbnail. A capture's

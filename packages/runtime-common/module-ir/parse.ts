@@ -368,6 +368,7 @@ class ModuleReader {
       this.#collectClassBound(statement);
     }
     let consts = moduleConsts(program);
+    let constChanges = new Map<string, t.Node | undefined>();
     let exportedLocals = exportedLocalNames(program);
     this.#ctx = {
       platform: this.#platform,
@@ -383,7 +384,12 @@ class ModuleReader {
           : undefined,
       marker: (reason, node) => this.#marker(reason, node),
       consts,
-      changeTo: (name) => changeToConst(programPath, name),
+      changeTo: (name, value) => {
+        if (!constChanges.has(name)) {
+          constChanges.set(name, changeToConst(programPath, name, value));
+        }
+        return constChanges.get(name);
+      },
       inlineDefinition: (node, local) =>
         this.#readInlineDefinition(node, local),
       inBaseRealm: baseModuleURL !== undefined,
@@ -416,14 +422,25 @@ class ModuleReader {
     this.#liftIcons(programPath);
     // One node that changes several operations gets one marker, held in each.
     let changes = new Map<t.Node, Unread>();
-    findOperationChanges(programPath, this.classes, (operation, change) => {
-      let marker = changes.get(change);
-      if (!marker) {
-        marker = this.#marker('operation-form', change);
-        changes.set(change, marker);
-      }
-      operation.declaration = marker;
-    });
+    findOperationChanges(
+      programPath,
+      this.classes,
+      (operation, change) => {
+        let marker = changes.get(change);
+        if (!marker) {
+          marker = this.#marker('operation-form', change);
+          changes.set(change, marker);
+        }
+        operation.declaration = marker;
+      },
+      (cls, name, change) => {
+        cls.inheritedChanges ??= [];
+        cls.inheritedChanges.push({
+          ...(name !== undefined ? { name } : {}),
+          span: spanOf(change),
+        });
+      },
+    );
     // A use inside a form that already has a marker isn't reported again:
     // each form gets one reason code (ADR 066 §1.9).
     let marked = [...this.unread];

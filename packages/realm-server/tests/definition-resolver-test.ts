@@ -2258,6 +2258,69 @@ ${change};
       }
     });
 
+    test('rejects a class that changes an operation it inherits from another module', async function (assert) {
+      let change = 'this.rename.nonGrantable = true';
+      let source = `
+import { operation } from '@cardstack/base/operations';
+import { Pet } from './pet';
+export class Dog extends Pet { static { ${change}; } }
+export class Puppy extends Dog {}
+export class Hound extends Dog {
+  @operation static rename = { base: 'transform', set: { name: 'z' } };
+}
+export class Cat extends Pet { static { this.cache.size = 1; } }
+`;
+      let files = {
+        'a.gts': source,
+        'pet.gts': `
+${CARD_API}
+import { operation } from '@cardstack/base/operations';
+export class Pet extends CardDef {
+  @field name = contains(StringField);
+  static cache = {};
+  @operation static rename = { base: 'transform', set: { name: 'x' } };
+}`,
+      };
+      let found: Record<string, unknown> = {};
+      for (let name of ['Dog', 'Puppy', 'Hound', 'Cat']) {
+        found[name] = reasonsOf(await resolveOne(files, 'a.gts', name)).map(
+          (r) => [r.code, r.at, textAt(source, r)],
+        );
+      }
+      assert.deepEqual(found, {
+        Dog: [['operation-form', undefined, change]],
+        Puppy: [
+          ['operation-form', { module: `${REALM}a`, name: 'Dog' }, change],
+        ],
+        Hound: [],
+        Cat: [],
+      });
+      assert.deepEqual(
+        reasonsOf(await resolveOne(files, 'pet.gts', 'Pet')),
+        [],
+      );
+    });
+
+    test('blames the class whose operation is changed, not the one that holds the code', async function (assert) {
+      let source = `
+${CARD_API}
+import { operation } from '@cardstack/base/operations';
+export class Pet extends CardDef {
+  @operation static rename = { base: 'transform', set: {} };
+}
+export class Dog extends Pet {
+  static { super.rename.label = 'x'; }
+  @operation static rename = { base: 'transform', set: {} };
+}
+`;
+      let files = { 'a.gts': source };
+      assert.strictEqual(
+        reasonsOf(await resolveOne(files, 'a.gts', 'Pet')).length,
+        1,
+      );
+      assert.deepEqual(reasonsOf(await resolveOne(files, 'a.gts', 'Dog')), []);
+    });
+
     test('names a class by its own declaration before any other export', async function (assert) {
       let files = {
         'a.gts': `

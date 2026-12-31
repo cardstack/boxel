@@ -486,20 +486,22 @@ class DefinitionResolver {
   // The type's `@operation` declarations, an ancestor's included, lowered
   // against this definition's own fields. One that can't be read is left out,
   // for a reason the marker in its place gives, or that is added here when
-  // only following its imports shows it.
+  // only following its imports shows it, as it does that a class changes one it
+  // inherits.
   async #operationsOf(
     shape: Shape,
     reasons: ReasonList,
   ): Promise<Definition['operations']> {
     let declarations: Record<string, unknown> = {};
     let classes = new Map<unknown, CodeRef | undefined>();
-    let seen = new Set<string>();
+    // Which class of the lineage declares each operation.
+    let declaredBy = new Map<string, number>();
     for (let [i, { ir, cls }] of shape.lineage.classes.entries()) {
       for (let { name, declaration, span } of cls.operations) {
-        if (seen.has(name)) {
+        if (declaredBy.has(name)) {
           continue;
         }
-        seen.add(name);
+        declaredBy.set(name, i);
         if (isUnread(declaration)) {
           continue;
         }
@@ -512,6 +514,20 @@ class DefinitionResolver {
           });
         } else {
           declarations[name] = value;
+        }
+      }
+    }
+    for (let [i, { ir, cls }] of shape.lineage.classes.entries()) {
+      for (let { name, span } of cls.inheritedChanges ?? []) {
+        for (let [operation, declaredAt] of declaredBy) {
+          if (declaredAt > i && (name ?? operation) === operation) {
+            delete declarations[operation];
+            reasons.add(ir, {
+              code: 'operation-form',
+              at: i === 0 ? undefined : shape.refs[i],
+              span,
+            });
+          }
         }
       }
     }

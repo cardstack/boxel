@@ -2306,6 +2306,11 @@ ${after}
         'archive',
         'super.archive.nonGrantable = true',
       ],
+      [
+        'static { const self = this; self.rename.nonGrantable = true; }',
+        'rename',
+        'self.rename.nonGrantable = true',
+      ],
     ]) {
       assert.deepEqual(await read(code, ''), [[name, change]], code);
     }
@@ -2347,6 +2352,26 @@ ${after}
         'const Alias = Pet; Alias.rename.nonGrantable = true;',
         'rename',
         'Alias.rename.nonGrantable = true',
+      ],
+      [
+        'let op, C; C = Pet; op = C.rename; op.nonGrantable = true;',
+        'rename',
+        'op.nonGrantable = true',
+      ],
+      [
+        "const { rename: { set: s = {} } } = Pet; s.a = 'y';",
+        'rename',
+        "s.a = 'y'",
+      ],
+      [
+        '(other ?? Pet.rename).nonGrantable = true;',
+        'rename',
+        '(other ?? Pet.rename).nonGrantable = true',
+      ],
+      [
+        '(Object as any).assign?.(Pet.rename, {});',
+        'rename',
+        '(Object as any).assign?.(Pet.rename, {})',
       ],
     ]) {
       assert.deepEqual(await read('', code), [[name, change]], code);
@@ -2394,7 +2419,67 @@ ${after}
       await read(uses, 'register(SET); LIST.map(String);', before),
       [],
     );
+    assert.deepEqual(
+      await read(
+        '@operation static use = { base: "create", of: TYPE };',
+        'TYPE.label = "x";',
+        'class Other extends CardDef {} const TYPE = Other;',
+      ),
+      [],
+      'a class the declaration names is not part of it',
+    );
   },
+
+  'follows an operation through more variables than the stack has room for':
+    async (assert) => {
+      let count = 12_000;
+      let names = Array.from({ length: count }, (_, i) => `a${i}`);
+      let source = `import { CardDef } from '@cardstack/base/card-api';
+import { operation } from '@cardstack/base/operations';
+export class Pet extends CardDef {
+  @operation static rename = { base: 'transform' };
+}
+const a0 = Pet.rename;
+${names
+  .slice(1)
+  .map((name, i) => `const ${name} = a${i};`)
+  .join('\n')}
+a${count - 1}.nonGrantable = true;
+`;
+      let ir = await parseModuleIR('https://realm/pet.gts', source);
+      let [{ span }] = ir.unread;
+      assert.strictEqual(
+        source.slice(span.start, span.end),
+        `a${count - 1}.nonGrantable = true`,
+      );
+    },
+
+  'records a change to a static that may be inherited from another module':
+    async (assert) => {
+      let source = `import { Pet } from './pet';
+export class Dog extends Pet {
+  static { this.rename.nonGrantable = true; }
+  static { super.close.label = 'x'; }
+  static label = this.rename.label;
+}
+Dog[name].label = 'y';
+`;
+      let ir = await parseModuleIR('https://realm/dog.gts', source);
+      assert.deepEqual(ir.unread, []);
+      assert.deepEqual(
+        new Map(
+          ir.classes[0].inheritedChanges!.map(({ name, span }) => [
+            name,
+            source.slice(span.start, span.end),
+          ]),
+        ),
+        new Map([
+          ['rename', 'this.rename.nonGrantable = true'],
+          ['close', "super.close.label = 'x'"],
+          [undefined, "Dog[name].label = 'y'"],
+        ]),
+      );
+    },
 
   'reads primitives, serializer names and serialization overrides': async (
     assert,

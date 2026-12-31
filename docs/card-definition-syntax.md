@@ -1536,7 +1536,7 @@ export class WorkEmailField extends FieldDef {
 
 A declaration is an object literal on a static property. Its values are literals, class names, `params(…)`, `actor()`, `instance(…)`, `realmConfig(…)`, `card(…)`, `linkTo(…)` and the `bxl` tag, all imported from `@cardstack/base/operations`. Where a class name goes, `() => Name` works too, and an operation needs it to name its own class or one declared later in the module. It may use a constant that the module declares above it, if that constant's value follows the same rules. Any other call or expression is rejected.
 
-The declaration has to say everything about the operation. Code elsewhere in the module that changes it is rejected, whether it is in a static block or after the class: a property set on it, or `Object.assign(Ticket.reset, …)`. So is code that changes an object or a list a constant holds, when the declaration uses that constant. Reading a value from an operation is fine.
+The declaration has to say everything about the operation. Code elsewhere in the module that changes it is rejected, whether it is in a static block or after the class: a property set on it, or `Object.assign(Ticket.reset, …)`. So is code that changes an object or a list a constant holds, when the declaration uses that constant. A subclass that changes an operation it inherits is rejected too: declare the operation again in the subclass instead. Reading a value from an operation is fine.
 
 **Allowed**
 

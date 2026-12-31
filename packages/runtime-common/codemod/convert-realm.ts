@@ -18,7 +18,7 @@ import {
   importedTargets,
   type ImportedTargets,
 } from '../definition-resolver/imported-targets.ts';
-import { contains } from '../definition-resolver/reasons.ts';
+import { classesWith, contains } from '../definition-resolver/reasons.ts';
 import { DefinitionInspector } from '../definition-resolver/resolve.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ClassIR, ModuleIR, Span } from '../module-ir/types.ts';
@@ -474,12 +474,12 @@ function addReason(
 // The definition a span is in, and its field. An `enumField(…)` written as a
 // field's type has a class of its own in the IR, inside that field.
 function placeOf(
-  { classes }: ModuleIR,
+  ir: ModuleIR,
   span: Span,
 ): { definition: string; field?: string } | undefined {
-  let [outermost] = classes
-    .filter((cls) => contains(cls.span, span))
-    .sort((a, b) => a.span.start - b.span.start || b.span.end - a.span.end);
+  let [outermost] = classesWith(ir, { span }).sort(
+    (a, b) => a.span.start - b.span.start || b.span.end - a.span.end,
+  );
   return (
     outermost && {
       definition: outermost.local,

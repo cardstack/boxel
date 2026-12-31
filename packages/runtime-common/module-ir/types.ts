@@ -111,6 +111,12 @@ export interface ClassIR {
   serializerName?: string | Unread;
   overrides: ('serialize' | 'deserialize' | 'queryableValue' | 'formatQuery')[];
   span: Span;
+  // Code that changes a static the class may inherit from another module, as
+  // `static { this.rename.nonGrantable = true; }` does. Only the resolver, which
+  // reads the parent, can tell whether it is an operation, so there is no
+  // marker. `name` is absent when the parser can't read it, and the whole list
+  // when it is empty.
+  inheritedChanges?: { name?: string; span: Span }[];
 }
 
 export interface FieldIR {
