@@ -213,7 +213,7 @@ One row per URL a job checked, appended.
 | `differences`                  | Mismatching column and JSON path per difference, with its allowed-difference code; paths and codes only, never values                           |
 | `browser_generation`           | Generation of the committed `boxel_index` row the check read                                                                                    |
 | `browser_cost_ms`              | That row's index visit round trip, `diagnostics.indexVisitClientMs.indexVisit`: the browser indexer's per-card cost                             |
-| `node_cost_ms`                 | The Node indexer's time from reading the file to having the row, `node_visit.totalMs`; null when the check ended before the visit               |
+| `node_cost_ms`                 | The Node indexer's time from waiting for the file to having the row, `node_visit.totalMs`; null when the check ended before the visit           |
 | `node_visit`                   | Where that time went ("Where a slow Node row spent its time", below)                                                                            |
 | `failed_fields`                | The formulas that failed in Node, each `{ field, limit? }`, where `limit` is the limit it went over; never the message, which can quote a value |
 | `indexer_version`              | The Node indexer's build hash; null in rows with reason `node-producer-unavailable`                                                             |
@@ -443,25 +443,27 @@ A file that couldn't be fetched (a timeout, a 5xx, a refused session) also reads
 
 The Node producer (`NodeIndexVisitProducer`, `packages/runtime-common/node-indexer/index-visit.ts`) reports a breakdown of each file it visits as `diagnostics.nodeVisit` (`NodeIndexVisitTimings`). The browser's rows have none. A shadow job keeps it in `shadow_index.node_visit`. No index pass runs the producer yet, so no `boxel_index` row holds one. The `.node.json` files of a row-parity test's dump (below) have one too.
 
-| Key                                  | Meaning                                                                                                                                       |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `totalMs`                            | From the start of the file's read to the row being ready                                                                                      |
-| `fileReadMs`                         | The whole read stage: the file's bytes, its created-at time and recorded hash from the database, and parsing its JSON                         |
-| `diskReadMs`                         | The part of `fileReadMs` that read the file from the realms' volume: opening it, its stats and its bytes. Absent when the file came over HTTP |
-| `definitionsMs`                      | Looking up definitions and the modules behind them                                                                                            |
-| `definitionHits`, `definitionMisses` | Definitions that were ready, from the cache or an earlier visit of the pass, and those the visit waited to have built                         |
-| `evaluationMs`                       | Running the formulas of the card's computed fields, and of the linked cards' that it reads                                                    |
-| `evaluations`, `memoHits`            | Computed fields evaluated, and reads of one that an earlier evaluation in the pass answered                                                   |
-| `linksMs`, `linkLoads`               | Reading linked cards and files and checking the links nothing reads, and how many were read, without those an earlier visit had read          |
-| `fileExtractMs`                      | The file row's extract                                                                                                                        |
+| Key                                  | Meaning                                                                                                                                                                                      |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `totalMs`                            | From the visit being ready for its file to the row being ready. A read made ahead, during earlier visits, counts only as `readWaitMs`                                                        |
+| `readWaitMs`                         | From the job turning to the file to the visit starting, in whole milliseconds: the wait for the file's read, and what the process did for other files' reads meanwhile, such as parsing them |
+| `fileReadMs`                         | The read stage, waited for or not: the file's bytes and parsing its JSON. It can be more than `totalMs`. For a file read before its chunk began, it has only what was left of the read       |
+| `diskReadMs`                         | Reading the file from the realms' volume: opening it, its stats and its bytes. Absent when the file came over HTTP                                                                           |
+| `definitionsMs`                      | Looking up definitions and the modules behind them                                                                                                                                           |
+| `definitionHits`, `definitionMisses` | Definitions that were ready, from the cache or an earlier visit of the pass, and those the visit waited to have built                                                                        |
+| `evaluationMs`                       | Running the formulas of the card's computed fields, and of the linked cards' that it reads                                                                                                   |
+| `evaluations`, `memoHits`            | Computed fields evaluated, and reads of one that an earlier evaluation in the pass answered                                                                                                  |
+| `linksMs`, `linkLoads`               | Reading linked cards and files and checking the links nothing reads, and how many were read, without those an earlier visit had read                                                         |
+| `fileExtractMs`                      | The file row's extract                                                                                                                                                                       |
 
-The phases don't overlap: `linksMs` leaves out the linked cards' definitions, and `evaluationMs` leaves out the links and definitions a formula waited for. The rest of `totalMs` is reading the card's stored fields, serializing it, its search doc and its dependencies.
+The phases don't overlap, and `fileReadMs` isn't one of them; `readWaitMs` is. `linksMs` leaves out the linked cards' definitions, and `evaluationMs` leaves out the links and definitions a formula waited for. The rest of `totalMs` is reading the card's stored fields, serializing it, its search doc and its dependencies.
 
 A realm's shadow checks, slowest first. For the rows an index pass writes with the Node producer, read `diagnostics->'nodeVisit'` in `boxel_index` in place of `node_visit`:
 
 ```sql
 SELECT url, verdict,
-       (v->>'totalMs')::numeric AS total_ms, (v->>'fileReadMs')::numeric AS file_read_ms,
+       (v->>'totalMs')::numeric AS total_ms, (v->>'readWaitMs')::numeric AS read_wait_ms,
+       (v->>'fileReadMs')::numeric AS file_read_ms,
        (v->>'definitionsMs')::numeric AS definitions_ms, v->>'definitionMisses' AS built,
        (v->>'evaluationMs')::numeric AS evaluation_ms, v->>'evaluations' AS evaluations, v->>'memoHits' AS memo_hits,
        (v->>'linksMs')::numeric AS links_ms, v->>'linkLoads' AS link_loads,
@@ -473,8 +475,10 @@ SELECT url, verdict,
 
 A card's `instance` and `file` rows come from one visit and hold the same breakdown. Read the largest phase:
 
-- **`fileReadMs`:** with no `diskReadMs`, the file came from the realm server over HTTP, and most of the time is that request ("Where a visit reads its file from", below). With a `diskReadMs` that is most of it, the volume was slow. Otherwise it went to the two database lookups, or to parsing a large card.
-- **`definitionsMs` with `definitionMisses` above 0:** the pass's first card of a type pays for building its definitions. With 0 misses, the time went to reading definitions or modules the cache already held.
+- **`readWaitMs`:** the shadow job holds or reads up to 24 files, the one it visits included (`readAhead`, `packages/runtime-common/shadow-index/check-rows.ts`), in chunks of 50. The first file of a job has nothing ahead of it, so it waits for its whole read. A later chunk's first 12 files are read while the chunk before it is compared (`startReading`), so their `fileReadMs` can be less than their `diskReadMs`, and turning their bytes into text isn't in any `totalMs`. One whose card has an error row is read again once its chunk begins. A wait on most files means reads take longer than the visits before them. A wait beside a small `fileReadMs` was spent parsing other files, which large ones make long. `fileReadMs` says how long: with no `diskReadMs`, the file came from the realm server over HTTP, and most of the time is that request ("Where a visit reads its file from", below). With a `diskReadMs` that is most of it, the volume was slow. Otherwise it went to parsing a large card, or to waiting for a visit to give up the thread.
+- **Rows with no `readWaitMs`:** they were checked by an indexer that read each file at its visit. Their `totalMs` has all of `fileReadMs`, so don't compare their cost ratio with later rows'.
+- **`definitionsMs` with `definitionMisses` above 0:** the pass's first card of a type pays for building its definitions. With 0 misses, the time went to reading definitions or modules the cache already held. Each chunk of 50 files reads those its cards had among their `deps` when they were last indexed, together, when the first is needed (`ExpectedModules`, `node-definitions.ts`). A module whose indexed version the worker has already parsed isn't read again, unless its realm is archived. So a worker that has just started is slower here, and so is a card that needs a module it didn't depend on before.
+- **The rest, on the first card of a type:** working out which modules decide the type (`ModuleGraph`, `node-indexer/index-deps.ts`), which reads the type's JavaScript computed fields. The worker keeps the answer until one of those modules changes. On every other card the rest is mostly under 1 ms.
 - **`linksMs` with a high `linkLoads`:** the card's formulas or searchable routes read many cards. With a low count, one read was slow, which for a card on another server is a request to it.
 - **`evaluationMs`:** a formula is expensive, or many run. Evaluation runs on the worker's own thread, so other work there is in it too.
 - **`fileExtractMs`:** a large file, or an extractor that is slow on its type; "Node file extract by file type" shows which. Compressed content is inflated up to a cap (`inflate`, `packages/runtime-common/file-extract/inflate.ts`): an Office part or a WOFF table past its cap is left unread, and a PDF whose object streams pass theirs is read no further. The file's row then lacks those facts, on both sides.

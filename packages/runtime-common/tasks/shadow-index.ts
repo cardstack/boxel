@@ -53,6 +53,7 @@ import {
 import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
 import { deleteFailuresOfMissingCards } from '../node-definitions/row-history.ts';
 import type {
+  EarlyReads,
   NodeVisitSettings,
   RowCheck,
   RowCheckContext,
@@ -488,8 +489,13 @@ async function checkAndRecordRows(
   });
   // Loaded when a job needs it: it brings the module parser, and it can't be
   // evaluated before the package's index, which loads this file.
-  let { checkRows } = await import('../shadow-index/check-rows.ts');
+  let { checkRows, startReading } =
+    await import('../shadow-index/check-rows.ts');
   let overHTTP = taskArgs.getReader(fetch, realmURL);
+  // Made for each chunk, so that a realm archived while the job runs stops being
+  // read from disk (ADR 078 §1.1).
+  let makeReader = async () =>
+    (await taskArgs.readFromDisk?.(realmURL, overHTTP)) ?? overHTTP;
   let context: Omit<RowCheckContext, 'reader'> = {
     dbAdapter,
     virtualNetwork,
@@ -507,16 +513,40 @@ async function checkAndRecordRows(
         error,
       ),
   };
-  for (let chunk of chunksOf(urls, CHECK_CHUNK_SIZE)) {
+  let chunks = chunksOf(urls, CHECK_CHUNK_SIZE);
+  let nextReads:
+    | Promise<{ earlyReads: EarlyReads; isFromDisk: boolean }>
+    | undefined;
+  for (let [i, chunk] of chunks.entries()) {
     if (!beforeEach()) {
       break;
     }
     let startedAt = Date.now();
-    // Made for each chunk, so that a realm archived while the job runs stops
-    // being read from disk (ADR 078 §1.1).
-    let reader =
-      (await taskArgs.readFromDisk?.(realmURL, overHTTP)) ?? overHTTP;
-    let { checks, failed } = await checkRows(chunk, { ...context, reader });
+    let reader = await makeReader();
+    let { earlyReads, isFromDisk } = (await nextReads) ?? {};
+    nextReads = undefined;
+    if (isFromDisk && reader === overHTTP) {
+      await earlyReads?.dropAllBut(new Set());
+      earlyReads = undefined;
+    }
+    let { checks, failed } = await checkRows(chunk, {
+      ...context,
+      reader,
+      earlyReads,
+      // The next chunk's first files are read while this one's rows are
+      // compared, so that its first visit doesn't wait for a whole read.
+      onFilesRead() {
+        let next = chunks[i + 1];
+        if (next) {
+          nextReads = makeReader().then(async (reader) => ({
+            earlyReads: await startReading(next, { ...context, reader }),
+            isFromDisk: reader !== overHTTP,
+          }));
+          // The next chunk hears of it.
+          nextReads.catch(() => {});
+        }
+      },
+    });
     done.checkMs += Date.now() - startedAt;
     done.failed += failed;
     // Made once the snapshot is closed, since it can wait on a tab for minutes.
