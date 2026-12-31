@@ -555,7 +555,7 @@ const translates: Record<string, Translates> = {
         this.days.map((day) => day.split('-').map(Number)).map(([y, m]) => y * 12 + m),
       ];
     }`,
-    bxl: '[if .rows == null then null else [(.rows | to_entries[]) as {key: $i, value: $item} | (js_spread($item)) as $list | (js_index($list; 0)) as $v_label | (js_index($list; 1)) as $amount | js_mul(if $amount == null then $i else $amount end; 2)] end, js_length(if .rows == null then null else [.rows[] as $item_2 | if js_truthy((js_spread($item_2)) as $list_2 | (js_index($list_2; 1)) as $amount_2 | $amount_2) then $item_2 else empty end] end), if .rows == null then null else first((.rows[] as $item_3 | if (js_spread($item_3)) as $list_3 | (js_index($list_3; 0)) as $v_label_2 | ($v_label_2 == "b") then $item_3 else empty end), null) end, if .rows == null then null else reduce .rows[] as $item_4 (0; . as $sum | (js_spread($item_4)) as $list_4 | (js_index($list_4; 1)) as $amount_3 | js_add($sum; if $amount_3 == null then 0 else $amount_3 end)) end, ((js_spread(.rows)) as $list_5 | js_sort($list_5; [$list_5[] as $item_5 | [((js_index(js_spread($item_5 // []); 1)) as $value | if $value == null then 0 else $value end)]]; "b - a")), ((js_spread(.none)) as $list_6 | js_sort($list_6; [$list_6[] as $item_6 | [((js_index(js_spread($item_6 // []); 0)) as $value_2 | if $value_2 == null then 0 else $value_2 end)]]; "a - b")), if .days == null then null else [[.days[] as $day | ((js_split($day; "-")) as $list_7 | if $list_7 == null then null else [$list_7[] as $item_7 | js_number($item_7)] end)][] as $item_8 | (js_spread($item_8)) as $list_8 | (js_index($list_8; 0)) as $y | (js_index($list_8; 1)) as $m | js_add(js_mul(if $y == null then nan else $y end; 12); if $m == null then nan else $m end)] end]',
+    bxl: '[if .rows == null then null else [(.rows | to_entries[]) as {key: $i, value: $item} | (js_spread($item)) as $list | (js_index($list; 0)) as $v_label | (js_index($list; 1)) as $amount | js_mul(if $amount == null then $i else $amount end; 2)] end, js_length(if .rows == null then null else [.rows[] as $item_2 | if js_truthy((js_spread($item_2)) as $list_2 | (js_index($list_2; 1)) as $amount_2 | $amount_2) then $item_2 else empty end] end), if .rows == null then null else first((.rows[] as $item_3 | if (js_spread($item_3)) as $list_3 | (js_index($list_3; 0)) as $v_label_2 | ($v_label_2 == "b") then $item_3 else empty end), null) end, if .rows == null then null else reduce .rows[] as $item_4 (0; . as $sum | (js_spread($item_4)) as $list_4 | (js_index($list_4; 1)) as $amount_3 | js_add($sum; if $amount_3 == null then 0 else $amount_3 end)) end, ((js_spread(.rows)) as $list_5 | if ($list_5 | length) < 2 then $list_5 else js_sort($list_5; [$list_5[] as $item_5 | [((js_index(js_spread($item_5); 1)) as $value | if $value == null then 0 else $value end)]]; "b - a") end), ((js_spread(.none)) as $list_6 | if ($list_6 | length) < 2 then $list_6 else js_sort($list_6; [$list_6[] as $item_6 | [((js_index(js_spread($item_6); 0)) as $value_2 | if $value_2 == null then 0 else $value_2 end)]]; "a - b") end), if .days == null then null else [[.days[] as $day | ((js_split($day; "-")) as $list_7 | if $list_7 == null then null else [$list_7[] as $item_7 | js_number($item_7)] end)][] as $item_8 | (js_spread($item_8)) as $list_8 | (js_index($list_8; 0)) as $y | (js_index($list_8; 1)) as $m | js_add(js_mul(if $y == null then nan else $y end; 12); if $m == null then nan else $m end)] end]',
     inputs: [
       {
         rows: [['a', 1], ['b', 5, 9], ['c'], ['b', null]],
@@ -563,6 +563,37 @@ const translates: Record<string, Translates> = {
         days: ['2026-05', '2026', ''],
       },
       { rows: [], none: [], days: [] },
+    ],
+  },
+  'list patterns in a comparator, which a list of one item never calls': {
+    source:
+      'function() { return [...this.rows].sort(([a], [b]) => (a ?? 0) - (b ?? 0)); }',
+    bxl: '((js_spread(.rows)) as $list | if ($list | length) < 2 then $list else js_sort($list; [$list[] as $item | [((js_index(js_spread($item); 0)) as $value | if $value == null then 0 else $value end)]]; "a - b") end)',
+    inputs: [[5], [{}], [true], [null], [[3]], [], [[2], [1]], ['b', []]].map(
+      (rows) => ({ rows }),
+    ),
+  },
+  'properties of a name in a list pattern': {
+    source: `function() {
+      const [first] = this.people;
+      return [\`Hi \${first.name}\`, first.pets[0] + '!', first.address.zip * 2];
+    }`,
+    bxl: '(js_spread(.people)) as $list | (js_index($list; 0)) as $first | ["Hi \\(js_string($first.name))", js_add(js_index($first.pets; 0); "!"), js_mul($first.address.zip; 2)]',
+    inputs: [
+      { people: [{ name: 'Mango', pets: ['Paper'], address: { zip: 5 } }] },
+    ],
+  },
+  'a list pattern of a list the body writes out': {
+    source: `function() {
+      const [a, b] = [this.n, this.s];
+      const [x, y] = this.n > 2 ? [a, 1] : [3, a, 5];
+      return [a * 2, \`\${b}\`, x - y];
+    }`,
+    bxl: '[.n, .s] as $list | (js_index($list; 0)) as $a | (js_index($list; 1)) as $b | (if js_lt(2; .n) then [$a, 1] else [3, $a, 5] end) as $list_2 | (js_index($list_2; 0)) as $x | (js_index($list_2; 1)) as $y | [js_mul($a; 2), "\\(js_string($b))", js_sub($x; $y)]',
+    inputs: [
+      { n: 3, s: 'x' },
+      { n: null, s: null },
+      { n: 1, s: 4 },
     ],
   },
   'a branch that falls through to the statements after it': {
@@ -3848,6 +3879,22 @@ const rejectsHelpers: Record<
       ['computed-member', 'q'],
     ],
   },
+  'a name in a list pattern whose null may be a real one, or that joins text': {
+    modules: { card: '' },
+    source: `function () {
+      const [a] = [this.ok ? 1 : null].slice(); const [, b] = this.s.split('-'); const [m] = this.xs.map(Number);
+      const [p] = this.people; const [x, , z] = this.ok ? [this.n, 1] : [this.n, 1, 2];
+      return [a * 2, m + (b + 1), m + this.n, \`\${p?.name}\`, p?.address.zip * 2, z * 2];
+    }`,
+    reasons: [
+      ['computed-member', 'a'],
+      ['computed-member', 'm'],
+      ['computed-member', 'm'],
+      ['computed-member', 'p?.name'],
+      ['computed-member', 'p?.address.zip'],
+      ['computed-member', 'z'],
+    ],
+  },
   'a list whose items a lookup may not have found, given to a helper': {
     modules: {
       card: `const T = { a: 1 };
@@ -6410,6 +6457,11 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
         'try { return 1; } catch { return 2; } finally { this.d; }',
       ],
     ],
+  },
+  '=== between names of list patterns, whose nulls may differ': {
+    source:
+      'function() { const [a] = this.xs, [b] = this.ys; return a === b; }',
+    reasons: [['equality-without-literal', 'a === b']],
   },
   'an async callback, a default and a nested list pattern': {
     source:

@@ -522,6 +522,8 @@ export interface Held {
   scalar?: 'number' | 'any';
   // What is known of a list's items.
   items?: Held;
+  // How many items a list the body writes out is sure to have.
+  atLeast?: number;
 }
 
 // The parts of a list method's result, kept so the next method in the chain
@@ -2792,9 +2794,7 @@ class Translator {
     let bindings: string[] = [];
     let source = base;
     if (!bind) {
-      // The names are a comparator's, which JavaScript never calls for a list of
-      // one item, so there a `null` item is no error.
-      source = call('js_spread', { ...base, code: `${base.code} // []` });
+      source = call('js_spread', base);
     } else if (!isList(base) || !base.cheap) {
       source = this.variable('list', base);
       bindings.push(
@@ -3258,6 +3258,7 @@ class Translator {
     return {
       ...list(`[${codes.join(', ')}]`, hides),
       items: items.length > 0 ? items.reduce(either) : undefined,
+      atLeast: elements.filter(({ type }) => type !== 'SpreadElement').length,
     };
   }
 
@@ -3358,7 +3359,13 @@ class Translator {
     if (!node.optional) {
       this.throwsOnNull(node, base);
     }
-    let value = this.property(base, key, node.property, node.optional);
+    let value = this.property(
+      base,
+      key,
+      node.property,
+      node.optional,
+      isOptional(node),
+    );
     let skipped = this.skippedWhen(node, base);
     return {
       ...value,
@@ -3369,12 +3376,14 @@ class Translator {
   }
 
   // The property of a value that `node` names. JavaScript gives `undefined` for
-  // one of `null` only when the read is `optional`, and throws otherwise.
+  // one of `null` only when the read is `optional`, or `skippable` by a `?.`
+  // before it, and throws otherwise.
   private property(
     value: Out,
     key: string | number,
     node: t.Node,
     optional: boolean | null = false,
+    skippable = false,
   ): Out {
     if (!value.among) {
       let item = typeof key === 'number' ? value.items : undefined;
@@ -3385,7 +3394,7 @@ class Translator {
         ...(typeof key === 'number'
           ? { omitted: true, unset: true, path: undefined }
           : {}),
-        missing: value.missing || item?.missing || !!item?.among,
+        missing: (skippable && value.missing) || item?.missing || !!item?.among,
       };
     }
     if (value.among.some((held) => inherits(held, key))) {
@@ -4421,7 +4430,8 @@ class Translator {
     if (!value.cheap) {
       value = this.bindList(value, bindings);
     }
-    let [first] = parameters(helper?.node ?? fn);
+    let params = parameters(helper?.node ?? fn);
+    let [first] = params;
     let item = {
       ...this.parameter(first, 'item', hidesUndefined(value)),
       ...items,
@@ -4434,10 +4444,13 @@ class Translator {
       return NULL;
     }
     let { keys, order } = comparator;
-    let code = bound(
-      bindings,
-      `js_sort(${value.code}; [${term(value)}[] as ${item.code} | [${keys.join(', ')}]]; ${stringLiteral(order)})`,
-    );
+    let ordered = `js_sort(${value.code}; [${term(value)}[] as ${item.code} | [${keys.join(', ')}]]; ${stringLiteral(order)})`;
+    if (params.some(({ type }) => type === 'ArrayPattern')) {
+      // JavaScript never calls the comparator for fewer than two items, so one
+      // that isn't a list is no error.
+      ordered = `if (${value.code} | length) < 2 then ${value.code} else ${ordered} end`;
+    }
+    let code = bound(bindings, ordered);
     return sorted(bindings.length > 0 ? `(${code})` : code);
   }
 
@@ -5905,9 +5918,9 @@ function isOptional(node: t.Node): boolean {
 }
 
 function heldOf(value: Held | Out): Held {
-  let { among, missing, omitted, unset, path, items } = value;
+  let { among, missing, omitted, unset, path, items, atLeast } = value;
   let scalar = scalarOf(value);
-  return { among, missing, omitted, unset, path, scalar, items };
+  return { among, missing, omitted, unset, path, scalar, items, atLeast };
 }
 
 // `Held.scalar` of a value. A lookup in a constant that may find nothing has
@@ -5944,6 +5957,7 @@ function either(a: Held, b: Held): Held {
         ? 'any'
         : undefined,
     items: items || others ? either(items ?? {}, others ?? {}) : undefined,
+    atLeast: Math.min(a.atLeast ?? 0, b.atLeast ?? 0) || undefined,
   };
 }
 
@@ -5990,11 +6004,15 @@ function elementsOf({ among, items }: Held): Held | undefined {
 }
 
 // What is known of the item a list pattern takes from a place in `list`, which
-// may be past the end unless `list` is a constant.
+// may be past the end unless `list` is a constant or the body writes it out.
 function heldAt(list: Out, index: number): Held {
   if (!list.among) {
+    let items = elementsOf(list);
+    if (index < (list.atLeast ?? 0)) {
+      return { ...items, path: undefined };
+    }
     return {
-      ...(list.kind === 'string' ? { scalar: 'any' } : elementsOf(list)),
+      ...(list.kind === 'string' ? { scalar: 'any' } : items),
       missing: true,
       omitted: true,
       unset: true,

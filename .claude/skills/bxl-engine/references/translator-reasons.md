@@ -220,7 +220,9 @@ that return, each in either direction and joined with `||`. Both sides must
 be the same expression of their element, so `a.n - b.m` is a `comparator`, and so
 is `a.n > b.n ? 1 : -1`, whose order for equal elements depends on the
 engine's algorithm. A comparator that is a helper is read the same way, and
-the formula holds its keys rather than a call to it.
+the formula holds its keys rather than a call to it. JavaScript never calls a
+comparator for a list of one item, so when one takes list patterns, whose keys are
+an error for an item that isn't a list, the formula tests the list's length first.
 
 A comparator can name its keys, or its result, in variables it declares first,
 as in `let at = a.n ?? 0; let bt = b.n ?? 0; return bt - at;`. One it declares
@@ -461,13 +463,18 @@ or an array or object of literals, nested to any depth. `+`, `-`, `*`, `/` and
   `find` on a constant list may find nothing, so it is such a lookup too, and
   so is a key in a `sort` comparator.
 - **A name in a list pattern may be past the end of the list,** so it is such a
-  lookup too, unless the list is a constant that is long enough. Each name reads
+  lookup too, unless the list is a constant or an array literal that is long
+  enough. Each name reads
   `js_index` on `js_spread` of the value, which gives a string's characters and
   is an error for `null`, as in JavaScript. Where the list's items are never
   `null`, as with `split` and `map(Number)`, a `null` can only be a name past the
   end, so arithmetic, `<`, `Number()`, `Math` and dates get the `NaN` that
-  JavaScript gives. Text still needs a fallback, and so does any conversion of
-  an item of a list the card holds, whose `null` may be stored.
+  JavaScript gives. `+` does only when its other side is known to be a number,
+  since it may join text: `m + Number(this.n)` translates, and `m + this.n` is a
+  `computed-member`. Text still needs a fallback, and so does any conversion of
+  an item of a list the card holds, whose `null` may be stored. A property of a
+  name, such as `first.name`, needs none, since JavaScript throws where `first`
+  is missing, but `first?.name` does.
 - **A list of lookups that may find nothing can't be sorted.** JavaScript puts
   an `undefined` element last without comparing it, and BXL holds it as `null`.
 
