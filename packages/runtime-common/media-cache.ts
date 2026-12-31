@@ -80,7 +80,9 @@ export const REALM_AUTHORITY_RENDER = '';
 
 // The `renderedAs` of a capture drawn with no session: one asked for by a
 // reader who authenticated nobody, or a card's declared capture drawn by its
-// publicly readable prerender. It draws only what anyone may read, and
+// publicly readable prerender. It draws what anyone may read, except rows a
+// search or query field fetches from a realm with no host URL, which that
+// realm draws as its own owner sees them (`docs/adr/remediation/062.md`). It
 // serves back to readers who authenticated nobody. The same spelling the
 // realm's permissions give everyone.
 export const ANONYMOUS_RENDER = '*';
