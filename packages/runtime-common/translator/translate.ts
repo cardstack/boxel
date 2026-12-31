@@ -38,7 +38,8 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // in `@cardstack/bxl`: `js_truthy` for every condition, `js_add` for `+`,
 // `js_sub`, `js_mul`, `js_div`, `js_mod` and `js_neg` for the other
 // arithmetic, `js_lt` and `js_le` for comparisons, `js_eq` for `===` without
-// a literal, `js_number` and `js_string` for `Number()` and `String()`,
+// a literal, `js_typeof` and `js_is_date` for a test of a value's type,
+// `js_number` and `js_string` for `Number()` and `String()`,
 // `js_round`, `js_floor`, `js_ceil`, `js_trunc`, `js_abs`, `js_pow`, `js_max`
 // and `js_min` for `Math`, `js_date` and `js_date_utc` for `new Date(value)`
 // and `Date.UTC`, the builtins in `GLOBAL_FUNCTIONS`, `js_index` for a numeric
@@ -759,6 +760,11 @@ const NUMBER_BUILTINS = new Set([
   'js_trunc',
 ]);
 
+// What `typeof` may be compared with: the types that neither `undefined` nor
+// `null` has, so a test for one is false for both. No BXL value is a function
+// or a symbol, so nothing answers for those.
+const TESTED_TYPES = new Set(['bigint', 'boolean', 'number', 'string']);
+
 const ARITHMETIC_BUILTINS: Record<string, string> = {
   '+': 'js_add',
   '-': 'js_sub',
@@ -1247,15 +1253,22 @@ class Translator {
               ? this.pathsRead(left, scope)
               : none;
         case '===':
-        case '!==':
+        case '!==': {
           if ((operator === '===') !== truthy) {
             return none;
+          }
+          let typeTest = this.typeTest(left, right, scope);
+          if (typeTest) {
+            return this.pathsRead(typeTest.value, scope);
           }
           return this.isEqualityLiteral(right, scope)
             ? this.pathsRead(left, scope)
             : this.isEqualityLiteral(left, scope)
               ? this.pathsRead(right, scope)
               : none;
+        }
+        case 'instanceof':
+          return truthy ? this.pathsRead(left, scope) : none;
         case '<':
         case '>':
         case '<=':
@@ -3456,6 +3469,35 @@ class Translator {
     return isNullish(node, scope) || this.constant(node, scope) === null;
   }
 
+  // The value and the type that `left === right` compares, when one side is
+  // `typeof value` and the other names a type that neither `undefined` nor
+  // `null` has.
+  private typeTest(
+    left: t.Node,
+    right: t.Node,
+    scope: Scope,
+  ): { value: t.Expression; type: string } | undefined {
+    for (let [side, other] of [
+      [unwrap(left), right],
+      [unwrap(right), left],
+    ]) {
+      if (side.type === 'UnaryExpression' && side.operator === 'typeof') {
+        let type = this.literalOrConstant(other, scope);
+        return typeof type === 'string' && TESTED_TYPES.has(type)
+          ? { value: side.argument, type }
+          : undefined;
+      }
+    }
+    return undefined;
+  }
+
+  // The operand of a type test, which answers the same for `undefined` as for
+  // `null`, and for `NaN` as for 0.
+  private typeTested(node: t.Node, scope: Scope): Out {
+    this.zeroAlike.add(unwrap(node));
+    return this.nullish(node, scope);
+  }
+
   // Records that JavaScript throws at `node` when `base` is `null`.
   private throwsOnNull(node: t.Node, base: Out): void {
     if (!isNonNull(base)) {
@@ -4857,6 +4899,16 @@ class Translator {
         ) {
           return rejectBinary('strict-nullish-equality');
         }
+        let typeTest = this.typeTest(node.left, node.right, scope);
+        if (typeTest) {
+          let operator = node.operator === '===' ? '==' : '!=';
+          let type = call('js_typeof', this.typeTested(typeTest.value, scope));
+          return {
+            code: `(${type.code} ${operator} ${stringLiteral(typeTest.type)})`,
+            kind: 'bool',
+            cheap: false,
+          };
+        }
         let hasLiteral =
           this.isEqualityLiteral(node.left, scope) ||
           this.isEqualityLiteral(node.right, scope);
@@ -4900,6 +4952,20 @@ class Translator {
           code: `(${this.nullish(other, scope).code} ${operator} null)`,
           kind: 'bool',
           cheap: false,
+        };
+      }
+      case 'instanceof': {
+        let type = unwrap(node.right);
+        if (
+          type.type !== 'Identifier' ||
+          type.name !== 'Date' ||
+          scope.has('Date')
+        ) {
+          return rejectBinary('unsupported-operator');
+        }
+        return {
+          ...call('js_is_date', this.typeTested(node.left, scope)),
+          kind: 'bool',
         };
       }
       default:

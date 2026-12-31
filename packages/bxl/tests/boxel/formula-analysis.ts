@@ -253,6 +253,15 @@ check('the length of a list, or a search of it, reads no element', () => {
   }
 });
 
+check('a test of a type reads nothing inside the value', () => {
+  for (const source of ['js_is_date(.items)', 'js_typeof(.items)']) {
+    const { reads, wholeReads, elementReads } = jqMode(source);
+    deepStrictEqual(reads, ['items'], source);
+    deepStrictEqual(wholeReads, [], source);
+    deepStrictEqual(elementReads, [], source);
+  }
+});
+
 check("an object's own length field leads to what it holds", () => {
   for (const source of [
     'js_length({length: .account}).balance',

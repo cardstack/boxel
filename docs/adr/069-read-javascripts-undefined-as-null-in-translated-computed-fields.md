@@ -37,8 +37,11 @@ an empty compound field or an index past the end of a list MUST give `null`.
 ### 1.2. The translator rejects what only `undefined` can decide
 
 The translator MUST reject a comparison whose answer depends on telling
-`undefined` from `null`, such as `=== null`, `!== undefined` and `typeof`. It
-SHOULD translate `== null` and `!= null`, which treat the two alike.
+`undefined` from `null`, such as `=== null`, `!== undefined` and
+`typeof x === 'object'` or `'undefined'`, and `typeof x` used as a value. It
+SHOULD translate a test that answers both alike: `== null`, `!= null`,
+`x instanceof Date`, and `typeof x` compared with `'string'`, `'number'`,
+`'boolean'` or `'bigint'`.
 
 It MUST also reject a call to a shared function that leaves a parameter
 `undefined`, and one whose function returns nothing on some path, unless the
@@ -57,7 +60,7 @@ array indices, of each computed field translated from JavaScript when a value
 the JavaScript saw as `undefined` reached its value. Such a value reaches it
 when a `js_*` conversion or operator takes it, or when the body returns it,
 directly or through another computed field. A value read only through `??`,
-`||` or a truthiness test MUST NOT be reported.
+`||`, a truthiness test or a type test §1.2 translates MUST NOT be reported.
 
 It MUST also report a computed field of any other kind, such as a formula its
 author wrote in BXL, when the field reads a translated one whose value an

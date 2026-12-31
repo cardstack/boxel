@@ -884,12 +884,12 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 each `getUTC…` method. For numbers and dates it also holds `js_trunc/1`,
 `js_parse_float/1`, `js_is_nan/1`, `js_is_finite/1`, `js_number_is_nan/1`,
 `js_number_is_finite/1`, `js_to_locale_string/1`, `js_date/1` and
-`js_date_utc/1`. They reproduce JavaScript's
+`js_date_utc/1`, and for a value's type `js_typeof/1` and `js_is_date/1`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
 and `min`, `v[key]` on a string, array or object, an array's
 `join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
-the number tests, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
+the number tests, `typeof v`, `v instanceof Date`, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
 and the methods they are named for,
 coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
@@ -952,6 +952,13 @@ to call them.
 - **`js_is_nan` and `js_is_finite` convert their argument; `js_number_is_nan`
   and `js_number_is_finite` don't,** as the global functions and `Number`'s
   differ.
+- **`js_typeof` of `null` is `"object"`,** as in JavaScript, but the `null` may
+  stand for an `undefined`, whose `typeof` is "undefined". So the translator
+  compares it only with `"string"`, `"number"`, `"boolean"` and `"bigint"`,
+  which neither of them has. That is also why an `undefined` that reaches only
+  `js_typeof` or `js_is_date` isn't one of the `undefinedReads`: both are in
+  `TESTS` in `undefinedReads.ts`, with `js_truthy`. `js_is_date` is true for an
+  invalid date.
 - **`js_slice`, `js_includes` and `js_index_of` take a string or an array,**
   because the translator doesn't know a value's type. `js_includes` and
   `js_index_of` refuse to look for an object in an array that holds one, which
