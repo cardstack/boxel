@@ -25057,7 +25057,9 @@ export class Realm {
       omitIncluded: read.duringPrerender,
       links: read.links,
       // A render's search keeps every format's markup, whatever the
-      // declaration withholds. What it draws becomes part of the embedding
+      // declaration withholds, unless it reaches a realm with no host URL
+      // that only its policy opens to a visitor (`admittedOnlyByPolicy`),
+      // which serves every format data-only. What it draws becomes part of the embedding
       // card's own prerendered HTML, which that card's own declarations
       // govern — and a render served a row data-only would draw the row from
       // its data under the realm's authority, baking in the same content its
