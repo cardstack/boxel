@@ -48,7 +48,8 @@ a value; `??`, `&&`,
 to the statements after them; `switch`, with cases held to the same rule as
 `===`; `try` with a `catch` that returns a value (see
 [below](#try-and-catch)); `+ - * / %` and unary `-`; `< > <= >=`; `===` and
-`!==` against a literal, or between two values that are always primitives;
+`!==` against a literal, or where one side is always a primitive (see
+[below](#-between-two-values));
 `== null` and `!= null`; `Number()`, `String()`, `Boolean()`, and
 `Math.round`, `floor`, `ceil`, `trunc`, `abs`, `pow`, `max` and `min`;
 `parseFloat`, `isNaN`, `isFinite`, `Number.isNaN`, `Number.isFinite` and
@@ -225,19 +226,45 @@ and doesn't use, or uses inside a larger expression, leaves it a `comparator`.
 
 ### `===` between two values
 
-JavaScript compares two objects by identity, which a BXL value doesn't have, so
-`===` without a literal translates only when neither side can be an object.
-That is so for arithmetic, a comparison, `!`, string building, `Number()`,
-`String()`, `Boolean()`, `Math`, `join`, `some`, `every`, `indexOf`, a
-callback's index, the number tests and formats, every date method, and every
-string method but `slice` and `split`, which may give a list, and for a
-constant, ternary, `??`, `&&` or `||` of nothing else. A field read can be an
-object, so `this.a === this.b` and `this.a + 1 === this.b` are
-`equality-without-literal`. So can what `find` gives, and a `.length`, when the
-value is an object with a field of that name. A date is an object too:
-`getTime()` gives a number to compare. `PRIMITIVE_BUILTINS` in `translate.ts`
-lists the builtins that always give a primitive; add a new one there only if it
-can never give a list or an object.
+JavaScript compares two objects by identity, which a BXL value doesn't have, and
+never finds an object equal to anything else. So `===` without a literal
+translates to `js_eq` when one side is always text, a number or a boolean,
+whatever the other holds: `String(this.a) === this.b` and
+`this.a + 1 === this.b` translate, and are `false` when `b` is an object, a list
+or a date. `!==` and a `switch` case follow the same rule.
+
+These are always a primitive: arithmetic, a comparison, `!`, string building,
+`Number()`, `String()`, `Boolean()`, `Math`, `join`, `some`, `every`,
+`indexOf`, a callback's index, the number tests and formats, every date method,
+and every string method but `slice` and `split`, which may give a list. So is a
+property read from a constant, or from an item of a constant list in `find`,
+`filter`, `some` and the like, when every value it can reach is one, and a
+ternary, `??`, `&&` or `||` of nothing else. A field read can be an object, so
+`this.a === this.b` is `equality-without-literal`. So can what `find` gives, and
+a `.length`, when the value is an object with a field of that name. A date is an
+object too: `getTime()` gives a number to compare. `PRIMITIVE_BUILTINS` in
+`translate.ts` lists the builtins that always give a primitive; add a new one
+there only if it can never give a list or an object.
+
+`null` is the exception. BXL holds `null` and `undefined` alike, so it finds an
+empty value on each side equal where JavaScript may not (ADR 069 §1.2). When
+only one side is known to be a primitive, one of the two must also never be
+empty. When both are, each can only be empty where JavaScript has `undefined`,
+which it finds equal too.
+
+| JavaScript                                 | Translates | Why                                                   |
+| ------------------------------------------ | ---------- | ----------------------------------------------------- |
+| `KINDS.find((k) => k.value === this.kind)` | yes        | when every item of `KINDS` has a `value` that is text |
+| `KINDS.find((k) => k.value === this.kind)` | no         | when an item's `value` is `null`, missing or a list   |
+| `RANK[this.k] === this.n`                  | no         | the key may not be in `RANK`, and `n` may be `null`   |
+| `(RANK[this.k] ?? -1) === this.n`          | yes        | the fallback leaves nothing empty                     |
+| `RANK[this.k] === RANK[this.j]`            | yes        | a key that isn't there is `undefined` on both sides   |
+| `this.a?.trim() === this.b`                | no         | `a` and `b` may both be empty                         |
+
+A fallback added to make a comparison translate must be a value the other side
+never holds. For a key that isn't in `RANK` and an `n` of `0`,
+`RANK[this.k] === this.n` is `false` and `(RANK[this.k] ?? 0) === this.n` is
+`true`.
 
 ### `try` and `catch`
 
@@ -498,7 +525,7 @@ again.
 | `regex-literal`                | uses a regular expression                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | A new mapping, when the backlog shows it is worth one                                                                                                                       |
 | `unsupported-literal`          | uses a bigint literal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | A rewrite                                                                                                                                                                   |
 | `loose-equality`               | uses `==` or `!=` with something other than `null` or `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Use `===` against a literal                                                                                                                                                 |
-| `equality-without-literal`     | compares two values, neither a literal nor a constant that holds one, with `===`, `!==` or a `switch` case, either of which may be an object, which JavaScript compares by identity                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | A rewrite, such as `Number(a) === Number(b)`                                                                                                                                |
+| `equality-without-literal`     | compares two values, neither a literal nor a constant that holds one, with `===`, `!==` or a `switch` case, that may both be objects, which JavaScript compares by identity, or may both be empty                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Make one side always text or a number, never empty, with a fallback the other side never holds: `(RANK[k] ?? -1) === this.n`, where `n` is never negative                   |
 | `strict-nullish-equality`      | compares with `null` or `undefined` using `===`, `!==` or a `switch`, as its value or a case, or looks for one with `includes` or `indexOf`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Use `== null`: JavaScript tells an omitted field from a stored `null`, and BXL holds both as `null`                                                                         |
 | `unsupported-operator`         | uses `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator. Unary `+` throws on a bigint where `js_number` converts it, and `**` takes two bigints where `js_pow` refuses them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | A rewrite                                                                                                                                                                   |
 | `new-expression`               | constructs an object with `new`, other than a `Date`, that isn't the field's value or isn't of its declared type; see [Compound values](#compound-values)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Return it from the body itself; URL patterns                                                                                                                                |

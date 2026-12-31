@@ -423,8 +423,8 @@ class TooLarge extends Error {}
 // always may be one.
 // `primitive` is true for a value of kind `value` that is a number, a string
 // or a boolean, or is `null` only where the JavaScript has `undefined`, so
-// `===` never compares it by identity and never tells its `null` from
-// another's.
+// `===` never compares it by identity and never tells its `null` from that of
+// another such value.
 // `number` is true for a value that is always a number, never a bigint. `list`
 // is true for a value that is always a list or `null`. `fresh` is true for a
 // value that, when it is a list, is one the body itself just built, which no
@@ -2832,7 +2832,7 @@ class Translator {
         ) {
           return `${discriminant.code} == ${value.code}`;
         }
-        if (!isPrimitive(discriminant) || !isPrimitive(value)) {
+        if (!areComparable(discriminant, value)) {
           this.reject(test!, 'equality-without-literal');
           return 'false';
         }
@@ -4802,8 +4802,8 @@ class Translator {
         // compare by value. Two non-literals could be objects, which
         // JavaScript compares by identity. `null` and `undefined` are the
         // exception: JavaScript tells an omitted field from a stored `null`,
-        // and BXL holds both as `null`. Without a literal, neither side may
-        // be an object, and `js_eq` compares them.
+        // and BXL holds both as `null`. Without a literal, `js_eq` compares
+        // two values that `areComparable`.
         if (
           this.isNullish(node.left, scope) ||
           this.isNullish(node.right, scope)
@@ -4821,7 +4821,7 @@ class Translator {
         let left = this.expression(node.left, scope);
         let right = this.expression(node.right, scope);
         if (!hasLiteral) {
-          if (!isPrimitive(left) || !isPrimitive(right)) {
+          if (!areComparable(left, right)) {
             return this.reject(node, 'equality-without-literal');
           }
           let equal: Out = { ...call('js_eq', left, right), kind: 'bool' };
@@ -5799,10 +5799,11 @@ function shallow(held: Held, depth: number): Held {
 }
 
 // `values` with one of each, so that what is known of a variable stops growing
-// once a loop has given it every value it can have.
+// once a loop has given it every value it can have. `JSON.stringify` would take
+// `Infinity` for `null`.
 function distinct(values: ConstantValue[]): ConstantValue[] {
   return [
-    ...new Map(values.map((value) => [JSON.stringify(value), value])).values(),
+    ...new Map(values.map((value) => [jqLiteral(value), value])).values(),
   ];
 }
 
@@ -6128,6 +6129,26 @@ function isPrimitive(out: Out): boolean {
     out.primitive === true ||
     // A key the table lacks is `undefined` in JavaScript.
     (out.among?.every((value) => isScalar(value) && value !== null) ?? false)
+  );
+}
+
+// Whether `===` between two values gives the same in BXL. Identity decides it
+// only for two objects, so one side that never is one is enough. A `null` on
+// each side is equal in BXL, where JavaScript may have `null` on one and
+// `undefined` on the other, unless both have it only for `undefined`.
+function areComparable(a: Out, b: Out): boolean {
+  let [isA, isB] = [isPrimitive(a), isPrimitive(b)];
+  return (isA && isB) || ((isA || isB) && (isNeverNull(a) || isNeverNull(b)));
+}
+
+// Whether a value can't be `null`, going by the constants it can be as well. A
+// callback that may end without a value gives one that is only `omitted`.
+function isNeverNull(out: Out): boolean {
+  return (
+    isNonNull(out) ||
+    (!out.missing &&
+      !out.omitted &&
+      (out.among?.every((value) => value !== null) ?? false))
   );
 }
 

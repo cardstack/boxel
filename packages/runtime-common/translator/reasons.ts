@@ -51,7 +51,7 @@ export const TRANSLATOR_REASONS = {
   'loose-equality':
     '`==` or `!=` compares with something other than `null` or `undefined`.',
   'equality-without-literal':
-    '`===`, `!==` or a `switch` case compares two non-literals, either of which may be an object, which JavaScript compares by identity.',
+    '`===`, `!==` or a `switch` case compares two non-literals that may both be objects, which JavaScript compares by identity, or may both be empty, which JavaScript may hold as `null` on one side and `undefined` on the other.',
   'strict-nullish-equality':
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` or `indexOf` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
