@@ -941,4 +941,34 @@ module(basename(import.meta.filename), function (hooks) {
       'the next read does not take the superseded refresh from memory',
     );
   });
+
+  test('a move that lands while a warm entry is being refreshed starts a refresh of its own, so one edit can compile twice', async function (assert) {
+    let { cache, state } = setup();
+    setNow(1_000_000);
+    let before = await cache.get();
+    assert.strictEqual(cache.stats.compiles, 1);
+
+    let release!: () => void;
+    state.readGate = new Promise((resolve) => (release = resolve));
+    setNow(1_003_000);
+    assert.strictEqual(
+      await cache.get(),
+      before,
+      'a read nearing the bound is answered from memory',
+    );
+    await until(() => state.reads === 2, 'the refresh it starts is under way');
+
+    state.fields = { teacherUserIds: 'contains' };
+    noteRealmIndexMoved(EDUCATION);
+    await until(() => state.reads === 3, 'the move starts a second refresh');
+    state.readGate = undefined;
+    release();
+    await until(() => cache.stats.compiles === 3, 'both refreshes compile');
+
+    let after = await cache.get();
+    assert.notStrictEqual(after, before, 'the edit is compiled');
+    assert.strictEqual(await cache.get(), after, 'and is kept');
+    assert.strictEqual(state.reads, 3, 'with no further read of the card');
+    assert.strictEqual(cache.stats.compiles, 3, 'and no further compile');
+  });
 });
