@@ -8,7 +8,8 @@ import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
 import { ContextMenu } from './context-menu';
-import type { MenuEntry, ShortcutPlatform } from '../internal/menu';
+import type { MenuEntry } from '../internal/menu';
+import type { ShortcutPlatform } from '../internal/shortcut';
 
 const PLATFORM_OPTIONS = ['apple', 'other'];
 

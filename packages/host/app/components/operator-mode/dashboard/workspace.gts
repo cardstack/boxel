@@ -737,7 +737,6 @@ export default class Workspace extends Component<Signature> {
         left: var(--_workspace-control-inset);
       }
       .menu-btn {
-        --pretui-menu-icon-color: var(--popover-foreground);
         right: var(--_workspace-control-inset);
       }
       .workspace.is-selected :is(.favorite-btn, .menu-btn),

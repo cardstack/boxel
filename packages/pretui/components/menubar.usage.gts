@@ -3,7 +3,8 @@ import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
 import { Menubar } from './menubar';
-import type { MenuEntry, ShortcutPlatform } from '../internal/menu';
+import type { MenuEntry } from '../internal/menu';
+import type { ShortcutPlatform } from '../internal/shortcut';
 import { PLATFORM_OPTIONS } from '../demo-menu';
 
 // ── Menubar ──────────────────────────────────────────────────────────────

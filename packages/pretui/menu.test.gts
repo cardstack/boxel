@@ -30,8 +30,9 @@ import {
 import { CommandPalette, fuzzyMatch, matchSegments, matchText } from './components/command-palette';
 import { Menu } from './components/menu';
 import { eq } from './helpers';
-import { ariaKeyShortcuts, formatShortcut, parseShortcut } from './internal/menu';
 import type { MenuEntry } from './internal/menu';
+import { ariaKeyShortcuts, formatShortcut, parseShortcut } from './internal/shortcut';
+import CopyIcon from '@cardstack/boxel-icons/copy';
 import { visibilityReported } from './test-support/visibility-reported';
 
 // ── 1. The safe triangle ─────────────────────────────────────────────────
@@ -862,6 +863,87 @@ module('Pretui | menu | render', function (hooks) {
     assert.strictEqual(kbd.getAttribute('aria-hidden'), 'true', 'assistive tech does not');
   });
 
+  test('a row draws its icon before the label and its check mark after it', async function (assert) {
+    let imageURL = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+    let entries: MenuEntry[] = [
+      { label: 'Component', icon: CopyIcon },
+      { label: 'Name', icon: 'copy' },
+      { kind: 'radio', group: 'g', label: 'Image', iconURL: imageURL, checked: true },
+      { kind: 'toggle', label: 'Both', icon: CopyIcon, checked: true },
+      { label: 'Neither' },
+      { kind: 'submenu', label: 'More', items: [{ label: 'Plain' }] },
+    ];
+    await render(
+      <template>
+        <Menu @items={{entries}}>
+          <:trigger as |_open toggle|>
+            <button type='button' {{on 'click' toggle}}>Open</button>
+          </:trigger>
+        </Menu>
+      </template>,
+    );
+    await click('button');
+    let iconOf = (label: string) =>
+      byLabel(label).querySelector('[data-test-pretui-menu-icon]') as HTMLElement;
+    assert.dom('svg', iconOf('Component')).exists({ count: 1 }, 'an icon component is drawn');
+    assert.dom('svg', iconOf('Name')).exists({ count: 1 }, 'so is a registry name');
+    assert.dom('svg', iconOf('Both')).exists({ count: 1 }, 'a checked row draws its icon too');
+    assert.dom('img', iconOf('Image')).hasAttribute('src', imageURL).hasAttribute('alt', '');
+    assert.dom(iconOf('Neither')).exists('a row without an icon keeps room for one').hasNoText();
+    assert.dom(iconOf('Image')).hasAttribute('aria-hidden', 'true');
+
+    let image = byLabel('Image');
+    let parts = ['icon', 'label', 'check'].map((part) => `data-test-pretui-menu-${part}`);
+    assert.strictEqual(image.dataset.check, 'on', 'the row with an image is still checked');
+    assert.deepEqual(
+      Array.from(image.querySelectorAll(parts.map((part) => `[${part}]`).join())).map((el) =>
+        parts.find((part) => el.hasAttribute(part)),
+      ),
+      parts,
+      'the icon comes before the label and the mark after it',
+    );
+
+    await triggerKeyEvent(panels()[0]!, 'keydown', 'End');
+    await triggerKeyEvent(panels()[0]!, 'keydown', 'ArrowRight');
+    assert.strictEqual(panels().length, 2, 'the submenu is open');
+    let plain = byLabel('Plain');
+    assert
+      .dom('[data-test-pretui-menu-icon], [data-test-pretui-menu-check]', plain)
+      .doesNotExist('a level with no icons or checks keeps no room for them');
+  });
+
+  test('a second line and trailing text describe an item without joining its name', async function (assert) {
+    let FileTypes: TemplateOnlyComponent = <template><ul><li>Card</li><li>Field</li></ul></template>;
+    let entries: MenuEntry[] = [
+      { label: 'Card Definition', description: 'For making apps', meta: '.GTS' },
+      { label: 'Open Code Mode', description: FileTypes },
+      { label: 'Cardstack', meta: 'READ ONLY' },
+      { label: 'Plain' },
+    ];
+    await render(
+      <template>
+        <Menu @items={{entries}}>
+          <:trigger as |_open toggle|>
+            <button type='button' {{on 'click' toggle}}>Open</button>
+          </:trigger>
+        </Menu>
+      </template>,
+    );
+    await click('button');
+    let read = (label: string, attribute: string) =>
+      byLabel(label)
+        .getAttribute(attribute)
+        ?.split(' ')
+        .map((id) => norm(document.getElementById(id)));
+    assert.deepEqual(read('Card Definition', 'aria-labelledby'), ['Card Definition']);
+    assert.deepEqual(read('Card Definition', 'aria-describedby'), ['For making apps', '.GTS']);
+    assert.deepEqual(read('Open Code Mode', 'aria-labelledby'), ['Open Code Mode']);
+    assert.deepEqual(read('Open Code Mode', 'aria-describedby'), ['CardField'], 'a component is read as its text');
+    assert.deepEqual(read('Cardstack', 'aria-labelledby'), ['Cardstack']);
+    assert.deepEqual(read('Cardstack', 'aria-describedby'), ['READ ONLY']);
+    assert.strictEqual(read('Plain', 'aria-describedby'), undefined);
+  });
+
   test('hovering a row never scrolls the page around the menu', async function (assert) {
     let state = new MenuState();
     await render(<template><MenuInShortScroller @items={{state.items}} /></template>);
@@ -1006,6 +1088,23 @@ module('Pretui | command palette | render', function (hooks) {
     await fillIn(input, 'zzzz');
     assert.strictEqual(paletteRows().length, 0, 'no rows');
     assert.ok(root().querySelector('.pal-empty'), 'and an empty state instead');
+  });
+
+  test('a description is searched and shown when it is text, and skipped when it is a component', async function (assert) {
+    let close = () => {};
+    let Details: TemplateOnlyComponent = <template>drawn details</template>;
+    let entries: MenuEntry[] = [
+      { label: 'Export', description: 'as a spreadsheet' },
+      { label: 'Open', description: Details },
+    ];
+    await render(
+      <template>
+        <CommandPalette @items={{entries}} @open={{true}} @onClose={{close}} @match='words' />
+      </template>,
+    );
+    assert.deepEqual(paletteRows().map(norm), ['Export as a spreadsheet', 'Open']);
+    await fillIn('[data-test-pretui-palette-input]', 'spreadsheet');
+    assert.deepEqual(paletteRows().map(norm), ['Export as a spreadsheet']);
   });
 
   test('a toggle keeps its mixed state in the palette', async function (assert) {

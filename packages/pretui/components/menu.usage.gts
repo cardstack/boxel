@@ -39,6 +39,15 @@ class MenuUsage extends MenuState {
               </Button>
             </:trigger>
           </Menu>
+          <Menu @items={{this.rowItems}} @label='New lot file'>
+            <:trigger as |_open toggle|>
+              <Button
+                @tone='neutral'
+                @appearance='outlined'
+                {{on 'click' toggle}}
+              >New lot file</Button>
+            </:trigger>
+          </Menu>
           <span class='menu-log'>last action:
             <strong>{{this.log}}</strong></span>
         </div>
@@ -55,7 +64,7 @@ class MenuUsage extends MenuState {
       <:api as |Args|>
         <Args.Object
           @name='items'
-          @description='The MenuNode tree. A node is {label, kbd?, icon?, disabled?, destructive?, isDefault?, needsInput?, alt?, onSelect?} plus a kind: omitted or "command", "toggle" (checked may be true/false/"mixed"), "radio" (with a group), "submenu" (with items), or "section" (a labelled group). The string "---" is a separator. The pre-rebuild MenuItemSpec shape is exactly a command node, so every existing call site still compiles.'
+          @description='The MenuNode tree. A node is {label, kbd?, icon?, iconURL?, description?, meta?, disabled?, destructive?, isDefault?, needsInput?, alt?, onSelect?} plus a kind: omitted or "command", "toggle" (checked may be true/false/"mixed"), "radio" (with a group), "submenu" (with items), or "section" (a labelled group). icon is a component or a registry name, iconURL an image drawn in its place, description a second line as text or a component, and meta quiet trailing text; both are read as a description of the item, after its name. The string "---" is a separator. The pre-rebuild MenuItemSpec shape is exactly a command node, so every existing call site still compiles.'
           @value={{this.items}}
         />
         <Args.String

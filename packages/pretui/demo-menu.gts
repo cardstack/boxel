@@ -1,9 +1,18 @@
 // Pretui — demo-menu: the `MenuState` fixture and platform options the menu usage pages share.
 import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
-import type { MenuEntry, ShortcutPlatform } from './internal/menu';
+import CopyIcon from '@cardstack/boxel-icons/copy';
+import LayoutTemplateIcon from '@cardstack/boxel-icons/layout-template';
+import type { MenuEntry } from './internal/menu';
+import type { ShortcutPlatform } from './internal/shortcut';
 
 export const PLATFORM_OPTIONS = ['apple', 'other'];
+
+const ROASTERY_ICON =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="saddlebrown"/><circle cx="8" cy="8" r="4" fill="wheat"/></svg>',
+  );
 
 /**
  * The whole taxonomy in one tree: commands with shortcuts, an ellipsis item,
@@ -17,6 +26,7 @@ export class MenuState extends GlimmerComponent {
   @tracked notes: boolean | 'mixed' = 'mixed';
   @tracked grade = 'cupping';
   @tracked pinned = false;
+  @tracked desk = 'roastery';
   @tracked log = '—';
   @tracked paletteOpen = false;
 
@@ -53,10 +63,62 @@ export class MenuState extends GlimmerComponent {
     this.grade = 'arrival';
     this.log = 'Sort: arrival date';
   };
+  openRoastery = () => {
+    this.desk = 'roastery';
+    this.log = 'Desk: Roastery';
+  };
+  openArchive = () => {
+    this.desk = 'archive';
+    this.log = 'Desk: Archive';
+  };
   sortByOrigin = () => {
     this.grade = 'origin';
     this.log = 'Sort: origin';
   };
+
+  /** what a row can show: an icon component, an image, a second line and
+   * trailing text */
+  get rowItems(): MenuEntry[] {
+    return [
+      {
+        label: 'Lot template',
+        icon: LayoutTemplateIcon,
+        description: 'For making a new kind of lot',
+        meta: '.GTS',
+        onSelect: this.ran('New lot template'),
+      },
+      {
+        label: 'Lot record',
+        icon: CopyIcon,
+        description: 'For storing one lot',
+        meta: '.JSON',
+        onSelect: this.ran('New lot record'),
+      },
+      {
+        kind: 'section',
+        label: 'Save to',
+        items: [
+          {
+            kind: 'radio',
+            group: 'desk',
+            label: 'Roastery',
+            iconURL: ROASTERY_ICON,
+            checked: this.desk === 'roastery',
+            onSelect: this.openRoastery,
+          },
+          {
+            kind: 'radio',
+            group: 'desk',
+            label: 'Archive',
+            icon: 'folder',
+            meta: 'READ ONLY',
+            checked: this.desk === 'archive',
+            onSelect: this.openArchive,
+          },
+        ],
+      },
+    ];
+  }
 
   get items(): MenuEntry[] {
     return [
