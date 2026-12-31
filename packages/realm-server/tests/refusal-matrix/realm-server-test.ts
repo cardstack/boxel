@@ -31,7 +31,6 @@ import type { RouteDescription, RouteGuard } from '../../lib/route-guards.ts';
 import {
   boxelApiResource,
   buildRegistry,
-  type OAuthRouteMethod,
 } from '../../lib/oauth-provider/registry.ts';
 import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
@@ -714,7 +713,7 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
   },
 ];
 
-const OAUTH_ROUTE_METHODS: OAuthRouteMethod[] = [
+const OAUTH_ROUTE_METHODS = [
   'GET',
   'HEAD',
   'QUERY',
@@ -734,17 +733,25 @@ const BOXEL_API_SCOPES = boxelApiResource(
 
 // The first Boxel API scope that maps the route, or `none`.
 function oauthLevelOf(route: RouteDescription): string {
+  let { name } = route;
+  if (!name) {
+    return 'none';
+  }
   let methods = route.methods.includes('*')
     ? OAUTH_ROUTE_METHODS
     : route.methods;
-  let admitting = methods.flatMap((method) => {
-    let admitted = admitsRoute(
-      BOXEL_API_SCOPES,
-      { scopes: [] },
-      { method, path: route.path },
-    );
-    return admitted.admitted ? [] : admitted.scopes;
-  });
+  let named = methods.some(
+    (method) => !name.methods || name.methods.includes(method),
+  );
+  if (!named) {
+    return 'none';
+  }
+  let admitted = admitsRoute(
+    BOXEL_API_SCOPES,
+    { scopes: [] },
+    { on: 'server', name: name.name },
+  );
+  let admitting = admitted.admitted ? [] : admitted.scopes;
   return (
     BOXEL_API_SCOPES.find(({ name }) => admitting.includes(name))?.name ??
     'none'

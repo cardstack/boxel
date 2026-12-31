@@ -48,7 +48,7 @@ import {
   setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
-import { guardOf, tagGuard } from '../lib/route-guards.ts';
+import { nameRoute, standsInFor, tagGuard } from '../lib/route-guards.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
 import type { ServerClearance, Target } from './clearance.ts';
@@ -491,25 +491,29 @@ export function serve<
   };
   // What Clear admits by: the descriptor's level, target and posture, and
   // whether the route admits OAuth callers, under the `cleared` guard tag
-  // the refusal matrix reads. The procedure's name is left out, so two
-  // procedures cleared alike share a posture.
+  // the refusal matrix reads. The procedure's name is left out of it, so two
+  // procedures cleared alike share a posture, and is the route's name
+  // instead, which an OAuth controller matches a scope's route map against.
   let { descriptor } = procedure;
-  return tagGuard(handler, {
-    guard: 'cleared',
-    options: {
-      level: descriptor.level,
-      target: descriptor.target,
-      ...descriptor.posture,
-      admitsOAuthTokens: server.oauthResource !== undefined,
-    },
-  });
+  return nameRoute(
+    tagGuard(handler, {
+      guard: 'cleared',
+      options: {
+        level: descriptor.level,
+        target: descriptor.target,
+        ...descriptor.posture,
+        admitsOAuthTokens: server.oauthResource !== undefined,
+      },
+    }),
+    { name: descriptor.name },
+  );
 }
 
 // A route `serve` runs whose failures no one worded for the caller (a
 // database that can't be read) are answered as the route answered them
 // before it moved: `answer` writes the route's own error and logs its own
 // line. Its codec leaves `failure` out, so `serve` throws each such failure
-// to here. The handler carries `serve`'s `cleared` tag.
+// to here. The handler carries `serve`'s `cleared` tag and its name.
 export function answeringFailures(
   served: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>,
   answer: (ctxt: Koa.Context, error: unknown) => Promise<void>,
@@ -521,9 +525,5 @@ export function answeringFailures(
       await answer(ctxt, error);
     }
   };
-  let guard = guardOf(served);
-  if (!guard) {
-    throw new Error('serve() returned a handler without its guard tag');
-  }
-  return tagGuard(handler, guard);
+  return standsInFor(served, handler);
 }

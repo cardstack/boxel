@@ -608,7 +608,6 @@ import {
 } from './transpile.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
-  AnonymousRouteOptions,
   Method,
   RefusedIdentity,
   RegisteredRoute,
@@ -624,7 +623,6 @@ import {
   AuthenticationError,
   AuthenticationErrorMessages,
   Router,
-  routeFlagsOf,
   SupportedMimeType,
   routedPath,
 } from './router.ts';
@@ -4201,72 +4199,37 @@ export type RequestContext = {
 };
 
 // What the realm's Clear reads of the route that answers a call: its name,
-// the route it came by, and the flags its posture generates, such as whether
-// it consumes the realm ACL's recorded outcome. The HTTP side reads them from
+// the route it came by, and its posture, such as whether it consumes the
+// realm ACL's recorded outcome. The HTTP side reads them from
 // the route it chose, before Clear; `/mcp` from the operation's posture.
 export interface RouteFacts {
   // The name the route that answers declares in its descriptor (see
   // `RouteDescriptor`), which says what the call does whichever route or
   // media type it came by. The level the call was judged at is `Cleared`'s.
   name: string;
-  consumesCoarseOutcome: boolean;
-  // The route that answers, as its router registered it, which an OAuth
-  // token's scopes are matched against (ADR 021 §1.3): a router route, or the
-  // fallback file and module serve (`path` and `mimeType` `*`). A dispatch on
-  // the request's path alone (a capture, a hashed stylesheet, a reserved or
-  // partially written path) has none, so a verified OAuth caller that reaches
-  // one, such as a tab token at a capture, is refused as on a route no scope
-  // maps.
-  route?: { method: string; mimeType: string; path: string };
+  // That descriptor's posture, which is how Clear treats its answer (see
+  // `RouteOptions`). It is read from the descriptor, never copied out of it.
+  posture: RouteOptions;
+  // The route that answers, as its router registered it: the name of the
+  // descriptor it registered under, which an OAuth token's scopes are matched
+  // against (ADR 021 §1.3), and the method and path pattern a refusal's log
+  // line and telemetry name it by. A served route's variant answers under the
+  // route that carries it. The fallback file and module serve is a route too,
+  // under its own descriptor, with the path `*`. A dispatch on the request's
+  // path alone (a capture, a hashed stylesheet, a reserved or partially
+  // written path) has none, so a verified OAuth caller that reaches one, such
+  // as a tab token at a capture, is refused as on a route no scope maps.
+  route?: { name: string; method: string; path: string };
   // The entry of `Realm.routeDescriptions` this dispatch is, where `route`
   // doesn't name it: the hashed stylesheet serve, which dispatches on its path
   // and so has no route for an OAuth token's scopes to match.
   described?: { method: string; mimeType: string; path: string };
-  coarseReadOnly?: boolean;
-  appliesArchivedSeal?: boolean;
-  // The dispatch admits a verified user the ACL refused in a realm with no
-  // policy too (see `RouteOptions.admitsVerifiedNonReaders`).
-  admitsVerifiedNonReaders?: boolean;
-  // The answer is one of the realm's operational endpoints, which an archived
-  // realm's seal lets through (see `OPERATIONAL_ENDPOINT`). The seal reads it
-  // off the dispatch that will answer, so nothing else a request for an
-  // endpoint's path could be handed to passes with it.
-  operationalEndpoint?: boolean;
   // The answer is an operational endpoint's own route, which answers a caller
   // without credentials (see `OPERATIONAL_ENDPOINT`). Only a route the router
   // dispatches the request to is one: the health probe that reaches no route
   // passes the seal as an operational endpoint, but meets the realm ACL like
   // any other read.
   answersWithoutCredentials?: boolean;
-  // What the dispatch would run for a caller who isn't signed in, where a
-  // grant could admit one: what the realm's policy has to open to such
-  // callers for it to admit them here, and how it counts against the realm's
-  // anonymous rate limit (see `AnonymousDispatch`). A dispatch without it
-  // never admits a caller who isn't signed in.
-  anonymous?: AnonymousDispatch;
-  // The dispatch takes an automation run's write into the run's overlay (see
-  // `RouteOptions.takesRunWrites`).
-  takesRunWrites?: boolean;
-  // The dispatch stages a run's write, which Clear admits only from a run
-  // acting as a direct writer (see `RouteOptions.stagesRunWrites`).
-  stagesRunWrites?: RouteOptions['stagesRunWrites'];
-  // Clear asks the read question for a `HEAD` this route answers with a
-  // read's headers (see `RouteOptions.headAsksRead`).
-  headAsksRead?: RouteOptions['headAsksRead'];
-  // Clear settles the call's write lane (see `RouteOptions.settlesWriteLane`).
-  settlesWriteLane?: true;
-  // Clear admits a verified user the ACL refused only where the realm's
-  // policy lets them update a module (see
-  // `RouteOptions.admitsOnlyModuleWriters`).
-  admitsOnlyModuleWriters?: true;
-  // Clear admits a verified user the ACL refused as it does on any route
-  // that consumes its outcome, and the route serves them only the report on
-  // a write of their own (see `RouteOptions.admitsOnlyOwnWriteReports`).
-  admitsOnlyOwnWriteReports?: true;
-  // Clear vouches for the call's session (see `RouteOptions.vouchesSession`).
-  vouchesSession?: true;
-  // Clear admits only an automation run (see `RouteOptions.admitsOnlyRuns`).
-  admitsOnlyRuns?: RouteOptions['admitsOnlyRuns'];
 }
 
 // What answers a request once it is routed and cleared: the route's facts,
@@ -5472,23 +5435,7 @@ export type DispatchDescription =
       method: Method;
       mimeType: '*';
       path: '*' | `/${typeof SCOPED_CSS_SERVING_PREFIX}*`;
-      name: string;
-      level: RequiredPermission;
-      consumesCoarseOutcome: boolean;
-      coarseReadOnly: boolean;
-      appliesArchivedSeal: boolean;
-      admitsVerifiedNonReaders: boolean;
-      operationalEndpoint: boolean;
-      aclOnly: boolean;
-      takesRunWrites: boolean;
-      stagesRunWrites?: RouteOptions['stagesRunWrites'];
-      anonymous?: AnonymousRouteOptions;
-      headAsksRead?: RouteOptions['headAsksRead'];
-      settlesWriteLane?: true;
-      admitsOnlyModuleWriters?: true;
-      admitsOnlyOwnWriteReports?: true;
-      vouchesSession?: true;
-      admitsOnlyRuns?: RouteOptions['admitsOnlyRuns'];
+      descriptor: RouteDescriptor;
     };
 
 // The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
@@ -5513,13 +5460,36 @@ type RouteChoice = { descriptor: RouteDescriptor } & (
   | { kind: 'partial-write-path'; reservedWrite?: string }
   // A creation write to a reserved path, refused with `reservedWrite`.
   | { kind: 'reserved-path'; reservedWrite: string }
-  | { kind: 'route'; matched: Route; route: RegisteredRoute }
+  | { kind: 'route'; matched: Route; route: ChosenRoute<RegisteredRoute> }
   | { kind: 'bare-probe' }
   | {
       kind: 'fallback';
-      route: { method: string; mimeType: '*'; path: '*' };
+      route: ChosenRoute<{ method: string; mimeType: '*'; path: '*' }>;
     }
 );
+
+// The route a choice came by, as its router registered it, with the name of
+// the descriptor it registered under (see `RouteFacts.route`).
+type ChosenRoute<R> = R & { name: string };
+
+// The fallback file and module serve as a route: registered for every
+// method, under the name of its own descriptor for the method's entry mode,
+// whichever descriptor the path it serves is judged under (see `UNROUTED`).
+function fallbackRoute(
+  method: string,
+): ChosenRoute<{ method: string; mimeType: '*'; path: '*' }> {
+  return {
+    name: UNROUTED[entryModeOf(method)].name,
+    method,
+    mimeType: '*',
+    path: '*',
+  };
+}
+
+// A router route as a choice names it.
+function chosenRoute(matched: Route): ChosenRoute<RegisteredRoute> {
+  return { ...matched.registered, name: matched.descriptor.name };
+}
 
 // Why a creation write to a reserved path is refused, for a choice that
 // names one (see `#runRouteFactsOf`).
@@ -5620,9 +5590,10 @@ const UNROUTED: Record<EntryMode, RouteDescriptor> = {
 // consumes the ACL's outcome, and the gate decides its read. The ACL lets
 // every `HEAD` through, so Clear asks the read question for one
 // (`RouteOptions.headAsksRead`).
+// They answer under the fallback serve's names, as any other path does.
 const UNROUTED_BYTES: Record<'head' | 'get', RouteDescriptor> = {
   head: {
-    name: 'unrouted.head',
+    name: UNROUTED.head.name,
     level: 'read',
     posture: {
       ...CONSUMES_COARSE_OUTCOME,
@@ -5634,7 +5605,7 @@ const UNROUTED_BYTES: Record<'head' | 'get', RouteDescriptor> = {
     },
   },
   get: {
-    name: 'unrouted.read',
+    name: UNROUTED.get.name,
     level: 'read',
     posture: { ...CONSUMES_COARSE_OUTCOME, anonymous: ANONYMOUS_BYTES_READ },
   },
@@ -13202,12 +13173,9 @@ export class Realm {
           },
           automation: false,
           // An `/mcp` call runs the operation's procedure, not a route: its
-          // facts are the flags the operation's posture generates, for
-          // Clear's steps to read.
-          route: {
-            name: descriptor.name,
-            ...routeFlagsOf(descriptor.posture),
-          },
+          // facts are the operation's name and posture, for Clear's steps to
+          // read.
+          route: { name: descriptor.name, posture: descriptor.posture },
         },
         { http: false, state },
       ),
@@ -13463,7 +13431,7 @@ export class Realm {
           kind: 'route',
           descriptor: matched.descriptor,
           matched,
-          route: matched.registered,
+          route: chosenRoute(matched),
         };
       }
       if (reservedWrite) {
@@ -13484,13 +13452,13 @@ export class Realm {
           kind: 'route',
           descriptor,
           matched,
-          route: matched.registered,
+          route: chosenRoute(matched),
         };
       }
       return {
         kind: 'fallback',
         descriptor,
-        route: { method: request.method, mimeType: '*', path: '*' },
+        route: fallbackRoute(request.method),
       };
     }
     // A file the realm is part-way through assembling, or one a write that
@@ -13524,7 +13492,7 @@ export class Realm {
           kind: 'route',
           descriptor: matched.descriptor,
           matched,
-          route: matched.registered,
+          route: chosenRoute(matched),
         }
       );
     }
@@ -13546,7 +13514,7 @@ export class Realm {
       descriptor: namesFile(localPath)
         ? unroutedFileDescriptor(request.method)
         : UNROUTED[entryModeOf(request.method)],
-      route: { method: request.method, mimeType: '*', path: '*' },
+      route: fallbackRoute(request.method),
     };
   }
 
@@ -13568,33 +13536,31 @@ export class Realm {
             handler: served.handle,
             descriptor: served.descriptor,
           },
-          route: matched.registered,
+          route: chosenRoute(matched),
         }
       : undefined;
   }
 
   // The facts of the route a choice names, which Clear judges the call by:
-  // its name, the route it came by, and the flags its posture generates. They
-  // are read from the choice and the path alone, so the HTTP side reads them
-  // before Clear, and `#dispatchFor` binds the answer to them once Clear has
-  // cleared the call.
+  // its name and posture, and the route it came by. They are read from the
+  // choice and the path alone, so the HTTP side reads them before Clear, and
+  // `#dispatchFor` binds the answer to them once Clear has cleared the call.
   #routeFactsOf(choice: RouteChoice): RouteFacts {
-    let { name } = choice.descriptor;
-    let flags = routeFlagsOf(choice.descriptor.posture);
+    let { name, posture } = choice.descriptor;
     switch (choice.kind) {
       case 'stylesheet':
-        return { name, ...flags, described: choice.described };
+        return { name, posture, described: choice.described };
       case 'route':
         return {
           name,
+          posture,
           route: choice.route,
-          ...flags,
-          answersWithoutCredentials: flags.operationalEndpoint,
+          answersWithoutCredentials: posture.operationalEndpoint === true,
         };
       case 'fallback':
-        return { name, route: choice.route, ...flags };
+        return { name, posture, route: choice.route };
       default:
-        return { name, ...flags };
+        return { name, posture };
     }
   }
 
@@ -13607,7 +13573,7 @@ export class Realm {
     return reservedWriteOf(choice) !== undefined
       ? {
           name: RUN_RESERVED_PATH_REFUSAL.name,
-          ...routeFlagsOf(RUN_RESERVED_PATH_REFUSAL.posture),
+          posture: RUN_RESERVED_PATH_REFUSAL.posture,
         }
       : undefined;
   }
@@ -13818,16 +13784,13 @@ export class Realm {
   async #admitsDespiteCoarseRefusal(
     source: AnonymousSource | undefined,
     requestContext: RequestContext,
-    dispatch: Pick<
-      RouteFacts,
-      'anonymous' | 'admitsVerifiedNonReaders' | 'admitsOnlyModuleWriters'
-    >,
+    { posture }: Pick<RouteFacts, 'posture'>,
   ): Promise<boolean> {
     if (this.#testOnlyCoarseAdmission && source) {
       return await this.#testOnlyCoarseAdmission(requestContext);
     }
     if (
-      dispatch.admitsVerifiedNonReaders &&
+      posture.admitsVerifiedNonReaders &&
       refusesVerifiedUser(requestContext.coarseRefusal, requestContext)
     ) {
       return true;
@@ -13835,12 +13798,12 @@ export class Realm {
     if (
       await this.#policyJudges(requestContext.coarseRefusal, requestContext)
     ) {
-      return dispatch.admitsOnlyModuleWriters
+      return posture.admitsOnlyModuleWriters
         ? await this.#policyGrantsModuleUpdate(requestContext)
         : true;
     }
-    return dispatch.anonymous && source
-      ? await this.#admitsAnonymous(source, requestContext, dispatch.anonymous)
+    return posture.anonymous && source
+      ? await this.#admitsAnonymous(source, requestContext, posture.anonymous)
       : false;
   }
 
@@ -14080,12 +14043,12 @@ export class Realm {
     let refusal = requestContext.coarseRefusal;
     let unauthenticated =
       refusal?.declined === 'acl-unauthenticated' &&
-      dispatch.consumesCoarseOutcome &&
-      !dispatch.admitsOnlyModuleWriters &&
-      !dispatch.admitsOnlyOwnWriteReports;
+      dispatch.posture.consumesCoarseOutcome &&
+      !dispatch.posture.admitsOnlyModuleWriters &&
+      !dispatch.posture.admitsOnlyOwnWriteReports;
     let unreadable =
       refusal?.declined === 'acl-insufficient' &&
-      dispatch.coarseReadOnly === true &&
+      dispatch.posture.coarseReadOnly === true &&
       requiredPermission === 'read';
     if (
       requiredPermission === 'administer' ||
@@ -14181,7 +14144,7 @@ export class Realm {
   // effect here without a restart.
   async #isSealed(dispatch: RouteFacts): Promise<boolean> {
     return (
-      !dispatch.operationalEndpoint &&
+      !dispatch.posture.operationalEndpoint &&
       (await isRealmArchived(this.#dbAdapter, new URL(this.url)))
     );
   }
@@ -14197,36 +14160,24 @@ export class Realm {
     );
   }
 
-  // Every route with its name, the level it asks for and whether it consumes
-  // the realm ACL's recorded outcome, for checking that set without reaching
-  // each route: the router's routes, the hashed stylesheet serve, then the
-  // fallback file and module serve per method. The stylesheet serve is the
-  // one path-prefix dispatch in `#chooseRoute` that consumes it; the others
+  // Every route with the descriptor it is judged under, for checking each
+  // route's name, level and posture without reaching it: the router's routes,
+  // the hashed stylesheet serve, then the fallback file and module serve per
+  // method. The stylesheet serve is the one path-prefix dispatch in
+  // `#chooseRoute` that consumes the realm ACL's recorded outcome; the others
   // consume nothing and are not listed.
   routeDescriptions(): DispatchDescription[] {
-    let describe = <
-      At extends Pick<DispatchDescription, 'method' | 'mimeType' | 'path'>,
-    >(
-      { name, level, posture }: RouteDescriptor,
-      at: At,
-    ): At & Omit<RouteDescription, 'method' | 'mimeType' | 'path'> => ({
-      ...at,
-      name,
-      level,
-      ...routeFlagsOf(posture),
-    });
     return [
       ...this.#router.routes(),
-      describe(READ_SCOPED_CSS, SCOPED_CSS_SERVE),
+      { ...SCOPED_CSS_SERVE, descriptor: READ_SCOPED_CSS },
       // The fallback serve's `GET` and `HEAD` as they answer a file, which is
       // every path but the realm's root (see `namesFile`).
-      ...ROUTER_METHODS.map((method) =>
-        describe(unroutedFileDescriptor(method), {
-          method,
-          mimeType: '*' as const,
-          path: '*' as const,
-        }),
-      ),
+      ...ROUTER_METHODS.map((method) => ({
+        method,
+        mimeType: '*' as const,
+        path: '*' as const,
+        descriptor: unroutedFileDescriptor(method),
+      })),
     ];
   }
 
@@ -17335,7 +17286,7 @@ export class Realm {
         ? admitsRoute(
             resourceScopes,
             { scopes },
-            { on: 'realm', ...dispatch.route },
+            { on: 'realm', name: dispatch.route.name },
           )
         : { admitted: false as const, scopes: [] as string[] };
       if (!admitted.admitted) {

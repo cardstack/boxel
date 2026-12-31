@@ -455,7 +455,8 @@ re-mint, while a legitimate device recovers without the user noticing.
 
 - Add a new endpoint behind `jwtMiddleware` or `identifyFederatedCaller` and the
   revocation check comes with it. It refuses OAuth tokens until a Boxel API
-  scope maps it in `lib/oauth-provider/registry.ts`; a handler a scope maps
+  scope maps its name (its procedure's descriptor's, or the one `nameRoute`
+  gives it) in `lib/oauth-provider/registry.ts`; a handler a scope maps
   reads its user through `requestUser(ctxt)`, since an OAuth caller has no
   `ctxt.state.token`. Never map a key, secure-session, token-minting or
   permissions route (ADR 021 §1.6). A handler that verifies its own token and

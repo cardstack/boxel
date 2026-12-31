@@ -6,6 +6,7 @@ import type {
   RequestContext,
   RouteFacts,
 } from '@cardstack/runtime-common/realm';
+import type { RouteOptions } from '@cardstack/runtime-common/router';
 import {
   clearRealmCall,
   type RealmClearHost,
@@ -72,18 +73,8 @@ function target(url = URL_IN_REALM): RealmTarget {
   return { url };
 }
 
-function route(flags: Partial<RouteFacts> = {}): RouteFacts {
-  return {
-    name: 'fake',
-    consumesCoarseOutcome: false,
-    coarseReadOnly: false,
-    appliesArchivedSeal: false,
-    admitsVerifiedNonReaders: false,
-    operationalEndpoint: false,
-    aclOnly: false,
-    takesRunWrites: false,
-    ...flags,
-  } as RouteFacts;
+function route(posture: RouteOptions = {}): RouteFacts {
+  return { name: 'fake', posture };
 }
 
 function refusal(reason: Refusal['reason']['code'], kind = 'final'): Refusal {
