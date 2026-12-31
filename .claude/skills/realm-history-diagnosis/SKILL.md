@@ -39,7 +39,7 @@ There is no metrics endpoint. Every rate and percentile is taken over the log li
 ## Access: who can run what
 
 - **Reads** (Loki, the read-only database, CloudWatch, the EFS browser) go through the `aws-access` skill's `boxel-claude-readonly` session and the `tail-logs` skill. Read those first.
-- **Writes** (`scripts/enable.ts`, `UPDATE realm_history_state`, `scripts/restore.ts`, a forced deployment) need the operator's own AWS profile (`cardstack-mfa` for staging, `cardstack_prod-mfa` for production) and ECS Exec into the realm-historian container, where the package is `/realm-server/packages/realm-historian` and the `PG*` variables reach the database. RESTORING.md defines the `hx` helper for this; it is written for staging, and in production uses the `cardstack_prod-mfa` profile, the `production` cluster and the `boxel-realm-historian-production` service. Claude's read-only role can't do any of it, and must not try another way: hand the command to the operator.
+- **Writes** (`scripts/enable.ts`, `UPDATE realm_history_state`, `scripts/restore.ts`, a forced deployment) need the operator's own AWS profile (`cardstack-mfa` for staging, `cardstack_prod-mfa` for production) and ECS Exec into the realm-historian container, where the package is `/realm-server/packages/realm-historian` and the `PG*` variables reach the database. RESTORING.md defines the `hx` helper for this; it is written for staging, and in production uses the `cardstack_prod-mfa` profile, the `production` cluster and the `boxel-realm-historian-production` service. Claude's read-only role can't do any of it, and must not try another way: hand the command to the operator. `hx` runs ECS Exec with `--interactive`: from a shell with no terminal and stdin at `/dev/null` it exits at once with `Cannot perform start session: EOF` while the command still runs to the end unseen, so check the state before retrying one that failed that way, and keep stdin open when running it from a script (`hx '<command>' < <(sleep 900)`).
 - **SQL writes**: the container has no `psql`. Run each statement, such as clearing a stall or asking for a sweep, through the package's own database adapter, with `hx`, from the package directory:
 
   ```sh
@@ -183,7 +183,7 @@ Recording reaches an environment in this order, and staging finishes every step,
 
 - The [alerts](#alerts) are provisioned in the environment and post to its `alarms-<env>-internal` channel. Watch the dashboard as well during every step: "recording behind" fires only once a write has waited 30 minutes.
 - Pull a baseline of realm-serving latency and EFS IO for the same hours on an earlier day ([What to watch](#what-to-watch-between-batches)).
-- Agree a window with no release deploys: a release that deploys realm-historian restarts it, and a restart throws away a backfill walk in progress (below).
+- Know when releases deploy realm-historian there, since a restart throws away a backfill walk in progress ([step 4](#4-restarts-during-a-backfill-walk)). In production, agree a window with no release deploys.
 
 ### 1. Staging first, fully
 
@@ -193,7 +193,15 @@ Run steps 2–5 on staging, then exercise the kill switch there under load (step
 
 Set the realm server's `REALM_HISTORY_RECORD_NEW_REALMS` to `true`. Only `true` turns it on; unset or any other value leaves create-realm recording nothing. With it on, create-realm turns recording on for the new realm on the transaction that registers it, before it appends the creator's `scan` event, so the realm's first revision is an `Initial snapshot` by its creator. It skips published realms. With `REALM_HISTORY_JOURNAL=off` there is no journal, so no new realm is enabled whatever this says.
 
-It is an SSM parameter, `/<env>/boxel/REALM_HISTORY_RECORD_NEW_REALMS`, in cardstack/infra's realm-server feature flags (`local.feature_flags` in `configs/boxel-realm-server/base/main.tf`), seeded `false`. The realm server reads it once at startup, so:
+It is an SSM parameter, `/<env>/boxel/REALM_HISTORY_RECORD_NEW_REALMS`, in cardstack/infra's realm-server feature flags (`local.feature_flags` in `configs/boxel-realm-server/base/main.tf`), seeded `false`. Its value can be read only with the operator profile: the read-only role gets `AccessDenied` on `/<env>/boxel/*`, and the task definition's `secrets` list shows only that the parameter is wired in, not its value.
+
+The realm server reads it once at startup, so a write takes effect at the next realm-server deployment. First check whether a release is already deploying:
+
+```sh
+gh run list --repo cardstack/boxel --workflow CI --branch main --status in_progress
+```
+
+If one is running and its "Deploy boxel to staging" job (or, in production, a manual deploy) hasn't replaced the realm-server tasks yet, write the parameter and let that release start the new tasks. Forcing a deployment on top of a release makes the two collide. Otherwise:
 
 ```sh
 aws --profile <operator profile> ssm put-parameter --overwrite \
@@ -226,7 +234,7 @@ ORDER BY files DESC;
 
 **Batch size.** Backfill cost follows file count, not bytes. On staging, a 107,574-file realm walked at about 250 files/s, and its first maintenance pass took 1.6 s. Production held about 1,100 non-published realms with about 117k files and 9.1 GB (December 2026), and its largest realm about 14k files. At staging's rate that is on the order of 10 minutes of walking, plus a per-realm cost across many small realms that hasn't been measured. Start with:
 
-1. A canary of about 10 realms of typical size. Watch one full cycle: walks, snapshots, first maintenance.
+1. A canary of about 10 realms of typical size. Watch one full cycle: walks, snapshots, first maintenance. Staging's canary, 10 realms with 895 files, backfilled with no failures, took about 0.6 s per realm for its first maintenance, and held realm-serving p95 between 29 and 49 ms and EFS IO at or below 0.36%.
 2. The largest realms (over about 10k files) in a batch of their own, so a slow walk is easy to attribute and a restart between batches throws little away.
 3. Then batches of up to 100 realms or about 15k files, whichever comes first. After two clean batches, doubling is reasonable.
 
@@ -241,6 +249,8 @@ hx 'cd /realm-server/packages/realm-historian && \
   for u in <url 1> <url 2> ...; do node scripts/enable.ts "$u" on || echo "FAILED $u"; done'
 ```
 
+Pass about 20 URLs per `hx` call: every URL goes on that one `sh -c` line inside nested quotes, and a 100-realm batch is about 7 KB of it. Run the calls one after another. From a script, add `< <(sleep 900)` to each call (see [Access](#access-who-can-run-what)); a call that exits with `Cannot perform start session: EOF` may have enabled its realms, so check `realm_history_state` before rerunning it.
+
 The script prints each realm's recording before and after, warns when a realm is stalled, and exits 1 for a published realm or an unregistered URL.
 
 #### Getting a batch loaded
@@ -252,7 +262,7 @@ aws --profile <operator profile> ecs update-service --cluster $ENV \
   --service boxel-realm-historian-$ENV --force-new-deployment
 ```
 
-Only restart when the previous batch has finished (the checks below), so no walk is in progress. The new task logs `recording <n> realm(s) from xid ...` and starts the batch's backfill, two walks at a time.
+Only restart when the previous batch has finished (the checks below), so no walk is in progress, and check for an in-flight release first ([step 4](#4-restarts-during-a-backfill-walk)). The new task logs `recording <n> realm(s) from xid ...` and starts the batch's backfill, two walks at a time.
 
 #### What to watch between batches
 
@@ -285,9 +295,12 @@ Start the next batch only when all of these hold:
 
 Stop and investigate on a stalled realm, a backlog that doesn't drain, a latency rise over the baseline, or a write failure (`"outcome":"failed"` on `boxel:change-journal`).
 
-### 4. No realm-historian restarts during a backfill walk
+### 4. Restarts during a backfill walk
 
-A restart, whether a deploy, a forced deployment or an ECS replacement, throws away every walk in progress, and the next task starts that realm's walk over from scratch: a staging deploy cost one 107k-file realm a 29-minute walk. Hold release deploys for the whole backfill window, and restart realm-historian only between batches. Realm-server deployments (step 2, step 6) don't restart realm-historian and are safe.
+A restart, whether a deploy, a forced deployment or an ECS replacement, throws away every walk in progress, and the next task starts that realm's walk over from scratch: a staging deploy once cost a 107k-file realm a 29-minute walk. It costs only the walks in progress; finished snapshots stay. Realm-server deployments (step 2, step 6) don't restart realm-historian and are safe.
+
+- **Staging:** every merge to main deploys realm-historian, often hourly, so a release freeze isn't practical. Before each batch, check for in-flight main runs (`gh run list` as in step 2) and start the batch once none is about to deploy. Staging's realms are small enough (its largest had 5,562 files at the rollout) that a lost walk is re-run in minutes.
+- **Production:** deploys are manual and realms are larger, so hold release deploys for the whole backfill window, and restart realm-historian only between batches.
 
 ### 5. A first maintenance pass doesn't hold recording
 
