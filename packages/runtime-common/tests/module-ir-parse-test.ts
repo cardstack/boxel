@@ -2244,6 +2244,158 @@ const LATER = 'later';
     assert.deepEqual(ir.unread, marks);
   },
 
+  'marks an operation that other code in the module changes': async (
+    assert,
+  ) => {
+    let read = async (inClass: string, after: string, before = '') => {
+      let source = `import { CardDef } from '@cardstack/base/card-api';
+import { operation } from '@cardstack/base/operations';
+${before}
+export class Base extends CardDef {
+  @operation static archive = { base: 'transform', set: { a: 1 } };
+}
+export class Pet extends Base {
+  @operation static rename = { base: 'transform', label: 'Rename', set: { a: 'x' } };
+  @operation static close = { base: 'transform', set: { list: ['x'] } };
+  ${inClass}
+}
+${after}
+`;
+      let ir = await parseModuleIR('https://realm/pet.gts', source);
+      let marked = ir.classes
+        .flatMap((c) => c.operations)
+        .filter((o) => 'kind' in (o.declaration as object))
+        .map((o) => {
+          let { reason, span } = o.declaration as Unread;
+          assert.strictEqual(reason, 'operation-form');
+          return [o.name, source.slice(span.start, span.end)];
+        });
+      let expected = new Set(marked.map(([, text]) => text));
+      assert.deepEqual(
+        new Set(ir.unread.map((u) => source.slice(u.span.start, u.span.end))),
+        expected,
+        'every marker is held by an operation',
+      );
+      return marked;
+    };
+
+    // In the class.
+    for (let [code, name, change] of [
+      [
+        'static { (this as any).rename.nonGrantable = true; }',
+        'rename',
+        '(this as any).rename.nonGrantable = true',
+      ],
+      [
+        'static { [1].forEach(() => { this.close.set.list.push("y"); }); }',
+        'close',
+        'this.close.set.list.push("y")',
+      ],
+      [
+        'static seal() { delete this.rename.label; }',
+        'rename',
+        'delete this.rename.label',
+      ],
+      [
+        'static { this.archive.nonGrantable = true; }',
+        'archive',
+        'this.archive.nonGrantable = true',
+      ],
+      [
+        'static { super.archive.nonGrantable = true; }',
+        'archive',
+        'super.archive.nonGrantable = true',
+      ],
+    ]) {
+      assert.deepEqual(await read(code, ''), [[name, change]], code);
+    }
+
+    // After it.
+    for (let [code, name, change] of [
+      [
+        'Object.assign(Pet.rename, { nonGrantable: true });',
+        'rename',
+        'Object.assign(Pet.rename, { nonGrantable: true })',
+      ],
+      [
+        "Reflect.set(Pet['rename'], 'nonGrantable', true);",
+        'rename',
+        "Reflect.set(Pet['rename'], 'nonGrantable', true)",
+      ],
+      [
+        '(Pet.rename as any).nonGrantable = true;',
+        'rename',
+        '(Pet.rename as any).nonGrantable = true',
+      ],
+      [
+        'function seal() { Pet.rename.nonGrantable = true; } seal();',
+        'rename',
+        'Pet.rename.nonGrantable = true',
+      ],
+      ['[Pet.rename.label] = ["Other"];', 'rename', '[Pet.rename.label]'],
+      [
+        'const op = Pet.rename; op.nonGrantable = true;',
+        'rename',
+        'op.nonGrantable = true',
+      ],
+      [
+        'const { close: { set } } = Pet; const { rename } = Pet; const { set: s } = rename; s.a = "y";',
+        'rename',
+        's.a = "y"',
+      ],
+      [
+        'const Alias = Pet; Alias.rename.nonGrantable = true;',
+        'rename',
+        'Alias.rename.nonGrantable = true',
+      ],
+    ]) {
+      assert.deepEqual(await read('', code), [[name, change]], code);
+    }
+    let each = 'Pet[name].nonGrantable = true';
+    assert.deepEqual(
+      await read('', `for (let name of ['rename']) { ${each}; }`),
+      [
+        ['archive', each],
+        ['rename', each],
+        ['close', each],
+      ],
+      'a name the parser cannot read may be any operation',
+    );
+
+    // Code that leaves the declaration as it is written.
+    for (let [inClass, after] of [
+      ['static label = this.rename.label;', ''],
+      ['static { if (this.rename.nonGrantable) { warn(); } }', ''],
+      ['static { this.cache.size = 1; }', ''],
+      ['static #cache = {}; static { this.#cache.size = 1; }', ''],
+      ['run() { return invoke(Pet.rename); }', ''],
+      ['run() { this.rename.nonGrantable = true; }', ''],
+      ['', 'console.log(Pet.rename.label, Pet.close.set.list.length);'],
+      ['', 'const copy = { ...Pet.rename };'],
+      ['', 'register(Pet);'],
+      // Cards derive one operation from another this way.
+      ['static also = derive(this.rename);', 'derive(Pet.close.set);'],
+      ['', 'let op = Pet.rename; op = other; const { label } = Pet.rename;'],
+      // The browser keeps the object the declaration made.
+      ['', "Pet.rename = { base: 'transform' };"],
+      ['', 'function f(Pet) { Pet.rename.nonGrantable = true; }'],
+      ['', 'type Rename = typeof Pet.rename;'],
+    ]) {
+      assert.deepEqual(await read(inClass, after), [], inClass || after);
+    }
+
+    // A constant the declaration uses.
+    let uses = '@operation static use = { base: "transform", set: SET };';
+    let before = "const LIST = ['x']; const SET = { list: LIST };";
+    for (let code of ['LIST.push("y")', 'SET.list = []']) {
+      assert.deepEqual(await read(uses, `${code};`, before), [['use', code]]);
+    }
+    assert.deepEqual(
+      await read(uses, 'register(SET); LIST.map(String);', before),
+      [],
+    );
+  },
+
   'reads primitives, serializer names and serialization overrides': async (
     assert,
   ) => {

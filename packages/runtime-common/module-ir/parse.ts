@@ -22,6 +22,7 @@ import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { liftIcon, readIcon } from './icons.ts';
 import { readLoads, scanLoads } from './loads.ts';
 import { readClassMembers } from './members.ts';
+import { changeToConst, findOperationChanges } from './operation-changes.ts';
 import { baseRealmModuleURL, PlatformNames } from './platform-names.ts';
 import {
   findNonStaticPlatformNames,
@@ -382,6 +383,7 @@ class ModuleReader {
           : undefined,
       marker: (reason, node) => this.#marker(reason, node),
       consts,
+      changeTo: (name) => changeToConst(programPath, name),
       inlineDefinition: (node, local) =>
         this.#readInlineDefinition(node, local),
       inBaseRealm: baseModuleURL !== undefined,
@@ -412,6 +414,16 @@ class ModuleReader {
     );
     this.#readHelpers();
     this.#liftIcons(programPath);
+    // One node that changes several operations gets one marker, held in each.
+    let changes = new Map<t.Node, Unread>();
+    findOperationChanges(programPath, this.classes, (operation, change) => {
+      let marker = changes.get(change);
+      if (!marker) {
+        marker = this.#marker('operation-form', change);
+        changes.set(change, marker);
+      }
+      operation.declaration = marker;
+    });
     // A use inside a form that already has a marker isn't reported again:
     // each form gets one reason code (ADR 066 §1.9).
     let marked = [...this.unread];

@@ -159,7 +159,8 @@ export interface HelperIR {
 
 export interface OperationIR {
   name: string;
-  // The object literal, handed to today's operation lowering.
+  // The object literal, handed to today's operation lowering. The marker of one
+  // that other code changes is at that code, which may be outside the class.
   declaration: JsonLike | Unread;
   span: Span;
 }
@@ -223,7 +224,8 @@ export const unreadReasons = [
   'serializer-override',
   // static [fieldSerializer] isn't a string literal
   'non-literal-serializer',
-  // An @operation outside the forms operation lowering accepts
+  // An @operation outside the forms operation lowering accepts, or one that
+  // other code in the module changes
   'operation-form',
   // A platform function assigned to another binding, passed as an argument,
   // wrapped, or reached through a computed member (ADR 066 §1.3)

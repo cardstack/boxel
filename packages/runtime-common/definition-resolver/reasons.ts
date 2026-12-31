@@ -145,6 +145,15 @@ export function mayHideField({ ir, cls }: ClassNode): boolean {
   );
 }
 
+// Whether a marker is in the class `cls`, or marks code outside it that changes
+// one of its operations.
+export function isMarkerOf(cls: ClassIR, marker: Unread): boolean {
+  return (
+    contains(cls.span, marker.span) ||
+    cls.operations.some(({ declaration }) => isMarker(declaration, marker))
+  );
+}
+
 // Whether a marker in the class `cls` is in a member that one of the classes
 // `nearer` to a definition declares again, which puts it out of the definition's
 // reach. A display name never is: `displayNames` holds every ancestor's own.
@@ -166,7 +175,9 @@ export function isRedeclared(
       nearer.some((c) => c.operations.some((o) => o.name === unread.name))
     );
   }
-  let operation = cls.operations.find((o) => contains(o.span, marker.span));
+  let operation = cls.operations.find(
+    (o) => contains(o.span, marker.span) || isMarker(o.declaration, marker),
+  );
   if (operation) {
     return nearer.some((c) =>
       c.operations.some((o) => o.name === operation.name),
@@ -208,7 +219,7 @@ export function lineageReasons(
         // A JavaScript body has the translator's reasons, if any, which come
         // with the formulas'.
         marker.reason === 'js-compute' ||
-        !(contains(cls.span, marker.span) || hidesMembers(marker, ir)) ||
+        !(isMarkerOf(cls, marker) || hidesMembers(marker, ir)) ||
         (inBaseRealm(ir) && HARMLESS_IN_BASE.has(marker.reason))
       ) {
         continue;

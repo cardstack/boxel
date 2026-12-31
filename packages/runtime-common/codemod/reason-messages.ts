@@ -63,7 +63,7 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
   'non-literal-serializer':
     "This serializer's name is computed. Write it as a string literal.",
   'operation-form':
-    "This operation isn't a static property, or part of its declaration comes from a call, a spread, an import or another expression. Declare it as `@operation static name = { … }`. Write each value out, take it as a parameter with `params(…)`, or keep it in a constant above the class.",
+    "This operation isn't a static property, or part of its declaration comes from a call, a spread, an import or another expression. Declare it as `@operation static name = { … }`. Write each value out, take it as a parameter with `params(…)`, or keep it in a constant above the class. If this marks code outside the declaration, that code changes the operation after it is declared: write the final value in the declaration and remove the code.",
   'platform-name-not-static':
     "This code gives one of the card API's functions another name, passes it on, wraps it or reaches it with a computed key. Call the function itself wherever it is needed. To shorten its name, rename it in the import.",
   'platform-name-not-imported':

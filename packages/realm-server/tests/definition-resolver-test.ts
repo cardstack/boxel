@@ -2221,6 +2221,43 @@ export class Person extends CardDef { @field name = contains(StringField); }`,
       );
     });
 
+    test('rejects an operation that code outside its declaration changes', async function (assert) {
+      let change = 'Object.assign(Pet.rename, { nonGrantable: true })';
+      let source = `
+${CARD_API}
+import { operation } from '@cardstack/base/operations';
+export class Pet extends CardDef {
+  @field name = contains(StringField);
+  @operation static rename = { base: 'transform', set: { name: 'x' } };
+}
+export class Dog extends Pet {}
+export class Cat extends Pet {
+  @operation static rename = { base: 'transform', set: { name: 'y' } };
+}
+export class Food extends CardDef {}
+${change};
+`;
+      let files = { 'a.gts': source };
+      for (let [name, at] of [
+        ['Pet', undefined],
+        ['Dog', { module: `${REALM}a`, name: 'Pet' }],
+      ] as const) {
+        let reasons = reasonsOf(await resolveOne(files, 'a.gts', name));
+        assert.deepEqual(
+          reasons.map((r) => [r.code, r.at, textAt(source, r)]),
+          [['operation-form', at, change]] as any,
+          name,
+        );
+      }
+      for (let name of ['Cat', 'Food']) {
+        assert.deepEqual(
+          reasonsOf(await resolveOne(files, 'a.gts', name)),
+          [],
+          `${name} doesn't have the operation`,
+        );
+      }
+    });
+
     test('names a class by its own declaration before any other export', async function (assert) {
       let files = {
         'a.gts': `

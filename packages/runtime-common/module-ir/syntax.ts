@@ -18,6 +18,9 @@ export interface ReaderContext {
   // Each module-level `const`'s initializer and where its declaration ends,
   // by name.
   consts: Map<string, { init: t.Expression; end: number }>;
+  // The node that changes the object a module-level `const` holds, if the
+  // module has one.
+  changeTo(name: string): t.Node | undefined;
   // An `enumField(…)` call, alone or inside `markDefinition(…)`, written as a
   // field's type: recorded as a class private to the module under `local`,
   // and referenced by it. Undefined, and nothing recorded, for any other

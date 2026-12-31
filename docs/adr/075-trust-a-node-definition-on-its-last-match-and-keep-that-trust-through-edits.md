@@ -140,7 +140,9 @@ authors wait for nearly every edit.
 What changed is judged from what the Node builder made of the edit. A builder
 bug that drops the change whole, so that Node's chain and operations are the
 ones checked before, leaves the definition trusted until the check, as any
-other bug in an edited definition does.
+other bug in an edited definition does. A change to an operation made outside
+its declaration would be dropped that way, so the parser rejects the ones it can
+see, and ADR 066 §1.6 names those it can't.
 
 ## 3. Considered options
 
