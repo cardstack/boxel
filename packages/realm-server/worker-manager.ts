@@ -42,9 +42,7 @@ writeSync(
 import {
   logger,
   query as _query,
-  IndexWriter,
   isPrefixForm,
-  VirtualNetwork,
   type Expression,
   type StatusArgs,
   type IndexingProgressEvent,
@@ -86,6 +84,7 @@ import {
   workerHeapLimitMb,
 } from './lib/worker-heap-limit.ts';
 import { workerSpecs } from './lib/worker-lanes.ts';
+import { markFailedIndexEntry } from './lib/mark-failed-index-entry.ts';
 import {
   markFailedJob,
   type MarkFailedJobResult,
@@ -156,6 +155,7 @@ let {
   indexingDashboard,
   prerendererUrl,
   serviceName = 'worker',
+  realmsRootPath,
   skipPrerenderHtmlRealm: skipPrerenderHtmlRealms = [],
 } = yargs(process.argv.slice(2))
   .usage('Start worker manager')
@@ -233,6 +233,11 @@ let {
     serviceName: {
       description:
         'Traefik service name for registration in branch mode (default: worker)',
+      type: 'string',
+    },
+    realmsRootPath: {
+      description:
+        "Where the volume that holds the realms' files is mounted, passed on to each worker (see worker.ts). It may name a directory that isn't there: workers then read files over HTTP.",
       type: 'string',
     },
     skipPrerenderHtmlRealm: {
@@ -820,7 +825,7 @@ async function monitorWorker(workerId: string, worker: ChildProcess) {
       log.info(`marking job ${jobId} as timed-out for worker ${workerId}`);
       let currentState =
         ((worker as any).__boxelIndexState as IndexState | undefined) ?? {};
-      let { url, realm, deps } = currentState;
+      let { url, realm, deps, indexerVersion } = currentState;
       // `markFailedJob` decides whether this job is still ours to fail, and
       // does it in the same statement that writes the outcome. A lapsed lease
       // makes the job claimable, so any check made out here would be a
@@ -834,10 +839,11 @@ async function monitorWorker(workerId: string, worker: ChildProcess) {
       // Skip the error doc only when another worker holds the job — that
       // attempt is the authority on what its index rows should say.
       if (outcome !== 'not-ours' && url && realm && deps) {
-        await markFailedIndexEntry({
+        await markFailedIndexEntry(adapter, {
           url,
           realm,
           deps,
+          indexerVersion,
           message: `worker time-out encountered while indexing ${url}`,
         });
       }
@@ -848,47 +854,6 @@ async function monitorWorker(workerId: string, worker: ChildProcess) {
     log.info(`killing worker ${workerId} due to stuck jobs`);
     worker.kill();
   }
-}
-
-async function markFailedIndexEntry({
-  url,
-  realm,
-  message,
-  deps,
-}: {
-  url: string;
-  realm: string;
-  message: string;
-  deps?: string[];
-}) {
-  log.info(`marking index entry ${url} with an error doc`);
-  let indexWriter = new IndexWriter(adapter);
-  // The worker-manager doesn't run inside any particular realm context, so
-  // it can't see the per-realm prefix mappings. An empty VirtualNetwork is
-  // sufficient here because `invalidate` consumes already-URL-form inputs
-  // and unresolveURL falls through to the original URL when no realm
-  // mapping matches.
-  let batch = await indexWriter.createBatch(
-    new URL(realm),
-    new VirtualNetwork(),
-  );
-  await batch.invalidate([new URL(url)]);
-  let invalidations = batch.invalidations;
-  for (let file of [url, ...invalidations]) {
-    let entryType: 'instance-error' | 'file-error' = file.endsWith('.json')
-      ? 'instance-error'
-      : 'file-error';
-    await batch.updateEntry(new URL(file), {
-      type: entryType,
-      error: {
-        message,
-        status: 500,
-        additionalErrors: null,
-        deps: file === url ? deps : [url],
-      },
-    });
-  }
-  await batch.done();
 }
 
 async function startWorker(
@@ -910,6 +875,7 @@ async function startWorker(
       `--priority=${priority}`,
       ...(opts?.indexJobsOnly ? [`--indexJobsOnly`] : []),
       ...(opts?.shadowIndexOnly ? [`--shadowIndexOnly`] : []),
+      ...(realmsRootPath ? [`--realmsRootPath=${realmsRootPath}`] : []),
       ...skipPrerenderHtmlRealms.map(
         (realmURL) => `--skipPrerenderHtmlRealm=${realmURL}`,
       ),
@@ -1038,7 +1004,7 @@ async function startWorker(
         // Snapshot the render state before any await: a `status|…` message
         // from the child can replace `currentState` mid-flight, and this error
         // belongs to whatever the child was rendering when it died.
-        let { url, realm, deps, jobId } = currentState ?? {};
+        let { url, realm, deps, jobId, indexerVersion } = currentState ?? {};
         (async () => {
           if (url) {
             message = `encountered fatal error indexing ${url}: ${message}`;
@@ -1059,7 +1025,13 @@ async function startWorker(
           // child's own close handler closing the reservation first is a race
           // this path can lose.
           if (outcome !== 'not-ours' && url && realm) {
-            await markFailedIndexEntry({ url, realm, deps, message });
+            await markFailedIndexEntry(adapter, {
+              url,
+              realm,
+              deps,
+              message,
+              indexerVersion,
+            });
           }
         })().catch((e) => {
           Sentry.captureException(e);
@@ -1124,7 +1096,7 @@ async function startWorker(
           message.startsWith('status|')
         ) {
           let [_, args] = message.split('|');
-          let { jobId, status, realm, url, deps } = JSON.parse(
+          let { jobId, status, realm, url, deps, indexerVersion } = JSON.parse(
             args,
           ) as StatusArgs;
           if (status === 'start') {
@@ -1133,6 +1105,7 @@ async function startWorker(
               url,
               realm,
               deps,
+              indexerVersion,
             };
             (worker as any).__boxelIndexState = currentState;
           } else {
@@ -1199,4 +1172,5 @@ interface IndexState {
   url?: string;
   realm?: string;
   deps?: string[];
+  indexerVersion?: string | null;
 }

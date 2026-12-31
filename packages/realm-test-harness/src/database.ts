@@ -265,6 +265,10 @@ export async function resetRealmState(
           `DELETE FROM modules WHERE resolved_realm_url = $1`,
           [realmURL.href],
         );
+        await client.query(
+          `DELETE FROM definition_icons WHERE realm_url = $1`,
+          [realmURL.href],
+        );
         await client.query(`DELETE FROM boxel_index WHERE realm_url = $1`, [
           realmURL.href,
         ]);
@@ -449,6 +453,14 @@ export async function rewriteClonedRealmServerUrls(
           `UPDATE realm_meta
            SET realm_url = replace(realm_url, $1, $2),
                value = replace(value::text, $1, $2)::jsonb`,
+          [fromURL, toURL],
+        );
+        await client.query(
+          `UPDATE definition_icons
+           SET type_key = replace(type_key, $1, $2),
+               realm_url = replace(realm_url, $1, $2),
+               module_url = replace(module_url, $1, $2),
+               icon_html = replace(icon_html, $1, $2)`,
           [fromURL, toURL],
         );
         // Without this, lookupDefinition misses every cached module on the

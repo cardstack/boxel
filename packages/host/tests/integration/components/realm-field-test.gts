@@ -38,6 +38,10 @@ class StubRealmService extends Service {
     },
   };
 
+  allRealmsInfoWith() {
+    return this.allRealmsInfo;
+  }
+
   get defaultWritableRealm() {
     return {
       path: 'https://writable.example/',

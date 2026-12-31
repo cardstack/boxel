@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { spawn } from 'node:child_process';
 import {
   appendFile,
+  chmod,
   cp,
   mkdir,
   mkdtemp,
@@ -20,6 +21,7 @@ import {
   type ChangeEventChange,
   type ChangeStatus,
 } from '@cardstack/runtime-common';
+import { beginObjectRemoval } from '../src/git-objects.ts';
 import {
   Recorder,
   RecorderFatalError,
@@ -34,6 +36,7 @@ import { LeaseLostError } from '../src/lease.ts';
 import { expireJournal } from '../src/journal-retention.ts';
 import { DEFAULT_GROUPING_LIMITS } from '../src/grouper.ts';
 import { sweepKind } from '../src/sweeper.ts';
+import type { RecordedRealm } from '../src/realms.ts';
 import { Historian } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
 import {
@@ -136,9 +139,32 @@ module('recorder', (hooks) => {
         '',
         `${repo} passes git fsck --strict`,
       );
+      assert.deepEqual(
+        (await objectFiles(join(historyRoot, repo))).temporary,
+        [],
+        `a stopped recorder leaves no unfinished pack in ${repo}`,
+      );
     }
     await rm(root, { recursive: true, force: true });
   });
+
+  // How many loose objects and packs the repo holds, and the temporary
+  // files of packs not yet finished.
+  async function objectFiles(repo = gitDir) {
+    let objects = join(repo, 'objects');
+    let loose = 0;
+    for (let name of await readdir(objects)) {
+      if (/^[0-9a-f]{2}$/.test(name)) {
+        loose += (await readdir(join(objects, name))).length;
+      }
+    }
+    let pack = await readdir(join(objects, 'pack'));
+    return {
+      loose,
+      packs: pack.filter((name) => name.endsWith('.pack')).length,
+      temporary: pack.filter((name) => name.startsWith('tmp_')),
+    };
+  }
 
   async function holdLease(holder: string): Promise<void> {
     await database.db.execute(
@@ -2002,6 +2028,73 @@ module('recorder', (hooks) => {
     assert.false(contexts[0].signal.aborted);
   });
 
+  test('a job that removes objects is skipped while the realm has a group open, and once started the realm records on while it runs', async (assert) => {
+    let target = recorder();
+    let initial = await recordInitial(target);
+    let first = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":1}')],
+      occurredAt: at(0),
+    });
+    await feed(target, [first]);
+    let release!: () => void;
+    let released = new Promise<void>((resolve) => (release = resolve));
+    let contexts: BackgroundContext[] = [];
+    let job = {
+      kind: 'maintain',
+      removesObjects: true,
+      run: async (context: BackgroundContext) => {
+        contexts.push(context);
+        await released;
+      },
+    };
+    assert.strictEqual(
+      await target.runBackground(job),
+      'skipped',
+      'an open group skips the job',
+    );
+    assert.deepEqual(contexts, []);
+    target.tick(T0 + quietPeriodMs);
+    await target.settled();
+
+    let running = target.runBackground(job);
+    assert.strictEqual(contexts.length, 1, 'the job started at once');
+    assert.notStrictEqual(contexts[0].removal, undefined);
+    let second = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":2}')],
+      occurredAt: at(quietPeriodMs * 2),
+    });
+    await feed(target, [second], T0 + quietPeriodMs * 3);
+    assert.deepEqual(
+      await coveredSeqs(await history()),
+      [[initial.seq], [first.seq], [second.seq]],
+      'the realm committed a revision while the job ran',
+    );
+    assert.false(contexts[0].signal.aborted);
+
+    release();
+    assert.strictEqual(await running, 'ran');
+    // The job's removal has ended, so another can begin.
+    beginObjectRemoval(gitDir).end();
+
+    await assert.rejects(
+      target.runBackground({
+        ...job,
+        run: async () => {
+          throw new Error('the pass failed');
+        },
+      }),
+      /the pass failed/,
+    );
+    beginObjectRemoval(gitDir).end();
+    assert.strictEqual(
+      await target.runBackground({ ...job, run: async () => {} }),
+      'ran',
+      'a later pass runs',
+    );
+  });
+
   test('a background job asked for during a commit is skipped, and one asked for after it sees the new cursor', async (assert) => {
     let during: Promise<BackgroundOutcome> | undefined;
     let ran = false;
@@ -2622,6 +2715,11 @@ module('recorder', (hooks) => {
         occurredAt: at(0),
       });
       await feed(target, [scan], past());
+      assert.deepEqual(
+        await objectFiles(),
+        { loose: 0, packs: 1, temporary: [] },
+        'the snapshot is written as one pack',
+      );
       let edit = await event({
         author: CREATOR,
         changes: [await put('README.md', '# Hello, world')],
@@ -2642,6 +2740,212 @@ module('recorder', (hooks) => {
       assert.deepEqual(snapshot.trailers.channel, ['system']);
       assert.strictEqual(subjectOf(second), 'Update README.md');
       assert.strictEqual((await authorOf(second.id)).name, CREATOR);
+    });
+
+    test('a sweep by a recorder that has not loaded a realm with a HEAD writes loose objects', async (assert) => {
+      await recordInitial(recorder());
+      let before = await objectFiles();
+      await onDisk('Author/fixed.json', '{"fixed":true}');
+      // A fresh recorder, as the daily sweep of a quiet realm gets: its job
+      // runs outside the queue, before the realm's HEAD is loaded.
+      let target = recorder();
+      assert.strictEqual(await target.runBackground(sweepJob), 'ran');
+      target.tick(past());
+      await target.settled();
+
+      let [, swept, ...rest] = await history();
+      assert.deepEqual(rest, []);
+      assert.strictEqual(subjectOf(swept), 'Unattributed external changes');
+      let after = await objectFiles();
+      assert.strictEqual(after.packs, before.packs, 'no pack is written');
+      assert.true(after.loose > before.loose, 'its objects are loose');
+    });
+
+    test("an initial snapshot's walk that fails after writing a file removes its pack", async (assert) => {
+      // The walk reads the realm's top-level files before its directories.
+      await onDisk('a.json', '{"a":1}');
+      await onDisk('dir/b.json', '{"b":1}');
+      await chmod(join(realmDir, 'dir', 'b.json'), 0o000);
+      try {
+        let target = recorder();
+        await assert.rejects(
+          target.runBackground({ ...sweepJob, kind: 'backfill' }),
+          /EACCES/,
+        );
+        assert.deepEqual(await objectFiles(), {
+          loose: 0,
+          packs: 0,
+          temporary: [],
+        });
+        assert.strictEqual(await readMain(gitDir), undefined);
+      } finally {
+        await chmod(join(realmDir, 'dir', 'b.json'), 0o644);
+      }
+    });
+
+    test("an initial snapshot whose pack can't be finished is dropped and asks for a sweep, without stalling the realm", async (assert) => {
+      await onDisk('a.json', '{"a":1}');
+      let target = recorder();
+      assert.strictEqual(
+        await target.runBackground({ ...sweepJob, kind: 'backfill' }),
+        'ran',
+      );
+      let [temporary] = (await objectFiles()).temporary;
+      await rm(join(gitDir, 'objects', 'pack', temporary));
+      target.tick(past());
+      await target.settled();
+
+      assert.deepEqual(fatals, []);
+      assert.strictEqual(await readMain(gitDir), undefined);
+      let [row] = await database.db.execute(
+        `SELECT status FROM realm_history_state WHERE realm_id = $1`,
+        { bind: [realm.id] },
+      );
+      assert.strictEqual(row.status, 'ok', 'the realm is not stalled');
+      assert.notStrictEqual((await sweepTimes()).sweepRequestedAt, null);
+      assert.deepEqual(await objectFiles(), {
+        loose: 0,
+        packs: 0,
+        temporary: [],
+      });
+    });
+
+    test('an initial snapshot whose pack fails to finish asks for a sweep only after the retry wait', async (assert) => {
+      await onDisk('a.json', '{"a":1}');
+      let target = recorder({
+        before: async (step) => {
+          if (step !== 'commit') {
+            return;
+          }
+          // The trees and commit go into the pack; creating its index then
+          // fails, since a file already has the index's temporary name.
+          let [temporary] = (await objectFiles()).temporary;
+          await writeFile(
+            join(
+              gitDir,
+              'objects',
+              'pack',
+              temporary.replace('tmp_pack_', 'tmp_idx_'),
+            ),
+            '',
+          );
+        },
+      });
+      assert.strictEqual(
+        await target.runBackground({ ...sweepJob, kind: 'backfill' }),
+        'ran',
+      );
+      target.tick(past());
+      await target.settled();
+
+      assert.deepEqual(fatals, []);
+      assert.strictEqual(await readMain(gitDir), undefined);
+      let [row] = await database.db.execute(
+        `SELECT status,
+                sweep_requested_at > now() + interval '9 minutes' AS waits
+         FROM realm_history_state WHERE realm_id = $1`,
+        { bind: [realm.id] },
+      );
+      assert.strictEqual(row.status, 'ok', 'the realm is not stalled');
+      assert.true(row.waits, 'the sweep asked for comes due after the wait');
+      assert.false(
+        // `isDue` reads only the realm's id.
+        await sweepKind({ db: database.db }).isDue!({
+          id: realm.id,
+        } as RecordedRealm),
+        'the sweep is not due before then',
+      );
+      assert.deepEqual(await objectFiles(), {
+        loose: 0,
+        packs: 0,
+        temporary: [],
+      });
+    });
+
+    test("a recorder stopped between an initial snapshot's walk and its commit removes the snapshot's pack", async (assert) => {
+      await onDisk('a.json', '{"a":1}');
+      let target = recorder();
+      assert.strictEqual(
+        await target.runBackground({ ...sweepJob, kind: 'backfill' }),
+        'ran',
+      );
+      assert.strictEqual(
+        (await objectFiles()).temporary.length,
+        1,
+        'the walk has written its unfinished pack',
+      );
+      await target.stop();
+      assert.deepEqual(await objectFiles(), {
+        loose: 0,
+        packs: 0,
+        temporary: [],
+      });
+      assert.strictEqual(await readMain(gitDir), undefined);
+    });
+
+    test("a scan whose initial snapshot another writer's HEAD overtakes walks the realm again, and removes the snapshot's pack", async (assert) => {
+      await onDisk('realm.json', '{"name":"A new realm"}');
+      await onDisk('index.json', '{}');
+      let other: string | undefined;
+      let target = recorder({
+        before: async (step) => {
+          if (step !== 'commit' || other) {
+            return;
+          }
+          // Another writer's revision, of an empty tree, with no trailers.
+          let env = {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'boxel-system',
+            GIT_AUTHOR_EMAIL: 'boxel-system',
+            GIT_COMMITTER_NAME: 'realm-historian',
+            GIT_COMMITTER_EMAIL: 'realm-historian',
+          };
+          let tree = execFileSync('git', [`--git-dir=${gitDir}`, 'mktree'], {
+            input: '',
+            env,
+          })
+            .toString()
+            .trim();
+          other = execFileSync(
+            'git',
+            [`--git-dir=${gitDir}`, 'commit-tree', tree, '-m', 'Other'],
+            { env },
+          )
+            .toString()
+            .trim();
+          execFileSync('git', [
+            `--git-dir=${gitDir}`,
+            'update-ref',
+            'refs/heads/main',
+            other,
+          ]);
+        },
+      });
+      let scan = await event({
+        author: CREATOR,
+        channel: 'system',
+        intent: { kind: 'scan' },
+        changes: [],
+        occurredAt: at(0),
+      });
+      await feed(target, [scan], past());
+      await target.settled();
+
+      let [first, second, ...rest] = await history();
+      assert.deepEqual(rest, []);
+      assert.strictEqual(first.id, other);
+      assert.deepEqual(second.changedPaths, ['index.json', 'realm.json']);
+      assert.deepEqual(second.trailers.journalSeq, [`${scan.seq}`]);
+      assert.deepEqual(
+        (await objectFiles()).temporary,
+        [],
+        "the overtaken snapshot's pack is removed",
+      );
+      assert.strictEqual(
+        (await objectFiles()).packs,
+        0,
+        'the second walk, of a realm with a HEAD, writes loose objects',
+      );
     });
 
     test('a realm with no HEAD whose first event is a write gets an initial snapshot by boxel-system first', async (assert) => {
@@ -2703,6 +3007,16 @@ module('recorder', (hooks) => {
       assert.strictEqual(subjectOf(snapshot), 'Initial snapshot');
       assert.strictEqual((await authorOf(snapshot.id)).name, 'boxel-system');
       assert.deepEqual(snapshot.changedPaths, ['a.json', 'dir/b.json']);
+      assert.deepEqual(
+        await objectFiles(),
+        { loose: 0, packs: 1, temporary: [] },
+        'the snapshot is written as one pack',
+      );
+      assert.strictEqual(
+        /^in-pack: (\d+)$/m.exec(await git(gitDir, 'count-objects', '-v'))?.[1],
+        '5',
+        'the pack holds the two files, both trees and the commit',
+      );
       assert.deepEqual(await state(), { cursorSeq: 0, head: snapshot.id });
       assert.deepEqual(Object.keys(await pathState()), [
         'a.json',

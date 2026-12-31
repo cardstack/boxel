@@ -190,6 +190,16 @@ UPDATE realm_history_state SET sweep_requested_at = now()
 WHERE realm_id = '<realm id>';
 ```
 
+A walk of a realm with no HEAD writes the initial snapshot as one pack
+(`src/pack-writer.ts`) instead of a loose object per file. Every file is new
+then, and on a shared file system each loose object costs its own file,
+fsync and rename, and its first maintenance pass would read and delete them
+all again. The pack goes into `objects/pack` just before HEAD moves to the
+snapshot. A walk that is dropped removes its unfinished pack. Maintenance
+never runs on a repo with no HEAD, so the next snapshot removes the files a
+crash left there once they are an hour old. A snapshot whose pack can't be
+finished is dropped, and asks for a sweep, as a walk that fails does.
+
 At most two walks run at once in a task. A walk that fails doesn't stall the
 realm: a scan's sweep is moved past, an initial snapshot is skipped, and
 either one sets `sweep_requested_at` for the daily sweep's schedule to pick
@@ -310,8 +320,8 @@ and its cursor update. It runs only when the realm has no events in hand. A job
 asked for while the realm has events captured, being handled or queued is
 skipped at once, and one that reaches the front of the queue with events queued
 behind it is skipped then. So is a job asked for while a sweep is walking or
-waiting to commit, since maintenance would prune the objects the sweep has
-written and not yet committed. A skipped job is tried again a moment later,
+waiting to commit, since no revision reaches the objects the sweep has written
+until it commits. A skipped job is tried again a moment later,
 and a kind skipped on a realm for an hour on end logs a warning, once an hour.
 A job holds no recording permit.
 
@@ -320,7 +330,16 @@ backfill do. It is never skipped: it runs alongside the realm's events, and
 its only way into the queue is the sweep it asks for, whose revision commits
 between the realm's revisions.
 
-A job's signal fires when its recorder stops, and when the realm's events fill
+A kind that removes objects (`removesObjects`), as maintenance does, waits in
+the queue as any job does, so it starts only once the realm is loaded and has
+nothing in hand, and never on a stalled realm. It then runs outside the queue, so the realm records on
+while it runs. It removes a loose object only through the removal the
+recorder begins for it (`beginObjectRemoval` in `src/git-objects.ts`), which
+keeps every object a write in the task has used since the job started. Every
+object a later revision uses is either reachable from HEAD when the job
+started or written since, so none of them is removed.
+
+A queued job's signal fires when its recorder stops, and when the realm's events fill
 the queue behind it, since a full queue holds up every realm the task records.
 Either way the job counts as not having run, whether it then returns or throws:
 cut short by events, it is skipped and tried again a moment later, from the
@@ -332,9 +351,15 @@ unless the kind stalls the realm on failure.
 
 ## Maintenance
 
-The recorder writes every object loose, and captures every write, including
-intermediate states that no revision keeps. `src/maintenance.ts` keeps each
+The recorder writes every object loose, except an initial snapshot's, which
+it writes as one pack, and captures every write, including intermediate
+states that no revision keeps. `src/maintenance.ts` keeps each
 repo small and fast to read, as two kinds of background work:
+
+Neither holds up recording: a pass starts while the realm has nothing in hand,
+then runs alongside its events (`removesObjects`), and a commit-graph write
+runs outside the queue. A pass on a large repo takes minutes on EFS, and the
+realm's revisions commit throughout.
 
 - `maintain` runs a pass once a realm has committed nothing for 5 minutes
   after committing a revision. It also runs when the task loads the realm,
@@ -347,7 +372,13 @@ repo small and fast to read, as two kinds of background work:
 A pass runs four steps:
 
 1. `git repack -d` packs the loose objects HEAD reaches. Once a repo has 32
-   packs, the pass uses `git repack -a -d` instead and merges them into one.
+   packs, the pass uses `git repack -A -d` instead and merges them into one.
+   `-A` leaves loose, for the prune, any object of an old pack HEAD doesn't
+   reach, as a pack written for a revision that hadn't committed when the
+   repack began could hold, where `-a` would drop it. An object of a pack
+   older than the prune expiry is dropped instead
+   (`--unpack-unreachable`), since it would only be pruned. A revision that
+   commits during the repack keeps its objects loose until the next pass.
 2. `git commit-graph write --reachable --split --changed-paths` keeps a
    commit-graph with changed-path Bloom filters, so a path-filtered `git log`
    doesn't read a tree per commit. It also runs on its own after every 100
@@ -357,14 +388,18 @@ A pass runs four steps:
    whose version differs from the newest layer's, so a chain with a version 1
    layer, as an older realm-historian wrote, is rewritten whole
    (`--split=replace`).
-3. `git prune --expire=1.hour.ago` removes captured objects no revision uses.
-   The hour protects objects another task is writing during a lease handover.
+3. The prune removes captured objects no revision uses that are more than an
+   hour old. `git prune -n --expire=1.hour.ago` lists them, which is where the
+   time goes, and the pass removes each one that no write in the task has
+   used since the pass began. The hour protects objects another task is
+   writing during a lease handover. Empty fan-out directories are left.
    A pass that leaves younger ones runs again an hour later. It records that
    time in the repo (`realm-historian-prune-after`), so the rerun survives a
    restart and a handover of the realm to another task.
 4. `git update-server-info` writes `info/refs` and `objects/info/packs`, so a
    repo can be cloned read-only over git's dumb HTTP protocol from a static
-   file server. `info/refs` also names the HEAD the last complete pass saw.
+   file server. `info/refs` also names HEAD as it was when the last pass
+   completed.
 
 `git repack --geometric` isn't used: it packs loose objects whether or not
 anything reaches them, and prune never removes an object once it is packed.
@@ -373,8 +408,7 @@ replaced by the next pass once it is an hour old. So is a pack whose index
 alone is left under one: the pass removes the pack too, since git can't read
 it.
 
-A pass stops as soon as it is aborted, as when its realm's events fill the
-recorder queue or the task shuts down. Each git it runs has a process group
+A pass stops as soon as it is aborted, as when the task shuts down. Each git it runs has a process group
 of its own, and the abort sends the group SIGTERM, so `git repack` stops
 together with the `git pack-objects` it runs, and SIGKILL five seconds later
 if any of it still runs. A git stopped by SIGKILL while it writes the
@@ -389,7 +423,7 @@ temporary files above.
 On one host, a reader never misses an object during a pass: repack removes
 a loose copy only once its pack is in place, and prune removes only objects
 HEAD doesn't reach. A reader on another host of the shared file system can
-go on seeing a cached listing of the pack directory, or a pack that a `-a`
+go on seeing a cached listing of the pack directory, or a pack that a `-A`
 repack removed, for as long as its client caches them. Whether reads there
 stay whole through a pass is measured on the deployed file system.
 

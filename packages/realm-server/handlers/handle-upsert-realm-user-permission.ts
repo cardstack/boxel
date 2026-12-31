@@ -6,10 +6,10 @@ import {
   isMatrixUserId,
   isPermissionSubject,
   logger,
+  namedRealmUsers,
   type RealmAction,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
-import { REALMS_LIST_UPDATED_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import {
   sendResponseForBadRequest,
   setContextResponse,
@@ -26,6 +26,8 @@ import {
   logoutMatrixAccessToken,
 } from '../synapse.ts';
 import { withWorkspaceListLock } from '../lib/workspace-list.ts';
+import { dropCachesOfEveryoneGrant } from '../lib/everyone-grant.ts';
+import { notifyRealmsListUpdated } from './archive-realm-utils.ts';
 
 const log = logger('realm-server');
 
@@ -54,6 +56,7 @@ export default function handleUpsertRealmUserPermission({
   matrixAdminUsername,
   matrixAdminPassword,
   sendEvent,
+  reconciler,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let realm = ctxt.URL.searchParams.get('realm');
@@ -138,6 +141,12 @@ export default function handleUpsertRealmUserPermission({
     await insertPermissions(dbAdapter, new URL(normalizedRealmHref), {
       [user]: actions,
     });
+    if (user === '*') {
+      await dropCachesOfEveryoneGrant(
+        { dbAdapter, reconciler },
+        normalizedRealmHref,
+      );
+    }
 
     // The realm's event room holds the users its grants name, so the grant
     // invites this user to it. Through the realm server's own matrix client,
@@ -156,13 +165,13 @@ export default function handleUpsertRealmUserPermission({
     // which on its own produces no Matrix event. Best-effort: a delivery
     // failure must not fail the grant, and `sendEvent` is itself a no-op when
     // the user has no session room to deliver to.
-    try {
-      await sendEvent(user, REALMS_LIST_UPDATED_EVENT_TYPE);
-    } catch (e: any) {
-      log.warn(
-        `[grafana-upsert-realm-user-permission] failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} to ${user}: ${e?.message ?? String(e)}`,
-      );
-    }
+    // A change to the `*` row moves the realm's events between its event room
+    // and session rooms, so every user the realm names asks again which room
+    // to listen in.
+    await notifyRealmsListUpdated(
+      sendEvent,
+      user === '*' ? namedRealmUsers(currentPermissions) : [user],
+    );
 
     // The granted user only learns about the realm on their next host
     // load if it's present in their matrix `app.boxel.realms`

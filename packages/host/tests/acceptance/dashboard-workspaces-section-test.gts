@@ -608,11 +608,10 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       let rowName = workspaceNames(ROWS).find(
         (name) => name !== 'Workspace A',
       )!;
-      let now = TEST_CLOCK_INSTANT;
-      markHosted(urlFor(rowName), {
-        'https://older.example.com/': String(now - 60_000),
-        'https://newer.example.com/': String(now),
-      });
+      markHosted(urlFor(rowName), [
+        'https://first.example.com/',
+        'https://second.example.com/',
+      ]);
       await settled();
 
       let row = `${ROWS}[data-test-workspace="${rowName}"]`;
@@ -620,7 +619,7 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       assert.dom(`${row}[data-test-workspace-variant="row"]`).exists();
       assert
         .dom(`${row} [data-test-host-trigger]`)
-        .hasAttribute('aria-label', 'Hosted at newer.example.com');
+        .hasAttribute('aria-label', 'Hosted at first.example.com');
       assert.dom(menuItems).doesNotExist('the menu starts closed');
 
       let windowOpen = stubWindowOpen(window);
@@ -629,15 +628,15 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
 
         assert.deepEqual(
           findAll(menuItems).map((item) => item.textContent?.trim()),
-          ['newer.example.com', 'older.example.com'],
-          'every published site is listed, most recently published first',
+          ['first.example.com', 'second.example.com'],
+          'every site is listed, the canonical one first',
         );
 
         await click(findAll(menuItems)[1]);
 
         assert.deepEqual(windowOpen.calls, [
           {
-            url: 'https://older.example.com/',
+            url: 'https://second.example.com/',
             target: '_blank',
             features: 'noopener,noreferrer',
           },

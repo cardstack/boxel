@@ -648,6 +648,11 @@ function registerAuthRoutes() {
         }
       }
       for (let [realmURL, permissions] of accessibleRealms) {
+        // Published copies are left out of enumeration, as the real
+        // `_realm-auth` leaves them out.
+        if (state.editablePublishedRealms.has(realmURL)) {
+          continue;
+        }
         // Archived realms are omitted from enumeration, matching the real
         // `_realm-auth` so the active workspace list excludes them.
         if (state.archivedRealms.has(realmURL)) {
@@ -672,6 +677,39 @@ function registerAuthRoutes() {
         );
       }
       return new Response(JSON.stringify(authTokens), { status: 200 });
+    },
+  });
+
+  registerRealmServerRoute({
+    path: '/_editable-published-realms',
+    handler: async (_req, url, state: RealmServerMockState) => {
+      let data = [...state.editablePublishedRealms].map(
+        ([realmURL, { sourceRealmURL }]) => ({
+          type: 'editable-published-realm',
+          id: realmURL,
+          attributes: {
+            sourceRealmURL,
+            session: createJWT(
+              {
+                user: TEST_MATRIX_USER,
+                sessionRoom: getRoomIdForRealmAndUser(
+                  realmURL,
+                  TEST_MATRIX_USER,
+                ),
+                permissions: ['read', 'write'],
+                realm: realmURL,
+                realmServerURL: ensureTrailingSlash(url.origin),
+              },
+              '1d',
+              testRealmSecretSeed,
+            ),
+          },
+        }),
+      );
+      return new Response(JSON.stringify({ data }), {
+        status: 200,
+        headers: { 'content-type': SupportedMimeType.JSONAPI },
+      });
     },
   });
 

@@ -1,4 +1,5 @@
 import {
+  DEFINITION_TRUST_CHANGED_CHANNEL,
   logger,
   MODULE_CACHE_INVALIDATED_CHANNEL,
   type CachingDefinitionLookup,
@@ -25,6 +26,10 @@ const log = logger('realm-server:module-cache-invalidation-listener');
 // synchronously before its DELETE, so the listener's bump on receiving its
 // own NOTIFY is a second bump on a counter that's only used for snapshot
 // equality. Idempotent.
+//
+// It also hears the shadow say that the verdicts on a module's definitions
+// changed (`DEFINITION_TRUST_CHANGED_CHANNEL`), and tells the lookup, which
+// moves its `definitionGeneration` when it has the Node option.
 export interface ModuleCacheInvalidationListenerDeps {
   dbAdapter: PgAdapter;
   definitionLookup: CachingDefinitionLookup;
@@ -38,6 +43,7 @@ export type ParsedModuleCacheInvalidation =
 export class ModuleCacheInvalidationListener {
   #deps: ModuleCacheInvalidationListenerDeps;
   #subscription?: NotificationSubscription;
+  #trustSubscription?: NotificationSubscription;
   #starting?: Promise<void>;
 
   constructor(deps: ModuleCacheInvalidationListenerDeps) {
@@ -50,7 +56,7 @@ export class ModuleCacheInvalidationListener {
       return;
     }
     this.#starting = (async () => {
-      this.#subscription = await this.#deps.dbAdapter.subscribe(
+      let subscription = await this.#deps.dbAdapter.subscribe(
         MODULE_CACHE_INVALIDATED_CHANNEL,
         (notification) => {
           this.#handleNotification(notification.payload);
@@ -62,6 +68,19 @@ export class ModuleCacheInvalidationListener {
           onReconnect: () => this.#deps.definitionLookup.bumpGlobalGeneration(),
         },
       );
+      // Verdicts may have changed while the connection was down. Set only
+      // once both are listening, so a start that fails can be tried again.
+      try {
+        this.#trustSubscription = await this.#deps.dbAdapter.subscribe(
+          DEFINITION_TRUST_CHANGED_CHANNEL,
+          () => this.#deps.definitionLookup.trustChanged(),
+          { onReconnect: () => this.#deps.definitionLookup.trustChanged() },
+        );
+      } catch (error) {
+        await subscription.unsubscribe();
+        throw error;
+      }
+      this.#subscription = subscription;
     })();
     try {
       await this.#starting;
@@ -82,9 +101,12 @@ export class ModuleCacheInvalidationListener {
     } catch {
       // ignore
     }
-    const sub = this.#subscription;
+    const subs = [this.#subscription, this.#trustSubscription];
     this.#subscription = undefined;
-    await sub?.unsubscribe();
+    this.#trustSubscription = undefined;
+    for (const sub of subs) {
+      await sub?.unsubscribe();
+    }
   }
 
   // Exposed for tests; invoked internally by the LISTEN handler.

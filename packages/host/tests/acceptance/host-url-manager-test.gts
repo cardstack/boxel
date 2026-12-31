@@ -36,6 +36,9 @@ module('Acceptance | host URL manager', function (hooks) {
   });
 
   test('the publish dialog is the host URL manager, with no progress or "last published" UI', async function (assert) {
+    fake.hostURLs = [
+      { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
+    ];
     await openManager();
     assert.dom('[data-test-publish-realm-button]').hasText('Host URLs');
     assert.dom('[data-test-publish-realm-modal]').doesNotExist();
@@ -43,20 +46,20 @@ module('Acceptance | host URL manager', function (hooks) {
       .dom('[data-test-host-url-manager]')
       .hasAttribute('aria-label', 'Host URLs for Test Workspace B');
     assert
-      .dom('[data-test-host-url-manager-realm]')
+      .dom('[data-test-host-url-manager]')
       .containsText(
-        'Test Workspace B',
+        'Host URLs for Test Workspace B',
         'the dialog shows which realm it is for',
       );
     assert.dom('[data-test-publish-button]').doesNotExist();
     assert.dom('[data-test-last-published-at]').doesNotExist();
     assert.dom('[data-test-publish-progress-status]').doesNotExist();
     assert.dom('[data-test-unlisted-link-checkbox]').doesNotExist();
-    assert.dom('[data-test-no-host-urls]').exists();
-    assert.dom('[data-test-home-page-viewable]').exists();
+    assert.dom('[data-test-home-page-not-viewable]').doesNotExist();
+    await click('[data-test-wizard-back]');
     assert
-      .dom('[data-test-visibility-note]')
-      .containsText('the workspace’s owner rendered it');
+      .dom('[data-test-visitor-access-state]')
+      .containsText('Every card in the workspace is public');
   });
 
   test('with no card open, the Host URLs button is disabled, so it can’t act on a fallback realm', async function (assert) {
@@ -98,6 +101,10 @@ module('Acceptance | host URL manager', function (hooks) {
 
     assert.deepEqual(fake.calls, [`mount ${SPACE_URL}`]);
     assert
+      .dom('[data-test-host-url-notice]')
+      .isFocused('focus moves to the notice when the button is gone')
+      .containsText(`open it at ${SPACE_URL.replace('https://', '')}`);
+    assert
       .dom(`[data-test-host-url="${SPACE_URL}"] a`)
       .hasAttribute('href', SPACE_URL);
     assert
@@ -125,7 +132,9 @@ module('Acceptance | host URL manager', function (hooks) {
     await openManager();
     await click('[data-test-mount="boxel-space"]');
     await waitFor('[data-test-mount-error="boxel-space"]');
-    assert.dom('[data-test-mount-error="boxel-space"]').hasText(fake.refusal);
+    assert
+      .dom('[data-test-mount-error="boxel-space"]')
+      .containsText(fake.refusal);
   });
 
   test('hides the "Mount at" section when there is nowhere left to mount', async function (assert) {
@@ -165,6 +174,9 @@ module('Acceptance | host URL manager', function (hooks) {
     assert
       .dom(`[data-test-host-url="${SPACE_URL}"] [data-test-host-url-canonical]`)
       .doesNotExist();
+    assert
+      .dom('[data-test-host-url-notice]')
+      .containsText(`shop.${siteDomain}/ is now the canonical host URL`);
   });
 
   test('to unmount the canonical host URL with one other, says that one becomes canonical, then makes it so', async function (assert) {
@@ -199,7 +211,7 @@ module('Acceptance | host URL manager', function (hooks) {
       .dom(`[data-test-host-url="${shopURL}"] [data-test-host-url-canonical]`)
       .exists();
     assert
-      .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+      .dom('[data-test-host-url-notice]')
       .containsText(`shop.${siteDomain}/ is now the canonical host URL`);
   });
 
@@ -260,8 +272,26 @@ module('Acceptance | host URL manager', function (hooks) {
       .exists();
     assert.dom('[data-test-confirm-unmount]').doesNotExist();
     assert
-      .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+      .dom('[data-test-host-url-notice]')
       .containsText(`shop.${siteDomain}/ is now the canonical host URL`);
+  });
+
+  test('unmounting one of several host URLs says where visitors can still open the workspace', async function (assert) {
+    let shopURL = `https://shop.${siteDomain}/`;
+    fake.hostURLs = [
+      { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
+      { id: 'b', url: shopURL, kind: 'site-name', isCanonical: false },
+    ];
+    await openManager();
+    await click(`[data-test-unmount-host-url="${shopURL}"]`);
+    await click('[data-test-confirm-unmount-button]');
+    await waitFor(`[data-test-host-url="${shopURL}"]`, { count: 0 });
+    assert
+      .dom('[data-test-host-url-notice]')
+      .containsText(`shop.${siteDomain}/ was unmounted`)
+      .containsText(
+        `Visitors can still open Test Workspace B at ${SPACE_URL.replace('https://', '')}.`,
+      );
   });
 
   test('unmounts the only host URL once the user confirms it', async function (assert) {
@@ -275,8 +305,14 @@ module('Acceptance | host URL manager', function (hooks) {
       .containsText('stops serving this workspace at once');
     assert.dom('[data-test-new-canonical-note]').doesNotExist();
     await click('[data-test-confirm-unmount-button]');
-    await waitFor('[data-test-no-host-urls]');
+    await waitFor(`[data-test-host-url="${SPACE_URL}"]`, { count: 0 });
     assert.deepEqual(fake.calls, ['unmount a']);
+    assert
+      .dom('[data-test-mount="boxel-space"]')
+      .isEnabled('the address can be mounted again');
+    assert
+      .dom('[data-test-host-url-notice]')
+      .containsText('is no longer on the web');
   });
 
   test('a cancelled unmount changes nothing', async function (assert) {
@@ -288,6 +324,9 @@ module('Acceptance | host URL manager', function (hooks) {
     await click('[data-test-cancel-unmount]');
     assert.dom('[data-test-confirm-unmount]').doesNotExist();
     assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
+    assert
+      .dom(`[data-test-unmount-host-url="${SPACE_URL}"]`)
+      .isFocused('focus goes back to the button that asked');
     assert.deepEqual(fake.calls, []);
   });
 
@@ -310,13 +349,11 @@ module('Acceptance | host URL manager', function (hooks) {
       await openManager();
       await click(`[data-test-unmount-host-url="${SPACE_URL}"]`);
       await click('[data-test-confirm-unmount-button]');
-      await waitFor(
-        '[data-test-host-url-toaster] [data-test-pretui-toast-item]',
-      );
+      await waitFor('[data-test-host-url-notice]');
 
       assert.deepEqual(fake.calls, ['canonical b', 'unmount a']);
       assert
-        .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+        .dom('[data-test-host-url-notice]')
         .containsText('which was unmounted');
     } finally {
       realmServer.unmountHostURL = fakeUnmount;
@@ -344,12 +381,12 @@ module('Acceptance | host URL manager', function (hooks) {
       assert.dom('[data-test-confirm-unmount]').doesNotExist();
       assert
         .dom(`[data-test-host-url-error="${SPACE_URL}"]`)
-        .hasText('The host URL could not be unmounted');
+        .containsText('The host URL could not be unmounted');
       assert
         .dom(`[data-test-host-url="${shopURL}"] [data-test-host-url-canonical]`)
         .exists('the list shows the canonical host URL moved');
       assert
-        .dom('[data-test-host-url-toaster] [data-test-pretui-toast-item]')
+        .dom('[data-test-host-url-notice]')
         .containsText('which was not unmounted');
     } finally {
       realmServer.unmountHostURL = fakeUnmount;
@@ -357,6 +394,9 @@ module('Acceptance | host URL manager', function (hooks) {
   });
 
   test('each opening of the dialog checks the home page again', async function (assert) {
+    fake.hostURLs = [
+      { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
+    ];
     fake.homePage = {
       homeCardId: `${testRealmURL}index`,
       homeCardReadable: false,
@@ -365,13 +405,14 @@ module('Acceptance | host URL manager', function (hooks) {
       anonymousCanView: false,
     };
     await openManager();
+    await click('[data-test-wizard-next]');
     assert.dom('[data-test-home-page-not-viewable]').exists();
 
     fake.homePage = VIEWABLE;
     await click('[data-test-host-url-manager] [data-test-close-modal]');
     await click('[data-test-publish-realm-button]');
-    await waitFor('[data-test-home-page-viewable]');
-    assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
+    await waitFor('[data-test-mounted-at]');
+    assert.dom('[data-test-home-page-not-viewable]').doesNotExist();
   });
 
   test('a failed load offers a retry', async function (assert) {
@@ -391,20 +432,27 @@ module('Acceptance | host URL manager', function (hooks) {
         .dom('[data-test-host-urls-load-error]')
         .containsText('The realm server is unreachable');
       assert
-        .dom('[data-test-no-host-urls]')
+        .dom('[data-test-host-url-wizard]')
         .doesNotExist('nothing is shown as if the load had worked');
 
       realmServer.listHostURLs = fakeList;
       await click('[data-test-host-urls-retry]');
-      await waitFor('[data-test-visibility-note]');
+      await waitFor('[data-test-host-url-wizard]');
       assert.dom('[data-test-host-urls-load-error]').doesNotExist();
-      assert.dom('[data-test-no-host-urls]').exists();
     } finally {
       realmServer.listHostURLs = fakeList;
     }
   });
 
-  test('when visitors who are not signed in can’t view the home page, says why and blocks mounting until something is opened to them', async function (assert) {
+  test('when visitors can’t view the home page of a workspace on the web, offers to make it public, says why and blocks another address', async function (assert) {
+    fake.hostURLs = [
+      {
+        id: 'a',
+        url: `https://shop.${siteDomain}/`,
+        kind: 'site-name',
+        isCanonical: true,
+      },
+    ];
     fake.homePage = {
       homeCardId: `${testRealmURL}index`,
       homeCardReadable: false,
@@ -413,38 +461,113 @@ module('Acceptance | host URL manager', function (hooks) {
       anonymousCanView: false,
     };
     await openManager();
-    assert.dom('[data-test-home-page-not-viewable]').exists();
+    assert.dom('[data-test-visitor-access-save]').exists();
+    await click('[data-test-wizard-next]');
+    assert
+      .dom('[data-test-home-page-not-viewable]')
+      .containsText('Go back a step to make it public.');
     assert
       .dom('[data-test-unloadable-modules]')
       .containsText(`${testRealmURL}home`);
     assert.dom('[data-test-mount="boxel-space"]').isDisabled();
-
-    await waitFor('[data-test-visitor-access-current]');
-    await click('[data-test-pretui-radio-option="everyone"] input');
-    fake.homePage = VIEWABLE;
-    await click('[data-test-visitor-access-save]');
-    await waitFor('[data-test-home-page-viewable]');
-    assert.true(fake.calls.includes('everyone can read'));
-    assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
+    assert
+      .dom(`[data-test-unmount-host-url="https://shop.${siteDomain}/"]`)
+      .isEnabled('the workspace can still be taken off the web');
   });
 
-  test('when the realm’s root redirects, says so and offers no choice of what visitors see', async function (assert) {
-    fake.homePage = {
-      homeCardId: `${testRealmURL}index`,
-      homeCardReadable: true,
-      homeCardStatus: 200,
-      unloadableModules: [],
-      anonymousCanView: false,
-      redirectTo: 'https://example.test/elsewhere',
-    };
+  test('when a legacy workspace uses the address, unpublishes it and takes over the address once the user confirms', async function (assert) {
+    fake.legacySites = [{ url: SPACE_URL, canTakeOver: true }];
     await openManager();
     assert
-      .dom('[data-test-home-page-not-viewable]')
-      .containsText('https://example.test/elsewhere');
-    assert.dom('[data-test-mount="boxel-space"]').isDisabled();
+      .dom('[data-test-mount="boxel-space"]')
+      .doesNotExist('the address can’t be mounted while the copy uses it');
     assert
-      .dom('[data-test-visitor-access]')
-      .doesNotExist('opening the realm would not stop the redirect');
+      .dom('[data-test-legacy-site-blocks="boxel-space"]')
+      .containsText('(legacy published site)”');
+
+    await click('[data-test-take-over]');
+    assert
+      .dom('[data-test-confirm-take-over="boxel-space"]')
+      .isFocused('focus moves to the confirmation');
+    await click('[data-test-cancel-take-over]');
+    assert.deepEqual(
+      fake.calls,
+      [],
+      'nothing changes before the user confirms',
+    );
+
+    await click('[data-test-take-over]');
+    await click('[data-test-confirm-take-over-button]');
+    await waitFor(`[data-test-host-url="${SPACE_URL}"]`);
+    assert.deepEqual(fake.calls, [`take over ${SPACE_URL}`]);
+    assert.dom('[data-test-legacy-site-blocks]').doesNotExist();
+    assert
+      .dom('[data-test-host-url-notice]')
+      .isFocused('focus moves to what the change did')
+      .containsText('Your old published site was kept as a private workspace');
+  });
+
+  test('unpublishes a legacy workspace left at an address the workspace is already mounted at', async function (assert) {
+    fake.hostURLs = [
+      { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
+    ];
+    fake.legacySites = [{ url: SPACE_URL, canTakeOver: true }];
+    let realmService = getService('realm') as RealmService;
+    await realmService.ensureRealmMeta(testRealmURL);
+    let resource = (realmService as any).realms.get(testRealmURL);
+    let previousInfo = resource.info;
+    resource.info = new TrackedObject({
+      ...previousInfo,
+      lastPublishedAt: { [SPACE_URL]: String(TEST_CLOCK_INSTANT) },
+    });
+    try {
+      await openManager();
+      await click(`[data-test-remove-v1-site="${SPACE_URL}"]`);
+      assert
+        .dom(`[data-test-confirm-remove-v1-site="${SPACE_URL}"]`)
+        .containsText('(legacy published site)”');
+      await click('[data-test-confirm-remove-v1-site-button]');
+      await waitFor(`[data-test-v1-site="${SPACE_URL}"]`, { count: 0 });
+      assert.deepEqual(
+        fake.calls,
+        [`take over ${SPACE_URL}`],
+        'its files are kept, not deleted',
+      );
+      assert
+        .dom('[data-test-host-url-notice]')
+        .containsText('was unpublished')
+        .containsText(
+          'Your old published site was kept as a private workspace',
+        );
+      assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
+    } finally {
+      resource.info = previousInfo;
+    }
+  });
+
+  test('shows why an address could not be taken over, and still offers it', async function (assert) {
+    fake.legacySites = [{ url: SPACE_URL, canTakeOver: true }];
+    fake.refusal = 'The address can’t be used yet';
+    await openManager();
+    await click('[data-test-take-over]');
+    await click('[data-test-confirm-take-over-button]');
+    await waitFor('[data-test-mount-error="boxel-space"]');
+    assert
+      .dom('[data-test-mount-error="boxel-space"]')
+      .containsText(fake.refusal);
+    assert.dom('[data-test-take-over]').isNotDisabled().isFocused();
+  });
+
+  test('names the administrator whose workspace keeps the files, when they started the takeover', async function (assert) {
+    fake.legacySites = [{ url: SPACE_URL, canTakeOver: true }];
+    fake.keptBy = '@kiwi:localhost';
+    await openManager();
+    await click('[data-test-take-over]');
+    await click('[data-test-confirm-take-over-button]');
+    await waitFor('[data-test-host-url-notice]');
+    assert
+      .dom('[data-test-host-url-notice]')
+      .containsText('a private workspace only kiwi can open');
   });
 
   test('lists the sites published with v1, each with Remove only', async function (assert) {
@@ -470,9 +593,18 @@ module('Acceptance | host URL manager', function (hooks) {
         [],
         'nothing is removed before the user confirms',
       );
+      await click('[data-test-cancel-remove-v1-site]');
+      assert
+        .dom(`[data-test-remove-v1-site="${v1URL}"]`)
+        .isFocused('focus goes back to the button that asked');
+      await click(`[data-test-remove-v1-site="${v1URL}"]`);
       await click('[data-test-confirm-remove-v1-site-button]');
       await waitFor(`[data-test-v1-site="${v1URL}"]`, { count: 0 });
       assert.deepEqual(fake.calls, [`unpublish ${v1URL}`]);
+      assert
+        .dom('[data-test-host-url-notice]')
+        .containsText('was removed')
+        .doesNotContainText('kept', 'its files are gone');
     } finally {
       resource.info = previousInfo;
     }
@@ -502,6 +634,9 @@ module('Acceptance | host URL manager', function (hooks) {
         .dom(`[data-test-v1-site-error="${v1URL}"]`)
         .containsText('could not remove the site');
       assert.dom(`[data-test-v1-site="${v1URL}"]`).exists();
+      assert
+        .dom(`[data-test-remove-v1-site="${v1URL}"]`)
+        .isFocused('focus is on the button that tries again');
     } finally {
       realmServer.unpublishRealm = originalUnpublish;
       resource.info = previousInfo;
@@ -523,7 +658,7 @@ module('Acceptance | host URL manager', function (hooks) {
     };
     try {
       await openManager();
-      await fillIn('[data-test-site-name-input]', 'shop');
+      await fillIn('[data-test-site-name-input] input', 'shop');
       await click('[data-test-claim-site-name]');
       await waitFor(`[data-test-host-url="https://shop.${siteDomain}/"]`);
       assert.deepEqual(claimed, [`shop.${siteDomain}`]);
@@ -550,7 +685,7 @@ module('Acceptance | host URL manager', function (hooks) {
     };
     try {
       await openManager();
-      await fillIn('[data-test-site-name-input]', 'shop');
+      await fillIn('[data-test-site-name-input] input', 'shop');
       await click('[data-test-claim-site-name]');
       await waitFor(
         '[data-test-host-url="https://shop.sites.localhost:4201/"]',
@@ -615,9 +750,6 @@ module(
       await waitFor(
         '[data-test-host-url-manager] [data-test-dangling-routing-warning]',
       );
-      assert
-        .dom('[data-test-host-url-manager] [data-test-no-host-urls]')
-        .exists();
       assert
         .dom(
           '[data-test-host-url-manager] [data-test-dangling-routing-rule="/gone"]',

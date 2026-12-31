@@ -248,11 +248,6 @@ module('Unit | prerendered-html read path', function (hooks) {
       `<div class="isolated">Readme</div>`,
       'getFile serves isolated_html from prerendered_html',
     );
-    assert.strictEqual(
-      file?.iconHtml,
-      `<svg>file-icon</svg>`,
-      'getFile serves icon_html from boxel_index',
-    );
 
     let { results } = await indexQueryEngine.search(
       testRealmURLObject,
@@ -304,6 +299,36 @@ module('Unit | prerendered-html read path', function (hooks) {
       [`${testRealmURL}1`],
       'FTS matches over prerendered_html.markdown',
     );
+  });
+
+  test('a renderSet search serves the icon stored for a type ahead of the rows', async function (assert) {
+    let iconsServed = async () => {
+      let { results } = await indexQueryEngine.search(
+        testRealmURLObject,
+        {},
+        { includeErrors: true },
+        { kind: 'renderSet' },
+        'all',
+      );
+      return results.map((row) => row.icon_html);
+    };
+    assert.deepEqual(await iconsServed(), [
+      '<svg>vg-icon</svg>',
+      '<svg>mango-icon</svg>',
+      null,
+      '<svg>file-icon</svg>',
+    ]);
+
+    await adapter.execute(
+      `INSERT INTO definition_icons (type_key, realm_url, module_url, icon_html, source_hash, rendered_at) VALUES ($1, $2, $3, '<svg>stored</svg>', 'hash', 1)`,
+      { bind: [personTypes[0], testRealmURL, `${testRealmURL}person.gts`] },
+    );
+    assert.deepEqual(await iconsServed(), [
+      '<svg>stored</svg>',
+      '<svg>stored</svg>',
+      '<svg>stored</svg>',
+      '<svg>stored</svg>',
+    ]);
   });
 
   test('a row with no prerendered_html row reads as unrendered', async function (assert) {

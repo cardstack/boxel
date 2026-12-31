@@ -21,8 +21,8 @@ import {
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import {
-  OAUTH_TEST_MCP,
-  OAUTH_TEST_SERVER_URL,
+  OAUTH_TEST_INDEXABLE_MCP,
+  OAUTH_TEST_INDEXABLE_SERVER_URL,
   connectMcpClient,
   mintOAuthToken,
   startOAuthProviderServer,
@@ -38,8 +38,6 @@ import { registerListUser } from './helpers/workspace-list.ts';
 // `mcp-edit-file-test.ts`'s.
 // ============================================================================
 
-// The server's realm is served on a port its prerenderer can't load cards
-// from, so the file edited is a plain file, which indexes without rendering.
 const NOTES = '# Notes\n\nWritten before the edit.\n';
 
 function start(
@@ -52,6 +50,7 @@ function start(
 ): Promise<Server> {
   return startOAuthProviderServer(args, 'realm_server_mcp_edit_endpoint', {
     extraFiles: { 'notes.md': NOTES },
+    serverURL: OAUTH_TEST_INDEXABLE_SERVER_URL,
     ...(onRealm ? { onRealm } : {}),
   });
 }
@@ -106,14 +105,18 @@ module(basename(import.meta.filename), function (hooks) {
     });
     let { token } = await mintOAuthToken(dbAdapter, {
       userId,
-      resource: OAUTH_TEST_MCP,
+      resource: OAUTH_TEST_INDEXABLE_MCP,
       scope,
     });
     return token;
   }
 
   async function clientFor(scope: string): Promise<Client> {
-    let client = await connectMcpClient(server!, await tokenFor(scope));
+    let client = await connectMcpClient(
+      server!,
+      await tokenFor(scope),
+      OAUTH_TEST_INDEXABLE_MCP,
+    );
     clients.push(client);
     return client;
   }
@@ -171,7 +174,7 @@ module(basename(import.meta.filename), function (hooks) {
     let token = await tokenFor('boxel:read');
     let response = await supertest(server!)
       .post('/mcp')
-      .set('Host', OAUTH_TEST_SERVER_URL.host)
+      .set('Host', OAUTH_TEST_INDEXABLE_SERVER_URL.host)
       .set('Accept', 'application/json, text/event-stream')
       .set('Content-Type', 'application/json')
       .set('MCP-Protocol-Version', '2025-06-18')
@@ -194,7 +197,11 @@ module(basename(import.meta.filename), function (hooks) {
       );
     assert.strictEqual(response.status, 403);
     assert.deepEqual(response.body, { error: 'insufficient_scope' });
-    let reader = await connectMcpClient(server!, token);
+    let reader = await connectMcpClient(
+      server!,
+      token,
+      OAUTH_TEST_INDEXABLE_MCP,
+    );
     clients.push(reader);
     let fetched = (await reader.callTool({
       name: FETCH_TOOL_NAME,

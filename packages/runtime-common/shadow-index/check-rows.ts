@@ -6,7 +6,9 @@ import { isCardError } from '../error.ts';
 import { dbAdapterQuerier } from '../expression.ts';
 import { getContentMeta } from '../file-meta.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
+import { internalKeyOf } from '../internal-key.ts';
 import {
+  DiskTimeoutError,
   RealmPaths,
   rri,
   verdictCoversRow,
@@ -20,6 +22,8 @@ import {
   compareIndexResults,
   supersedingCodes,
   type CompareIndexResultsOptions,
+  type ComparedCardError,
+  type ComparedCardResult,
   type IndexResultDifference,
   type IndexResultVerdict,
 } from '../index-runner/compare-index-results.ts';
@@ -114,7 +118,8 @@ export interface RowCheck {
   failedFields: Omit<FailedField, 'error'>[];
   // The exported definitions the visit used.
   definitions: ResolvedCodeRef[];
-  // The card's own type.
+  // The card's own type, or the file's when it isn't a card. Null when neither
+  // the committed row nor the visit has one, and for two error rows that match.
   type: string | null;
 }
 
@@ -200,6 +205,10 @@ export async function checkRows(
         try {
           return await run();
         } catch (error) {
+          // Every other file would wait for the same volume.
+          if (error instanceof DiskTimeoutError) {
+            throw error;
+          }
           failed++;
           context.logWarn(`could not check ${url}`, error);
           return undefined;
@@ -290,8 +299,31 @@ function checkOf(
         : []),
     ],
     definitions: result?.definitions ?? [],
-    type: row.types?.[0] ?? null,
+    type: typeOf(row, verdict, result),
   };
+}
+
+// The type a check is of. The visit's goes first for an error row, which has no
+// types when the browser never rendered the card, and otherwise those of the
+// card's last good row, which can be of another type. Two error rows that match
+// say nothing of how the type's rows compare, so that check is of none.
+function typeOf(
+  row: CommittedIndexRow,
+  verdict: RowCheck['verdict'],
+  result: Visited['result'],
+): string | null {
+  if (!row.has_error) {
+    return row.types?.[0] ?? cardTypeOf(result) ?? null;
+  }
+  return verdict === 'match'
+    ? null
+    : (cardTypeOf(result) ?? row.types?.[0] ?? null);
+}
+
+// The type a visit found its card to have.
+function cardTypeOf(result: Visited['result']): string | undefined {
+  let ref = result?.parsedCardResource && result.definitions[0];
+  return ref && internalKeyOf(ref);
 }
 
 function superseded(reason: RowCheckReason): Outcome {
@@ -354,6 +386,7 @@ class RowVisitor {
           recordedCreatedAt: async () => undefined,
         },
         jobInfo,
+        keepBytes: true,
         ...quiet,
       });
     } catch (error) {
@@ -378,7 +411,6 @@ class RowVisitor {
       realmURL: new URL(realmURL),
       fileRead,
       claimedAt,
-      reader,
       definitions: nodeDefinitions.lookup,
       links: this.#links,
       jobInfo,
@@ -503,7 +535,7 @@ class RowComparer {
       ({ verdict, differences } = compareIndexResults(
         browser,
         { ...factsOf(result), ...node },
-        await this.#optionsFor(browser.deps, node.deps, result),
+        await this.#optionsFor(browser.deps, node, result),
       ));
     } else if (committed.instance || nodeRows.instance) {
       verdict = 'mismatch';
@@ -547,10 +579,10 @@ class RowComparer {
 
   async #optionsFor(
     browserDeps: readonly string[],
-    nodeDeps: readonly string[],
+    { deps: nodeDeps, kind }: ComparedCardResult | ComparedCardError,
     result: IndexVisitRenderResult & NodeIndexVisitOutput,
   ): Promise<CompareIndexResultsOptions> {
-    let { virtualNetwork, settings } = this.#context;
+    let { virtualNetwork } = this.#context;
     let { sources, linked, files } = await this.#cardsReachedBy(
       result,
       nodeDeps,
@@ -561,18 +593,31 @@ class RowComparer {
       // file has changed since the visit read it.
       ...(result.renderEdgeModules ?? []),
     ]);
-    let schema = await schemaModulesOf(sources, this.#graph);
+    // An error row has no values, so nothing in it comes from a linked card.
+    let schema = await schemaModulesOf(
+      kind === 'error' ? sources.slice(0, 1) : sources,
+      this.#graph,
+    );
     let modules = new Set([...staticGraph, ...schema]);
+    let elsewhere: string[] = [];
     for (let dep of browserDeps) {
-      if (!modules.has(dep) && !dep.endsWith('.json')) {
-        let isPackage = [PACKAGES_FAKE_ORIGIN, `${settings.iconsURL}/`].some(
-          (prefix) => dep.startsWith(prefix),
-        );
-        // A card in another realm is spelled as a module is.
-        if (
-          isPackage ||
-          typeof (await this.#definitions.lookupModule(rri(dep))) !== 'string'
-        ) {
+      if (modules.has(dep) || dep.endsWith('.json') || files.includes(dep)) {
+        continue;
+      }
+      // A card in another realm is spelled as a module is.
+      let found = await this.#definitions.lookupModule(rri(dep));
+      if (found === 'non-realm') {
+        elsewhere.push(dep);
+      } else if (found !== 'missing') {
+        modules.add(dep);
+      }
+    }
+    // What no realm here serves can be a package's module, or a file that a
+    // linked card links to.
+    if (elsewhere.length > 0) {
+      let imported = await this.#graph.importedModules(modules);
+      for (let dep of elsewhere) {
+        if (await this.#isPackageModule(dep, imported)) {
           modules.add(dep);
         }
       }
@@ -587,6 +632,36 @@ class RowComparer {
         return [target, `${target}.json`];
       },
     };
+  }
+
+  // Whether a dep that no realm here serves is a module of a package. The Node
+  // indexer doesn't read packages, so it knows one by its server: the host's, or
+  // one that a module among the `imported` comes from.
+  async #isPackageModule(
+    dep: string,
+    imported: ReadonlySet<string>,
+  ): Promise<boolean> {
+    // The host provides a package named without a URL.
+    if (!URL.canParse(dep)) {
+      return true;
+    }
+    let { origin } = new URL(dep);
+    let isFromOrigin = (url: string) =>
+      URL.canParse(url) && new URL(url).origin === origin;
+    if (
+      [PACKAGES_FAKE_ORIGIN, this.#context.settings.iconsURL].some(isFromOrigin)
+    ) {
+      return true;
+    }
+    for (let module of imported) {
+      if (
+        isFromOrigin(module) &&
+        (await this.#definitions.lookupModule(rri(module))) === 'non-realm'
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // The card with those whose stored fields its row was read from, the others

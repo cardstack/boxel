@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// The republish recovery path (unpublish-then-retry on 400/409) emits a
+// The republish recovery path (unpublish-then-retry on 409) emits a
 // progress line. Under `--json` the command treats stdout as JSON-only, so
 // that progress must land on stderr — never stdout — or it corrupts the
-// caller's parse. Reproducing a real 400/409 from the server is timing- and
+// caller's parse. Reproducing a real 409 from the server is timing- and
 // state-dependent, so we mock the shared realm operations to throw a 409 on
 // the first publish and succeed on the retry, exercising the recovery path
 // deterministically and asserting where its progress lands.

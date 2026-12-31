@@ -26,6 +26,7 @@ import CircleX from '@cardstack/boxel-icons/circle-x';
 import CircleAlert from '@cardstack/boxel-icons/circle-alert';
 import CircleMinus from '@cardstack/boxel-icons/circle-minus';
 import CircleDashed from '@cardstack/boxel-icons/circle-dashed';
+import { bxl, jq } from '@cardstack/bxl';
 
 export const TestResultStatusField = enumField(StringField, {
   options: [
@@ -154,23 +155,21 @@ export class TestModuleResult extends FieldDef {
   @field results = containsMany(TestResultEntry);
 
   @field passedCount = contains(NumberField, {
-    computeVia: function (this: TestModuleResult) {
-      return (this.results ?? []).filter((r) => r.status === 'passed').length;
-    },
+    computeVia: bxl(
+      jq`js_length([(if .results == null then [] else .results end)[] as $r | if ($r.status == "passed") then $r else empty end])`,
+    ),
   });
 
   @field failedCount = contains(NumberField, {
-    computeVia: function (this: TestModuleResult) {
-      return (this.results ?? []).filter(
-        (r) => r.status === 'failed' || r.status === 'error',
-      ).length;
-    },
+    computeVia: bxl(
+      jq`js_length([(if .results == null then [] else .results end)[] as $r | if (($r.status == "failed") or ($r.status == "error")) then $r else empty end])`,
+    ),
   });
 
   @field skippedCount = contains(NumberField, {
-    computeVia: function (this: TestModuleResult) {
-      return (this.results ?? []).filter((r) => r.status === 'skipped').length;
-    },
+    computeVia: bxl(
+      jq`js_length([(if .results == null then [] else .results end)[] as $r | if ($r.status == "skipped") then $r else empty end])`,
+    ),
   });
 
   get moduleName() {
@@ -223,35 +222,22 @@ export class TestRun extends ValidationResult {
   @field moduleResults = containsMany(TestModuleResult);
 
   @field passedCount = contains(NumberField, {
-    computeVia: function (this: TestRun) {
-      return (this.moduleResults ?? []).reduce(
-        (sum, sr) => sum + (sr.passedCount ?? 0),
-        0,
-      );
-    },
+    computeVia: bxl(
+      jq`reduce (if .moduleResults == null then [] else .moduleResults end)[] as $sr (0; . as $sum | js_add($sum; if $sr.passedCount == null then 0 else $sr.passedCount end))`,
+    ),
   });
 
   @field failedCount = contains(NumberField, {
-    computeVia: function (this: TestRun) {
-      return (this.moduleResults ?? []).reduce(
-        (sum, sr) => sum + (sr.failedCount ?? 0),
-        0,
-      );
-    },
+    computeVia: bxl(
+      jq`reduce (if .moduleResults == null then [] else .moduleResults end)[] as $sr (0; . as $sum | js_add($sum; if $sr.failedCount == null then 0 else $sr.failedCount end))`,
+    ),
   });
 
   @field skippedCount = contains(NumberField, {
-    computeVia: function (this: TestRun) {
-      return (this.moduleResults ?? []).reduce(
-        (sum, sr) => sum + (sr.skippedCount ?? 0),
-        0,
-      );
-    },
+    computeVia: bxl(
+      jq`reduce (if .moduleResults == null then [] else .moduleResults end)[] as $sr (0; . as $sum | js_add($sum; if $sr.skippedCount == null then 0 else $sr.skippedCount end))`,
+    ),
   });
-
-  get resultLabel() {
-    return 'TestRun';
-  }
 
   static fitted = class Fitted extends Component<typeof TestRun> {
     get total() {

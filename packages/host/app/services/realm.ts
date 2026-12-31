@@ -59,6 +59,7 @@ import {
 import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
 
 import ENV from '@cardstack/host/config/environment';
+import { currentRenderScope } from '@cardstack/host/lib/gc-card-store';
 import { realmURLDisplayText } from '@cardstack/host/lib/realm-utils';
 import {
   minTokenRefreshIntervalSec,
@@ -457,6 +458,18 @@ class RealmResource {
       let token = await this.matrixService.createRealmSession(
         new URL(this.realmURL),
       );
+      // Once a workspace has taken over the address of its published copy, a
+      // sign-in there answers with a session for that workspace. The app still
+      // shows the copy's cards, so it takes no session that would save them
+      // into the workspace.
+      if (
+        this.realmServer.wasLegacyPublishedRealm(this.realmURL) &&
+        claimsFromRawToken(token).realm !== this.realmURL
+      ) {
+        throw new Error(
+          `${this.realmURL} was replaced by the workspace it was published from. Reload the page.`,
+        );
+      }
       this.refreshSchedule.minted(token);
       this.token = token;
     } catch (e: any) {
@@ -603,9 +616,7 @@ class RealmResource {
 
   // Re-fetches realm info after a re-index and mutates the existing tracked
   // `info` object in place so consumers (the dashboard's workspace name, index
-  // card title) reactively pick up changes such as a renamed realm. Mutating in
-  // place — rather than replacing the object — keeps the reference stable for
-  // `@cached` getters that hold onto it.
+  // card title) reactively pick up changes such as a renamed realm.
   private refreshInfo() {
     return this.refreshInfoTask.perform();
   }
@@ -616,7 +627,31 @@ class RealmResource {
       await this.fetchInfo();
       return;
     }
-    let { info, isPublic } = await this.fetchInfoFromServer();
+    this.updateInfo(await this.fetchInfoFromServer());
+  });
+
+  // Reads the realm's info again for a caller that waits for it. Unlike
+  // `refreshInfo`, a later call doesn't cancel an earlier one.
+  async reloadInfo(): Promise<void> {
+    if (!this.info) {
+      await this.fetchInfo();
+      return;
+    }
+    this.updateInfo(await this.fetchInfoFromServer());
+  }
+
+  // Mutating in place — rather than replacing the object — keeps the reference
+  // stable for `@cached` getters that hold onto it.
+  private updateInfo({
+    info,
+    isPublic,
+  }: {
+    info: RealmInfo;
+    isPublic: boolean;
+  }) {
+    if (!this.info) {
+      return;
+    }
     // Assigning onto the existing object keeps the fields only the federated
     // `/_info` batch serves (`createdAt`, `updatedAt`, `hostURLs`), which
     // this realm's own `_info` leaves out. `hostURLs` is kept explicitly as
@@ -629,7 +664,7 @@ class RealmResource {
       lastPublishedAt: this.info.lastPublishedAt,
       hostURLs: this.info.hostURLs,
     });
-  });
+  }
 
   async fetchRealmPermissions() {
     return await this.fetchRealmPermissionsTask.perform();
@@ -665,18 +700,9 @@ class RealmResource {
     return this.realmPermissions;
   });
 
-  // Lets every visitor, signed in or not, read the realm. Only a direct writer
-  // of the realm may change its permissions.
-  async grantPublicRead(): Promise<void> {
-    await this.patchEveryoneRead(['read']);
-  }
-
-  // Removes the permission that lets everyone read the realm.
+  // Removes the permission that lets everyone, signed in or not, read the
+  // realm. Only a direct writer of the realm may change its permissions.
   async revokePublicRead(): Promise<void> {
-    await this.patchEveryoneRead([]);
-  }
-
-  private async patchEveryoneRead(permissions: 'read'[]): Promise<void> {
     await this.loginTask.perform();
     let response = await this.network.authedFetch(
       `${this.realmURL}_permissions`,
@@ -691,20 +717,33 @@ class RealmResource {
           data: {
             id: this.realmURL,
             type: 'permissions',
-            attributes: { permissions: { '*': permissions } },
+            attributes: { permissions: { '*': [] } },
           },
         }),
       },
     );
     if (!response.ok) {
       throw new Error(
-        permissions.length > 0
-          ? `Failed to let every visitor read ${this.realmURL}: ${response.status}`
-          : `Failed to stop every visitor reading ${this.realmURL}: ${response.status}`,
+        `Failed to stop every visitor reading ${this.realmURL}: ${response.status}`,
       );
     }
     this.realmPermissions = undefined;
-    await this.fetchInfo();
+    if (this.info) {
+      this.info.isPublic = false;
+    }
+    // Drops a refresh that is under way: it may have asked before the
+    // permission was removed.
+    try {
+      await this.refreshInfo();
+    } catch (error) {
+      // The permission is gone whether or not the refresh works. A canceled
+      // one was replaced by another, which reads the realm as it is now.
+      if (!didCancel(error)) {
+        log.warn(
+          `Failed to read the info of ${this.realmURL} again after everyone's read permission was removed: ${error}`,
+        );
+      }
+    }
   }
 
   async fetchPrivateDependencyReport(opts?: {
@@ -758,7 +797,7 @@ class RealmResource {
     }
   });
 
-  async publish(urls: string[]) {
+  async publish(urls: string[], opts?: { overwriteEdits?: boolean }) {
     if (this._isPublishing) {
       return;
     }
@@ -777,7 +816,7 @@ class RealmResource {
         this._publishingRealms.push(url);
 
         try {
-          let result = await this.realmServer.publishRealm(this.url, url);
+          let result = await this.realmServer.publishRealm(this.url, url, opts);
           accepted.push(result);
           // `_publish-realm` returns 202 before the published realm is
           // indexed. Keep the "Publishing…" state until the realm passes its
@@ -862,16 +901,7 @@ class RealmResource {
     try {
       this._unPublishingRealms.push(url);
       await this.realmServer.unpublishRealm(url);
-      if (
-        this.info &&
-        this.info.lastPublishedAt &&
-        typeof this.info.lastPublishedAt === 'object'
-      ) {
-        delete this.info.lastPublishedAt[url];
-        this.info = {
-          ...this.info,
-        };
-      }
+      this.forgetPublishedRealm(url);
     } catch (error) {
       // Log for observability, then propagate so callers (e.g.
       // UnpublishRealmTool) can report the failure.
@@ -879,6 +909,20 @@ class RealmResource {
       throw error;
     } finally {
       this._unPublishingRealms.splice(this._unPublishingRealms.indexOf(url), 1);
+    }
+  }
+
+  // Drops a published copy from the realm's info once the server deleted it.
+  forgetPublishedRealm(url: string) {
+    if (
+      this.info &&
+      this.info.lastPublishedAt &&
+      typeof this.info.lastPublishedAt === 'object'
+    ) {
+      delete this.info.lastPublishedAt[url];
+      this.info = {
+        ...this.info,
+      };
     }
   }
 
@@ -1001,6 +1045,40 @@ export default class RealmService extends Service {
   async ensureRealmMeta(realmURL: string): Promise<void> {
     let resource = this.getOrCreateRealmResource(realmURL);
     await resource.fetchInfo();
+  }
+
+  // The realms whose info was read for the render scope named beside them.
+  #renderInfoReads = new Map<string, Promise<void>>();
+  #renderInfoScope: string | undefined;
+
+  // Reads a realm's info once per render scope, even when this tab already
+  // holds it. A computed field can read the realm's name, and a rename indexes
+  // the cards that do, so info from before the scope would give them the old
+  // name.
+  async ensureRealmMetaForRender(realmURL: string): Promise<void> {
+    let scope = currentRenderScope();
+    if (scope !== this.#renderInfoScope) {
+      this.forgetRenderRealmMeta();
+      this.#renderInfoScope = scope;
+    }
+    let read = this.#renderInfoReads.get(realmURL);
+    if (!read) {
+      read = this.getOrCreateRealmResource(realmURL).reloadInfo();
+      this.#renderInfoReads.set(realmURL, read);
+    }
+    try {
+      await read;
+    } catch (error) {
+      // The next card that needs it asks again.
+      if (this.#renderInfoReads.get(realmURL) === read) {
+        this.#renderInfoReads.delete(realmURL);
+      }
+      throw error;
+    }
+  }
+
+  forgetRenderRealmMeta(): void {
+    this.#renderInfoReads.clear();
   }
 
   async login(realmURL: string): Promise<void> {
@@ -1459,30 +1537,10 @@ export default class RealmService extends Service {
     return await resource?.fetchRealmPermissions();
   }
 
-  async grantPublicRead(url: string): Promise<void> {
-    url = this.toLookupURL(url);
-    let resource = this.knownRealm(url);
-    if (!resource) {
-      await this.identifyRealm.perform(url);
-      resource = this.knownRealm(url);
-    }
-    if (!resource) {
-      throw new Error(`Unknown realm ${url}`);
-    }
-    await resource.grantPublicRead();
-  }
-
   async revokePublicRead(url: string): Promise<void> {
-    url = this.toLookupURL(url);
-    let resource = this.knownRealm(url);
-    if (!resource) {
-      await this.identifyRealm.perform(url);
-      resource = this.knownRealm(url);
-    }
-    if (!resource) {
-      throw new Error(`Unknown realm ${url}`);
-    }
-    await resource.revokePublicRead();
+    await this.getOrCreateRealmResource(
+      ensureTrailingSlash(url),
+    ).revokePublicRead();
   }
 
   removeRealm(url: string) {
@@ -1570,12 +1628,29 @@ export default class RealmService extends Service {
     };
   };
 
+  // Every known realm a chooser offers, or a default falls on. A legacy
+  // published workspace is left out: it has the name and the cards of the
+  // workspace it was made from, and what is saved there is public at once.
   get allRealmsInfo() {
     const realmsMeta: Record<
       string,
       { info: EnhancedRealmInfo; canWrite: boolean }
     > = Object.create(null);
     for (const [url, _resource] of this.realms.entries()) {
+      if (this.realmServer.isLegacyPublishedRealm(url)) {
+        continue;
+      }
+      realmsMeta[url] = this.meta(url);
+    }
+    return realmsMeta;
+  }
+
+  // `allRealmsInfo`, and `realmURL` when it is a legacy published workspace:
+  // what a chooser opened from inside that workspace offers.
+  allRealmsInfoWith(realmURL: string | undefined) {
+    let realmsMeta = this.allRealmsInfo;
+    if (realmURL && this.realmServer.isLegacyPublishedRealm(realmURL)) {
+      let url = ensureTrailingSlash(realmURL);
       realmsMeta[url] = this.meta(url);
     }
     return realmsMeta;
@@ -1769,9 +1844,13 @@ export default class RealmService extends Service {
     return rawTimeout(ms);
   }
 
-  async publish(realmURL: string, publishedRealmURLs: string[]) {
+  async publish(
+    realmURL: string,
+    publishedRealmURLs: string[],
+    opts?: { overwriteEdits?: boolean },
+  ) {
     let resource = this.getOrCreateRealmResource(realmURL);
-    return await resource.publish(publishedRealmURLs);
+    return await resource.publish(publishedRealmURLs, opts);
   }
 
   // With `settleTimeoutMs`, a report answered while the realm is still
@@ -1787,6 +1866,12 @@ export default class RealmService extends Service {
   async unpublish(realmURL: string, publishedRealmURL: string) {
     let resource = this.getOrCreateRealmResource(realmURL);
     return await resource.unpublish(publishedRealmURL);
+  }
+
+  forgetPublishedRealm(realmURL: string, publishedRealmURL: string) {
+    this.getOrCreateRealmResource(
+      ensureTrailingSlash(realmURL),
+    ).forgetPublishedRealm(publishedRealmURL);
   }
 
   async cancelIndexingJob(realmURL: string): Promise<void> {

@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import sinon from 'sinon';
 
 import {
   IndexWriter,
@@ -65,7 +66,11 @@ const noPreWarmDeps = {
 // The spawning index passes of the given jobs, one pass per job, each with a
 // pass id derived from its job id.
 function passes(...jobIds: number[]): SpawningIndexPass[] {
-  return jobIds.map((jobId) => ({ jobId, passId: `pass-${jobId}` }));
+  return jobIds.map((jobId) => ({
+    jobId,
+    passId: `pass-${jobId}`,
+    reservationId: null,
+  }));
 }
 
 function prerenderHtmlArgs(
@@ -594,10 +599,14 @@ module(basename(import.meta.filename), function () {
       // new pass. The running job may already have seen the first pass commit
       // and released its visits, so it cannot cover the rerun's.
       let inFlight = prerenderHtmlArgs({
-        spawningIndexPasses: [{ jobId: 100, passId: 'first-attempt' }],
+        spawningIndexPasses: [
+          { jobId: 100, passId: 'first-attempt', reservationId: null },
+        ],
       });
       let incoming = prerenderHtmlArgs({
-        spawningIndexPasses: [{ jobId: 100, passId: 'second-attempt' }],
+        spawningIndexPasses: [
+          { jobId: 100, passId: 'second-attempt', reservationId: null },
+        ],
       });
       assert.deepEqual(
         coalesce(
@@ -1326,9 +1335,6 @@ module(basename(import.meta.filename), function () {
             return undefined;
           }
           return { content, lastModified: 0, path: url.href };
-        },
-        async readStream() {
-          return undefined;
         },
         async mtimes() {
           return {};
@@ -2530,6 +2536,28 @@ module(basename(import.meta.filename), function () {
         );
       }
 
+      // A worker's claim on a job: live, or with a lease that has run out.
+      async function reserve(
+        jobId: number,
+        lease: 'live' | 'expired' = 'live',
+      ): Promise<number> {
+        let [row] = (await adapter.execute(
+          `INSERT INTO job_reservations (job_id, worker_id, locked_until)
+           VALUES ($1, 'index-worker', NOW() + $2::interval) RETURNING id`,
+          { bind: [jobId, lease === 'live' ? '1 hour' : '-1 minute'] },
+        )) as { id: number | string }[];
+        return Number(row.id);
+      }
+
+      // How the worker manager records a worker that died: the reservation is
+      // closed, with its lease still in the future.
+      async function closeReservation(id: number) {
+        await adapter.execute(
+          `UPDATE job_reservations SET completed_at = NOW() WHERE id = $1`,
+          { bind: [id] },
+        );
+      }
+
       function passArgs(opts: {
         spawningIndexPasses: SpawningIndexPass[];
         visited: string[];
@@ -2661,7 +2689,9 @@ module(basename(import.meta.filename), function () {
         let visited: string[] = [];
         let pass = runPrerenderHtmlPass(
           passArgs({
-            spawningIndexPasses: [{ jobId: spawner, passId: 'second-attempt' }],
+            spawningIndexPasses: [
+              { jobId: spawner, passId: 'second-attempt', reservationId: null },
+            ],
             visited,
           }),
         );
@@ -2725,6 +2755,215 @@ module(basename(import.meta.filename), function () {
           'the row takes the generation of the index row production still holds',
         );
         assert.strictEqual(result.generation, 4);
+      });
+
+      test('a job whose only pass was replaced by a retry renders nothing', async function (assert) {
+        await commitIndexPass({
+          jobId: await insertIndexJob(),
+          generation: 1,
+          urls: [cardURL],
+        });
+        let spawner = await insertIndexJob();
+        let firstAttempt = await reserve(spawner);
+
+        let visited: string[] = [];
+        let pass = runPrerenderHtmlPass(
+          passArgs({
+            spawningIndexPasses: [
+              {
+                jobId: spawner,
+                passId: 'first-attempt',
+                reservationId: firstAttempt,
+              },
+            ],
+            visited,
+          }),
+        );
+        await closeReservation(firstAttempt);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        assert.deepEqual(visited, [], 'it waits while no retry has started');
+
+        await reserve(spawner);
+        let result = await pass;
+        assert.deepEqual(visited, [], 'the retry queues the render instead');
+        assert.deepEqual(result.invalidations, []);
+        assert.strictEqual(
+          await productionRow(cardURL),
+          undefined,
+          'and nothing was published, not even a tombstone',
+        );
+      });
+
+      test('a job with a replaced pass still renders for its other pass', async function (assert) {
+        let retried = await insertIndexJob();
+        let firstAttempt = await reserve(retried);
+        await closeReservation(firstAttempt);
+        await reserve(retried);
+        let spawner = await insertIndexJob();
+        await reserve(spawner);
+
+        let visited: string[] = [];
+        let pass = runPrerenderHtmlPass(
+          passArgs({
+            spawningIndexPasses: [
+              {
+                jobId: retried,
+                passId: 'first-attempt',
+                reservationId: firstAttempt,
+              },
+              ...passes(spawner),
+            ],
+            visited,
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        assert.deepEqual(visited, [], 'it waits for the other pass');
+        await commitIndexPass({
+          jobId: spawner,
+          generation: 1,
+          urls: [cardURL],
+        });
+        await pass;
+        assert.deepEqual(visited, [cardURL]);
+      });
+
+      test('a failed read of the spawning pass does not fail the job', async function (assert) {
+        let spawner = await insertIndexJob();
+        await reserve(spawner);
+        let failures = 0;
+        let flaky = new Proxy(adapter, {
+          get(target, property) {
+            if (property === 'execute') {
+              return async (...args: Parameters<PgAdapter['execute']>) => {
+                if (args[0].includes('realm_index_commits') && failures < 2) {
+                  failures++;
+                  throw new Error('connection terminated');
+                }
+                return await target.execute(...args);
+              };
+            }
+            let value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+
+        let visited: string[] = [];
+        let pass = runPrerenderHtmlPass({
+          ...passArgs({ spawningIndexPasses: passes(spawner), visited }),
+          dbAdapter: flaky,
+        });
+        await commitIndexPass({
+          jobId: spawner,
+          generation: 1,
+          urls: [cardURL],
+        });
+        await pass;
+        assert.strictEqual(failures, 2, 'two reads failed');
+        assert.deepEqual(visited, [cardURL], 'and the job rendered');
+      });
+
+      // How long the gate waits with no worker holding the spawning job is ten
+      // minutes, so these move the clock past it mid-wait.
+      module('past ten minutes of waiting', function (hooks) {
+        let clock: sinon.SinonFakeTimers | undefined;
+
+        hooks.afterEach(function () {
+          clock?.restore();
+          clock = undefined;
+        });
+
+        async function passElevenMinutes() {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          let now = Date.now() + 11 * 60_000;
+          clock?.restore();
+          clock = sinon.useFakeTimers({ toFake: ['Date'], now });
+          // Longer than the gap between two polls.
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+        }
+
+        test('a spawning pass a worker is still running holds the visits until it commits', async function (assert) {
+          await commitIndexPass({
+            jobId: await insertIndexJob(),
+            generation: 1,
+            urls: [cardURL],
+          });
+          let spawner = await insertIndexJob();
+          await reserve(spawner);
+          // A second pass the job waits on, back in the queue.
+          let queued = await insertIndexJob();
+
+          let visited: string[] = [];
+          let pass = runPrerenderHtmlPass(
+            passArgs({ spawningIndexPasses: passes(spawner, queued), visited }),
+          );
+          await passElevenMinutes();
+          assert.deepEqual(visited, [], 'the visits are still held');
+
+          await commitIndexPass({
+            jobId: spawner,
+            generation: 2,
+            urls: [cardURL],
+          });
+          await commitIndexPass({
+            jobId: queued,
+            generation: 3,
+            urls: [cardURL],
+          });
+          await pass;
+          assert.deepEqual(visited, [cardURL], 'the commits released them');
+          let row = await productionRow(cardURL);
+          assert.strictEqual(
+            row.generation,
+            3,
+            'the row matches the generation the passes committed, so nothing has to render it again',
+          );
+        });
+
+        test('a spawning job no worker holds releases the visits', async function (assert) {
+          await commitIndexPass({
+            jobId: await insertIndexJob(),
+            generation: 1,
+            urls: [cardURL],
+          });
+          let spawner = await insertIndexJob();
+          // The worker that ran it died: its reservation is open but expired.
+          await reserve(spawner, 'expired');
+
+          let visited: string[] = [];
+          let pass = runPrerenderHtmlPass(
+            passArgs({ spawningIndexPasses: passes(spawner), visited }),
+          );
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          assert.deepEqual(visited, [], 'the visits wait at first');
+          await passElevenMinutes();
+          await pass;
+          assert.deepEqual(
+            visited,
+            [cardURL],
+            'the job gives its worker back rather than wait for one to claim the spawner',
+          );
+        });
+
+        test('a spawning job that loses its worker mid-wait has ten minutes from then to be claimed', async function (assert) {
+          let spawner = await insertIndexJob();
+          let reservation = await reserve(spawner);
+
+          let visited: string[] = [];
+          let pass = runPrerenderHtmlPass(
+            passArgs({ spawningIndexPasses: passes(spawner), visited }),
+          );
+          await passElevenMinutes();
+          await closeReservation(reservation);
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+          assert.deepEqual(
+            visited,
+            [],
+            'the time a worker held it does not count',
+          );
+          await passElevenMinutes();
+          await pass;
+          assert.deepEqual(visited, [cardURL], 'the visits are released');
+        });
       });
 
       test("each row takes its own index row's generation, and the realm's only where it has none", async function (assert) {
@@ -3192,9 +3431,6 @@ module(basename(import.meta.filename), function () {
               return undefined;
             }
             return { content: 'plain text', lastModified: 0, path: url };
-          },
-          async readStream() {
-            return undefined;
           },
           async mtimes() {
             return {};

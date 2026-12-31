@@ -7,6 +7,7 @@ import {
 import EmailField from '@cardstack/base/email';
 import PhoneNumberField from '@cardstack/base/phone-number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Contact extends CardDef {
   static displayName = 'Contact';
@@ -15,9 +16,9 @@ export class Contact extends CardDef {
   @field email = contains(EmailField);
   @field phone = contains(PhoneNumberField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Contact) {
-      return this.fullName ?? 'Unnamed contact';
-    },
+    computeVia: bxl(
+      jq`if .fullName == null then "Unnamed contact" else .fullName end`,
+    ),
   });
 }
 
@@ -30,8 +31,8 @@ export class Project extends CardDef {
   @field status = contains(StringField);
   @field contacts = linksToMany(() => Contact);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Project) {
-      return this.name ?? 'Untitled project';
-    },
+    computeVia: bxl(
+      jq`if .name == null then "Untitled project" else .name end`,
+    ),
   });
 }

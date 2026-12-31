@@ -1,6 +1,7 @@
 import { CardDef, Component, contains, field } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 import { instance, operation } from '@cardstack/base/operations';
+import { bxl, jq } from '@cardstack/bxl';
 
 // A card whose forecast comes from an outside weather service, sent with a
 // key someone shared into the workspace (an `apiKey` slot). The evaluation
@@ -13,9 +14,9 @@ export class TeamWeather extends CardDef {
 
   @field city = contains(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: TeamWeather) {
-      return this.city ? `Team weather in ${this.city}` : 'Team Weather';
-    },
+    computeVia: bxl(
+      jq`if js_truthy(.city) then "Team weather in \(js_string(.city))" else "Team Weather" end`,
+    ),
   });
 
   @operation static forecast = {

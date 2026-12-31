@@ -11,6 +11,7 @@ import { restartableTask, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 import { TrackedArray, TrackedObject, TrackedSet } from 'tracked-built-ins';
 
+import { bxl, jq } from '@cardstack/bxl';
 import {
   BoxelInput,
   Button,
@@ -4152,7 +4153,10 @@ export class Workspace extends CardDef {
     private hosting = new TrackedObject<{
       sites: PublishedSite[] | undefined;
       error: string | undefined;
-    }>({ sites: undefined, error: undefined });
+      // Sites the last republish left alone because someone edited them after
+      // they were last published.
+      edited: string[];
+    }>({ sites: undefined, error: undefined, edited: [] });
 
     get publishedSites(): PublishedSite[] {
       return this.hosting.sites ?? publishedSitesOf(this.args.model);
@@ -4160,6 +4164,16 @@ export class Workspace extends CardDef {
 
     get hostingError() {
       return this.hosting.error;
+    }
+
+    get editedSites() {
+      return this.hosting.edited.map(hostOf).join(', ');
+    }
+
+    // With Host Mode v2 a workspace is served live at its host URLs, so there
+    // is nothing to publish again.
+    get canRepublish() {
+      return !this.args.context?.hostModeV2;
     }
 
     // Re-reads the authoritative list. The tool reports RealmService's own
@@ -4186,36 +4200,65 @@ export class Workspace extends CardDef {
     }
 
     republish = () => {
-      this.republishTask.perform();
+      this.republishTask.perform(
+        this.publishedSites.map((s) => s.url),
+        false,
+      );
     };
 
-    private republishTask = restartableTask(async () => {
-      let commandContext = this.args.context?.commandContext;
-      let realm = this.args.model[realmURL]?.href;
-      let urls = this.publishedSites.map((s) => s.url);
-      if (!commandContext || !realm || !urls.length) {
-        return;
-      }
-      this.hosting.error = undefined;
-      let { results } = await new PublishRealmTool(commandContext).execute(
-        new PublishRealmInput({
-          realmURL: realm,
-          publishedRealmURLs: urls,
-        }),
-      );
-      // Per-destination outcomes come back on the result rather than as a
-      // rejection, so a publish that didn't happen is only visible here.
-      let failure = (results ?? []).find(
-        (result: PublishTargetResult) => result.status === 'error',
-      );
-      if (failure) {
-        this.hosting.error = `Could not republish ${hostOf(
-          failure.publishedRealmURL,
-        )}: ${failure.error || 'unknown error'}`;
-      }
-      // Refresh either way: with the publish timestamps of whatever did land.
-      await this.reloadPublishedSites();
-    });
+    replaceEdits = (event: Event) => {
+      this.focusRepublish(event);
+      this.republishTask.perform(this.hosting.edited, true);
+    };
+
+    keepEdits = (event: Event) => {
+      this.focusRepublish(event);
+      this.hosting.edited = [];
+    };
+
+    // The question about the edits goes away with the button that answered it,
+    // so focus moves to the row that asked. Its button can be disabled.
+    private focusRepublish(event: Event) {
+      (event.currentTarget as HTMLElement)
+        .closest('[data-hosting-settings]')
+        ?.querySelector<HTMLElement>('[data-republish-row]')
+        ?.focus();
+    }
+
+    private republishTask = restartableTask(
+      async (urls: string[], overwriteEdits: boolean) => {
+        let commandContext = this.args.context?.commandContext;
+        let realm = this.args.model[realmURL]?.href;
+        if (!commandContext || !realm || !urls.length) {
+          return;
+        }
+        this.hosting.error = undefined;
+        this.hosting.edited = [];
+        let { results } = await new PublishRealmTool(commandContext).execute(
+          new PublishRealmInput({
+            realmURL: realm,
+            publishedRealmURLs: urls,
+            overwriteEdits,
+          }),
+        );
+        // Per-destination outcomes come back on the result rather than as a
+        // rejection, so a publish that didn't happen is only visible here.
+        this.hosting.edited = (results ?? [])
+          .filter((result: PublishTargetResult) => result.wasEdited)
+          .map((result: PublishTargetResult) => result.publishedRealmURL);
+        let failure = (results ?? []).find(
+          (result: PublishTargetResult) =>
+            result.status === 'error' && !result.wasEdited,
+        );
+        if (failure) {
+          this.hosting.error = `Could not republish ${hostOf(
+            failure.publishedRealmURL,
+          )}: ${failure.error || 'unknown error'}`;
+        }
+        // Refresh either way: with the publish timestamps of whatever did land.
+        await this.reloadPublishedSites();
+      },
+    );
 
     get publishBusy() {
       return this.republishTask.isRunning;
@@ -4603,7 +4646,7 @@ export class Workspace extends CardDef {
               name in the app frame, the icon, and where this space is
               published.</p>
           </div>
-          <div class='group-card'>
+          <div class='group-card' data-hosting-settings>
             {{#if @model.workspace}}
               <div class='setting stack'>
                 <div class='setting-text'>
@@ -4690,30 +4733,64 @@ export class Workspace extends CardDef {
                   </div>
                 </div>
               {{/each}}
-              <div class='setting'>
-                <div class='setting-text'>
-                  <span class='setting-label'>Republish</span>
-                  <p class='setting-help'>Updates the live site with the current
-                    content.</p>
+              {{#if this.canRepublish}}
+                <div class='setting' tabindex='-1' data-republish-row>
+                  <div class='setting-text'>
+                    <span class='setting-label'>Republish</span>
+                    <p class='setting-help'>Updates the live site with the
+                      current content.</p>
+                  </div>
+                  <div class='setting-control'>
+                    <Button
+                      @kind='default'
+                      @size='extra-small'
+                      @rectangular={{true}}
+                      @disabled={{this.hostingBusy}}
+                      class='publish-btn'
+                      {{on 'click' this.republish}}
+                      data-test-republish
+                    >{{if this.publishBusy 'Publishing…' 'Republish'}}</Button>
+                  </div>
                 </div>
-                <div class='setting-control'>
-                  <Button
-                    @kind='default'
-                    @size='extra-small'
-                    @rectangular={{true}}
-                    @disabled={{this.hostingBusy}}
-                    class='publish-btn'
-                    {{on 'click' this.republish}}
-                    data-test-republish
-                  >{{if this.publishBusy 'Publishing…' 'Republish'}}</Button>
-                </div>
-              </div>
+                {{#if this.hosting.edited.length}}
+                  <div class='setting' role='alert' data-test-edited-sites>
+                    <div class='setting-text'>
+                      <span class='setting-label'>Replace edits?</span>
+                      <p class='setting-help'>Someone edited the published copy
+                        at
+                        {{this.editedSites}}. If you republish, those edits are
+                        lost.</p>
+                    </div>
+                    <div class='setting-control site'>
+                      <Button
+                        @kind='default'
+                        @size='extra-small'
+                        @rectangular={{true}}
+                        class='publish-btn'
+                        {{on 'click' this.keepEdits}}
+                        data-test-keep-edits
+                      >Cancel</Button>
+                      <Button
+                        @kind='default'
+                        @size='extra-small'
+                        @rectangular={{true}}
+                        class='publish-btn'
+                        {{on 'click' this.replaceEdits}}
+                        data-test-replace-edits
+                      >Replace edits</Button>
+                    </div>
+                  </div>
+                {{/if}}
+              {{/if}}
             {{else if this.isPublishable}}
               <div class='setting'>
                 <div class='setting-text'>
                   <span class='setting-label'>Publishing</span>
-                  <p class='setting-help'>Not published. Use Publish in the Host
-                    submode toolbar to put this space on the web.</p>
+                  <p class='setting-help'>{{if
+                      this.canRepublish
+                      'Not published. Use Publish in the Host submode toolbar to put this space on the web.'
+                      'Use Host URLs in the Host submode toolbar to put this space on the web.'
+                    }}</p>
                 </div>
               </div>
             {{else}}
@@ -4945,14 +5022,10 @@ export class Workspace extends CardDef {
   @field pinnedSize = contains(StringField); // 'regular' | 'compact'
 
   @field realmName = contains(StringField, {
-    computeVia: function (this: Workspace) {
-      return this[realmInfo]?.name;
-    },
+    computeVia: bxl(jq`realmName`),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Workspace) {
-      return this.realmName;
-    },
+    computeVia: bxl(jq`.realmName`),
   });
 
   static getDisplayName(instance: BaseDef) {

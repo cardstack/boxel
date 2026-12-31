@@ -216,6 +216,19 @@ async function wrotePartOfIt(response: Response): Promise<boolean> {
   }
 }
 
+// Settles as `work` does, or rejects as soon as `signal` aborts.
+function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    work
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 // Directories that should always be skipped during local file traversal,
 // regardless of .gitignore / .boxelignore content.
 const ALWAYS_IGNORED_DIRS = new Set(['node_modules']);
@@ -1038,9 +1051,14 @@ export abstract class RealmSyncBase {
     };
   }
 
+  // Aborting `signal` rejects while the realm's answer is outstanding, even if
+  // the request itself doesn't settle. Once the content has arrived the local
+  // write runs to its end, so a caller that waits for this never finds the
+  // file half written.
   protected async downloadFile(
     relativePath: string,
     localPath: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     console.log(`Downloading: ${relativePath}`);
 
@@ -1049,12 +1067,28 @@ export abstract class RealmSyncBase {
       return;
     }
 
+    const content = await untilAborted(
+      this.fetchFileContent(relativePath, signal),
+      signal,
+    );
+
+    const localDir = path.dirname(localPath);
+    await fs.mkdir(localDir, { recursive: true });
+    await fs.writeFile(localPath, content);
+    console.log(`  Downloaded: ${relativePath}`);
+  }
+
+  private async fetchFileContent(
+    relativePath: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Buffer | string> {
     const url = this.buildFileUrl(relativePath);
 
     const response = await this.authenticator.authedRealmFetch(url, {
       headers: {
         Accept: SupportedMimeType.CardSource,
       },
+      signal,
     });
 
     if (!response.ok) {
@@ -1062,9 +1096,6 @@ export abstract class RealmSyncBase {
         `Failed to download: ${response.status} ${response.statusText}`,
       );
     }
-
-    const localDir = path.dirname(localPath);
-    await fs.mkdir(localDir, { recursive: true });
 
     // Classify by what the realm served rather than by the requested name, so
     // this agrees with `file read` on paths whose extension is absent or does
@@ -1074,14 +1105,9 @@ export abstract class RealmSyncBase {
       ? isBinaryContentType(servedContentType)
       : isBinaryFilename(relativePath);
 
-    if (isBinary) {
-      const buffer = Buffer.from(await response.arrayBuffer());
-      await fs.writeFile(localPath, buffer);
-    } else {
-      const content = await response.text();
-      await fs.writeFile(localPath, content, 'utf8');
-    }
-    console.log(`  Downloaded: ${relativePath}`);
+    return isBinary
+      ? Buffer.from(await response.arrayBuffer())
+      : await response.text();
   }
 
   protected async deleteFile(

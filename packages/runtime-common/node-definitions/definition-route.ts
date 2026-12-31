@@ -403,9 +403,11 @@ function edgesFrom(definition: ResolvedDefinition, reads: Reads): Edge[] {
     let field = definition.fieldDefs[id];
     let { type, fieldOrCard, query, computed } = field;
     let isLink = type === 'linksTo' || type === 'linksToMany';
-    // A query's results, and a computed field that depends on them, are left
-    // out of the row and never read.
-    let isLeftOut = query !== undefined || computed?.tainted !== undefined;
+    // A query's results, and a computed field that reads a path nothing is
+    // known about, are left out of the row and never read. One that names a
+    // query's field can return before it reads it.
+    let isLeftOut =
+      query !== undefined || computed?.tainted?.reason === 'unresolved-read';
     let inside = isLeftOut ? undefined : readsInside(reads, name, isLink);
     if (computed?.as) {
       // Building a type builds what its formulas make, whether or not they run.
