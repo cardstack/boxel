@@ -161,6 +161,10 @@ versions may change syntax behavior until `1.0.0`.
   `js_date` throws on text that JavaScript would read in the host's zone, such
   as `2026-12-21T15:30`.
 
+- **`js_typeof(v)` and `js_is_date(v)` for translated computed fields.** They
+  give `typeof v` and `v instanceof Date`, a bigint and an invalid date
+  included. `js_typeof` of `null` is `"object"`, as in JavaScript.
+
 - **`js_null` for translated computed fields.** It is `null`, and tells an
   evaluation of a `translated` formula that the JavaScript wrote it, where any
   other `null` stands for `undefined`.

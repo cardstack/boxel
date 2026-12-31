@@ -9,15 +9,17 @@ import { LAZY_VIEW_TARGET } from './runtimeState.ts';
  */
 export const READS_UNDEFINED = Symbol('bxl.readsUndefined');
 
-// Builtins that take an `undefined` without converting it, or that convert a
-// list's `undefined` elements as they do `null` ones.
-const TESTS = new Set(['js_truthy/1']);
+// Builtins that answer the same for `undefined` as for `null`. A translation
+// compares `js_typeof` only with types that neither of them has.
+const TESTS = new Set(['js_is_date/1', 'js_truthy/1', 'js_typeof/1']);
+// These, and the ones that convert a list's `undefined` elements as they do
+// `null` ones.
 const IGNORES_ELEMENTS = new Set([
+  ...TESTS,
   'js_index/2',
   'js_join/2',
   'js_length/1',
   'js_string/1',
-  'js_truthy/1',
 ]);
 
 /**
