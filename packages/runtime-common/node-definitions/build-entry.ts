@@ -13,6 +13,7 @@ import {
 } from '../executable-extensions.ts';
 import type { ModuleIR } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
+import { isPastLimit } from '../syntax-nesting.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import { definitionHash, sourceHash } from './definition-hashes.ts';
 
@@ -197,8 +198,18 @@ export async function buildDefinitionEntry(
 // The status of the error a definition gets for what was found at the module at
 // fault.
 export function failureStatus(culprit: ModuleIR | 'missing' | undefined) {
-  return culprit === 'missing' ? 404 : culprit?.parseError ? 406 : 500;
+  if (culprit === 'missing') {
+    return 404;
+  }
+  if (!culprit?.parseError) {
+    return 500;
+  }
+  return isPastLimit(culprit) ? PAST_LIMIT_STATUS : 406;
 }
+
+// The status of the error of a module that only a limit of the parser's keeps
+// Node from building.
+export const PAST_LIMIT_STATUS = 413;
 
 // The adoption chain recorded beside a definition, from the type itself to the
 // root of its family. Only a card and a file have a URL to filter on, so any

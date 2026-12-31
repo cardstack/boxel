@@ -23,6 +23,7 @@ interface Signature {
 
 type ActiveRender = {
   drop: object;
+  rerender(options: { alwaysRevalidate: boolean }): void;
 };
 
 const activeRenders = new WeakMap<SimpleElement, ActiveRender>();
@@ -44,17 +45,43 @@ export function render(
 
   let result: ActiveRender | undefined;
 
+  renderTransaction(_context.env, () => {
+    let iterator = glimmerRenderComponent(
+      _context,
+      _builder(_context.env, { element }),
+      _owner,
+      C,
+      { format },
+    );
+    result = iterator.sync();
+  });
+
+  if (!result) {
+    throw new Error('isolated render did not produce a render result');
+  }
+
+  activeRenders.set(element, result);
+}
+
+// Brings an element's current render up to date with the tracked state it
+// read. Ember's own render loop doesn't know about a render made here, so
+// nothing else does.
+export function rerender(element: SimpleElement, owner: Owner): void {
+  let activeRender = activeRenders.get(element);
+  if (!activeRender) {
+    return;
+  }
+  let {
+    state: { context },
+  } = owner.lookup('renderer:-dom') as any;
+  renderTransaction(context.env, () =>
+    activeRender.rerender({ alwaysRevalidate: false }),
+  );
+}
+
+function renderTransaction(env: unknown, work: () => void) {
   try {
-    inTransaction(_context.env, () => {
-      let iterator = glimmerRenderComponent(
-        _context,
-        _builder(_context.env, { element }),
-        _owner,
-        C,
-        { format },
-      );
-      result = iterator.sync();
-    });
+    inTransaction(env, work);
   } catch (err: any) {
     resetTracking();
     let error = new CardError(
@@ -63,12 +90,6 @@ export function render(
     error.additionalErrors = [err];
     throw error;
   }
-
-  if (!result) {
-    throw new Error('isolated render did not produce a render result');
-  }
-
-  activeRenders.set(element, result);
 }
 
 export function teardown(element: SimpleElement): void {

@@ -8,6 +8,7 @@ import {
   param,
   query,
   SupportedMimeType,
+  withRealmPermissionsLock,
 } from '@cardstack/runtime-common';
 import {
   sendResponseForBadRequest,
@@ -104,9 +105,20 @@ export default function handleRemoveRealmUserPermission({
       }
     }
 
-    let currentPermissions = await fetchRealmPermissions(
+    // Under the realm's permissions lock, so an administrator's change made
+    // at the same moment is judged against the rows this removal leaves.
+    let realmURL = new URL(normalizedRealmHref);
+    let currentPermissions = await withRealmPermissionsLock(
       dbAdapter,
-      new URL(normalizedRealmHref),
+      realmURL,
+      async (q) => {
+        let current = await fetchRealmPermissions(dbAdapter, realmURL, q);
+        if (!current[user]?.includes('realm-owner')) {
+          // An empty permission list deletes the row.
+          await insertPermissions(dbAdapter, realmURL, { [user]: [] }, q);
+        }
+        return current;
+      },
     );
     if (currentPermissions[user]?.includes('realm-owner')) {
       await sendResponseForBadRequest(
@@ -116,11 +128,6 @@ export default function handleRemoveRealmUserPermission({
       return;
     }
     let hadPermissionRow = currentPermissions[user] != null;
-
-    // An empty permission list deletes the row.
-    await insertPermissions(dbAdapter, new URL(normalizedRealmHref), {
-      [user]: [],
-    });
 
     if (isEveryone) {
       await dropCachesOfEveryoneGrant(

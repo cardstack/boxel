@@ -423,6 +423,39 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('proxies definition icon prerender requests', async function (assert) {
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 2, url: serverUrlA },
+        },
+      });
+
+      let realm = 'https://realm.example/M';
+      let body = makeModuleBody(realm, `${realm}/module.gts`);
+      let proxyResponse = await request
+        .post('/prerender-definition-icon')
+        .send({
+          data: {
+            type: 'prerender-definition-icon-request',
+            attributes: { ...body.data.attributes, name: 'Pet' },
+          },
+        });
+
+      assert.strictEqual(proxyResponse.status, 201, 'proxy request successful');
+      assert.strictEqual(
+        proxyResponse.headers['x-boxel-prerender-target'],
+        serverUrlA,
+      );
+      assert.strictEqual(
+        proxyResponse.body?.data?.attributes?.name,
+        'Pet',
+        'the server receives the definition’s name',
+      );
+    });
+
     test('proxies run-command requests', async function (assert) {
       let { app } = buildPrerenderManagerApp();
       let request: SuperTest<Test> = supertest(app.callback());
@@ -4377,6 +4410,11 @@ function makeMockPrerender(): {
     let raw = await readBody(ctxt);
     let body = raw ? JSON.parse(raw) : {};
     await responder(ctxt, body, 'module');
+  });
+  router.post('/prerender-definition-icon', async (ctxt) => {
+    let { name } = JSON.parse(await readBody(ctxt)).data.attributes;
+    ctxt.status = 201;
+    ctxt.body = { data: { attributes: { name, status: 'ready' } } };
   });
   router.post('/run-command', async (ctxt) => {
     let raw = await readBody(ctxt);

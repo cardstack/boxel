@@ -108,9 +108,10 @@ const files: Record<string, string> = {
   `,
 };
 
-// A module of a large bundle: about 100 characters a function, so 20,000 of
-// them take seconds to parse and several hundred megabytes of heap.
-function bundleSource(functions = 20_000) {
+// A module of a large bundle, just under the 250,000 syntax nodes past which a
+// module is refused: 8,000 of these functions take seconds to parse and more
+// than 128 MB of heap.
+function bundleSource(functions = 8_000) {
   let lines = [`function helper(y) { return y; }`];
   for (let i = 0; i < functions; i++) {
     lines.push(
@@ -346,8 +347,7 @@ module(basename(import.meta.filename), function () {
 
   test('a parse that runs past its limit stops its thread, and fails only itself', async function (assert) {
     // The limit starts once a thread has loaded its code, and a parse of the
-    // larger bundle takes 1.7 s on a laptop and about seven on a small
-    // cloud machine.
+    // bundle takes about 3 s on a laptop.
     let pool = new NodeDefinitionPool({ threads: 2, timeLimitMs: 750 });
     try {
       // Both threads start before the slow parse, so that the limit is the
@@ -357,7 +357,7 @@ module(basename(import.meta.filename), function () {
         pool.parseModule(`${realmURL}fees.ts`, files['fees.ts']),
       ]);
       assert.strictEqual(pool.stats().threads, 2, 'two threads have started');
-      let slow = pool.parseModule(`${realmURL}bundle.js`, bundleSource(30_000));
+      let slow = pool.parseModule(`${realmURL}bundle.js`, bundleSource());
       let next = pool.parseModule(`${realmURL}fees.ts`, files['fees.ts']);
       await assert.rejects(
         slow,

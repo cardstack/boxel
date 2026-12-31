@@ -69,6 +69,49 @@ module(basename(import.meta.filename), function (hooks) {
       }
     }
 
+    test('a definition icon request names the definition', async function (assert) {
+      let receivedPath: string | undefined;
+      let receivedBody: any;
+      let server = createServer((req, res) => {
+        receivedPath = req.url;
+        let body: Buffer[] = [];
+        req.on('data', (chunk) => body.push(chunk));
+        req.on('end', () => {
+          receivedBody = JSON.parse(Buffer.concat(body).toString('utf-8'));
+          res.statusCode = 201;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({ data: { attributes: { status: 'ready' } } }),
+          );
+        });
+      }).listen(0);
+      try {
+        let url = `http://127.0.0.1:${(server.address() as any).port}`;
+        await createRemotePrerenderer(url).prerenderDefinitionIcon!({
+          affinityType: 'realm',
+          affinityValue: 'realm-1',
+          realm: 'realm-1',
+          url: 'https://example.com/module',
+          name: 'Pet',
+          auth: '{"token":"x"}',
+          priority: 0,
+        });
+        assert.strictEqual(receivedPath, '/prerender-definition-icon');
+        assert.deepEqual(receivedBody?.data?.attributes, {
+          affinityType: 'realm',
+          affinityValue: 'realm-1',
+          realm: 'realm-1',
+          url: 'https://example.com/module',
+          name: 'Pet',
+          auth: '{"token":"x"}',
+          renderOptions: {},
+          priority: 0,
+        });
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
     test('sends JSON:API headers and attributes', async function (assert) {
       let receivedHeaders: any;
       let receivedBody: any;

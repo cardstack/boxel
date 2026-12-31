@@ -50,6 +50,11 @@ when the constant may not hold it, such as `RATES[this.kind] * 3`.
 It SHOULD translate such a read where `undefined` and `null` give the same
 result, such as `RATES[this.kind] ?? 0`.
 
+It MUST hold a name in a list pattern, such as `m` in `const [y, m] = parts`,
+to the same rule, because the list may be too short. Where the list's items are
+never `null`, it MAY instead translate a conversion to a number, giving the
+`NaN` that `undefined` converts to.
+
 The resolver MUST reject, with `converts-undeclared`, a definition whose
 translated body converts a value that may come from a name no class of the type
 declares, such as `'x' + this.gone`. It MUST NOT reject one that reads such a

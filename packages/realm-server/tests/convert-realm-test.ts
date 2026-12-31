@@ -500,7 +500,9 @@ export class Card extends CardDef {
     );
     let markdown = realmReportMarkdown(report);
     assert.true(
-      markdown.includes('- `deep.ts`: code nested too deeply to read'),
+      markdown.includes(
+        '- `deep.ts`: code too large or nested too deeply to read',
+      ),
       markdown,
     );
     assert.true(

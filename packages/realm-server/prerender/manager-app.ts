@@ -1709,6 +1709,9 @@ export function buildPrerenderManagerApp(options?: {
   router.post('/prerender-module', (ctxt) =>
     proxyPrerenderRequest(ctxt, 'prerender-module', 'module'),
   );
+  router.post('/prerender-definition-icon', (ctxt) =>
+    proxyPrerenderRequest(ctxt, 'prerender-definition-icon', 'definition icon'),
+  );
   router.post('/prerender-visit', (ctxt) =>
     proxyPrerenderRequest(ctxt, 'prerender-visit', 'visit'),
   );

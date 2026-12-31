@@ -4,6 +4,7 @@ import { isEqual, uniqWith } from 'lodash-es';
 
 import { parseProgram } from '../module-ir/parse.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
+import { estimatedNodes, MAX_MODULE_NODES } from '../syntax-nesting.ts';
 import type { ModuleIR, Ref } from '../module-ir/types.ts';
 import {
   isInTemplate,
@@ -67,6 +68,7 @@ export type LookupModule = (
 export class HelperTranslator {
   #lookupModule: LookupModule;
   #write: (code: string) => string;
+  #read: (module: ModuleSource) => Promise<HelperModule>;
   #reading = new Map<string, Promise<HelperModule>>();
   // The modules read, by URL.
   #modules = new Map<string, HelperModule>();
@@ -83,11 +85,15 @@ export class HelperTranslator {
 
   // `write` gives the sources of the formulas and helpers from a translation's
   // code: `asBxl`, or `asTrackedBxl` when they are only to be evaluated.
+  // `parsed` shares parsed modules with other translators, whose helpers can
+  // then have other names than this one alone would give them.
   constructor(
     lookupModule: LookupModule,
     others: ModuleSource[] = [],
     write: (code: string) => string = asBxl,
+    parsed?: ParsedModules,
   ) {
+    this.#read = parsed ? (module) => parsed.read(module) : readHelperModule;
     this.#lookupModule = lookupModule;
     this.#others = others;
     this.#otherImports = others.length === 0 ? [] : undefined;
@@ -176,7 +182,7 @@ export class HelperTranslator {
     let url = module.ir.moduleURL;
     let reading = this.#reading.get(url);
     if (!reading) {
-      reading = readHelperModule(module);
+      reading = this.#read(module);
       this.#reading.set(url, reading);
     }
     let read = await reading;
@@ -737,6 +743,44 @@ export class HelperTranslator {
       }
     }
     return undefined;
+  }
+}
+
+// How many nodes the modules a `ParsedModules` keeps may have between them, which
+// is enough for any one module.
+const MAX_KEPT_NODES = MAX_MODULE_NODES;
+
+// Modules parsed for translators that are made one after another, each let go of
+// before the next. It keeps the last ones read, so that few are parsed twice,
+// and no more of them than fit in `MAX_KEPT_NODES`.
+export class ParsedModules {
+  // The least recently read first. By IR, which is another when the source is.
+  #kept = new Map<ModuleIR, { read: Promise<HelperModule>; nodes: number }>();
+  #nodes = 0;
+
+  read(module: ModuleSource): Promise<HelperModule> {
+    let { ir, source } = module;
+    let kept = this.#kept.get(ir);
+    // A module that doesn't parse has no syntax to hold.
+    let nodes = kept?.nodes ?? (ir.parseError ? 0 : estimatedNodes(source));
+    this.#drop(ir);
+    // Before the module is parsed, so that both aren't held at once.
+    for (let oldest of this.#kept.keys()) {
+      if (this.#nodes + nodes <= MAX_KEPT_NODES) {
+        break;
+      }
+      this.#drop(oldest);
+    }
+    let read = kept?.read ?? readHelperModule(module);
+    this.#kept.set(ir, { read, nodes });
+    this.#nodes += nodes;
+    read.catch(() => this.#drop(ir));
+    return read;
+  }
+
+  #drop(ir: ModuleIR) {
+    this.#nodes -= this.#kept.get(ir)?.nodes ?? 0;
+    this.#kept.delete(ir);
   }
 }
 

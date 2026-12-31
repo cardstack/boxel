@@ -66,6 +66,7 @@ import {
   readCommittedRows,
   readGenerations,
   readIndexedModules,
+  readFileChars,
   rowsOfVisit,
   type CommittedIndexRow,
   type CommittedRows,
@@ -105,7 +106,10 @@ export type RowCheckReason =
   // failed the card.
   | 'failed-formula'
   // The Node indexer can't compute a type the card needs.
-  | 'definition-rejected';
+  | 'definition-rejected'
+  // The documents of the file's rows are too long to compare in a worker's
+  // memory.
+  | 'row-too-large';
 
 export interface RowCheck {
   url: string;
@@ -180,6 +184,46 @@ const READ_AHEAD_BYTES = 32 * 1024 * 1024;
 
 // How many modules are read at once to see whether they have moved.
 const MODULES_READ_AT_ONCE = 6;
+
+// Files checked against one snapshot of the index. The snapshot holds a
+// transaction open, and what a check makes is held until all of them are
+// compared.
+const MAX_BATCH_FILES = 50;
+
+// How long the documents of a batch's committed rows can be together. The Node
+// rows are about as long again, and each is parsed, so this is about 80 MB of
+// heap. A file whose rows are longer has a batch of its own.
+const MAX_BATCH_CHARS = 4_000_000;
+
+// The given files, in order, in batches for `checkRows` that each fit in memory.
+// Rows can grow while a job runs, so they are measured only as it gets to them.
+export async function* batchesToCheck(
+  urls: readonly string[],
+  { dbAdapter, realmURL }: Pick<RowCheckContext, 'dbAdapter' | 'realmURL'>,
+): AsyncGenerator<string[], undefined> {
+  for (let i = 0; i < urls.length; i += MAX_BATCH_FILES) {
+    let files = urls.slice(i, i + MAX_BATCH_FILES);
+    let sizes = await readFileChars(
+      dbAdapterQuerier(dbAdapter),
+      realmURL,
+      files,
+    );
+    let batch: string[] = [];
+    let batchChars = 0;
+    for (let url of files) {
+      let chars = sizes.get(url) ?? 0;
+      if (batch.length > 0 && batchChars + chars > MAX_BATCH_CHARS) {
+        yield batch;
+        batch = [];
+        batchChars = 0;
+      }
+      batch.push(url);
+      batchChars += chars;
+    }
+    yield batch;
+  }
+  return undefined;
+}
 
 interface FileToVisit {
   url: URL;
@@ -569,6 +613,14 @@ class RowVisitor {
     if (isOlderRowKept({ instance, file })) {
       return { outcome: superseded('older-row-kept') };
     }
+    if (isTooLarge({ instance, file })) {
+      return {
+        outcome: {
+          verdict: 'rejected',
+          reason: 'row-too-large' satisfies RowCheckReason,
+        },
+      };
+    }
     let { realmURL, reader, earlyReads, jobInfo } = this.#context;
     let early = earlyReads?.take(url.href);
     try {
@@ -675,12 +727,19 @@ function isOlderRowKept({ instance, file }: CommittedRows): boolean {
   );
 }
 
+function isTooLarge({ instance, file }: CommittedRows): boolean {
+  return Boolean(instance?.is_too_large || file?.is_too_large);
+}
+
 // Whether a read from before a file's rows were can be used. An error row
 // doesn't say which version of the file it was built from (`isBuiltFrom`), so
 // such a read can't be told apart.
 function canReadEarly(rows: CommittedRows): boolean {
   return (
-    !isOlderRowKept(rows) && !rows.instance?.has_error && !rows.file?.has_error
+    !isOlderRowKept(rows) &&
+    !isTooLarge(rows) &&
+    !rows.instance?.has_error &&
+    !rows.file?.has_error
   );
 }
 
