@@ -277,11 +277,20 @@ module(basename(import.meta.filename), function (hooks) {
   // would revalidate on its own once the entry is old enough, so a test that
   // means to show an index move reaching the cache has to see the move's
   // background refresh land before it reads anything.
+  //
+  // A wait for a compile takes any count from the expected one up, since one
+  // edit can compile the policy twice. The renders an index pass makes read the
+  // policy too, to answer requests that carry no credentials, and that can
+  // start the cache's keep-warm refresh. If such a refresh is still running
+  // when the edit's index move lands, its result is not kept, and the refresh
+  // the move starts compiles again.
   async function refreshed(done: () => boolean, what: string) {
     let started = Date.now();
     while (!done()) {
       if (Date.now() - started > 30_000) {
-        throw new Error(`timed out waiting until ${what}`);
+        throw new Error(
+          `timed out waiting until ${what} (compiles: ${compiles()}, revalidations: ${revalidations()})`,
+        );
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -404,13 +413,8 @@ module(basename(import.meta.filename), function (hooks) {
       'policies/education.json',
       policyCard([{ operation: 'read', where: '.teacherIds | length > 0' }]),
     );
-    await refreshed(() => compiles() === 2, 'the edit recompiles');
+    await refreshed(() => compiles() >= 2, 'the edit recompiles');
     let after = await compiled();
-    assert.strictEqual(
-      compiles(),
-      2,
-      'the index move recompiled the policy before anything read it',
-    );
     assert.notStrictEqual(
       after?.version,
       before?.version,
@@ -442,18 +446,18 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('renaming a field in a type a rule names recompiles the policy', async function (assert) {
-    await compiled();
+    let before = await compiled();
     await writeTo(
       education,
       'classroom.gts',
       classroomModule('teacherUserIds'),
     );
-    await refreshed(() => compiles() === 2, 'the rename recompiles');
-    await compiled();
-    assert.strictEqual(
-      compiles(),
-      2,
-      "the type's changed definition compiled the policy again",
+    await refreshed(() => compiles() >= 2, 'the rename recompiles');
+    let after = await compiled();
+    assert.notStrictEqual(
+      after,
+      before,
+      "the policy compiled from the type's changed definition answers",
     );
   });
 
@@ -688,7 +692,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     await writeTo(org, 'policies/not-yet.json', policyCard(GRANTS));
-    await refreshed(() => compiles() === 2, 'the new card compiles');
+    await refreshed(() => compiles() >= 2, 'the new card compiles');
     policy = await compiled();
     assert.deepEqual(issuesOf(policy), [], 'the card compiles once it exists');
     assert.strictEqual(policy?.rules[0].grants.length, 5);
