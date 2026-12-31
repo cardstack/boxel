@@ -5828,20 +5828,17 @@ export default class StoreService extends Service implements StoreInterface {
     let result: { [fieldName: string]: CardDef | CardDef[] } = {};
     let failures: {
       fieldName: string;
-      url: string;
+      reference: string;
       error: CardErrorJSONAPI;
     }[] = [];
     let load = async (fieldName: string, rel: Relationship) => {
       if (!rel.links?.self) {
         return undefined;
       }
-      let url = this.network.virtualNetwork.resolveURL(
-        rel.links.self,
-        instance.id,
-      ).href;
-      let loaded = await this.loadRelationshipInstance(url);
+      let reference = resolveRRIReference(rel.links.self, instance.id);
+      let loaded = await this.loadRelationshipInstance(reference);
       if (!isCardInstance(loaded) && !isFileDefInstance(loaded)) {
-        failures.push({ fieldName, url, error: loaded });
+        failures.push({ fieldName, reference, error: loaded });
         return undefined;
       }
       return isCardInstance(loaded) ? loaded : undefined;
@@ -5874,10 +5871,11 @@ export default class StoreService extends Service implements StoreInterface {
       // link stored as null is saved as null, and the caller is told nothing.
       let stored = await this.storedLinks(instance);
       let lost = failures.filter(
-        ({ fieldName, url }) =>
+        ({ fieldName, reference }) =>
           ![...stored].some(
-            ([key, storedURL]) =>
-              storedURL === url &&
+            ([key, storedKey]) =>
+              storedKey ===
+                this.network.virtualNetwork.keyForIdentifier(reference) &&
               (key === fieldName ||
                 (key.startsWith(`${fieldName}.`) &&
                   /^\d+$/.test(key.slice(fieldName.length + 1)))),
@@ -5887,8 +5885,8 @@ export default class StoreService extends Service implements StoreInterface {
         throw new Error(
           `Cannot patch ${instance.id ?? instance[localIdSymbol]}: could not load the linked card for ${lost
             .map(
-              ({ fieldName, url, error }) =>
-                `${fieldName} -> ${url}: ${error.status} ${error.message}`,
+              ({ fieldName, reference, error }) =>
+                `${fieldName} -> ${reference}: ${error.status} ${error.message}`,
             )
             .join('; ')}`,
         );
@@ -5897,8 +5895,8 @@ export default class StoreService extends Service implements StoreInterface {
     return result;
   }
 
-  // The links the card stores now, keyed by relationship name and resolved
-  // to URLs.
+  // The links the card stores now, keyed by relationship name, each folded
+  // to the store's key for its target so every spelling of it compares equal.
   private async storedLinks(instance: CardDef) {
     let doc = await this.cardService.serializeCard(instance, {
       omitQueryFields: true,
@@ -5909,19 +5907,21 @@ export default class StoreService extends Service implements StoreInterface {
       if (self) {
         links.set(
           key,
-          this.network.virtualNetwork.resolveURL(self, instance.id).href,
+          this.network.virtualNetwork.keyForIdentifier(
+            resolveRRIReference(self, instance.id),
+          ),
         );
       }
     }
     return links;
   }
 
-  private async loadRelationshipInstance(url: string) {
+  private async loadRelationshipInstance(reference: string) {
     // An earlier failed read of the target, such as a 404 from before it
     // was written, says nothing about it now, so ask the realm again.
-    let cached = this.peek(url);
+    let cached = this.peek(reference);
     return await this.getCardInstance({
-      idOrDoc: url,
+      idOrDoc: reference,
       opts: cached && !isCardInstance(cached) ? { noCache: true } : undefined,
     });
   }
