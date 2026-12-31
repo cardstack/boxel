@@ -32,7 +32,9 @@ import { REPO_REALMS } from './helpers/definition-resolver.ts';
 import { createVirtualNetwork, setupDB } from './helpers/index.ts';
 
 const REALM = 'https://node-lookup.test/realm/';
+const OTHER_REALM = 'https://node-lookup.test/other/';
 const OWNER = '@owner:localhost';
+const OTHER_OWNER = '@other:localhost';
 const VERSION = 'test-version';
 
 const IMPORTS = `
@@ -87,6 +89,31 @@ const LINKING = {
     }
   `,
 };
+
+// Links to the broken module's card from one further away. A Node build reads
+// the modules its own links name, so linked.gts builds while part.gts is
+// broken, and middle.gts doesn't.
+const LINKED_CHAIN = {
+  'target.gts': LINKING['target.gts'],
+  'linked.gts': linkingCard('Linked', 'Middle'),
+  'middle.gts': linkingCard('Middle', 'Part'),
+  'part.gts': `${IMPORTS}
+    export class PartCard extends CardDef {
+      static displayName = "Part";
+    }
+  `,
+};
+
+function linkingCard(name: string, to: string): string {
+  return `${IMPORTS}
+    import { linksTo } from "@cardstack/base/card-api";
+    import { ${to}Card } from "./${to.toLowerCase()}";
+    export class ${name}Card extends CardDef {
+      static displayName = "${name}";
+      @field to = linksTo(() => ${to}Card);
+    }
+  `;
+}
 
 const UNPARSABLE =
   'export class PartField extends FieldDef { this is not a class';
@@ -201,6 +228,8 @@ class TabBuilder implements DefinitionBuilder {
 module(basename(import.meta.filename), function (hooks) {
   let dbAdapter: PgAdapter;
   let files: Record<string, string>;
+  // The files of another realm, which only some tests set up.
+  let otherFiles: Record<string, string>;
   let visibility: 'public' | 'private';
   let virtualNetwork: VirtualNetwork;
   let tab: TabBuilder;
@@ -222,6 +251,7 @@ module(basename(import.meta.filename), function (hooks) {
     beforeEach: async (_dbAdapter) => {
       dbAdapter = _dbAdapter;
       files = { 'target.gts': TARGET };
+      otherFiles = {};
       visibility = 'public';
       virtualNetwork = createVirtualNetwork();
       tab = new TabBuilder(() => files, virtualNetwork);
@@ -230,7 +260,7 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
-  // Reads the realm from `files`, and the base realm from this repository.
+  // Reads the realms from `files` and `otherFiles`, and the base realm from this repository.
   function makeNodeDefinitions() {
     return new NodeDefinitions({
       dbAdapter,
@@ -253,6 +283,9 @@ module(basename(import.meta.filename), function (hooks) {
   function sourceAt(url: string): string | undefined {
     if (url.startsWith(REALM)) {
       return files[url.slice(REALM.length)];
+    }
+    if (url.startsWith(OTHER_REALM)) {
+      return otherFiles[url.slice(OTHER_REALM.length)];
     }
     let path = join(
       REPO_REALMS['@cardstack/base/'],
@@ -493,6 +526,138 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
+  for (let { title, linking, expected } of [
+    {
+      title: 'a broken module that a linked type needs',
+      linking: LINKING,
+      expected: [/of module ".*\/linked\.gts"/, /of module ".*\/part\.gts"/],
+    },
+    {
+      title: 'a broken module behind a good one that Node builds to find it',
+      linking: LINKED_CHAIN,
+      expected: [/of module ".*\/middle\.gts"/, /of module ".*\/part\.gts"/],
+    },
+  ]) {
+    test(`a card reports ${title}, when only its own module has entries`, async function (assert) {
+      files = { ...linking };
+      await matchAll();
+      files['part.gts'] = UNPARSABLE;
+      await dbAdapter.execute(`DELETE FROM modules`);
+      await nodeDefinitions.build([`${REALM}target.gts`]);
+      await makeLookup({ node: null }).getCachedDefinitions(
+        `${REALM}target.gts`,
+      );
+      let lookup = makeLookup();
+      assert.deepEqual((await wholeModuleReads(lookup)).batch, ['Target']);
+      assertErrors(assert, await errorsForwardedTo('target', lookup), expected);
+    });
+  }
+
+  // Moves what target.gts links to into the other realm.
+  async function linkToOtherRealm(permissions: RealmPermissions) {
+    await insertPermissions(dbAdapter, new URL(OTHER_REALM), permissions);
+    let { 'target.gts': target, ...others } = LINKED_CHAIN;
+    files = {
+      'target.gts': target.replace('./linked', `${OTHER_REALM}linked`),
+    };
+    otherFiles = others;
+  }
+
+  test('a card reports a broken module of another realm that a promoted module reaches', async function (assert) {
+    await linkToOtherRealm({
+      '*': ['read'],
+      [OTHER_OWNER]: ['read', 'write', 'realm-owner'],
+    });
+    await matchAll();
+    otherFiles['part.gts'] = UNPARSABLE;
+    await dbAdapter.execute(
+      `DELETE FROM modules WHERE resolved_realm_url = $1`,
+      { bind: [OTHER_REALM] },
+    );
+    assertErrors(assert, await errorsForwardedTo('target', makeLookup()), [
+      /of module ".*\/other\/middle\.gts"/,
+      /of module ".*\/other\/part\.gts"/,
+    ]);
+  });
+
+  test('the Node entries of a realm are given only to a user who may read it', async function (assert) {
+    await linkToOtherRealm({
+      [OTHER_OWNER]: ['read', 'write', 'realm-owner'],
+    });
+    let lookup = makeLookup();
+    let linked = [`${OTHER_REALM}linked`];
+    assert.deepEqual(await lookup.nodeEntriesFor(linked, OWNER), []);
+    let entries = await lookup.nodeEntriesFor(linked, OTHER_OWNER);
+    assert.deepEqual(
+      entries.map(({ builder, resolvedRealmURL }) => [
+        builder,
+        resolvedRealmURL,
+      ]),
+      [['node', OTHER_REALM]],
+    );
+    assert.deepEqual(
+      await lookup.nodeEntriesFor(linked, OWNER),
+      [],
+      'nor once they are cached',
+    );
+  });
+
+  test('a populate answers with a promoted module’s Node entry only when told to follow promotion', async function (assert) {
+    await matchAll();
+    let lookup = makeLookup();
+    let populate = async (followPromotion?: boolean) => {
+      let entry = await lookup.populateDefinitionCacheEntry({
+        moduleURL: `${REALM}target.gts`,
+        realmURL: REALM,
+        resolvedRealmURL: REALM,
+        cacheScope: 'public',
+        cacheUserId: '',
+        prerenderUserId: OWNER,
+        followPromotion,
+      });
+      return Object.values(entry?.definitions ?? {}).map(
+        (found) => 'definition' in found && found.definition.displayName,
+      );
+    };
+    assert.deepEqual(await populate(true), ['Target', null]);
+    assert.deepEqual(tab.builds, [], 'no tab rendered the module');
+    let ofTab = ['tab TargetCard', 'tab TargetField'];
+    assert.deepEqual(await populate(), ofTab);
+
+    await onVerdicts(['TargetField'], `verdict = 'mismatch'`);
+    lookup = makeLookup();
+    assert.deepEqual(await populate(true), ofTab, 'it isn’t promoted');
+  });
+
+  test('a batch read finds which of its modules are promoted in one query', async function (assert) {
+    files = { ...LINKING };
+    await matchAll();
+    await buildInTab();
+    await onVerdicts(['LinkedCard'], `verdict = 'mismatch'`);
+    let execute = sinon.spy(dbAdapter, 'execute');
+    let read: Awaited<ReturnType<typeof readBatch>>;
+    try {
+      read = await readBatch(
+        makeLookup(),
+        ['part', 'linked', 'target'].map((name) => `${REALM}${name}`),
+      );
+    } finally {
+      execute.restore();
+    }
+    assert.deepEqual(
+      ['part', 'linked', 'target'].map(
+        (name) => read[`${REALM}${name}`].builder,
+      ),
+      ['node', 'tab', 'node'],
+    );
+    assert.strictEqual(
+      execute
+        .getCalls()
+        .filter(({ args: [sql] }) => sql.includes('shadow_definitions')).length,
+      1,
+    );
+  });
+
   test('with the option off, an index pass reads only tab entries', async function (assert) {
     files = { ...LINKING };
     await matchAll();
@@ -588,6 +753,7 @@ module(basename(import.meta.filename), function (hooks) {
       realmURL: new URL(REALM),
       virtualNetwork,
       readDefinitionCacheEntries: (urls) => readBatch(lookup, urls),
+      readNodeEntries: (urls) => lookup.nodeEntriesFor(urls, OWNER),
       getDependencyRows: async () => [],
       getInvalidations: () => [],
       canonicalURLMemo: new Map(),

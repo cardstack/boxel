@@ -1,5 +1,8 @@
 import type { DependencyIndexRow, SearchIndexErrorEntry } from '../index.ts';
-import type { DefinitionCacheEntries } from '../definition-lookup.ts';
+import type {
+  DefinitionCacheEntries,
+  DefinitionCacheEntry,
+} from '../definition-lookup.ts';
 import { isTransientRenderError, type SerializedError } from '../error.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import { canonicalURL, type CanonicalURLMemo } from './dependency-url.ts';
@@ -15,6 +18,8 @@ interface IndexBackedDependencyErrorOptions {
   readDefinitionCacheEntries(
     moduleIds: string[],
   ): Promise<DefinitionCacheEntries>;
+  // See `DefinitionLookup.nodeEntriesFor`.
+  readNodeEntries?(moduleIds: string[]): Promise<DefinitionCacheEntry[]>;
   getDependencyRows(urls: string[]): Promise<DependencyIndexRow[]>;
   getInvalidations(): string[];
   canonicalURLMemo: CanonicalURLMemo;
@@ -26,6 +31,7 @@ export class IndexBackedDependencyErrors {
   #readDefinitionCacheEntries: (
     moduleIds: string[],
   ) => Promise<DefinitionCacheEntries>;
+  #readNodeEntries: IndexBackedDependencyErrorOptions['readNodeEntries'];
   #getDependencyRows: (urls: string[]) => Promise<DependencyIndexRow[]>;
   #getInvalidations: () => string[];
   #canonicalURLMemo: CanonicalURLMemo;
@@ -35,6 +41,7 @@ export class IndexBackedDependencyErrors {
     realmURL,
     virtualNetwork,
     readDefinitionCacheEntries,
+    readNodeEntries,
     getDependencyRows,
     getInvalidations,
     canonicalURLMemo,
@@ -42,6 +49,7 @@ export class IndexBackedDependencyErrors {
     this.#realmURL = realmURL;
     this.#virtualNetwork = virtualNetwork;
     this.#readDefinitionCacheEntries = readDefinitionCacheEntries;
+    this.#readNodeEntries = readNodeEntries;
     this.#getDependencyRows = getDependencyRows;
     this.#getInvalidations = getInvalidations;
     this.#canonicalURLMemo = canonicalURLMemo;
@@ -241,19 +249,27 @@ export class IndexBackedDependencyErrors {
   // the module imports has loaded, so there is nothing behind it to look for.
   // The Node builder reads no further than the module's own definitions need,
   // so a module can have a good Node entry while the type it links to is
-  // broken.
+  // broken. `behindNode` has the modules a Node entry led to. Those with no
+  // entry in this realm are read, or built, in Node: they can be another
+  // realm's, or have had no reader yet.
   private async readModulesFromCache(
     deps: string[],
+    behindNode: Set<string>,
   ): Promise<{ errors: SerializedError[]; reached: string[] }> {
     let entries = await this.#readDefinitionCacheEntries(deps);
+    let missing = deps.filter((dep) => behindNode.has(dep) && !entries[dep]);
+    let nodeEntries =
+      missing.length > 0
+        ? ((await this.#readNodeEntries?.(missing)) ?? [])
+        : [];
     let errors: SerializedError[] = [];
     let reached: string[] = [];
     // An entry is there under its URL and its alias.
-    for (let entry of new Set(Object.values(entries))) {
+    for (let entry of new Set([...Object.values(entries), ...nodeEntries])) {
+      if (entry.builder === 'node') {
+        reached.push(...entry.deps);
+      }
       if (!entry.error?.error) {
-        if (entry.builder === 'node') {
-          reached.push(...entry.deps);
-        }
         continue;
       }
       let normalized = {
@@ -271,7 +287,8 @@ export class IndexBackedDependencyErrors {
   ): Promise<SerializedError[]> {
     let pending = new Set<string>();
     let visited = new Set<string>();
-    let enqueue = (dep: string, base: URL) => {
+    let behindNode = new Set<string>();
+    let enqueue = (dep: string, base: URL, isBehindNode = false) => {
       let normalized = normalizeDependencyForLookup(
         dep,
         base,
@@ -280,6 +297,11 @@ export class IndexBackedDependencyErrors {
       );
       if (!normalized || normalized.endsWith('.json')) {
         return;
+      }
+      if (isBehindNode && !behindNode.has(normalized)) {
+        // One read before, as the card's own dep, may have had no entry.
+        behindNode.add(normalized);
+        visited.delete(normalized);
       }
       if (visited.has(normalized)) {
         return;
@@ -298,9 +320,12 @@ export class IndexBackedDependencyErrors {
     while (pending.size > 0) {
       let batchDeps = [...pending];
       pending.clear();
-      let { errors, reached } = await this.readModulesFromCache(batchDeps);
+      let { errors, reached } = await this.readModulesFromCache(
+        batchDeps,
+        behindNode,
+      );
       for (let dep of reached) {
-        enqueue(dep, relativeTo);
+        enqueue(dep, relativeTo, true);
       }
       for (let error of errors) {
         let key = this.errorKey(error);

@@ -98,9 +98,12 @@ the Node entry of a promoted module, and the tab's otherwise.
 A reader that takes only what is cached, to forward a broken module's error,
 MUST get one entry per module, and the other builder's when that is the only
 one. A Node entry it gets for a module that isn't promoted MUST come without
-its definitions. It MUST also look behind a Node entry without an error, at the
-modules in its `deps`: the Node builder reads no further than the module's own
-definitions need, so a type it links to can be broken while the entry is good.
+its definitions. It MUST also look behind a Node entry, at the modules in its
+`deps`: the Node builder reads no further than the module's own definitions
+need, so a type it links to can be broken while the entry is good. A module
+found that way may have no entry yet, or be another realm's. Its Node entry
+MUST then be read, or built, in the realm that holds it, if the reader may read
+that realm.
 
 ## 2. Rationale
 

@@ -366,6 +366,23 @@ export class RealmModules {
     return realm && (await this.#mayRead(userId, realm)) ? realm : undefined;
   }
 
+  // Modules by the realm that holds them, those `userId` may read.
+  async byReadableRealm(
+    moduleURLs: Iterable<string>,
+    userId: string,
+  ): Promise<{ realm: OwningRealm; modules: string[] }[]> {
+    let byRealm = new Map<string, { realm: OwningRealm; modules: string[] }>();
+    for (let moduleURL of moduleURLs) {
+      let realm = await this.readableRealm(moduleURL, userId);
+      if (realm) {
+        let group = byRealm.get(realm.realmURL) ?? { realm, modules: [] };
+        group.modules.push(moduleURL);
+        byRealm.set(realm.realmURL, group);
+      }
+    }
+    return [...byRealm.values()];
+  }
+
   async #isArchived({ realmURL }: OwningRealm): Promise<boolean> {
     let { isArchived: archived } = await this.#currentRealms();
     let { isArchived } = await memoized(archived, realmURL, async () => ({
@@ -697,30 +714,33 @@ class ExpectedModules {
   }
 
   async #readEntries(): Promise<Map<string, DefinitionCacheEntry>> {
-    let byRealm = new Map<string, { realm: OwningRealm; modules: string[] }>();
-    for (let moduleURL of this.#expected) {
-      let realm = await this.#modules.readableRealm(moduleURL, this.#userId);
-      if (realm) {
-        let group = byRealm.get(realm.realmURL) ?? { realm, modules: [] };
-        group.modules.push(moduleURL);
-        byRealm.set(realm.realmURL, group);
-      }
-    }
+    let byRealm = await this.#modules.byReadableRealm(
+      this.#expected,
+      this.#userId,
+    );
     let found = await Promise.all(
-      [...byRealm.values()].map(
-        ({ realm: { realmURL, cacheScope, cacheUserId }, modules }) =>
-          this.#lookup.getCachedDefinitionsBatch({
-            moduleUrls: modules,
-            cacheScope,
-            authUserId: cacheUserId,
-            resolvedRealmURL: realmURL,
-          }),
+      byRealm.map(({ realm, modules }) =>
+        cachedIn(this.#lookup, realm, modules),
       ),
     );
     return new Map(
       found.flatMap(Object.entries).filter(([, entry]) => !entry.error),
     );
   }
+}
+
+// The cached entries of modules a realm holds.
+async function cachedIn(
+  lookup: DefinitionLookup,
+  { realmURL, cacheScope, cacheUserId }: OwningRealm,
+  modules: string[],
+): Promise<DefinitionCacheEntries> {
+  return await lookup.getCachedDefinitionsBatch({
+    moduleUrls: modules,
+    cacheScope,
+    authUserId: cacheUserId,
+    resolvedRealmURL: realmURL,
+  });
 }
 
 // Whether a module is the base realm's, whose modules change only with a
@@ -839,18 +859,28 @@ export class NodeDefinitions {
     );
     this.promotion = {
       builder,
-      trust: async (moduleURL, entry) => {
-        let realm = await this.#modules.owningRealm(moduleURL);
-        let dep = this.#modules.depFor(moduleURL);
-        return realm && dep
-          ? await moduleTrust(
-              args.dbAdapter,
-              { realmURL: realm.realmURL, moduleURL: dep, entry },
-              args.indexerVersion,
-            )
-          : new Map();
+      trust: async (modules) => {
+        let nodes = await Promise.all(
+          modules.map(async ({ moduleURL, entry }) => {
+            let realm = await this.#modules.owningRealm(moduleURL);
+            let dep = this.#modules.depFor(moduleURL);
+            return realm && dep
+              ? { realmURL: realm.realmURL, moduleURL: dep, entry }
+              : undefined;
+          }),
+        );
+        let served = nodes.filter((node) => node !== undefined);
+        let trust = await moduleTrust(
+          args.dbAdapter,
+          served,
+          args.indexerVersion,
+        );
+        return nodes.map((node) =>
+          node ? trust[served.indexOf(node)] : new Map(),
+        );
       },
       serves: (moduleURL) => this.isServed(moduleURL),
+      entriesFor: (moduleURLs, userId) => this.entriesFor(moduleURLs, userId),
     };
   }
 
@@ -949,6 +979,47 @@ export class NodeDefinitions {
       : undefined;
   }
 
+  // The entries of modules of any realm here that `userId` may read, each read
+  // or built under the key of the realm that holds it. Leaves out the base
+  // realm's, which aren't broken by an edit, and one that can't be built now.
+  async entriesFor(
+    moduleURLs: string[],
+    userId: string,
+  ): Promise<DefinitionCacheEntry[]> {
+    let byRealm = await this.#modules.byReadableRealm(
+      moduleURLs
+        .map((moduleURL) => this.#modules.depFor(moduleURL))
+        .filter(
+          (dep) => dep !== undefined && !isPlatformModule(dep),
+        ) as string[],
+      userId,
+    );
+    let found = await Promise.all(
+      byRealm.map(async ({ realm, modules }) => {
+        let cached = await cachedIn(this.lookup, realm, modules);
+        return await Promise.all(
+          modules.map(async (moduleURL) => {
+            try {
+              let entry =
+                cached[moduleURL] ??
+                (await this.#populate(moduleURL, realm, {}));
+              return (
+                entry && { ...entry, builder: this.promotion.builder.name }
+              );
+            } catch (error) {
+              log.warn(
+                `could not build the definitions of ${moduleURL}`,
+                error,
+              );
+              return undefined;
+            }
+          }),
+        );
+      }),
+    );
+    return found.flat().filter((entry) => entry !== undefined);
+  }
+
   // Whether a realm on this server holds a module.
   async isServed(moduleURL: string): Promise<boolean> {
     return (await this.#modules.owningRealm(moduleURL)) !== undefined;
@@ -981,12 +1052,7 @@ export class NodeDefinitions {
   ): Promise<DefinitionCacheEntries> {
     let realm = await this.#modules.owningRealm(realmURL);
     return realm
-      ? await this.lookup.getCachedDefinitionsBatch({
-          moduleUrls: moduleURLs,
-          cacheScope: realm.cacheScope,
-          authUserId: realm.cacheUserId,
-          resolvedRealmURL: realmURL,
-        })
+      ? await cachedIn(this.lookup, { ...realm, realmURL }, moduleURLs)
       : {};
   }
 

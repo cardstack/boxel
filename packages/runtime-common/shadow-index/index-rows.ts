@@ -25,7 +25,10 @@ import {
   routeIndexVisitResult,
   type IndexVisitRenderResult,
 } from '../index-runner/visit-file.ts';
-import type { DefinitionCacheEntries } from '../definition-lookup.ts';
+import type {
+  DefinitionCacheEntries,
+  DefinitionCacheEntry,
+} from '../definition-lookup.ts';
 import type { IndexedModule } from '../node-definitions/node-definitions.ts';
 import { isScopedCSSRequest } from '../scoped-css.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
@@ -252,6 +255,7 @@ export function committedDependencies({
   realmURL,
   virtualNetwork,
   readDefinitionCacheEntries,
+  readNodeEntries,
 }: {
   querier: Querier;
   realmURL: string;
@@ -259,12 +263,14 @@ export function committedDependencies({
   readDefinitionCacheEntries(
     moduleURLs: string[],
   ): Promise<DefinitionCacheEntries>;
+  readNodeEntries(moduleURLs: string[]): Promise<DefinitionCacheEntry[]>;
 }): IndexRunnerDependencyManager {
   return new IndexRunnerDependencyManager({
     realmURL: new URL(realmURL),
     virtualNetwork,
     readDefinitionCacheEntries: async (moduleURLs) =>
       moduleURLs.length > 0 ? await readDefinitionCacheEntries(moduleURLs) : {},
+    readNodeEntries,
     async getDependencyRows(urls) {
       if (urls.length === 0) {
         return [];

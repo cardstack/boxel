@@ -756,7 +756,7 @@ A card whose index visit failed also lists, in `error_doc.additionalErrors`, the
 - **`encountered error building definitions of module "…"`** is a Node entry's. The module, or one its definitions need, is missing or doesn't parse.
 - **`encountered error loading module "…"`**, or any other message, is a tab entry's. It can also come from running the module, which Node never does.
 
-The pass looks up the modules in the card's error `deps`, then those in the `deps` of each error it finds, and those in the `deps` of each Node entry without an error. A tab entry without an error ends the search there, since a tab loads everything a module imports to build one. To list both entries of a module, use "One module's entries side by side" in `indexing-diagnostics`.
+The pass looks up the modules in the card's error `deps`, then those in the `deps` of each error it finds, and those in the `deps` of each Node entry. A module that a Node entry led to and that has no entry in the indexed realm gets its Node entry read or built in the realm that holds it, if the indexed realm's owner may read that realm. A tab entry without an error ends the search there, since a tab loads everything a module imports to build one. To list both entries of a module, use "One module's entries side by side" in `indexing-diagnostics`.
 
 **An error that is missing** from the list can belong to a module that only a template uses. A Node entry's `deps` leave those out, so nothing leads to them through a promoted module. The card's HTML render reports them instead, in `prerendered_html.error_doc`:
 
