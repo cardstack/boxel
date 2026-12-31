@@ -23,6 +23,14 @@ export interface ModuleIR {
   classes: ClassIR[];
   // Exported BXL `def` literals.
   helpers: HelperIR[];
+  // Each export whose value is a call to a function the module names, other
+  // than `enumField` and `markDefinition`, as `export const Status =
+  // statusField(…)`. Whether it is a definition depends on the function,
+  // which may be in another module, so the resolver decides (`factories`).
+  built: { local: string; callee: Ref; span: Span }[];
+  // The module-level functions whose body declares a class that extends
+  // something or calls `enumField`, any of which may return a definition.
+  factories: string[];
   // Local name → lifted SVG markup, for each template-literal icon a class in
   // the module names or the module exports.
   icons: Record<string, string>;
@@ -70,8 +78,6 @@ export interface ClassIR {
   // A class expression keeps its parent, and its `class-factory` marker is
   // only in `unread`.
   extends: Ref | Unread;
-  // enumField wrapped in markDefinition.
-  marked?: true;
   // A literal static displayName, or the `non-literal-display-name` marker in
   // place of one; absent when the class inherits its name.
   displayName?: string | Unread;
@@ -87,6 +93,11 @@ export interface ClassIR {
   // Declaration order.
   fields: FieldIR[];
   operations: OperationIR[];
+  // Members whose `field` or `operation` decorator the parser can't read, each
+  // holding a `platform-name-not-imported` or `compiled-decorator` marker. A
+  // class nearer a definition that declares the same name puts the marker
+  // out of its reach. Absent when there are none.
+  unreadMembers?: { name: string; span: Span }[];
   // static [primitive] declared on this class.
   primitive?: true;
   // The static [fieldSerializer] literal; the resolver checks it against the
@@ -209,6 +220,14 @@ export const unreadReasons = [
   // A platform function assigned to another binding, passed as an argument,
   // wrapped, or reached through a computed member (ADR 066 §1.3)
   'platform-name-not-static',
+  // A `field` or `operation` decorator, or a `contains`, `containsMany`,
+  // `linksTo` or `linksToMany` call under a platform `@field`, spelled as the
+  // platform's but not imported from its module, such as one a realm module
+  // re-exports
+  'platform-name-not-imported',
+  // A static block that applies `field` or `operation` the way compiled output
+  // does, `dt7948.g(this.prototype, "name", [field], …)`
+  'compiled-decorator',
   // A bxl(fx/jq, …) call whose second argument isn't { as: Identifier }
   // (ADR 066 §1.8)
   'bxl-options',

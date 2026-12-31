@@ -105,6 +105,8 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=crash_recovery_sentinels \
   --exclude-table-and-children=shadow_index \
   --exclude-table-and-children=shadow_definitions \
+  --exclude-table-and-children=shadow_row_history \
+  --exclude-table-and-children=shadow_failing_cards \
   --exclude-table-and-children=realm_codemods \
   --exclude-table-and-children=codemod_batches \
   --no-tablespaces \

@@ -105,6 +105,15 @@ module(basename(import.meta.filename), function (hooks) {
       }),
       'a gateway failure a fetch met',
     );
+    assert.true(
+      isTransientRenderError({
+        status: 500,
+        message: 'Received HTTP 500 from server',
+        additionalErrors: null,
+        fileReadFailure: true,
+      }),
+      'a file its extract could not read',
+    );
     assert.false(
       isTransientRenderError(genuineError),
       'a template that throws',

@@ -89,7 +89,15 @@ relative specifier names the module it resolves to. An aliased import and
 `ns.name` on a namespace import of one of these modules MUST be recognized. A local binding
 that only shares a platform name, and a platform name re-exported through a
 realm module, MUST be treated as ordinary code, because the parser never
-follows an import.
+follows an import. A decorated class member that such a name would make a
+field or an operation MUST NOT be left out quietly: a `field` or `operation`
+decorator spelled by an import's name or a local binding's own name, but not
+imported from its platform module, is rejecting with
+`platform-name-not-imported`, and so is a `contains`, `containsMany`, `linksTo`
+or `linksToMany` call spelled that way under a platform `@field`. The browser
+follows the import and gets a field, so skipping the member would build a
+definition without it. Only the decorator makes a member a field, so a call
+spelled like a field call under any other decorator stays ordinary code.
 
 A platform module defines its platform names rather than importing them. When
 the module parsed is one, its own top-level declaration of one of its
@@ -142,12 +150,24 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | An exported BXL helper (§1.8)                                                                                                                                                | Read                                                                                                                                  |
 | Anything else: functions, constants, components, templates                                                                                                                   | Ignored                                                                                                                               |
 
+An export whose value is a call to a function that returns a class, or an
+`enumField` call, directly, through a binding the function declares, in
+either branch of a conditional, or wrapped in `markDefinition`, is a class
+built by a function, wherever that function's module is. A returned class whose parent is a global or comes from a package,
+such as a Glimmer component, can't be a definition and doesn't count, and
+neither does a class the function declares without returning it. The parser MUST record each exported
+call and each such function, and the resolver MUST follow the call to decide,
+since the parser never follows an import. An exported call to any other
+function is a constant and is ignored.
+
 ### 1.6. Class members
 
 | Member                                                                                                                       | Kind                                          |
 | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
 | `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                          | Read                                          |
 | `@field` with any other initializer                                                                                          | Rejecting: `field-initializer`                |
+| A `field` or `operation` decorator, or a field call under `@field`, that isn't imported from its platform module (§1.2)      | Rejecting: `platform-name-not-imported`       |
+| A static block that applies `field` or `operation` as compiled output does, `dt7948.g(this.prototype, "name", [field], …)`   | Rejecting: `compiled-decorator`               |
 | `Type` as an identifier, `ns.Type`, an `enumField(Base, { … })` call (§1.5), or for links a thunk `() => Identifier`         | Read                                          |
 | Any other `Type` expression                                                                                                  | Rejecting: `non-reference-type`               |
 | `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                     | Read; any other: `operation-form`             |

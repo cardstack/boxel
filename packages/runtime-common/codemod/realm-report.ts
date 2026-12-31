@@ -11,7 +11,7 @@ import { messageFor, type ReasonCode } from './reason-messages.ts';
 // cause, so there is no comment to leave for its author.
 type WaitingCode = Exclude<
   LeftField['why'],
-  'rejected' | 'import-cycle' | 'class-name-hidden'
+  'rejected' | 'import-cycle' | 'class-name-hidden' | 'reads-getter'
 >;
 
 export type ReportedCode = ReasonCode | WaitingCode;
@@ -89,6 +89,10 @@ export interface RealmReport {
     fields: Record<FieldReport['outcome'], number>;
     // How many definitions have each reason.
     reasons: Partial<Record<ReportedCode, number>>;
+    // How many comments the codemod leaves on what a person has to change, one
+    // above each class member, class or other top-level statement with a reason.
+    // Absent in a report stored before reports counted them.
+    comments?: number;
   };
   // The definitions with something to convert or change. One that is in the
   // supported syntax already isn't here.
@@ -127,7 +131,7 @@ export interface RealmReport {
   // the type is compound or a boolean.
   unreadImports: ({ module: string; specifier: string } & Unread)[];
   // Every file the conversion read, those of other realms included. One read
-  // only for `stopsWorking` isn't here.
+  // only for `stopsWorking`, or for the types of what a field reads, isn't here.
   files: {
     module: string;
     realm: string;

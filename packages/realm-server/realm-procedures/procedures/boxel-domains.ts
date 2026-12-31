@@ -47,7 +47,11 @@ type Cleared = ServerClearance<AdmittedRequester<'user'>>;
 export interface BoxelDomainAvailability {
   available: boolean;
   hostname: string;
+  // Why the name can never be claimed, such as an invalid subdomain.
   error?: string;
+  // Why a valid name isn't free: the caller's own workspace that holds it.
+  // Absent when someone else holds it.
+  reason?: string;
 }
 
 // A site name the caller claimed, for the realm it names.
@@ -171,6 +175,7 @@ async function checkBoxelDomainAvailabilityRun(
   let hostname = `${subdomain}.${boxelSiteDomain}`;
   let available = false;
   let error: string | undefined;
+  let reason: string | undefined;
   if (!validation.valid) {
     error = validation.error;
   } else {
@@ -180,8 +185,48 @@ async function checkBoxelDomainAvailabilityRun(
       ` AND removed_at IS NULL`,
     ]);
     available = results.length === 0;
+    if (!available) {
+      let user = await getUserByMatrixUserId(
+        deps.dbAdapter,
+        clearance.requester.bearer,
+      );
+      reason = user
+        ? await heldByCallerReason(deps.dbAdapter, hostname, user.id)
+        : undefined;
+    }
   }
-  return { available, hostname, error };
+  return { available, hostname, error, reason };
+}
+
+// Why the caller can't claim a site name they already claimed, naming the
+// workspace that holds it so they know where to free it. Undefined when
+// someone else holds the name, whose workspace isn't the caller's to see, and
+// when the claim names no workspace in the registry, which the caller
+// couldn't open.
+async function heldByCallerReason(
+  dbAdapter: Reads['dbAdapter'],
+  hostname: string,
+  userId: string,
+  sourceRealmURL?: string,
+): Promise<string | undefined> {
+  let [claim] = await query(dbAdapter, [
+    `SELECT r.url AS realm_url
+       FROM claimed_domains_for_sites c
+       JOIN realm_registry r ON r.id = c.realm_id
+       WHERE c.hostname = `,
+    param(hostname),
+    ` AND c.user_id = `,
+    param(userId),
+    ` AND c.removed_at IS NULL`,
+  ]);
+  if (!claim) {
+    return undefined;
+  }
+  let realmURL = String(claim.realm_url);
+  if (realmURL === sourceRealmURL) {
+    return `This workspace already holds ${hostname}`;
+  }
+  return `Your workspace ${realmURL} holds ${hostname}. Unmount it or unclaim the site name there before you claim it for another workspace.`;
 }
 
 async function readClaimedBoxelDomainRun(
@@ -318,7 +363,15 @@ async function claimBoxelDomainRun(
     ` AND removed_at IS NULL`,
   ]);
   if (existingClaims.length > 0) {
-    return unprocessable(requester, 'Hostname is already claimed');
+    return unprocessable(
+      requester,
+      (await heldByCallerReason(
+        dbAdapter,
+        normalizedHostname,
+        user.id,
+        sourceRealmURL,
+      )) ?? 'Hostname is already claimed',
+    );
   }
 
   // The claim names its realm by registry id, so it stays with the realm if

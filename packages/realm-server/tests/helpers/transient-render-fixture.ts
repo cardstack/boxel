@@ -190,9 +190,6 @@ function stubReader(): Reader {
     async readFile(url: URL) {
       return { content: cardSource, lastModified: 0, path: url.href };
     },
-    async readStream() {
-      return undefined;
-    },
     async mtimes() {
       return {};
     },

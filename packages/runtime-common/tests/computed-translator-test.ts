@@ -51,6 +51,13 @@ class UnnamedBooking extends GroupBooking {}
 
 const BOOKING_TYPES = [Booking, GroupBooking, UnnamedBooking];
 
+// A card in a realm. The others aren't in one.
+class PlacedBooking extends Booking {
+  get [Symbol.for('cardstack-realm-info')]() {
+    return { name: 'Sample Realm', visibility: 'private' };
+  }
+}
+
 const translates: Record<string, Translates> = {
   'a field pick': {
     source: `function(this: Widget) {
@@ -1128,6 +1135,43 @@ const translates: Record<string, Translates> = {
       { v: [10, 9, 1, 'b', 'B', '\u{1F600}', '\uffff', true, null, [2, 1]] },
       { v: ['only'] },
       { v: [] },
+    ],
+  },
+  'sort by keys the comparator names first': {
+    source: `function() {
+      return [
+        ...[...this.items].sort((a, b) => {
+          let aTime = a?.at ? new Date(a.at).getTime() : 0;
+          let bTime = b?.at ? new Date(b.at).getTime() : 0;
+          return bTime - aTime;
+        }).slice(0, 3).map((i) => i.id),
+        ...[...this.items].sort((a, b) => { const d = a.rank - b.rank; return d; }).map((i) => i.id),
+        ...[...this.items].sort((a, b) => { const x = a.id, y = b.id; if (x < y) return 1; return x > y ? -1 : 0; }).map((i) => i.id),
+      ];
+    }`,
+    bxl: '[js_spread([(js_slice(((js_spread(.items)) as $list | js_sort($list; [$list[] as $a | [if js_truthy($a.at) then js_get_time(js_date($a.at)) else 0 end]]; "b - a")); 0; 3))[] as $i | $i.id])[], js_spread([(((js_spread(.items)) as $list_2 | js_sort($list_2; [$list_2[] as $a_2 | [$a_2.rank]]; "a - b")))[] as $i_2 | $i_2.id])[], js_spread([(((js_spread(.items)) as $list_3 | js_sort($list_3; [$list_3[] as $a_3 | [$a_3.id]]; "b < a")))[] as $i_3 | $i_3.id])[]]',
+    inputs: [
+      {
+        items: [
+          { id: 'a', rank: 3, at: '2026-01-02T00:00:00Z' },
+          { id: 'b', rank: 1 },
+          { id: 'c', rank: 2, at: '2026-03-02T00:00:00Z' },
+          { id: 'd', rank: 1, at: '2025-03-02T00:00:00Z' },
+        ],
+      },
+      { items: [] },
+    ],
+  },
+  'arithmetic in a constant': {
+    source: `function() {
+      const LIMITS = { day: 24 * 60, half: 1 / 2 };
+      return [LIMITS[this.k] ?? 'none', this.n * LIMITS.day];
+    }`,
+    bxl: '({"day": 1440, "half": 0.5}) as $LIMITS | [((js_index($LIMITS; .k)) as $value | if $value == null then "none" else $value end), js_mul(.n; $LIMITS.day)]',
+    inputs: [
+      { k: 'day', n: 2 },
+      { k: 'half', n: 1 },
+      { k: 'x', n: 0 },
     ],
   },
   'sort by a difference, keeping the order of equals': {
@@ -2327,6 +2371,10 @@ async function runInModule(
         /from '\.\/(\w+)'/g,
         (_, imported) => `from "${urlOf(imported)}"`,
       )
+      .replace(
+        /from '@cardstack\/base\/card-api'/g,
+        `from "data:text/javascript,export const realmInfo = Symbol.for('cardstack-realm-info');"`,
+      )
       // The JavaScript never reads a BXL literal beside it.
       .replace(
         "from '@cardstack/bxl'",
@@ -2345,6 +2393,7 @@ async function runInModule(
 function runWithHelpers(
   { formula, helpers }: ComputeViaTranslation & { status: 'translated' },
   input: Record<string, unknown>,
+  type?: CardType,
 ) {
   let literal = (source: string) =>
     jq(Object.assign([source], { raw: [source] }));
@@ -2356,7 +2405,7 @@ function runWithHelpers(
       ]),
     ),
   )(literal(formula.source), { memoize: false });
-  return computeVia.call(structuredClone(input));
+  return computeVia.call(cardOf(input, type));
 }
 
 // Each reason as its code, the text it points at and, for one in a helper,
@@ -2385,6 +2434,8 @@ interface TranslatesHelpers {
   // By `def` name: the module and function it comes from, and its literal.
   helpers: Record<string, { from: string; bxl: string; calls?: string[] }>;
   inputs: Record<string, unknown>[];
+  // The card types to run each input as, for a body that reads its realm.
+  types?: CardType[];
 }
 
 const translatesHelpers: Record<string, TranslatesHelpers> = {
@@ -3232,10 +3283,56 @@ const translatesConstants: Record<
   },
 };
 
+// The name of the card's realm, through the symbol card-api exports.
+const translatesRealmName: typeof translatesConstants = {
+  "the realm's name": {
+    modules: { card: "import { realmInfo } from '@cardstack/base/card-api';" },
+    source: 'function () { return this[realmInfo]?.name; }',
+    bxl: 'realmName',
+    inputs: [{}],
+    types: [PlacedBooking, Booking],
+  },
+  "the realm's name under an alias, a namespace and a cast, with a fallback": {
+    modules: {
+      card: `import { realmInfo as info } from '@cardstack/base/card-api';
+        import * as api from '@cardstack/base/card-api';`,
+    },
+    source:
+      "function () { return [this[info]?.name ?? 'None', (this as any)[api.realmInfo]?.['name'] || this.label]; }",
+    bxl: '[if realmName == null then "None" else realmName end, if js_truthy(realmName) then realmName else .label end]',
+    inputs: [{ label: 'Own' }],
+    types: [PlacedBooking, Booking],
+  },
+  "the realm's name in a reduce": {
+    modules: { card: "import { realmInfo } from '@cardstack/base/card-api';" },
+    source:
+      "function () { return this.seats.reduce((text, seat) => text + seat + (this[realmInfo]?.name ?? '-'), ''); }",
+    bxl: 'if .seats == null then null else (. as $card | reduce .seats[] as $seat (""; . as $text | js_add(js_add($text; $seat); if ($card | realmName) == null then "-" else ($card | realmName) end))) end',
+    inputs: [{ seats: ['A', 'B'] }, { seats: [] }],
+    types: [PlacedBooking, Booking],
+  },
+};
+
 const rejectsHelpers: Record<
   string,
   { modules: Modules; source: string; reasons: string[][] }
 > = {
+  "anything else of the realm's info, or a name that isn't card-api's": {
+    modules: {
+      card: `import { realmInfo, realmURL } from '@cardstack/base/card-api';
+        import { realmInfo as own } from './text';`,
+      text: "export const realmInfo = Symbol('own');",
+    },
+    source:
+      'function () { const info = this[realmInfo]; return [this[realmInfo]?.visibility, this[realmURL]?.name, this[own]?.name, this.names.map((realmInfo) => this[realmInfo]?.name)]; }',
+    reasons: [
+      ['this-escape', 'this[realmInfo]'],
+      ['this-escape', 'this[realmInfo]'],
+      ['this-escape', 'this[realmURL]'],
+      ['this-escape', 'this[own]'],
+      ['this-escape', 'this[realmInfo]'],
+    ],
+  },
   "a helper it can't express, with the helper's reasons once": {
     modules: {
       card: "import { slug } from './text'; const twice = (s) => slug(s) + slug(s);",
@@ -3528,7 +3625,7 @@ const rejectsHelpers: Record<
   },
   "constants that aren't literals": {
     modules: {
-      card: `const A = Object.freeze({ a: 1 }); const B = 60 * 60; const C = { a: B }; const D = { ...C };
+      card: `const A = Object.freeze({ a: 1 }); const B = 1 / 0; const C = { a: B }; const D = { ...C };
         const E = [1, , 2]; const F = { ['a']: 1 }; const G = { __proto__: null }; const H = { get a() { return 1; } };
         let I = 1; I = 2; const J = { a() {} }; const [K] = [1]; let L;`,
     },
@@ -3855,9 +3952,28 @@ const rejectsHelpers: Record<
 
 const tests: SharedTests<{}> = {};
 
+// The base realm's modules import card-api by a relative path.
+tests["translates the realm's name in a base realm module"] = async (
+  assert,
+) => {
+  let source = "import { realmInfo } from './card-api';";
+  let ir = await parseModuleIR('@cardstack/base/grid', source);
+  let result = await new HelperTranslator(
+    async () => undefined,
+  ).translateComputeVia('function () { return this[realmInfo]?.name; }', {
+    ir,
+    source,
+  });
+  assert.strictEqual(
+    result.status === 'translated' ? result.formula.source : result.status,
+    'realmName',
+  );
+};
+
 for (let [name, fixture] of Object.entries({
   ...translatesHelpers,
   ...translatesConstants,
+  ...translatesRealmName,
 })) {
   tests[`translates ${name}`] = async (assert) => {
     let { modules, source, helpers = {} } = fixture;
@@ -3892,11 +4008,13 @@ for (let [name, fixture] of Object.entries({
       'the helpers',
     );
     for (let input of fixture.inputs) {
-      assert.deepEqual(
-        normalize(runWithHelpers(result, input)),
-        normalize(await runInModule(modules, source, input)),
-        `the JavaScript's value for ${describeInput(input)}`,
-      );
+      for (let type of fixture.types ?? [undefined]) {
+        assert.deepEqual(
+          normalize(runWithHelpers(result, input, type)),
+          normalize(await runInModule(modules, source, input, type)),
+          `the JavaScript's value for ${describeInput(input)}${type ? ` as ${type.name}` : ''}`,
+        );
+      }
     }
   };
 }
@@ -5758,7 +5876,9 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
         [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.n < b.n ? 1 : 0)),
         [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.n > b.n ? -1 : 0)),
         [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.m > b.m ? 1 : 0)),
-        [...this.a].sort((a, b) => { const d = a.n - b.n; return d; }),
+        [...this.a].sort((a, b) => { const x = a.n; const y = x * 2; return y - b.n * 2; }),
+        [...this.a].sort((a, b) => { const n = this.seen.push(a.n); return a.n - b.n; }),
+        [...this.a].sort((a, b) => { const { n } = a; return n - b.n; }),
         [...this.a].sort((a, b) => a.s.localeCompare(b.s, 'de')),
         [...this.a].sort((a, b) => a.s?.localeCompare(b.s)),
       ];
@@ -5774,7 +5894,16 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['comparator', '(a, b) => (a.n < b.n ? -1 : a.n < b.n ? 1 : 0)'],
       ['comparator', '(a, b) => (a.n < b.n ? -1 : a.n > b.n ? -1 : 0)'],
       ['comparator', '(a, b) => (a.n < b.n ? -1 : a.m > b.m ? 1 : 0)'],
-      ['comparator', '(a, b) => { const d = a.n - b.n; return d; }'],
+      [
+        'comparator',
+        '(a, b) => { const x = a.n; const y = x * 2; return y - b.n * 2; }',
+      ],
+      [
+        'comparator',
+        '(a, b) => { const n = this.seen.push(a.n); return a.n - b.n; }',
+      ],
+      ['method-call', 'this.seen.push(a.n)'],
+      ['comparator', '(a, b) => { const { n } = a; return n - b.n; }'],
       ['comparator', "(a, b) => a.s.localeCompare(b.s, 'de')"],
       ['method-call', "a.s.localeCompare(b.s, 'de')"],
       ['comparator', '(a, b) => a.s?.localeCompare(b.s)'],

@@ -6,11 +6,17 @@ import type { BoxelCLIClient } from '@cardstack/boxel-cli/api';
 import {
   inferRealmDashboardModuleUrl,
   linkBoardToRealmIndex,
+  writeControlRealmDashboard,
   writeRealmDashboardCard,
 } from '../src/factory-realm-index.ts';
 import { createTestWorkspace } from './helpers/workspace-fixture.ts';
 
 const REALM = 'https://realms.example.test/me/proj/';
+const LINKS = {
+  board: 'Boards/proj',
+  runLog: 'Runs/proj',
+  runTelemetry: 'Runs/proj-telemetry',
+};
 const DARKFACTORY = 'https://realms.example.test/software-factory/darkfactory';
 
 function clientFindingBoards(
@@ -48,10 +54,11 @@ module('factory-realm-index', function (hooks) {
     );
   });
 
-  test('writeRealmDashboardCard writes an index.json adopting RealmDashboard linked to a CardsGrid', async function (assert) {
+  test('writeRealmDashboardCard writes an index.json adopting RealmDashboard linked to the grid, board, and run cards', async function (assert) {
     await writeRealmDashboardCard(
       workspace.dir,
       'https://realms.example.test/me/proj/',
+      LINKS,
     );
 
     let index = JSON.parse(workspace.read('index.json'));
@@ -64,6 +71,9 @@ module('factory-realm-index', function (hooks) {
               self: './cards-grid',
             },
           },
+          board: { links: { self: './Boards/proj' } },
+          runLog: { links: { self: './Runs/proj' } },
+          runTelemetry: { links: { self: './Runs/proj-telemetry' } },
         },
         meta: {
           adoptsFrom: {
@@ -89,8 +99,26 @@ module('factory-realm-index', function (hooks) {
     });
   });
 
+  test('writeControlRealmDashboard writes the same files to the control realm, index last', async function (assert) {
+    await writeRealmDashboardCard(workspace.dir, REALM, LINKS);
+    let writes: [string, string, string][] = [];
+    let client = {
+      write: async (realm: string, path: string, content: string) => {
+        writes.push([realm, path, content]);
+        return { ok: true };
+      },
+    } as unknown as BoxelCLIClient;
+
+    await writeControlRealmDashboard(client, REALM, LINKS);
+
+    assert.deepEqual(writes, [
+      [REALM, 'cards-grid.json', workspace.read('cards-grid.json')],
+      [REALM, 'index.json', workspace.read('index.json')],
+    ]);
+  });
+
   test('linkBoardToRealmIndex patches the index board link to the found IssueTracker', async function (assert) {
-    await writeRealmDashboardCard(workspace.dir, REALM);
+    await writeRealmDashboardCard(workspace.dir, REALM, LINKS);
 
     let capturedQuery: Record<string, unknown> | undefined;
     let modified = await linkBoardToRealmIndex({
@@ -127,7 +155,7 @@ module('factory-realm-index', function (hooks) {
   });
 
   test('linkBoardToRealmIndex is a no-op when no board exists yet', async function (assert) {
-    await writeRealmDashboardCard(workspace.dir, REALM);
+    await writeRealmDashboardCard(workspace.dir, REALM, LINKS);
 
     let modified = await linkBoardToRealmIndex({
       client: clientFindingBoards([]),
@@ -139,14 +167,14 @@ module('factory-realm-index', function (hooks) {
     assert.false(modified, 'reports no modification');
     let index = JSON.parse(workspace.read('index.json'));
     assert.strictEqual(
-      index.data.relationships.board,
-      undefined,
-      'board link stays unset',
+      index.data.relationships.board.links.self,
+      './Boards/proj',
+      'the seeded board stays linked',
     );
   });
 
   test('linkBoardToRealmIndex retries an empty search and links once the board is indexed', async function (assert) {
-    await writeRealmDashboardCard(workspace.dir, REALM);
+    await writeRealmDashboardCard(workspace.dir, REALM, LINKS);
 
     // The board sync is fire-and-forget, so the first searches can race the
     // indexer and come back empty before the board appears.
@@ -178,7 +206,7 @@ module('factory-realm-index', function (hooks) {
   });
 
   test('linkBoardToRealmIndex gives up after exhausting retries', async function (assert) {
-    await writeRealmDashboardCard(workspace.dir, REALM);
+    await writeRealmDashboardCard(workspace.dir, REALM, LINKS);
 
     let searchCount = 0;
     let emptyClient = {
@@ -203,11 +231,14 @@ module('factory-realm-index', function (hooks) {
     );
     assert.strictEqual(searchCount, 4, 'one initial search plus three retries');
     let index = JSON.parse(workspace.read('index.json'));
-    assert.strictEqual(index.data.relationships.board, undefined);
+    assert.strictEqual(
+      index.data.relationships.board.links.self,
+      './Boards/proj',
+    );
   });
 
   test('linkBoardToRealmIndex is idempotent when the board link is already correct', async function (assert) {
-    await writeRealmDashboardCard(workspace.dir, REALM);
+    await writeRealmDashboardCard(workspace.dir, REALM, LINKS);
 
     let options = {
       client: clientFindingBoards([{ id: `${REALM}Boards/proj-board` }]),

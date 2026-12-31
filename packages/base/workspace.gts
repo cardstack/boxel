@@ -11,6 +11,7 @@ import { restartableTask, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 import { TrackedArray, TrackedObject, TrackedSet } from 'tracked-built-ins';
 
+import { bxl, jq } from '@cardstack/bxl';
 import {
   BoxelInput,
   Button,
@@ -4945,14 +4946,10 @@ export class Workspace extends CardDef {
   @field pinnedSize = contains(StringField); // 'regular' | 'compact'
 
   @field realmName = contains(StringField, {
-    computeVia: function (this: Workspace) {
-      return this[realmInfo]?.name;
-    },
+    computeVia: bxl(jq`realmName`),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Workspace) {
-      return this.realmName;
-    },
+    computeVia: bxl(jq`.realmName`),
   });
 
   static getDisplayName(instance: BaseDef) {

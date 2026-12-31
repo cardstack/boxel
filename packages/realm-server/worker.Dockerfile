@@ -25,6 +25,11 @@ ENV PUPPETEER_SKIP_DOWNLOAD=true
 COPY . ./
 RUN CI=1 pnpm install -r --offline
 
+# A date in a card's text prints in the process's time zone. The worker's Node
+# indexer and the prerender's Chrome must print the same text, so both images
+# set the zone.
+ENV TZ=UTC
+
 EXPOSE 3000
 
 CMD exec /realm-server/packages/realm-server/$worker_script

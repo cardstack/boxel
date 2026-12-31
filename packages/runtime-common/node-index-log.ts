@@ -8,6 +8,9 @@
 // (`shadow-job`), one per file it checks whose rows don't match or whose
 // formulas failed (`row-verdict`), and one per definition it checks
 // (`definition-verdict`).
+// From stage 2, a definition lookup with the Node option emits one when the
+// builder that answers for a definition, or why not Node, changes
+// (`definition-answer`).
 // Each codemod dry run that stores its outcome emits one too
 // (`codemod-dry-run`), and each realm a codemod batch converts or leaves
 // (`codemod-apply`).
@@ -15,6 +18,7 @@
 import { logger } from './log.ts';
 import type { IndexResultVerdict } from './index-runner/compare-index-results.ts';
 import type { DefinitionCheck } from './node-definitions/compare-definitions.ts';
+import type { UntrustedReason } from './node-definitions/definition-trust.ts';
 import type { Translation } from './definition-resolver/types.ts';
 import type { CodemodRefusal } from './codemod-batch-realms.ts';
 import type { RealmReport } from './codemod/realm-report.ts';
@@ -116,6 +120,41 @@ export interface DefinitionVerdictEvent {
   indexerVersion: string;
 }
 
+// Why a lookup with the Node option answered for a definition with the tab's
+// entry: the Node definition isn't trusted (`UntrustedReason`), or
+// `unserved-realm`  no realm on this server holds the module, or its owner is
+//                   on another homeserver, and the Node builder reads neither;
+// `not-built`       the Node entry holds an error or lacks the export, as when
+//                   the Node build failed;
+// `node-failed`     reading or building the Node entry, or its trust, threw or
+//                   took longer than the lookup waits; a build that threw
+//                   isn't tried again for 30 s.
+export type DefinitionAnswerReason =
+  | UntrustedReason
+  | 'unserved-realm'
+  | 'not-built'
+  | 'node-failed';
+
+// One process's answer for a definition, written when it differs from the last
+// one the process wrote for that definition, so not once per lookup.
+export interface DefinitionAnswerEvent {
+  event: 'definition-answer';
+  // The realm the definition is cached under: the one that holds the module.
+  realmURL: string;
+  // The module's URL without its extension, and the export.
+  module: string;
+  name: string;
+  cacheScope: string;
+  builder: 'node' | 'tab';
+  // For Node's: whether its sources changed since the shadow last checked it,
+  // so a check is due.
+  due?: boolean;
+  // For the tab's: why not Node.
+  reason?: DefinitionAnswerReason;
+  // The Node builder's version.
+  indexerVersion: string;
+}
+
 export interface CodemodDryRunEvent {
   event: 'codemod-dry-run';
   realmURL: string;
@@ -158,6 +197,7 @@ export type NodeIndexEvent =
   | ShadowJobEvent
   | RowVerdictEvent
   | DefinitionVerdictEvent
+  | DefinitionAnswerEvent
   | CodemodDryRunEvent
   | CodemodApplyEvent;
 

@@ -8,14 +8,13 @@ import {
 import StringField from '@cardstack/base/string';
 
 import { Person } from './person';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Pet extends CardDef {
   @field firstName = contains(StringField);
   @field owner = linksTo(Person);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Pet) {
-      return this.firstName;
-    },
+    computeVia: bxl(jq`.firstName`),
   });
   static isolated = class Isolated extends Component<typeof this> {
     <template>

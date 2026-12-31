@@ -9,15 +9,16 @@ import DateTimeField from '@cardstack/base/datetime';
 import EmailField from '@cardstack/base/email';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Attendee extends CardDef {
   static displayName = 'Attendee';
   @field fullName = contains(StringField);
   @field email = contains(EmailField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Attendee) {
-      return this.fullName ?? 'Unnamed attendee';
-    },
+    computeVia: bxl(
+      jq`if .fullName == null then "Unnamed attendee" else .fullName end`,
+    ),
   });
 }
 
@@ -32,13 +33,11 @@ export class Event extends CardDef {
   // In sign-up order: the first entry is next in line.
   @field waitlist = linksToMany(() => Attendee);
   @field spotsLeft = contains(NumberField, {
-    computeVia: function (this: Event) {
-      return (this.capacity ?? 0) - (this.confirmed?.length ?? 0);
-    },
+    computeVia: bxl(
+      jq`js_sub(if .capacity == null then 0 else .capacity end; ((js_length(.confirmed)) as $value | if $value == null then 0 else $value end))`,
+    ),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Event) {
-      return this.name ?? 'Untitled event';
-    },
+    computeVia: bxl(jq`if .name == null then "Untitled event" else .name end`),
   });
 }

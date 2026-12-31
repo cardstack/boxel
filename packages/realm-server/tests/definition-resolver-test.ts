@@ -187,6 +187,7 @@ class Point extends FieldDef {
 }
 const Level = enumField(StringField, { displayName: 'Level', options: ['low', 'high'] });
 export const Status = markDefinition(enumField(StringField, { options: ['open'] }));
+export const Priority = enumField(StringField, { options: ['low'] });
 
 export class Shape extends CardDef {
   static displayName = 'Shape';
@@ -195,6 +196,7 @@ export class Shape extends CardDef {
   @field corners = containsMany(Point);
   @field level = contains(Level);
   @field status = contains(Status);
+  @field priority = contains(Priority);
   @field tone = contains(enumField(StringField, { options: ['a'] }));
 }
 export class Square extends Shape {
@@ -1385,6 +1387,8 @@ export class Card extends CardDef {
   @field byRejectedJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsClock\`) });
   @field unknown = contains(StringField, { computeVia: bxl(jq\`.owner.nickname.first\`) });
   @field missing = contains(StringField, { computeVia: bxl(jq\`.broken.gone.name\`) });
+  @field both = contains(StringField, { computeVia: bxl(jq\`(.people | length), .unknownLast\`) });
+  @field bothInside = contains(StringField, { computeVia: bxl(jq\`.owner.petCount, .owner.unknownLast\`) });
 
   @field inside = contains(StringField, { computeVia: bxl(jq\`.policy.label\`) });
   @field policyCopy = contains(Policy, { computeVia: bxl(jq\`.policy\`) });
@@ -1420,6 +1424,8 @@ export class Card extends CardDef {
         ['byRejectedJavaScript', 'unresolved-read', 'owner.jsClock'],
         ['unknown', 'unresolved-read', 'owner.nickname'],
         ['missing', 'unresolved-read', 'broken.gone'],
+        ['both', 'unresolved-read', 'unknownLast'],
+        ['bothInside', 'unresolved-read', 'owner.unknownLast'],
       ]) {
         assert.deepEqual(
           computedOf(card, name)!.tainted as any,
@@ -1490,7 +1496,7 @@ export class Card extends CardDef {
       let definitions = await resolveAll(FIXTURE, 'private-types.gts');
       assert.deepEqual(
         Object.keys(definitions).sort(),
-        ['Shape', 'Square', 'Status'],
+        ['Priority', 'Shape', 'Square', 'Status'],
         'a component is not a definition',
       );
       let shape = await resolveOne(FIXTURE, 'private-types.gts', 'Shape');
@@ -1511,6 +1517,11 @@ export class Card extends CardDef {
         module: `${REALM}private-types`,
         name: 'Status',
       });
+      assert.deepEqual(
+        fieldOf(shape, 'priority').fieldOrCard as any,
+        { module: `${REALM}private-types`, name: 'Priority' },
+        'an exported enumField is named by its export, wrapped or not',
+      );
       assert.false(fieldOf(shape, 'start').isPrimitive);
       assert.deepEqual(shape.translation, { status: 'authored' });
       let status = await resolveOne(FIXTURE, 'private-types.gts', 'Status');
@@ -2244,7 +2255,7 @@ export class NoIcon extends BaseDef {}
       );
     });
 
-    test("gives an error for an icon a tab can't load", async function (assert) {
+    test("gives an error for an icon a tab can't load, and the 404 icon for a boxel-icons module that doesn't exist", async function (assert) {
       let definitions = await resolveAll(
         {
           'cards.gts': `
@@ -2252,12 +2263,16 @@ ${CARD_API}
 import Gone from './gone';
 import NoSuchIcon from '@cardstack/boxel-icons/no-such-icon';
 import LongIcon from '@cardstack/boxel-icons/${'a'.repeat(300)}';
+import { Named } from '@cardstack/boxel-icons/no-such-icon';
 import { Misspelled } from '@cardstack/boxel-ui/icons';
+import NotFound from '@cardstack/boxel-icons/error-404';
 export class A extends CardDef { static icon = Gone; }
 export class B extends CardDef { static icon = NoSuchIcon; }
 export class C extends CardDef { static icon = LongIcon; }
 export class D extends CardDef { static icon = Misspelled; }
 export class E extends CardDef {}
+export class F extends CardDef { static icon = Named; }
+export class G extends CardDef { static icon = NotFound; }
 `,
         },
         'cards.gts',
@@ -2266,17 +2281,140 @@ export class E extends CardDef {}
         let entry = definitions[name];
         return 'error' in entry ? entry.error.module : undefined;
       };
+      let svg = (name: string) => {
+        let entry = definitions[name];
+        let icon = 'definition' in entry ? entry.definition.icon : undefined;
+        return icon?.kind === 'literal' ? icon.svg : undefined;
+      };
       assert.strictEqual(errorModule('A'), `${REALM}gone`);
-      assert.strictEqual(
-        errorModule('B'),
-        '@cardstack/boxel-icons/no-such-icon',
-      );
-      assert.strictEqual(
-        errorModule('C'),
-        `@cardstack/boxel-icons/${'a'.repeat(300)}`,
-      );
       assert.strictEqual(errorModule('D'), '@cardstack/boxel-ui/icons');
       assert.strictEqual(errorModule('E'), undefined);
+      let notFound = svg('G');
+      assert.true(
+        notFound?.includes('icon-tabler-error-404'),
+        'the 404 icon reads as itself',
+      );
+      assert.strictEqual(
+        svg('B'),
+        notFound,
+        'a missing module is the 404 icon',
+      );
+      assert.strictEqual(
+        svg('C'),
+        notFound,
+        'so is one whose name is too long for a file',
+      );
+      let named = definitions['F'];
+      assert.strictEqual(
+        'definition' in named ? named.definition.icon?.kind : 'error',
+        'pending',
+        'a name it lacks is no error, and left to a render, since the 404 module exports only its default',
+      );
+    });
+
+    test('rejects an export a factory builds, and what imports it, but not a call to an ordinary function', async function (assert) {
+      let cards = `
+${CARD_API}
+import { statusField, label } from './status';
+import * as status from './status';
+export const TicketStatus = statusField(['open']);
+export const Plain = label('x');
+export const Namespaced = status.statusField(['closed']);
+`;
+      let files = {
+        'cards.gts': cards,
+        'status.gts': `
+${CARD_API}
+export function statusField(options: string[]) {
+  return class Status extends StringField {
+    static options = options;
+  };
+}
+export function label(text: string) {
+  return text;
+}
+`,
+        'uses.gts': `
+${CARD_API}
+import { TicketStatus } from './cards';
+export class Ticket extends CardDef {
+  @field status = contains(TicketStatus);
+}
+export class Rush extends TicketStatus {}
+`,
+      };
+      assert.deepEqual(
+        Object.keys(await resolveAll(files, 'cards.gts')).sort(),
+        ['Namespaced', 'TicketStatus'],
+        'a call to a function that builds no class is not a definition',
+      );
+      let reasons = async (file: string, name: string) =>
+        reasonsOf(await resolveOne(files, file, name)).map((r) => ({
+          code: r.code as string,
+          field: r.field,
+          module: r.module as string,
+          text: textAt(cards, r),
+        }));
+      let built = {
+        code: 'class-factory',
+        module: `${REALM}cards`,
+        text: "TicketStatus = statusField(['open'])",
+      };
+      assert.deepEqual(await reasons('cards.gts', 'TicketStatus'), [
+        { ...built, field: undefined },
+      ]);
+      assert.deepEqual(await reasons('cards.gts', 'Namespaced'), [
+        {
+          ...built,
+          field: undefined,
+          text: "Namespaced = status.statusField(['closed'])",
+        },
+      ]);
+      assert.deepEqual(
+        await reasons('uses.gts', 'Ticket'),
+        [{ ...built, field: 'status' }],
+        'a field whose type it is',
+      );
+      assert.deepEqual(
+        await reasons('uses.gts', 'Rush'),
+        [{ ...built, field: undefined }],
+        'a class that extends it',
+      );
+    });
+
+    test('rejects a member whose field decorator a realm module re-exports, unless a nearer class declares it', async function (assert) {
+      let files = {
+        'cards.gts': `
+${CARD_API}
+import GlimmerComponent from '@glimmer/component';
+import { field as f, contains as has } from './helpers';
+export class Lost extends CardDef { @f label = contains(StringField); }
+export class Kept extends Lost { @field label = contains(StringField); }
+export class Called extends CardDef { @field label = has(StringField); }
+export class Form extends GlimmerComponent { @f email = ''; }
+`,
+        'helpers.gts': `export { field, contains } from '@cardstack/base/card-api';`,
+      };
+      assert.deepEqual(
+        Object.keys(await resolveAll(files, 'cards.gts')).sort(),
+        ['Called', 'Kept', 'Lost'],
+        "a class on a package's is no definition",
+      );
+      let codes = async (name: string) =>
+        reasonsOf(await resolveOne(files, 'cards.gts', name)).map(
+          ({ code }) => code,
+        );
+      assert.deepEqual(await codes('Lost'), ['platform-name-not-imported']);
+      assert.deepEqual(
+        await codes('Kept'),
+        [],
+        'its own label replaces the one the parser could not read',
+      );
+      assert.deepEqual(
+        await codes('Called'),
+        ['platform-name-not-imported'],
+        'a field call a realm module re-exports names the import too',
+      );
     });
 
     test('reads no module of an icon package but the icons a realm can import', async function (assert) {

@@ -11,6 +11,7 @@ import enumField from '@cardstack/base/enum';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 import TextAreaField from '@cardstack/base/text-area';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class TravelerField extends FieldDef {
   static displayName = 'Traveler';
@@ -40,21 +41,16 @@ export class Trip extends CardDef {
   @field travelers = containsMany(TravelerField);
   @field stops = containsMany(ItineraryStop);
   @field stopCount = contains(NumberField, {
-    computeVia: function (this: Trip) {
-      return this.stops?.length ?? 0;
-    },
+    computeVia: bxl(
+      jq`((js_length(.stops)) as $value | if $value == null then 0 else $value end)`,
+    ),
   });
   @field days = contains(NumberField, {
-    computeVia: function (this: Trip) {
-      return (this.stops ?? []).reduce(
-        (max, stop) => Math.max(max, stop.day ?? 0),
-        0,
-      );
-    },
+    computeVia: bxl(
+      jq`reduce (if .stops == null then [] else .stops end)[] as $stop (0; . as $max | js_max($max; if $stop.day == null then 0 else $stop.day end))`,
+    ),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Trip) {
-      return this.title ?? 'Untitled trip';
-    },
+    computeVia: bxl(jq`if .title == null then "Untitled trip" else .title end`),
   });
 }

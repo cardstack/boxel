@@ -10,7 +10,6 @@ import {
   extractFile,
   type FileTypeStep,
 } from '../file-extract/extract-file.ts';
-import type { ByteStream } from '../file-extract/types.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import type {
   NodeIndexVisitTimings,
@@ -76,7 +75,8 @@ export interface NodeIndexVisitOptions extends Pick<
   // The running build's `indexer_version`.
   version: string;
   definitions: VisitDefinitions;
-  // What the realm's cards have as their `realmInfo`.
+  // What the realm says of itself. Its name is what a card reads when the
+  // realm's `realm.json` can't be read.
   realmInfo: Record<string, unknown>;
   // A URL in the prefix form of the realm it is in, when that realm has one.
   unresolveURL(url: string): string;
@@ -104,7 +104,7 @@ export interface NodeIndexVisitOutput
   // such as `#DIV/0!`, and for any other fails to index the card.
   failedFields?: FailedField[];
   // The exported definitions the visit used, those of the linked cards it
-  // read and of the file's own type included.
+  // read and of the file's own type included. A card's own type is the first.
   definitions: ResolvedCodeRef[];
   // Set when the file's extract lacks something that takes running realm code
   // or a browser to make, with what: `skill-tool-definitions` for a skill that
@@ -178,6 +178,11 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     this.#lookups.clear();
     this.#used.clear();
     this.#linkLoads = 0;
+    // The browser's store keeps no load that failed, so the next card there
+    // tries it again. Whether this one's reader does is for the reader to say.
+    if (this.#pass?.computed.hasFailedReads) {
+      this.#pass.computed = this.#computedFieldsFrom(this.#pass.links);
+    }
     let statsBefore = this.#pass?.computed.stats();
 
     let resource = fileRead.parsedCardResource;
@@ -208,6 +213,9 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     let nodeVisit: NodeIndexVisitTimings = {
       totalMs: round(readMs + endedAt - startedAt),
       fileReadMs: round(readMs),
+      ...(fileRead.readSteps.disk !== undefined
+        ? { diskReadMs: round(fileRead.readSteps.disk) }
+        : {}),
       definitionsMs: round(spent.definitions),
       definitionHits: this.#lookups.size - built,
       definitionMisses: built,
@@ -259,7 +267,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         `the visit of ${url.href} was given no linked-card reader`,
       );
     }
-    let { realmInfo, resolveURL, unresolveURL } = this.#options;
+    let { resolveURL, unresolveURL } = this.#options;
     let card: CardSource = {
       id: rri(unresolveURL(url.href.replace(/\.json$/, ''))),
       resource,
@@ -272,7 +280,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         ...card,
         realmURL,
         resolveURL,
-        meta: { lastModified: fileRead.lastModified, realmInfo },
+        meta: { lastModified: fileRead.lastModified },
         pass,
       });
     } catch (error) {
@@ -405,54 +413,24 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     }));
   }
 
-  async #extract(
-    { url, fileRead, openFile }: IndexVisitInput,
-    chain: FileTypeStep[],
-  ) {
-    let { content, fileContentHash, fileContentSize } = fileRead;
-    // The bytes the text was decoded from, unless decoding lost some of them.
-    let bytes = new TextEncoder().encode(content);
-    let isWhole =
-      fileContentHash !== undefined &&
-      computeContentHash(bytes) === fileContentHash;
-    // An extractor takes a read that fails, at the start or partway, for a file
-    // it can't make sense of, and leaves it to a supertype that may not need
-    // the bytes.
-    let failure: { error: unknown } | undefined;
-    let onFailure = (error: unknown) => {
-      failure ??= { error };
-    };
-    let extracted = await extractFile(
-      url.href,
-      async (): Promise<ByteStream> => {
-        if (isWhole) {
-          return bytes;
-        }
-        try {
-          return watched(await openFile(), onFailure);
-        } catch (error) {
-          onFailure(error);
-          throw error;
-        }
-      },
-      {
-        chain,
-        fileDefCodeRef: chain[0].ref,
-        contentHash: fileContentHash,
-        contentSize: fileContentSize,
-        lastModified: fileRead.lastModified,
-        createdAt: fileRead.resourceCreatedAt,
-        fileSizeLimitBytes: this.#options.fileSizeLimitBytes,
-        buildError: (id, error): RenderError => ({
-          type: 'instance-error',
-          error: { ...errorOf(error), id },
-        }),
-      },
-    );
-    if (failure) {
-      throw failure.error;
+  async #extract({ url, fileRead }: IndexVisitInput, chain: FileTypeStep[]) {
+    let { bytes, fileContentHash, fileContentSize } = fileRead;
+    if (!bytes) {
+      throw new Error(`the visit of ${url.href} was given no bytes`);
     }
-    return extracted;
+    return await extractFile(url.href, async () => bytes, {
+      chain,
+      fileDefCodeRef: chain[0].ref,
+      contentHash: fileContentHash,
+      contentSize: fileContentSize,
+      lastModified: fileRead.lastModified,
+      createdAt: fileRead.resourceCreatedAt,
+      fileSizeLimitBytes: this.#options.fileSizeLimitBytes,
+      buildError: (id, error): RenderError => ({
+        type: 'instance-error',
+        error: { ...errorOf(error), id },
+      }),
+    });
   }
 
   #passFor(links: LinkedCardReader): ComputedFieldsPass {
@@ -462,18 +440,19 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       );
     }
     if (!this.#pass) {
-      this.#pass = {
-        links,
-        computed: new ComputedFieldsPass({
-          ...this.#options,
-          lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
-          kindOf: (codeRef) => this.#kindOf(codeRef),
-          links: this.#measured(links),
-          clock: this.#clock,
-        }),
-      };
+      this.#pass = { links, computed: this.#computedFieldsFrom(links) };
     }
     return this.#pass.computed;
+  }
+
+  #computedFieldsFrom(links: LinkedCardReader): ComputedFieldsPass {
+    return new ComputedFieldsPass({
+      ...this.#options,
+      lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
+      kindOf: (codeRef) => this.#kindOf(codeRef),
+      links: this.#measured(links),
+      clock: this.#clock,
+    });
   }
 
   #measured(links: LinkedCardReader): LinkedCardReader {
@@ -484,6 +463,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     return {
       read: (id) => load(() => links.read(id)),
       readFile: (id) => load(() => links.readFile(id)),
+      realmOf: (id) => this.#read('links', () => links.realmOf(id)),
       linkStatuses: (targets) =>
         this.#read('links', () => links.linkStatuses(targets)),
       get offSnapshotReads() {
@@ -574,37 +554,6 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
 
 function isTimeout(error: unknown): error is EvaluationTimeoutError {
   return error instanceof EvaluationTimeoutError;
-}
-
-// The same bytes, telling `onFailure` of a read that fails. It reads no further
-// ahead than it is read, so a failure past what the reader needs isn't one.
-function watched(
-  stream: ByteStream,
-  onFailure: (error: unknown) => void,
-): ByteStream {
-  if (stream instanceof Uint8Array) {
-    return stream;
-  }
-  let reader = stream.getReader();
-  return new ReadableStream<Uint8Array>(
-    {
-      async pull(controller) {
-        try {
-          let { done, value } = await reader.read();
-          if (done) {
-            controller.close();
-          } else {
-            controller.enqueue(value);
-          }
-        } catch (error) {
-          onFailure(error);
-          throw error;
-        }
-      },
-      cancel: (reason) => reader.cancel(reason),
-    },
-    { highWaterMark: 0 },
-  );
 }
 
 const noHTML = {

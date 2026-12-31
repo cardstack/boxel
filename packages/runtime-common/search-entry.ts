@@ -1284,7 +1284,9 @@ export function searchEntryWireQueryFromQuery(
 // results from more than one realm travel exactly once (`css` ids are
 // content hashes, so identical stylesheets across realms collapse). The
 // applied htmlQuery is identical across the per-realm documents (one binding
-// per request), so the first echo wins.
+// per request), so the first echo wins. A type's `icon` can differ between
+// realms, since each shows a stored icon only where it may: the stored one
+// wins, whichever realm it came from.
 // ---------------------------------------------------------------------------
 
 export function combineSearchEntryResults(
@@ -1302,7 +1304,7 @@ export function combineSearchEntryResults(
     meta: { page: { total: 0 } },
   };
   let included: EntryIncludedResource[] = [];
-  let includedByIdentity = new Set<string>();
+  let includedByIdentity = new Map<string, number>();
 
   for (let doc of docs) {
     combined.data.push(...doc.data);
@@ -1339,10 +1341,14 @@ export function combineSearchEntryResults(
         // NUL-separated so a `(type, id)` pair can't alias another by
         // concatenation (no resource type or id contains a NUL byte).
         let identity = resourceIdentity(resource.type, resource.id);
-        if (includedByIdentity.has(identity)) {
+        let index = includedByIdentity.get(identity);
+        if (index !== undefined) {
+          if (resource.type === IconResourceType && resource.meta) {
+            included[index] = resource;
+          }
           continue;
         }
-        includedByIdentity.add(identity);
+        includedByIdentity.set(identity, included.length);
       }
       included.push(resource);
     }
@@ -1451,7 +1457,7 @@ export function buildEntryResource(args: {
   htmlIds?: string[];
   itemType?: typeof CardResourceType | typeof FileMetaResourceType;
   // The id of the result's `icon` resource (its native-type internal key) —
-  // omitted when the row carries no `icon_html`.
+  // omitted when the row has no icon.
   iconId?: string;
   // The row's index-data generation (`boxel_index.generation`) — rides in
   // `meta.generation` so a consumer can tell fresh index data from stale.
@@ -1547,6 +1553,7 @@ export function buildIconResource(args: {
   iconHtml: string;
   displayName: string;
   codeRef: ResolvedCodeRef;
+  version?: string;
 }): IconResource {
   return {
     type: IconResourceType,
@@ -1556,6 +1563,7 @@ export function buildIconResource(args: {
       displayName: args.displayName,
       codeRef: args.codeRef,
     },
+    ...(args.version !== undefined ? { meta: { version: args.version } } : {}),
   };
 }
 

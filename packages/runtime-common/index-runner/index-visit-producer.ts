@@ -1,5 +1,4 @@
 import type { DefinitionLookup } from '../definition-lookup.ts';
-import type { ByteStream } from '../stream.ts';
 import type {
   Batch,
   Diagnostics,
@@ -27,8 +26,8 @@ import {
 export interface IndexVisitProducer {
   readonly kind: IndexVisitProducerKind;
   // Identifies the version of the code that shapes what the producer
-  // returns. Null for 'browser', whose rows are versioned by
-  // `host_shell_generation`.
+  // returns, which its rows carry as `indexer_version`. Null for 'browser',
+  // whose rows are versioned by `host_shell_generation`.
   readonly version: string | null;
   produce(input: IndexVisitInput): Promise<IndexVisitOutput>;
 }
@@ -40,15 +39,13 @@ export interface IndexVisitInput {
   realmURL: URL;
   // The file's bytes and index lookups, from `readFileForIndexing`. The pass
   // resolves a file with no recorded modified time to the visit's own time
-  // before the visit, so every producer stamps the same one.
+  // before the visit, so every producer stamps the same one. The Node producer
+  // needs a read made with `keepBytes`.
   fileRead: IndexVisitFileRead & { lastModified: number };
   // When the pass was ready to visit this file and claimed its read, which
   // may have run ahead of the visit. A producer measures the visit's
   // critical-path overhead from here.
   claimedAt: number;
-  // Opens the visited file, for a producer that needs its bytes: the text in
-  // `fileRead` can't stand in for those of a file that isn't text.
-  openFile(): Promise<ByteStream>;
   // The pass's definition lookup. The browser producer's tab looks
   // definitions up for itself, and the Node producer reads the definitions
   // built in Node, which it is made with.

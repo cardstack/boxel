@@ -169,6 +169,18 @@ export class WrittenFileRereads {
     return value;
   }
 
+  // Whether a file that reads as missing can be one the realm just created,
+  // rather than one that is gone. `recordedCreatedAt` is as for `reread`.
+  async mayStillAppear(
+    recordedCreatedAt: () => Promise<number | undefined>,
+  ): Promise<boolean> {
+    let createdAt = await recordedCreatedAt();
+    return (
+      createdAt !== undefined &&
+      this.#now() - createdAt * 1000 <= STALE_MISS_HORIZON_MS
+    );
+  }
+
   // Calls `read` after each delay until it returns a file, the realm answers
   // it with a status other than 404, or the pass's budget is spent.
   // `recordedCreatedAt` gives when the realm's record says it created the
@@ -180,13 +192,7 @@ export class WrittenFileRereads {
     read: () => Promise<VisitedFileRead<T>>,
     recordedCreatedAt: () => Promise<number | undefined>,
   ): Promise<WrittenFileRereadResult<T>> {
-    let mayStillAppear = async () => {
-      let createdAt = await recordedCreatedAt();
-      return (
-        createdAt !== undefined &&
-        this.#now() - createdAt * 1000 <= STALE_MISS_HORIZON_MS
-      );
-    };
+    let mayStillAppear = () => this.mayStillAppear(recordedCreatedAt);
     let rereads = 0;
     let waitedMs = 0;
     let result = (

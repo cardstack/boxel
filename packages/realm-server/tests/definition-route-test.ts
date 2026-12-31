@@ -190,15 +190,25 @@ const FILES: Record<string, string> = {
       @field t = linksTo(TargetCard);
       @field text = contains(StringField, { computeVia: bxl(jq\`.t.name\`) });
     }
-    export class LeftOut extends CardDef {
-      static displayName = "Left out";
+    export class OnlyQuery extends CardDef {
+      static displayName = "Only query";
       @field all = linksToMany(TargetCard, { query: { filter: { eq: { name: "x" } } } });
+    }
+    export class NamesQuery extends OnlyQuery {
+      static displayName = "Names query";
       @field latest = linksTo(TargetCard, {
         searchable: true,
         computeVia: bxl(jq\`.all[0]\`),
       });
+    }
+    export class LeftOut extends CardDef {
+      static displayName = "Left out";
+      @field latest = linksTo(TargetCard, {
+        searchable: true,
+        computeVia: bxl(jq\`.nothing.target\`),
+      });
       @field money = contains(Money, {
-        computeVia: bxl(jq\`{ t: .all[0] }\`, { as: Money }),
+        computeVia: bxl(jq\`{ t: .nothing.target }\`, { as: Money }),
       });
     }
   `,
@@ -604,7 +614,19 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a computed field that depends on a query does not count', async function (assert) {
+  test('a query’s results do not count, but a computed field that names a query does', async function (assert) {
+    await matchAll('target', 'tainted');
+    await onVerdicts(['TargetCard'], `verdict = 'mismatch'`);
+    assert.strictEqual(
+      (await routes().routeOf(ref('tainted', 'OnlyQuery'))).route,
+      'node',
+    );
+    // Its formula can return before it reads the query.
+    let namesQuery = await routes().routeOf(ref('tainted', 'NamesQuery'));
+    assert.deepEqual(namesQuery.blocker?.definition, targetCard);
+  });
+
+  test('a computed field that reads a path nothing is known about does not count', async function (assert) {
     await matchAll('target', 'tainted');
     await onVerdicts(['TargetCard'], `verdict = 'mismatch'`);
     let leftOut = ref('tainted', 'LeftOut');

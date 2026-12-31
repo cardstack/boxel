@@ -1,5 +1,4 @@
 import type * as JSONTypes from 'json-typescript';
-import type { Readable as NodeReadable } from 'stream';
 import { parse } from 'date-fns';
 import {
   authorizationMiddleware,
@@ -12,7 +11,6 @@ import {
   unixTime,
   logger,
   userIdFromUsername,
-  type ByteStream,
   type QueueRunner,
   type TextFileRef,
   type VirtualNetwork,
@@ -152,14 +150,6 @@ export interface IndexPhaseTimings {
   leftDependents?: number;
 }
 
-export interface StreamFileRef {
-  stream: ByteStream;
-  lastModified: number;
-  created: number;
-  path: string;
-  isShimmed?: true;
-}
-
 export interface ReadFileOptions {
   // Called when the realm's response serves no file at the URL, with that
   // response's status: 404 when the realm finds no file there, and another
@@ -181,6 +171,25 @@ export interface ReadFileTimings {
   // last-modified header waits here on the realm's modification-time list,
   // which the reader fetches at most once.
   metadataMs: number;
+  // Set when the file was read from the volume the realm's files sit on, in
+  // place of any request (see `ReadFromDisk`): opening the file, its stats and
+  // its bytes.
+  diskMs?: number;
+}
+
+// Gives the reader of a realm's files for a process that has the volume they
+// sit on: one that reads them there, and asks `overHTTP` for what it doesn't
+// find. For a realm whose files aren't on the volume it gives `overHTTP`. Both
+// reject with a `DiskTimeoutError` when the volume doesn't answer.
+export type ReadFromDisk = (
+  realmURL: string,
+  overHTTP: Reader,
+) => Promise<Reader>;
+
+// The volume the realms' files sit on has stalled. The realm server reads the
+// same volume, so asking it instead would only move the wait there.
+export class DiskTimeoutError extends Error {
+  name = 'DiskTimeoutError';
 }
 
 export interface Reader {
@@ -188,7 +197,6 @@ export interface Reader {
     url: URL,
     opts?: ReadFileOptions,
   ) => Promise<TextFileRef | undefined>;
-  readStream: (url: URL) => Promise<StreamFileRef | undefined>;
   // A listing the realm server fails to answer reads as no files, unless the
   // caller asks for it to throw.
   mtimes: (opts?: {
@@ -230,6 +238,9 @@ export interface StatusArgs {
   realm?: string;
   url?: string;
   deps?: string[];
+  // The version of the producer that visited `url`, for the error the worker
+  // manager records when the worker dies on it. Null for the browser.
+  indexerVersion?: string | null;
 }
 
 export interface IndexingProgressEvent {
@@ -280,6 +291,7 @@ export class Worker {
   // See `TaskArgs.nodeDefinitions`.
   readonly nodeDefinitions: NodeDefinitions | undefined;
   #nodeVisitSettings: NodeVisitSettings | undefined;
+  #readFromDisk: ReadFromDisk | undefined;
   // See `TaskArgs.definitionLookup`. It has no realm registered, so a process
   // that builds with it outside an index pass tells it of invalidations
   // through a `ModuleCacheInvalidationListener`.
@@ -326,6 +338,7 @@ export class Worker {
     createIndexVisitProducer,
     createNodeDefinitions,
     nodeVisitSettings,
+    readFromDisk,
     createPrerenderAuth,
     createOAuthTabAuth,
     mintRunToken,
@@ -359,6 +372,8 @@ export class Worker {
     ) => NodeDefinitions;
     // See `TaskArgs.nodeVisitSettings`.
     nodeVisitSettings?: NodeVisitSettings;
+    // See `TaskArgs.readFromDisk`.
+    readFromDisk?: ReadFromDisk;
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
@@ -415,6 +430,7 @@ export class Worker {
     this.#oauthProviderCleanup = oauthProviderCleanup;
     this.#aiBatchSettlement = aiBatchSettlement;
     this.#nodeVisitSettings = nodeVisitSettings;
+    this.#readFromDisk = readFromDisk;
     this.nodeDefinitions = createNodeDefinitions?.({
       getAuthedFetch: this.makeAuthedFetch.bind(this),
     });
@@ -439,6 +455,7 @@ export class Worker {
       definitionLookup: this.definitionLookup,
       nodeDefinitions: this.nodeDefinitions,
       nodeVisitSettings: this.#nodeVisitSettings,
+      readFromDisk: this.#readFromDisk,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,
       getAuthedFetch: this.makeAuthedFetch.bind(this),
@@ -917,36 +934,34 @@ export function getReader(
   };
 
   // The body half of a read: a response that serves the file at `url` is
-  // read to text, with the byte length it was decoded from; any other
-  // response reads as no file.
+  // read to text, with the bytes it was decoded from; any other response
+  // reads as no file.
   let readServedContent = async (
     url: URL,
     response: ResponseWithNodeStream,
     watchdog: StallWatchdog,
     progress: AttemptProgress,
     opts: ReadFileOptions | undefined,
-  ): Promise<{ content: string; size: number } | undefined> => {
+  ): Promise<{ content: string; bytes: Uint8Array } | undefined> => {
     if (!servesFileAt(url, response)) {
       opts?.onNoFile?.(response.status);
       await releaseBody(response);
       return undefined;
     }
     let content: string;
-    let size: number;
+    let bytes: Uint8Array;
     try {
       if ('nodeStream' in response && response.nodeStream) {
         // An in-process realm's body is a local file stream with no
         // network beneath it to stall. A byte order mark stays in the
         // text, as Node's own UTF-8 decoding of a buffer keeps it.
         watchdog.stop();
-        let bytes = await fileContentToBytes({
+        bytes = await fileContentToBytes({
           content: response.nodeStream,
         });
-        size = bytes.byteLength;
         content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
       } else if (response.body) {
         progress.phase = 'body';
-        let bytes: Uint8Array;
         try {
           bytes = await readBodyBytes(
             response.body,
@@ -957,10 +972,9 @@ export function getReader(
           progress.failedInTransfer = true;
           throw error;
         }
-        size = bytes.byteLength;
         content = new TextDecoder().decode(bytes);
       } else {
-        size = 0;
+        bytes = new Uint8Array();
         content = '';
       }
     } catch (err: any) {
@@ -979,7 +993,7 @@ export function getReader(
       }
       throw err;
     }
-    return { content, size };
+    return { content, bytes };
   };
 
   let reader: Reader = {
@@ -999,7 +1013,7 @@ export function getReader(
           }
         }
         let bodyStart = Date.now();
-        let served: { content: string; size: number } | undefined;
+        let served: { content: string; bytes: Uint8Array } | undefined;
         try {
           served = await readServedContent(
             url,
@@ -1028,63 +1042,14 @@ export function getReader(
         let { lastModified, created, path } = metadata;
         return {
           content: served.content,
-          size: served.size,
+          size: served.bytes.byteLength,
+          bytes: served.bytes,
           lastModified,
           created,
           path,
           ...(Symbol.for('shimmed-module') in response ||
           response.headers.get('X-Boxel-Shimmed-Module')
             ? { isShimmed: true as const }
-            : {}),
-        };
-      }),
-
-    // The body is handed to the caller to consume at its own pace, so only
-    // the wait for the response is guarded here: a stall clock on the body
-    // would fire whenever the caller paused.
-    readStream: (url: URL) =>
-      withRetries('readStream', url, async (watchdog, progress) => {
-        let response = await fetchSource(url, watchdog, progress);
-        watchdog.stop();
-        if (!servesFileAt(url, response)) {
-          await releaseBody(response);
-          return undefined;
-        }
-
-        let stream: ByteStream;
-        if ('nodeStream' in response && response.nodeStream) {
-          // Lazy-load node stream in the node worker path; browsers never hit
-          // this branch (no response.nodeStream) and don't need the module.
-          let { Readable } = (await import('stream')) as {
-            Readable: typeof NodeReadable;
-          };
-          if (Readable.toWeb) {
-            stream = Readable.toWeb(
-              response.nodeStream,
-            ) as ReadableStream<Uint8Array>;
-          } else {
-            stream = await fileContentToBytes({
-              content: response.nodeStream,
-            });
-          }
-        } else if (response.body) {
-          stream = response.body;
-        } else {
-          stream = new Uint8Array();
-        }
-
-        let { lastModified, created, path } = await parseResponseMetadata(
-          response,
-          url,
-        );
-        return {
-          stream,
-          lastModified,
-          created,
-          path,
-          ...(Symbol.for('shimmed-module') in response ||
-          response.headers.get('X-Boxel-Shimmed-Module')
-            ? { isShimmed: true }
             : {}),
         };
       }),

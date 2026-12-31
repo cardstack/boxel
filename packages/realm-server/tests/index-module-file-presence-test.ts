@@ -26,9 +26,6 @@ function realmReader(answers: {
       opts?.onNoFile?.(answers.statuses?.[name] ?? 404);
       return undefined;
     },
-    async readStream() {
-      return undefined;
-    },
     async mtimes() {
       return {};
     },

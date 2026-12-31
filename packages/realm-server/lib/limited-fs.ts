@@ -78,7 +78,7 @@ export const mkdir = limited(
   (path: string, options?: fs.MakeDirectoryOptions) =>
     fsPromises.mkdir(path, options),
 );
-export const open = limited('read', (path: string, flags: string) =>
+export const open = limited('read', (path: string, flags: string | number) =>
   fsPromises.open(path, flags),
 );
 // The names in a directory. Listing them costs no operation per file, only

@@ -347,7 +347,11 @@ module('sweeper: the schedule', (hooks) => {
     await set(`last_swept_at = now()`);
     assert.false(await due(), 'one swept just now is not');
     assert.false(await kind.isDue!(recorded()));
-    await set(`sweep_requested_at = now() + interval '1 second'`);
+    await set(`sweep_requested_at = now() + interval '10 minutes'`);
+    assert.false(await due(), 'nor is one asked for later than now');
+    await set(
+      `last_swept_at = now() - interval '1 second', sweep_requested_at = now()`,
+    );
     assert.true(await due(), 'until a sweep is asked for after it');
     await set(
       `sweep_requested_at = NULL, last_swept_at = now() - interval '25 hours'`,

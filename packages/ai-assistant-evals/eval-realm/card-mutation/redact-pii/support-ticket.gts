@@ -8,6 +8,7 @@ import MarkdownField from '@cardstack/base/markdown';
 import PhoneNumberField from '@cardstack/base/phone-number';
 import StringField from '@cardstack/base/string';
 import TextAreaField from '@cardstack/base/text-area';
+import { bxl, jq } from '@cardstack/bxl';
 
 export const TicketCategoryField = markDefinition(
   enumField(StringField, {
@@ -42,10 +43,8 @@ export class SupportTicket extends CardDef {
   @field transcript = contains(MarkdownField);
   @field resolution = contains(TextAreaField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: SupportTicket) {
-      return `${this.customerName ?? 'Unknown customer'} — ${
-        this.product ?? 'Unknown product'
-      }`;
-    },
+    computeVia: bxl(
+      jq`"\(js_string(if .customerName == null then "Unknown customer" else .customerName end)) — \(js_string(if .product == null then "Unknown product" else .product end))"`,
+    ),
   });
 }

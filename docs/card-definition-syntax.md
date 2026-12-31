@@ -187,7 +187,7 @@ export class Note extends cardApi.CardDef {
 }
 ```
 
-Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. A field declared with one gets no reason code: the parser misses it. For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
+Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. A `@field` or `@operation`, or a field call under `@field`, imported that way is rejected (`platform-name-not-imported`). For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
 
 ### `platform-name-not-static`
 
@@ -213,18 +213,69 @@ export class Contact extends CardDef {
 
 **Fix:** write the platform function out at each place you use it. To give it a shorter name, rename it in the import: `import { field as stored }`.
 
+### `platform-name-not-imported`
+
+Import `field`, `operation` and the field functions straight from the module in the table above. A member whose `@field` or `@operation` decorator comes from any other module is rejected, and so is a `@field` whose `contains`, `containsMany`, `linksTo` or `linksToMany` call does, even when that module re-exports the card API's own function. The browser follows the re-export and gets a field, but the parser can't see that, so it would leave the field out.
+
+**Allowed**
+
+```ts
+export class Contact extends CardDef {
+  @field email = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+import { field as stored, contains as has } from './card-api-helpers';
+
+export class Contact extends CardDef {
+  @stored email = has(StringField);
+}
+```
+
+**Fix:** import each one from `@cardstack/base/card-api`, or `@cardstack/base/operations` for `operation`.
+
+### `compiled-decorator`
+
+A file that holds compiled output, such as one saved back from the transpiled module, applies each field in a `static { … }` block instead of declaring it with `@field`. The browser runs it and gets the fields, but the parser reads only the source form, so the definition is rejected.
+
+**Allowed**
+
+```ts
+export class Contact extends CardDef {
+  @field email = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+export class Contact extends CardDef {
+  static {
+    dt7948.g(this.prototype, 'email', [field], function () {
+      return contains(StringField);
+    });
+  }
+}
+```
+
+**Fix:** replace the file with its source, where each field is written as `@field name = contains(Type)`.
+
 ## Classes
 
 A module may export any number of definitions, and a class doesn't have to be exported to be used as a field type or a parent in the same module. `export { A, B as C }`, `export { A } from './a'` and `export *` all work.
 
-The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. It is there for the compiler, which needs it around an exported `enumField(…)`, and refuses it around a call that isn't exported.
+The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. An exported `enumField(…)` doesn't need it, and the compiler refuses it around a call that isn't exported.
 
 The second argument of `enumField` is an object literal with no spread. Its `displayName` and `icon` follow the same rules as a class's, and its `options` may be any JavaScript.
 
 ```ts
-export const Priority = markDefinition(
-  enumField(StringField, { displayName: 'Priority', options: ['low', 'high'] }),
-);
+export const Priority = enumField(StringField, {
+  displayName: 'Priority',
+  options: ['low', 'high'],
+});
 
 const Size = enumField(StringField, { options: ['S', 'M', 'L'] });
 
@@ -263,22 +314,30 @@ export class Ticket extends withTimestamps(CardDef) {
 
 ### `class-factory`
 
-A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name. A parent or a field's type follows the same rule, so it can't be a function, a constant that holds a class, or a class that extends no card or field class.
+A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name. An export whose value is a call to a function that declares a class or calls `enumField` is rejected, with or without `markDefinition` around the call. A parent or a field's type follows the same rule, so it can't be a function, a constant that holds a class, or a class that extends no card or field class.
 
 **Allowed**
 
 ```ts
-export const Status = markDefinition(
-  enumField(StringField, { options: ['open', 'closed'] }),
-);
+export const Status = enumField(StringField, { options: ['open', 'closed'] });
 ```
 
 **Rejected**
 
 ```ts
+// status-field.gts
+export function statusField(options: string[]) {
+  return class Status extends FieldDef {
+    static options = options;
+  };
+}
+```
+
+```ts
+// example.gts
 import { statusField } from './status-field';
 
-export const Status = markDefinition(statusField(['open', 'closed']));
+export const Status = statusField(['open', 'closed']);
 ```
 
 **Rejected**

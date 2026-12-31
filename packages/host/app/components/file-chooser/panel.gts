@@ -41,6 +41,10 @@ interface Signature {
     onRealmChange?: (realm: FileChooserRealm) => void;
     onFileSelected?: (path: LocalPath, realm: FileChooserRealm) => void;
     onFileConfirmed?: (path: LocalPath) => void;
+    onCursorChange?: (
+      path: string | undefined,
+      realm: FileChooserRealm | undefined,
+    ) => void;
     onUploadComplete: (file: FileDef) => void;
   };
   Blocks: {
@@ -59,6 +63,7 @@ interface Signature {
           | 'fileFieldFilter'
           | 'onFileSelected'
           | 'onFileConfirmed'
+          | 'onCursorChange'
         >;
         fileTreeKey: string;
         selectedRealm: FileChooserRealm | undefined;
@@ -153,6 +158,11 @@ export default class FileChooser extends Component<Signature> {
   @action
   private handleFileConfirmed(path: LocalPath) {
     this.args.onFileConfirmed?.(path);
+  }
+
+  @action
+  private handleCursorChange(path: string | undefined) {
+    this.args.onCursorChange?.(path, this.selectedRealm);
   }
 
   @action
@@ -269,6 +279,7 @@ export default class FileChooser extends Component<Signature> {
           fileFieldFilter=@fileFieldFilter
           onFileSelected=this.handleFileSelected
           onFileConfirmed=this.handleFileConfirmed
+          onCursorChange=this.handleCursorChange
         )
         fileTreeKey=this.fileTreeKey
         selectedRealm=this.selectedRealm

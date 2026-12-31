@@ -8,7 +8,7 @@ The factory runs an **issue-driven agentic loop**: the agent processes issues on
 
 1. **Intake** — fetch a brief card from a source realm (or synthesize one from a GitHub repo with `--repo-url`), normalize it into a structured representation.
 2. **Seeds** — write the bootstrap issue (`Issues/bootstrap-seed`) and a design-foundation issue (`Issues/design-foundation-seed`) that blocks all implementation work.
-3. **Bootstrap** — the agent reads the brief and creates the tracker: a Project card, Knowledge Articles, an IssueTracker board, and one implementation issue per entry-point card.
+3. **Bootstrap** — the orchestrator seeds a Project card and its IssueTracker board; the agent reads the brief, fills in the Project, and creates the Knowledge Articles and one implementation issue per entry-point card.
 4. **Design foundation** — one turn establishes the shared design language: a brand-guide Knowledge Article, `design/tokens.css`, and a family coherence sheet, screenshot-critiqued before any card is designed in detail.
 5. **Implementation** — each issue runs as a **design turn** (self-contained HTML mockup with realistic copy → screenshot → critique → revise, on the flagship model) followed by a **build turn** (translate the accepted mockup into `.gts` + Spec + examples, on the cheap model, forked from the design session).
 6. **Validation** — after every agent turn the orchestrator runs the pipeline: parse, lint, evaluate, instantiate, plus a host-tools import gate. Failures feed back into cheap fix iterations. (No per-issue tests — testing is the hardening phase's job.)
@@ -135,7 +135,7 @@ Other useful flags: `--no-phase-split` (single combined turn per issue), `--no-r
 [issue-loop] Outer loop finished: outcome=all_issues_done
 ```
 
-A live run log (`Runs/<slug>` in the control realm) narrates the same run inside Boxel — design screenshots, validation results, and scheduler notes as they happen.
+A live run log (`Runs/<slug>` in the control realm) narrates the same run inside Boxel — design screenshots, validation results, and scheduler notes as they happen. A control realm the factory creates opens to a dashboard with the run's progress, board, run log, and telemetry; a realm that already existed keeps its home page.
 
 ### What lands where
 
@@ -143,6 +143,7 @@ Control realm (with the split):
 
 | Path                      | What it is                                                       |
 | ------------------------- | ---------------------------------------------------------------- |
+| `index.json`              | The run's home page: progress, board, run log, telemetry         |
 | `Projects/`               | Project card with objective, scope, success criteria             |
 | `Issues/`                 | Seeds, implementation issues, defects, hardening + polish issues |
 | `Boards/`                 | The kanban IssueTracker                                          |
