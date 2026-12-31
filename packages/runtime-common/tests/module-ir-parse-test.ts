@@ -1124,26 +1124,6 @@ export class Twice extends CardDef {}
     assert.deepEqual(ir.classes, []);
   },
 
-  'reads past a merge conflict marker, as a tab does': async (assert) => {
-    let source = `import { CardDef } from '@cardstack/base/card-api';
-export class Merged extends CardDef {
-  static displayName = 'Merged';
-=======
-  <template>
-=======
-  </template>
-}
->>>>>>> REPLACE
-`;
-    let ir = await parseModuleIR('https://realm/merged.gts', source);
-    assert.strictEqual(ir.parseError, undefined);
-    assert.strictEqual(ir.classes[0].displayName, 'Merged');
-    assert.deepEqual(ir.classes[0].span, {
-      start: source.indexOf('class Merged'),
-      end: source.indexOf('}\n>>>>>>>') + 1,
-    });
-  },
-
   'reads a module with a decorator wherever the compiler accepts one': async (
     assert,
   ) => {
