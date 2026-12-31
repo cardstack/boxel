@@ -139,26 +139,10 @@ async function mintRealmSessionsRun(
     }
   }
 
-  // The session room is keyed by the user, not by realm, so it is resolved
-  // once per call. A missing one is made with the realm server's Matrix
-  // client, as `_server-session` makes one; `login()` is idempotent.
-  let sessionRoom: string | null = await fetchSessionRoom(
+  let sessionRoom = await ensureSessionRoom(matrixUserId, {
     dbAdapter,
-    matrixUserId,
-  );
-  if (!sessionRoom) {
-    try {
-      await matrixClient.login();
-      sessionRoom = await matrixClient.createDM(matrixUserId);
-      await upsertSessionRoom(dbAdapter, matrixUserId, sessionRoom);
-    } catch (error) {
-      Sentry.withScope((scope) => {
-        scope.setExtra('matrixUserId', matrixUserId);
-        Sentry.captureException(error);
-      });
-      throw new ProcedureFailure(500, 'Failed to ensure session room');
-    }
-  }
+    matrixClient,
+  });
 
   for (let realmUrl of accessibleRealmUrls) {
     if (!registeredUrls.has(realmUrl)) {
@@ -229,4 +213,30 @@ async function mintRealmSessionsRun(
     }
   }
   return sessions;
+}
+
+// The room the user's sessions name. It is keyed by the user, not by realm,
+// so a call that mints several sessions resolves it once. A missing one is
+// made with the realm server's Matrix client, as `_server-session` makes one;
+// `login()` is idempotent.
+export async function ensureSessionRoom(
+  matrixUserId: string,
+  { dbAdapter, matrixClient }: Pick<Reads, 'dbAdapter' | 'matrixClient'>,
+): Promise<string> {
+  let sessionRoom = await fetchSessionRoom(dbAdapter, matrixUserId);
+  if (sessionRoom) {
+    return sessionRoom;
+  }
+  try {
+    await matrixClient.login();
+    sessionRoom = await matrixClient.createDM(matrixUserId);
+    await upsertSessionRoom(dbAdapter, matrixUserId, sessionRoom);
+    return sessionRoom;
+  } catch (error) {
+    Sentry.withScope((scope) => {
+      scope.setExtra('matrixUserId', matrixUserId);
+      Sentry.captureException(error);
+    });
+    throw new ProcedureFailure(500, 'Failed to ensure session room');
+  }
 }

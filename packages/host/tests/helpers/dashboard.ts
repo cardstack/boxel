@@ -61,9 +61,20 @@ export async function openWorkspaceMenu(realmIdentifier: string) {
   await click(trigger);
 }
 
-// Publishing a copy makes a workspace hosted, and so does mounting it at a
-// host URL (`markMounted`).
+// Mounts a workspace at the given addresses, the first of them canonical,
+// which makes it hosted.
 export function markHosted(
+  url: string,
+  siteURLs: string[] = ['https://hosted.example.com/'],
+) {
+  markMounted(
+    url,
+    siteURLs.map((siteURL, i) => ({ url: siteURL, isCanonical: i === 0 })),
+  );
+}
+
+// Gives a workspace published copies, which don't make it hosted.
+export function markPublished(
   url: string,
   lastPublishedAt: Record<string, string> = {
     'https://published.example.com/': String(Date.now()),
@@ -76,8 +87,8 @@ export function markHosted(
   });
 }
 
-// Mounting a workspace at host URLs makes it hosted, as `/_federated-info`
-// reports them.
+// Sets the host URLs a workspace is mounted at, as `/_federated-info` reports
+// them.
 export function markMounted(url: string, hostURLs: RealmHostURL[]) {
   let realmResource = (getService('realm') as any).realms.get(url);
   realmResource.info = new TrackedObject({ ...realmResource.info, hostURLs });

@@ -65,6 +65,9 @@ export interface AccessDecisionHost {
   sameRealmSpelling(realm: string): string | undefined;
   // Whether a user's sessions were revoked after one issued at `iat`.
   isSessionRevoked(user: string, iat: number | undefined): Promise<boolean>;
+  // Whether `url` is an address this realm is served at besides its own URL
+  // (a host URL, ADR 033).
+  isHostURL(url: string): Promise<boolean>;
   // What each user may do, by these rows.
   permissions(rows: RealmPermissions): PermissionLookup;
   // Whether the realm names a policy. It may throw: a realm that can't read
@@ -436,6 +439,24 @@ async function decide(
     record.authenticatedUser = user;
     record.delegatedSession = true;
     return allowed;
+  }
+
+  // A session that names one of this realm's host URLs is for the published
+  // copy that answered there before this realm took its address over (ADR 033
+  // §1.10). A client that still has the copy open would write its edits here.
+  // `authorization` is final: a client signs in again only on the other. A
+  // realm server session names no realm, so it is none of these.
+  if (
+    requiredPermission !== 'read' &&
+    token.realm &&
+    host.sameRealmSpelling(token.realm) !== host.sameRealmSpelling(host.url) &&
+    (await host.isHostURL(token.realm))
+  ) {
+    return refuse(
+      `auth failed for ${call} (accept: ${entry.accept}), session for user ${user} is for the published copy ${token.realm}, whose address ${host.url} took over`,
+      'authorization',
+      'This published workspace was replaced at its address, so it can no longer be edited here',
+    );
   }
 
   let assumedUser = presented.assumes;

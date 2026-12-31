@@ -16,6 +16,9 @@ export type RealmServerMockState = {
   // Realms archived via POST /_archive-realm, keyed by normalized URL. The
   // value carries the archived-at timestamp surfaced by GET /_archived-realms.
   archivedRealms: Map<string, { archivedAt: string }>;
+  // The published copies `/_editable-published-realms` lists for the test user,
+  // each with the realm it was published from, keyed by normalized URL.
+  editablePublishedRealms: Map<string, { sourceRealmURL: string }>;
   // Realms whose `_realm-auth` sessions carry the `policy` claim, as a realm
   // that names a policy mints them, keyed by normalized URL.
   realmsNamingPolicy: Set<string>;
