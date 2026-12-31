@@ -64,7 +64,7 @@ export interface MenuSignature {
     trigger: [open: boolean, toggle: () => void];
     /** read-only text under the root panel's items, such as when the
      * subject last changed. It is the panel's description, so a screen
-     * reader reads it as the menu opens; items still can't hold markup. */
+     * reader reads it as the menu opens. */
     footer: [];
   };
   Element: HTMLSpanElement;

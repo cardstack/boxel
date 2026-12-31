@@ -55,9 +55,8 @@ export interface MenuPanelSignature {
  * decision (which row is the tab stop, which submenus are open, where focus
  * goes next) belongs to the composite that owns the panel, because that is
  * the ONLY thing the two patterns disagree about. Sharing the markup means
- * the four item kinds, the `require-presentational-children` workaround, the
- * ellipsis, the drawn checkmark and the mixed-state dash cannot drift apart
- * between a dropdown and an application menu bar.
+ * the four item kinds, the ellipsis, the drawn checkmark and the mixed-state
+ * dash cannot drift apart between a dropdown and an application menu bar.
  */
 export class MenuPanel extends Component<MenuPanelSignature> {
   footerId = `${guidFor(this)}-footer`;
@@ -161,12 +160,13 @@ export class MenuPanel extends Component<MenuPanelSignature> {
                   data-destructive={{if row.destructive 'true'}}
                   data-default={{if row.isDefault 'true'}}
                   data-check={{row.check}}
-                  data-submenu={{if row.hasSubmenu 'true'}}
                   aria-disabled={{if row.disabled 'true'}}
                   aria-checked={{row.checked}}
                   aria-haspopup={{row.haspopup}}
                   aria-expanded={{this.isExpanded row}}
                   aria-keyshortcuts={{row.keyshortcuts}}
+                  aria-labelledby={{row.labelId}}
+                  aria-describedby={{row.describedBy}}
                   {{rovingTabindex (this.isRoving row)}}
                   {{focusWhen
                     (this.isFocusTarget row)
@@ -175,20 +175,63 @@ export class MenuPanel extends Component<MenuPanelSignature> {
                   {{this.captureItem row.key}}
                   data-test-pretui-menu-item={{row.label}}
                 >
-                  {{#if row.icon}}
-                    <row.icon class='pretui-menuicon' role='presentation' />
-                  {{else}}
-                    <span class='pretui-menucheck' aria-hidden='true'></span>
-                  {{/if}}
-                  <span class='pretui-menulabel'>{{row.label}}</span>
-                  {{#if row.shortcut}}
+                  {{#if @level.hasIcons}}
                     <span
-                      class='pretui-menukbd'
+                      class='pretui-menuicon'
                       aria-hidden='true'
-                    >{{row.shortcut}}</span>
+                      data-test-pretui-menu-icon
+                    >
+                      {{#if row.icon}}
+                        <row.icon width='1rem' height='1rem' />
+                      {{else if row.iconURL}}
+                        <img
+                          class='pretui-menuimage'
+                          src={{row.iconURL}}
+                          alt=''
+                        />
+                      {{/if}}
+                    </span>
                   {{/if}}
+                  <div class='pretui-menubody'>
+                    <div class='pretui-menuline'>
+                      <span
+                        class='pretui-menulabel'
+                        id={{row.labelId}}
+                        data-test-pretui-menu-label
+                      >{{row.label}}</span>
+                      {{#if row.meta}}
+                        <span
+                          class='pretui-menumeta'
+                          id={{row.metaId}}
+                          dir='auto'
+                        >{{row.meta}}</span>
+                      {{/if}}
+                      {{#if row.shortcut}}
+                        <span
+                          class='pretui-menukbd'
+                          aria-hidden='true'
+                        >{{row.shortcut}}</span>
+                      {{/if}}
+                    </div>
+                    {{#if row.descriptionComponent}}
+                      <div class='pretui-menudesc' id={{row.descriptionId}}>
+                        <row.descriptionComponent />
+                      </div>
+                    {{else if row.description}}
+                      <div
+                        class='pretui-menudesc'
+                        id={{row.descriptionId}}
+                      >{{row.description}}</div>
+                    {{/if}}
+                  </div>
                   {{#if row.hasSubmenu}}
                     <span class='pretui-menuchevron' aria-hidden='true'></span>
+                  {{else if @level.hasChecks}}
+                    <span
+                      class='pretui-menucheck'
+                      aria-hidden='true'
+                      data-test-pretui-menu-check
+                    ></span>
                   {{/if}}
                 </li>
               {{/each}}
@@ -274,7 +317,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menugroup-label {
           display: block;
           padding-block: 3px;
-          padding-inline: 8px;
+          padding-inline: var(--boxel-sp-2xs);
           font-size: var(--text-ui-xs, 11px);
           font-weight: 600;
           letter-spacing: var(--track-eyebrow, 0.06em);
@@ -284,20 +327,24 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menuitem {
           position: relative;
           display: grid;
-          grid-template-columns: 15px 1fr auto;
-          align-items: center;
-          gap: 8px;
+          grid-template-columns:
+            [icon] auto [body] minmax(0, 1fr)
+            [end] auto;
+          /* centered as one block, with every column on the label's line, so
+             an icon or a mark stays by the label when there is a second line */
+          align-content: center;
+          align-items: start;
           min-height: var(--pretui-menu-item-height, 28px);
           padding-block: 3px;
-          padding-inline: 6px 8px;
+          padding-inline: var(--boxel-sp-2xs);
           border-radius: var(--radius-control, 6px);
           color: inherit;
           cursor: default;
           user-select: none;
           scroll-margin: 6px;
         }
-        .pretui-menuitem[data-submenu='true'] {
-          grid-template-columns: 15px 1fr auto auto;
+        .pretui-menuitem:has(.pretui-menudesc) {
+          padding-block: var(--boxel-sp-3xs);
         }
         .pretui-menuitem[data-default='true'] .pretui-menulabel {
           font-weight: 600;
@@ -324,21 +371,52 @@ export class MenuPanel extends Component<MenuPanelSignature> {
           outline: 2px solid var(--ring);
           outline-offset: -2px;
         }
-        .pretui-menulabel {
-          min-width: 0;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
         .pretui-menuicon {
-          width: 14px;
-          height: 14px;
-          color: var(--pretui-menu-icon-color, var(--muted-foreground));
+          /* boxel-ui's icons paint with --icon-color, the rest with
+             currentColor */
+          --icon-color: currentColor;
+          grid-column: icon;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          inline-size: 1rem;
+          block-size: 1lh;
+          margin-inline-end: var(--boxel-sp-xs);
         }
-        .pretui-menuitem[data-destructive='true'] .pretui-menuicon {
-          color: inherit;
+        .pretui-menuimage {
+          inline-size: 1rem;
+          block-size: 1rem;
+          object-fit: contain;
+          border-radius: var(--boxel-border-radius-xs);
+        }
+        .pretui-menubody {
+          grid-column: body;
+          min-width: 0;
+        }
+        .pretui-menuline {
+          display: flex;
+          align-items: baseline;
+          gap: var(--boxel-sp-xs);
+        }
+        .pretui-menulabel {
+          flex: 1;
+          min-width: 0;
+          overflow-wrap: break-word;
+        }
+        .pretui-menumeta {
+          flex: none;
+          max-inline-size: 50%;
+          overflow-wrap: break-word;
+          font-size: var(--boxel-font-size-2xs);
+          color: var(--muted-foreground);
+        }
+        .pretui-menudesc {
+          font-size: var(--boxel-font-size-2xs);
+          color: var(--muted-foreground);
+          overflow-wrap: break-word;
         }
         .pretui-menukbd {
+          flex: none;
           font-family: var(--font-mono);
           font-size: var(--text-ui-xs, 11px);
           font-variant-numeric: tabular-nums;
@@ -348,13 +426,21 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menuitem[data-active='true'] .pretui-menukbd {
           color: inherit;
         }
+        .pretui-menuitem[data-active='true']
+          :is(.pretui-menumeta, .pretui-menudesc) {
+          color: var(--popover-foreground);
+        }
 
         /* The checkmark is drawn, not typed: a glyph inherits whatever the
            reader's emoji font does to it and ignores currentColor. */
         .pretui-menucheck {
           position: relative;
-          width: 15px;
-          height: 15px;
+          grid-column: end;
+          --_mark-size: 15px;
+          width: var(--_mark-size);
+          height: var(--_mark-size);
+          margin-block-start: calc((1lh - var(--_mark-size)) / 2);
+          margin-inline-start: var(--boxel-sp-xs);
         }
         .pretui-menuitem[data-check='on'] .pretui-menucheck::after {
           content: '';
@@ -381,9 +467,12 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         }
         .pretui-menuchevron {
           position: relative;
-          width: 10px;
-          height: 10px;
-          margin-inline-start: 2px;
+          grid-column: end;
+          --_mark-size: 10px;
+          width: var(--_mark-size);
+          height: var(--_mark-size);
+          margin-block-start: calc((1lh - var(--_mark-size)) / 2);
+          margin-inline-start: var(--boxel-sp-xs);
         }
         .pretui-menuchevron::after {
           content: '';

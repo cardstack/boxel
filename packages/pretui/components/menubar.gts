@@ -1178,6 +1178,7 @@ export class Menubar extends Component<MenubarSignature> {
           font-weight: 500;
         }
         .pretui-menubar-icon {
+          --icon-color: currentColor;
           width: 14px;
           height: 14px;
         }

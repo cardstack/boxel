@@ -32,11 +32,11 @@
 //
 // ── Deviations from the APG menu patterns, with reasons ──────────────────
 // * **Markup is `<menu>`/`<li>`, not `<button>`.** `menuitemcheckbox` and
-//   `menuitemradio` are children-presentational roles, and realm lint's
-//   `require-presentational-children` rejects every descendant that is not a
-//   span/div — including `<kbd>` and every component invocation. Rather than
-//   ship two item markups, all four kinds share one, and the shortcut
-//   renders as a styled span. `<kbd>` survives as the exported `Kbd` token
+//   `menuitemradio` are children-presentational roles: assistive tech reads
+//   their content as flat text. Rather than ship two item markups, all four
+//   kinds share one: icons are hidden, the second line and trailing text are
+//   exposed through `aria-describedby`, and the shortcut renders as a styled
+//   span. `<kbd>` survives as the exported `Kbd` token
 //   for prose and the palette footer. `<menu>` is HTML's own
 //   list-of-commands element, so this is not a div soup: it is `<ul>`
 //   semantics with the menu role layered on, which is what the APG asks for.
@@ -68,7 +68,10 @@
 // Pretui — the menu tree model shared by Menu, MenuPanel, Menubar and
 // CommandPalette: the node taxonomy, shortcut parsing and rendering, and the
 // row model a level is drawn from. Not a component.
+import type { ComponentLike } from '@glint/template';
 import { iconFor } from '../icon-registry';
+
+export type MenuIcon = ComponentLike<{ Element: SVGSVGElement }>;
 
 // ── The node taxonomy ────────────────────────────────────────────────────
 
@@ -80,10 +83,21 @@ export interface MenuNodeBase {
    * `Mod` is ⌘ on Apple platforms and Ctrl everywhere else, so one token
    * renders both: the platform mapping lives here, not in every caller. */
   kbd?: string;
-  /** icon-registry name, drawn in the leading column of command items */
-  icon?: string;
-  /** secondary line — palette only, where there is room for it */
-  description?: string;
+  /** drawn before the label: an icon component, or an icon-registry name.
+   * The menu sets its size and color and hides it from assistive tech. Not
+   * drawn in the palette. */
+  icon?: string | MenuIcon;
+  /** an image drawn in the icon's place, such as a workspace's own icon.
+   * `icon` wins when both are set. Menu panels only, not a Menubar title. */
+  iconURL?: string;
+  /** a second line under the label, as text or a component. It joins the
+   * item's accessible description, not its name, and must hold nothing a
+   * reader acts on. Not drawn on a Menubar title; the palette shows and
+   * searches text only. */
+  description?: string | ComponentLike;
+  /** quiet trailing text, such as a file extension; also part of the
+   * accessible description. A shortcut goes in `kbd`. Menu panels only. */
+  meta?: string;
   /** extra words the palette should match on (synonyms, ids) */
   keywords?: string;
   /** dimmed and inert, but still focusable and announced (HIG: dim, don't
@@ -379,18 +393,21 @@ export interface MenuRow {
   haspopup?: string;
   checked?: string;
   check: CheckState;
-  /** icon-registry name — drawn only where the check column is free, which
-   * is exactly the rows whose role is plain `menuitem` (children of a
-   * children-presentational role may not be components) */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- icon
-  // components are invoked dynamically; same contract as icon-registry
-  icon?: any;
+  icon?: MenuIcon;
+  iconURL?: string;
+  description?: string;
+  descriptionComponent?: ComponentLike;
+  meta?: string;
+  /** set only on a row with a description or meta, whose text would
+   * otherwise join the name computed from the row's content */
+  labelId?: string;
+  descriptionId: string;
+  metaId: string;
+  describedBy?: string;
 }
 
 /** A rendered run of the panel. Separators and group headers carry no rows of
- * their own; a plain item is a one-row run — one markup for every kind, which
- * is what keeps the `menuitemcheckbox` lint constraint from forking the
- * template. */
+ * their own; a plain item is a one-row run — one markup for every kind. */
 export interface Slot {
   type: 'separator' | 'group' | 'row';
   key: string;
@@ -408,6 +425,10 @@ export interface MenuLevel {
   rows: MenuRow[];
   label: string;
   parentKey?: string;
+  /** any row has an icon, so every row keeps room for one */
+  hasIcons: boolean;
+  /** any row is checkable, so every row keeps room for the mark */
+  hasChecks: boolean;
 }
 
 export function isSeparator(entry: MenuEntry): entry is '---' {
@@ -437,7 +458,8 @@ export interface LevelOptions {
   label: string;
   /** the key of the row that opened this level, when it is a submenu */
   parentKey?: string;
-  /** id namespace for generated `aria-labelledby` targets */
+  /** id namespace for generated `aria-labelledby` and `aria-describedby`
+   * targets */
   guid: string;
   /** Option/Alt held — swaps in every node's `alt` overlay */
   altHeld: boolean;
@@ -466,6 +488,13 @@ export function buildMenuLevel(
     let resolved = resolveNode(node, altHeld);
     let check = checkStateOf(resolved);
     let hasSubmenu = (resolved.kind ?? 'command') === 'submenu';
+    let { icon, description, meta } = resolved;
+    let descriptionId = `${guid}-${key}-description`;
+    let metaId = `${guid}-${key}-meta`;
+    let describedBy =
+      [description && descriptionId, meta && metaId]
+        .filter(Boolean)
+        .join(' ') || undefined;
     let row: MenuRow = {
       key,
       depth,
@@ -483,7 +512,16 @@ export function buildMenuLevel(
       haspopup: hasSubmenu ? 'menu' : undefined,
       checked: checkedAttr(check),
       check,
-      icon: check === 'none' ? iconFor(resolved.icon) : undefined,
+      icon: typeof icon === 'string' ? iconFor(icon) : icon,
+      iconURL: resolved.iconURL,
+      description: typeof description === 'string' ? description : undefined,
+      descriptionComponent:
+        typeof description === 'string' ? undefined : description,
+      meta,
+      labelId: describedBy && `${guid}-${key}-label`,
+      descriptionId,
+      metaId,
+      describedBy,
     };
     rows.push(row);
     return row;
@@ -518,5 +556,13 @@ export function buildMenuLevel(
       slots.push({ type: 'row', key: row.key, role: 'none', rows: [row] });
     }
   }
-  return { depth, slots, rows, label: opts.label, parentKey: opts.parentKey };
+  return {
+    depth,
+    slots,
+    rows,
+    label: opts.label,
+    parentKey: opts.parentKey,
+    hasIcons: rows.some((row) => row.icon || row.iconURL),
+    hasChecks: rows.some((row) => row.check !== 'none'),
+  };
 }
