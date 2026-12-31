@@ -160,39 +160,36 @@ export async function readGenerations(
 }
 
 // The files that modules were last indexed from, by the URL given, which has no
-// extension. One that no realm here has indexed is left out, and so is one that
-// two files could be.
+// extension. One that no realm here has indexed is left out.
 export async function readIndexedModules(
   querier: Querier,
   modules: readonly string[],
-): Promise<Map<string, IndexedModule>> {
+): Promise<Map<string, IndexedModule[]>> {
   if (modules.length === 0) {
     return new Map();
   }
+  // An error row keeps the hash of an older version.
   let rows = (await querier([
-    `SELECT url, file_alias, search_doc->>'contentHash' AS hash FROM boxel_index
-     WHERE is_deleted IS NOT TRUE AND type = 'file' AND`,
+    `SELECT url, file_alias,
+            CASE WHEN has_error THEN NULL
+                 ELSE search_doc->>'contentHash' END AS hash
+       FROM boxel_index
+      WHERE is_deleted IS NOT TRUE AND type = 'file' AND`,
     ...isAnyOf('file_alias', modules),
   ] as Expression)) as {
     url: string;
     file_alias: string;
     hash: string | null;
   }[];
-  let found = new Map<string, IndexedModule>();
-  let ambiguous = new Set<string>();
+  let found = new Map<string, IndexedModule[]>();
   for (let { url, file_alias, hash } of rows) {
     // `person.json` has the alias `person.gts` has.
-    if (!hasExecutableExtension(url)) {
-      continue;
+    if (hasExecutableExtension(url)) {
+      found.set(file_alias, [
+        ...(found.get(file_alias) ?? []),
+        { url, contentHash: hash },
+      ]);
     }
-    if (!hash || found.has(file_alias)) {
-      ambiguous.add(file_alias);
-    } else {
-      found.set(file_alias, { url, contentHash: hash });
-    }
-  }
-  for (let module of ambiguous) {
-    found.delete(module);
   }
   return found;
 }

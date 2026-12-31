@@ -921,7 +921,7 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('a job reads a module once, however many batches of cards it has', async function (assert) {
+    test('a job reads a module once for its visits, and once a batch to see whether it has moved', async function (assert) {
       let reads: string[] = [];
       onFetch = async (url) => {
         if (url.startsWith(`${testRealm}person.`)) {
@@ -934,7 +934,27 @@ module(basename(import.meta.filename), function (hooks) {
         [...new Set(rows.map(({ verdict }) => verdict))],
         ['match'],
       );
-      assert.deepEqual(reads, ['person.gts']);
+      assert.deepEqual(reads, Array(4).fill('person.gts'));
+    });
+
+    test('a batch’s first files are read before the batch ahead of it is recorded', async function (assert) {
+      await giveWorkerTheVolume();
+      let startedBeforeRecording = 0;
+      let started = 0;
+      onDiskRead = async () => {
+        started++;
+        let [{ count }] = (await dbAdapter.execute(
+          `select count(*)::int as count from shadow_index`,
+        )) as { count: number }[];
+        if (count === 0) {
+          startedBeforeRecording++;
+        }
+      };
+      let rows = await checkRowsOf(...(await copyMango(70)));
+      assert.strictEqual(rows.length, 70);
+      assert.true(rows.every(({ node_visit }) => node_visit!.diskReadMs! >= 0));
+      assert.strictEqual(started, 70, 'each file is read once');
+      assert.strictEqual(startedBeforeRecording, 62);
     });
 
     test('a module edited since it was indexed supersedes the rows that differ for it', async function (assert) {
@@ -964,6 +984,31 @@ module(basename(import.meta.filename), function (hooks) {
           [after.verdict, after.reason],
           ['superseded', 'module-moved'],
           JSON.stringify(after.differences),
+        );
+      } finally {
+        virtualNetwork.unmount(serveEdited);
+      }
+    });
+
+    test('a module edited since it was indexed supersedes the rows that match without the edit', async function (assert) {
+      isSameProcess = true;
+      let [before] = await checkRowsOf(mango);
+      assert.strictEqual(before.verdict, 'match');
+
+      let source = readFileSync(join(realmPath, 'person.gts'), 'utf8');
+      let serveEdited = async ({ url }: Request) =>
+        url === `${testRealm}person.gts`
+          ? new Response(`${source}\n// Edited.\n`, {
+              headers: { 'content-type': 'application/vnd.card+source' },
+            })
+          : null;
+      await dbAdapter.execute(`delete from shadow_index`);
+      virtualNetwork.mount(serveEdited, { prepend: true });
+      try {
+        let [after] = await checkRowsOf(mango);
+        assert.deepEqual(
+          [after.verdict, after.reason],
+          ['superseded', 'module-moved'],
         );
       } finally {
         virtualNetwork.unmount(serveEdited);

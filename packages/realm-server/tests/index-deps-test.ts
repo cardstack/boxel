@@ -736,12 +736,16 @@ export class A extends ${body}
     let knownSchemas: KnownSchemas = new Map();
     // One source gives one IR, as `RealmModules` does.
     let read = new Map<string, ModuleSource>();
+    let unreadable: string | undefined;
     let schemaOf = async (name: string, type: string) => {
       let graph = new ModuleGraph({
         ...context,
         iconsURL: ICONS_URL,
         knownSchemas,
         async lookupModule(identifier) {
+          if (identifier === unreadable) {
+            throw new Error(`could not read ${identifier}`);
+          }
           let found = await context.lookupModule(identifier);
           if (typeof found === 'string') {
             return found;
@@ -791,6 +795,17 @@ export class Country extends CardDef {
       (await schemaOf('person', 'Person')).includes(`${REALM}money`),
       'what a module created since leads to',
     );
+
+    // A module the type no longer leads to, which can't be read.
+    modules['person.gts'] = `
+import { CardDef } from '@cardstack/base/card-api';
+export class Person extends CardDef {}
+`;
+    unreadable = `${REALM}city`;
+    assert.deepEqual(await schemaOf('person', 'Person'), [
+      CARD_API,
+      `${REALM}person`,
+    ]);
   });
 
   test('a module’s IR lists every module its compiled code imports', async function (assert) {

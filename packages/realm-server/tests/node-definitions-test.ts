@@ -642,7 +642,7 @@ module(basename(import.meta.filename), function (hooks) {
           readIndexed: async (modules) => {
             asked.push(modules);
             return new Map([
-              [`${clinic}fees`, { url: fees, contentHash: hash }],
+              [`${clinic}fees`, [{ url: fees, contentHash: hash }]],
             ]);
           },
         })
@@ -674,6 +674,86 @@ module(basename(import.meta.filename), function (hooks) {
       4,
       'one the index does not hold is looked for by each extension',
     );
+  });
+
+  test('a module of an archived realm is not read from memory', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let fees = `${clinic}fees.ts`;
+    let contentHash = computeContentHash(await (await serveBill(fees))!.text());
+    let read = async (definitions: NodeDefinitions) => {
+      fetched = [];
+      await definitions
+        .definitionsFor(clinicOwner, {
+          expected: [],
+          readIndexed: async () =>
+            new Map([[`${clinic}fees`, [{ url: fees, contentHash }]]]),
+        })
+        .lookupModule(rri(`${clinic}fees`));
+      return fetched.length;
+    };
+    assert.strictEqual(await read(nodeDefinitions), 1);
+    assert.strictEqual(await read(nodeDefinitions), 0);
+
+    await dbAdapter.execute(
+      `insert into realm_metadata (url, archived_at) values ($1, now())
+       on conflict (url) do update set archived_at = now()`,
+      { bind: [clinic] },
+    );
+    // What the process knows of realms is up to 30 seconds old.
+    let clock = sinon.useFakeTimers({
+      now: Date.now() + 60_000,
+      toFake: ['Date'],
+    });
+    try {
+      await assert.rejects(read(nodeDefinitions), /the realm answered 403/);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('a module in memory is not given to someone who can’t read its realm', async function (assert) {
+    let url = `${vault}secret.gts`;
+    let source = `export const secret = 1;`;
+    let contentHash = computeContentHash(source);
+    onFetch = async (asked) =>
+      asked === url
+        ? new Response(source, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let read = async (userId: string) => {
+      fetched = [];
+      return await nodeDefinitions
+        .definitionsFor(userId, {
+          expected: [],
+          readIndexed: async () =>
+            new Map([[`${vault}secret`, [{ url, contentHash }]]]),
+        })
+        .lookupModule(rri(`${vault}secret`));
+    };
+    await read(clinicOwner);
+    await read(clinicOwner);
+    assert.deepEqual(fetched, [], 'the owner is given it from memory');
+    assert.strictEqual(await read('@stranger:localhost'), 'missing');
+  });
+
+  test('nothing asks the index for a module once its visits have ended', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let asked = 0;
+    let definitions = nodeDefinitions.definitionsFor(clinicOwner, {
+      expected: [],
+      readIndexed: async () => {
+        asked++;
+        return new Map();
+      },
+    });
+    await definitions.lookupModule(rri(`${clinic}fees`));
+    definitions.close();
+    await assert.rejects(
+      definitions.lookupModule(rri(`${clinic}bill`)) as Promise<unknown>,
+      /asked for after its visits ended/,
+    );
+    assert.strictEqual(asked, 1);
   });
 
   test('reads of a parse whose thread fails share one more parse', async function (assert) {

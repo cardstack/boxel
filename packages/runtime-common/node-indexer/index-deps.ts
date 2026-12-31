@@ -272,7 +272,9 @@ export class ModuleGraph {
         async ([identifier, ir]) =>
           (await this.#module(identifier)).module?.ir === ir,
       ),
-    );
+      // The type may no longer need a module that can't be read. If it does,
+      // finding its schema again fails.
+    ).catch(() => [false]);
     return same.every(Boolean);
   }
 
