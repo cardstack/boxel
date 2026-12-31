@@ -213,7 +213,7 @@ module(basename(import.meta.filename), function () {
     });
 
     test('an ETag without quotes, as a module has, is marked and read back the same way', function (assert) {
-      let realmETag = 'abc:module-v4-https://realms.example.test/owner/store/';
+      let realmETag = 'abc:module-v4-0123456789abcdef0123456789abcdef';
       let etag = translator.outboundHeader('ETag', realmETag);
       assert.notStrictEqual(etag, realmETag, 'the ETag names the translation');
       assert.strictEqual(
