@@ -612,7 +612,14 @@ export async function awaitRealmIndexSettled(
 // incremental pass lands.
 export type WriteIndexOutcome =
   | { kind: 'no-index-pass' }
-  | { kind: 'pending'; jobIds: number[]; writers: (string | null)[] }
+  | {
+      kind: 'pending';
+      jobIds: number[];
+      writers: (string | null)[];
+      // Nothing about the write was read before the wait ran out, so neither
+      // its jobs nor its writers are known (see `awaitWritesIndexed`).
+      unread?: true;
+    }
   | {
       kind: 'index-failed';
       jobId: number;
@@ -713,11 +720,11 @@ export async function awaitWritesIndexed(
     let reading = readWriteIndexOutcomes(dbAdapter, realmURL, ids);
     return timeoutMs > 0 ? byDeadline(reading, deadline) : reading;
   };
-  let first = await read(clientRequestIds);
-  if (first === undefined) {
+  let firstRead = await read(clientRequestIds);
+  if (firstRead === undefined) {
     return clientRequestIds.map(unreadWrite);
   }
-  let outcomes = first;
+  let outcomes = firstRead;
   // Reads again, together, the writes whose last answer is `kind`, keeping
   // the others'. Says whether the read came back before the deadline.
   let reread = async (kind: WriteIndexOutcome['kind']): Promise<boolean> => {
@@ -740,8 +747,13 @@ export async function awaitWritesIndexed(
   // A write whose wait for its indexing ran out may have answered before its
   // job was queued, so finding no job is taken as an answer only once it
   // holds for `WRITE_ENQUEUE_GRACE_MS` (or the whole wait, when that is
-  // shorter). Polled, since nothing signals a job being queued.
-  let graceEnd = Date.now() + Math.min(WRITE_ENQUEUE_GRACE_MS, timeoutMs);
+  // shorter). Polled, since nothing signals a job being queued. A look the
+  // wait runs out on keeps the answer the last one read, as a look made at
+  // the end of the wait would have.
+  let graceEnd = Math.min(
+    Date.now() + Math.min(WRITE_ENQUEUE_GRACE_MS, timeoutMs),
+    timeoutMs > 0 ? deadline : Infinity,
+  );
   while (
     outcomes.some((outcome) => outcome.kind === 'no-index-pass') &&
     Date.now() < graceEnd
@@ -753,11 +765,7 @@ export async function awaitWritesIndexed(
       ),
     );
     if (!(await reread('no-index-pass'))) {
-      // The wait ran out before the grace could be confirmed, so a write
-      // still without a job is not known to have none.
-      return outcomes.map((outcome) =>
-        outcome.kind === 'no-index-pass' ? unreadWrite() : outcome,
-      );
+      break;
     }
   }
   if (
@@ -773,6 +781,8 @@ export async function awaitWritesIndexed(
   await waitForJobsFinished(
     dbAdapter,
     async () => {
+      // A check the wait runs out on leaves the answers as they were; the
+      // wait's own timer ends it.
       await reread('pending');
       return !outcomes.some((outcome) => outcome.kind === 'pending');
     },
@@ -786,16 +796,15 @@ export async function awaitWritesIndexed(
 
 // The answer for a write whose jobs a wait could not read before it ran out:
 // `pending`, which says to ask again, with no job ids and no writers, since
-// none were read. A write that was read has at least one job when it is
-// `pending`.
+// none were read.
 function unreadWrite(): WriteIndexOutcome {
-  return { kind: 'pending', jobIds: [], writers: [] };
+  return { kind: 'pending', jobIds: [], writers: [], unread: true };
 }
 
 // Whether nothing about the write the outcome is for was read before the wait
 // ran out (see `awaitWritesIndexed`).
 export function isUnreadWrite(outcome: WriteIndexOutcome): boolean {
-  return outcome.kind === 'pending' && outcome.jobIds.length === 0;
+  return outcome.kind === 'pending' && outcome.unread === true;
 }
 
 // `work`'s value, or undefined once `deadline` (a `Date.now()` time) passes

@@ -250,13 +250,34 @@ module(basename(import.meta.filename), function (hooks) {
     );
     let elapsed = Date.now() - started;
     assert.deepEqual(outcomes, [
-      { kind: 'pending', jobIds: [], writers: [] },
-      { kind: 'pending', jobIds: [], writers: [] },
+      { kind: 'pending', jobIds: [], writers: [], unread: true },
+      { kind: 'pending', jobIds: [], writers: [], unread: true },
     ]);
     assert.ok(elapsed < 1_000, `it answered within its wait (${elapsed} ms)`);
   });
 
-  test("a wait that runs out while it looks for the write's job is pending, not taken for no index pass", async function (assert) {
+  test('a short wait with no job for the write answers no index pass', async function (assert) {
+    for (let [timeoutMs, untilQueued] of [
+      [300, false],
+      [WRITE_ENQUEUE_GRACE_MS, false],
+      [WRITE_ENQUEUE_GRACE_MS, true],
+    ] as const) {
+      let started = Date.now();
+      let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+        timeoutMs,
+        ...(untilQueued ? { untilQueued: true as const } : {}),
+      });
+      let elapsed = Date.now() - started;
+      let label = `${timeoutMs} ms${untilQueued ? ', until queued' : ''}`;
+      assert.deepEqual(outcome, { kind: 'no-index-pass' }, label);
+      assert.ok(
+        elapsed < timeoutMs + 300,
+        `${label}: answered within its wait (${elapsed} ms)`,
+      );
+    }
+  });
+
+  test("a wait that runs out while it looks for the write's job answers on time, with what it last read", async function (assert) {
     let busy = stallable(dbAdapter);
     let started = Date.now();
     let waiting = awaitWriteIndexed(busy.adapter, realmURL, 'this-write', {
@@ -266,7 +287,7 @@ module(basename(import.meta.filename), function (hooks) {
     busy.stall();
     let outcome = await waiting;
     let elapsed = Date.now() - started;
-    assert.deepEqual(outcome, { kind: 'pending', jobIds: [], writers: [] });
+    assert.deepEqual(outcome, { kind: 'no-index-pass' });
     assert.ok(elapsed < 1_500, `it answered within its wait (${elapsed} ms)`);
   });
 

@@ -78,11 +78,15 @@ async function reportOn(
     archived = false,
     touchedBy = TOUCHED_BY as string | string[],
     waitMs = 30_000,
+    waitsOut = false,
     indexingErrorRows = async () => [],
   }: {
     archived?: boolean;
     touchedBy?: string | string[];
     waitMs?: number;
+    // Each read that waits on indexing takes its whole wait, as one that a
+    // write still indexing keeps waiting does.
+    waitsOut?: boolean;
     indexingErrorRows?: ProcedureHost<
       typeof indexingErrors
     >['indexingErrorRows'];
@@ -92,7 +96,10 @@ async function reportOn(
   let host: ProcedureHost<typeof indexingErrors> = {
     runHasStaged: unexpected('runHasStaged'),
     drainForIndexReport: unexpected('drainForIndexReport'),
-    writeIndexOutcomes: async (ids) => {
+    writeIndexOutcomes: async (ids, wait, opts) => {
+      if (waitsOut && !opts?.untilQueued) {
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
       let next = left.shift();
       if (!next) {
         throw new Error('the work read the write outcomes too many times');
@@ -168,13 +175,58 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     assert.ok(elapsed < 1_000, `it answered within its wait (${elapsed} ms)`);
   });
 
-  test("a write the wait ran out before reading is pending, not refused as another's", async function (assert) {
-    let unread: WriteIndexOutcome = {
-      kind: 'pending',
-      jobIds: [],
-      writers: [],
+  test('a write that indexed is reported with its findings while another in the list runs out the wait', async function (assert) {
+    let indexed: WriteIndexOutcome = {
+      kind: 'indexed',
+      jobIds: [1],
+      urls: [],
+      writers: [ME],
+      complete: true,
     };
-    let executed = await reportOn([unread, unread], { archived: true });
+    let held: WriteIndexOutcome = {
+      kind: 'pending',
+      jobIds: [2],
+      writers: [ME],
+    };
+    let started = Date.now();
+    let executed = await reportOn(
+      [
+        { done: indexed, held },
+        { done: indexed, held },
+      ],
+      {
+        touchedBy: ['done', 'held'],
+        waitMs: 1_000,
+        waitsOut: true,
+        indexingErrorRows: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return [];
+        },
+      },
+    );
+    let elapsed = Date.now() - started;
+    if (isRefusal(executed)) {
+      throw new Error(`the call was refused: ${executed.message}`);
+    }
+    assert.deepEqual(
+      executed.result.meta.writes?.map(({ touchedBy, outcome }) => [
+        touchedBy,
+        outcome,
+      ]),
+      [
+        ['done', 'clean'],
+        ['held', 'pending'],
+      ],
+    );
+    assert.ok(elapsed < 1_200, `it answered within its wait (${elapsed} ms)`);
+  });
+
+  test("a write the wait ran out before reading is pending, not refused as another's", async function (assert) {
+    // Read once: a write whose writer isn't known is not waited on.
+    let executed = await reportOn(
+      [{ kind: 'pending', jobIds: [], writers: [], unread: true }],
+      { archived: true },
+    );
     if (isRefusal(executed)) {
       throw new Error(`the call was refused: ${executed.message}`);
     }

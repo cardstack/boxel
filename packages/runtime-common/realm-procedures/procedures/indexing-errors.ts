@@ -97,6 +97,14 @@ export const MAX_WRITE_WAIT_MS = 50_000;
 // budget a report on the whole realm waits within.
 export const DEFAULT_WRITE_WAIT_MS = 10_000;
 
+// The part of a report's wait kept for reading the findings on what its
+// writes' indexing rewrote, once the wait on that indexing ends: up to
+// `FINDINGS_SHARE_MS`, and never more than half the wait.
+const FINDINGS_SHARE_MS = 1_000;
+function findingsShareOf(waitMs: number): number {
+  return Math.min(FINDINGS_SHARE_MS, Math.floor(waitMs / 2));
+}
+
 // The most writes one report is on: each one still pending is read again
 // whenever an index job finishes while the report waits.
 export const MAX_REPORTED_WRITES = 20;
@@ -361,7 +369,10 @@ function aclRefusal(
 // A wait longer than 0 is the most the report takes, however busy the
 // database is: a read the wait runs out on is given up, and a write whose
 // indexing finished but whose findings weren't read in time is reported
-// `pending`, as one still indexing is, since how it went isn't known yet.
+// `pending`, as one still indexing is, since how it went isn't known yet. The
+// wait on the writes' indexing ends `findingsShareOf(waitMs)` early, so that
+// a write that indexed while another in the list kept indexing still has its
+// findings read.
 async function writeReports(
   touchedBy: string[],
   waitMs: number,
@@ -370,11 +381,17 @@ async function writeReports(
   declined: Exclude<CoarseVerdict, string> | undefined,
 ): Promise<{ data: IndexingFinding[]; writes: WriteReport[] } | Refusal> {
   let deadline = waitMs > 0 ? Date.now() + waitMs : undefined;
-  let inTime = <T>(work: Promise<T>): Promise<T | undefined> =>
+  let withinWait = <T>(work: Promise<T>): Promise<T | undefined> =>
     deadline === undefined ? work : byDeadline(work, deadline);
+  let indexingWaitMs = waitMs - findingsShareOf(waitMs);
   let outcomes: WriteIndexOutcome[];
   if (declined) {
-    let verdict = await ownWriteOutcomes(touchedBy, waitMs, clearance, host);
+    let verdict = await ownWriteOutcomes(
+      touchedBy,
+      indexingWaitMs,
+      clearance,
+      host,
+    );
     if (verdict === 'not-theirs') {
       return aclRefusal(clearance, declined);
     }
@@ -383,7 +400,7 @@ async function writeReports(
     }
     outcomes = verdict;
   } else {
-    outcomes = await host.writeIndexOutcomes(touchedBy, waitMs);
+    outcomes = await host.writeIndexOutcomes(touchedBy, indexingWaitMs);
   }
   let indexedURLs = [
     ...new Set(
@@ -392,16 +409,16 @@ async function writeReports(
       ),
     ),
   ].sort();
-  let found = await inTime(findings(host, indexedURLs));
+  let findingsRead = await withinWait(findings(host, indexedURLs));
   let readable =
-    declined && found
-      ? await inTime(
+    declined && findingsRead
+      ? await withinWait(
           readablePaths(
             [
               ...indexedURLs,
-              ...found.map(findingURL),
-              ...found.flatMap(depsOf),
-              ...found.flatMap(errorIdOf),
+              ...findingsRead.map(findingURL),
+              ...findingsRead.flatMap(depsOf),
+              ...findingsRead.flatMap(errorIdOf),
             ],
             clearance,
             declined,
@@ -409,8 +426,8 @@ async function writeReports(
           ),
         )
       : undefined;
-  let data: IndexingFinding[] = found ?? [];
-  if (found === undefined || (declined && readable === undefined)) {
+  let data: IndexingFinding[] = findingsRead ?? [];
+  if (findingsRead === undefined || (declined && readable === undefined)) {
     // The wait ran out before how the indexed writes went could be read.
     outcomes = outcomes.map(
       (outcome): WriteIndexOutcome =>
@@ -518,8 +535,11 @@ async function ownWriteOutcomes(
     return refusal;
   }
   let left = waitMs - (Date.now() - started);
+  // A write not read yet is left out: whose it is isn't known, and a caller
+  // can't make the realm wait on another's write.
   let pending = touchedBy.filter(
-    (_id, index) => outcomes[index].kind === 'pending',
+    (_id, index) =>
+      outcomes[index].kind === 'pending' && !isUnreadWrite(outcomes[index]),
   );
   if (pending.length > 0 && left > 0) {
     let again = await host.writeIndexOutcomes(pending, left);
