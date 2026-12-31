@@ -1048,6 +1048,9 @@ class RowComparer {
       if ('error' in read) {
         throw new Error(read.error.message);
       }
+      if ('unsupported' in read) {
+        throw new Error(read.unsupported);
+      }
       return read.definition;
     };
     let sourceOf = (id: string, resource: LooseCardResource): CardSource => ({

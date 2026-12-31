@@ -13,6 +13,10 @@ import {
   extractFileReferenceUrls,
 } from '../bfm-card-references.ts';
 import type { CodeRef } from '../code-ref.ts';
+import {
+  MAPPED_PACKAGE_PREFIXES,
+  PACKAGES_FAKE_ORIGIN,
+} from '../host-package-names.ts';
 import { internalKeyOf } from '../internal-key.ts';
 import {
   computeSkillSetContentToc,
@@ -221,11 +225,15 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
     isComponent: ({ specType }) => specType === 'component',
     isFile: ({ specType }) => specType === 'file',
     moduleHref: ({ ref }, { base, resolveURL }) => {
-      if (!ref?.module) {
+      let module: string | undefined = ref?.module;
+      if (!module) {
         return undefined;
       }
+      if (MAPPED_PACKAGE_PREFIXES.some((prefix) => module.startsWith(prefix))) {
+        return `${PACKAGES_FAKE_ORIGIN}${module}`;
+      }
       try {
-        return resolveURL(ref.module, base)?.href;
+        return resolveURL(module, base)?.href;
       } catch {
         return undefined;
       }

@@ -114,6 +114,7 @@ interface Realms {
   readAt: number;
   // By URL, as `RealmPaths.innermost` looks for them.
   owned: Map<string, { realmURL: string; ownerUserId: string }>;
+  origins: Set<string>;
   // What has been worked out from them so far, by realm, module or both.
   contexts: Map<string, Promise<OwningRealm | undefined>>;
   permissions: Map<string, Promise<RealmPermissions>>;
@@ -233,9 +234,10 @@ export class RealmModules {
   //
   // TODO: this assumes one realm server (ADR 004 §1.9). A module in a realm on
   // another server is taken for one that no realm holds, so a definition that
-  // builds on it is rejected. Such a module must be read as the owner of the
-  // realm that imports it, as `CachingDefinitionLookup` does, since this
-  // server can't act as the owner of a realm it doesn't serve.
+  // builds on it is rejected, and so is a card of a type in it. Such a module
+  // must be read as the owner of the realm that imports it, as
+  // `CachingDefinitionLookup` does, since this server can't act as the owner of
+  // a realm it doesn't serve.
   async owningRealm(moduleURL: string): Promise<OwningRealm | undefined> {
     let identifier = this.#args.virtualNetwork.unresolveURL(moduleURL);
     let realms = await this.#currentRealms();
@@ -247,6 +249,13 @@ export class RealmModules {
       await this.#realmsReadAfter(this.#runStartedAt),
       identifier,
     );
+  }
+
+  // Whether a module that no realm here holds is at an origin none of them is
+  // at. It may then exist on another server, where a tab reads it.
+  async isElsewhere(moduleURL: string): Promise<boolean> {
+    let { origins } = await this.#currentRealms();
+    return !origins.has(new URL(moduleURL).origin);
   }
 
   async #owningRealmIn(
@@ -585,6 +594,7 @@ export class RealmModules {
           { realmURL, ownerUserId: owner_user_id },
         ]),
       ),
+      origins: new Set(rows.map(({ realm_url }) => new URL(realm_url).origin)),
       contexts: new Map(),
       permissions: new Map(),
       isArchived: new Map(),
@@ -1197,7 +1207,9 @@ export class NodeDefinitions {
       },
     });
     if (!moduleURL || !realm) {
-      return notFound(`${module} not found`, false);
+      return moduleURL && (await this.#modules.isElsewhere(moduleURL))
+        ? { built: false, unsupported: 'non-realm-definition' }
+        : notFound(`${module} not found`, false);
     }
     let startedAt = Date.now();
     let generation = this.lookup.definitionGeneration();

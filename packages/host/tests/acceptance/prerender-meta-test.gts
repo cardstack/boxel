@@ -281,6 +281,20 @@ module('Acceptance | prerender | meta', function (hooks) {
           import { Pet } from './pet';
           export default Pet;
         `,
+        'unknown-icon.gts': `
+          import NoSuchIcon from '@cardstack/boxel-icons/no-such-icon';
+          import { CardDef } from '@cardstack/base/card-api';
+          export class UnknownIcon extends CardDef {
+            static icon = NoSuchIcon;
+          }
+        `,
+        'UnknownIcon/1.json': {
+          data: {
+            meta: {
+              adoptsFrom: { module: '../unknown-icon', name: 'UnknownIcon' },
+            },
+          },
+        },
         'Pet/alias.json': {
           data: {
             attributes: { name: 'Alias' },
@@ -1042,6 +1056,120 @@ module('Acceptance | prerender | meta', function (hooks) {
       testRRI('Person/hassan'),
       'the rendered card is the one the route names',
     );
+  });
+
+  // A card that another one links to is loaded from its index row, which can
+  // hold values that its file no longer has.
+  test('a card an earlier render loaded is indexed as its file has it', async function (assert) {
+    let url = `${testRealmURL}Person/hassan.json`;
+    let source = JSON.stringify({
+      data: {
+        relationships: { friend: { links: { self: './second' } } },
+        meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+      },
+    });
+    let metaOf = async (
+      card: string,
+      renderOptions: RenderRouteOptions,
+      nonce: number,
+    ): Promise<PrerenderMeta> => {
+      (globalThis as any).__boxelCardRenderData = {
+        url,
+        source,
+        realmURL: testRealmURL,
+        lastModified: Date.parse('2026-01-02T03:04:05Z'),
+      };
+      await visit(
+        customRenderPath(card, { ...renderOptions, cardRender: true }, nonce) +
+          '/meta',
+      );
+      let { value } = await capturePrerenderResult('textContent');
+      return JSON.parse(value);
+    };
+
+    let fresh = await metaOf(url, { clearCache: true }, 1);
+    let jade = await metaOf(
+      `${testRealmURL}Person/jade.json`,
+      { clearCache: true },
+      2,
+    );
+    assert.strictEqual(
+      jade.searchDoc?.friend?.name,
+      'Hassan',
+      'the earlier render loads the card from its row',
+    );
+    let loaded = await metaOf(url, {}, 3);
+
+    assert.strictEqual(loaded.diagnostics?.cardSourceFrom, 'stash');
+    assert.strictEqual(loaded.searchDoc?.name, undefined);
+    assert.strictEqual(loaded.searchDoc?.pets, null);
+    assert.strictEqual(loaded.searchDoc?.friend?.name, 'second');
+    assert.deepEqual(loaded.searchDoc, fresh.searchDoc);
+    assert.deepEqual(loaded.serialized, fresh.serialized);
+  });
+
+  for (let { relation, module, name } of [
+    { relation: 'the parent of its old type', module: 'pet', name: 'Pet' },
+    { relation: 'an unrelated type', module: 'person', name: 'Person' },
+  ]) {
+    test(`a card whose file now names ${relation} is indexed as that type`, async function (assert) {
+      let url = `${testRealmURL}Pet/paper.json`;
+      let metaOf = async (
+        card: string,
+        options: RenderRouteOptions,
+        nonce: number,
+      ) => {
+        await visit(customRenderPath(card, options, nonce) + '/meta');
+        let { value } = await capturePrerenderResult('textContent');
+        return JSON.parse(value) as PrerenderMeta;
+      };
+      let hassan = await metaOf(
+        `${testRealmURL}Person/hassan.json`,
+        { clearCache: true, cardRender: true },
+        1,
+      );
+      assert.strictEqual(
+        hassan.searchDoc?.pets?.[2]?.name,
+        'Paper',
+        'the earlier render loads the card from its row',
+      );
+      (globalThis as any).__boxelCardRenderData = {
+        url,
+        source: JSON.stringify({
+          data: {
+            attributes: { name: 'Paper' },
+            meta: { adoptsFrom: { module: `../${module}`, name } },
+          },
+        }),
+        realmURL: testRealmURL,
+        lastModified: Date.parse('2026-01-02T03:04:05Z'),
+      };
+      let paper = await metaOf(url, { cardRender: true }, 2);
+      assert.strictEqual(paper.diagnostics?.cardSourceFrom, 'stash');
+      assert.strictEqual(paper.searchDoc?._cardType, name);
+      assert.strictEqual(paper.types?.[0], `${testRealmURL}${module}/${name}`);
+    });
+  }
+
+  // The icon server answers 403, not 404, for a file it doesn't have.
+  test('a card whose icon does not exist is indexed with the fallback icon', async function (assert) {
+    let refused = 0;
+    getService('network').mount(
+      async (request: Request) => {
+        if (!request.url.endsWith('/icons/no-such-icon.js')) {
+          return null;
+        }
+        refused++;
+        return new Response('Forbidden', { status: 403 });
+      },
+      { prepend: true },
+    );
+    await visit(renderPath(`${testRealmURL}UnknownIcon/1.json`, '/meta'));
+    let { status, value } = await capturePrerenderResult('textContent');
+    assert.true(refused > 0, 'the icon was refused');
+    assert.strictEqual(status, 'ready');
+    let meta: PrerenderMeta = JSON.parse(value);
+    assert.strictEqual(meta.searchDoc?._cardType, 'UnknownIcon');
   });
 
   test('a stash naming a different card is ignored and the render fetches', async function (assert) {

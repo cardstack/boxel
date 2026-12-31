@@ -331,7 +331,9 @@ SELECT s.node_row->'instance'->'search_doc'->'<field>' AS node, i.search_doc->'<
 
 These mismatches aren't faults of the Node indexer:
 
-- A difference marked `nullVersusAbsent` where the browser holds the `null`. The card's file has no such key, so the browser took the field from somewhere other than the file. No search tells the two apart.
+- A difference marked `nullVersusAbsent` where the browser holds the `null`. The card's file has no such key, so the browser took the field from somewhere other than the file. No search tells the two apart. The render route clears what a tab already held of a card before it reads the card's file (`fromFile` in `card-api`), so on a row rendered since, look for another way in: a value the file no longer has could reach the index the same way.
+- A card the browser fails with a 401 and Node indexes, when it links to a card its realm's owner may not read. The tab fails the whole card. Node takes the link for a broken one, whose value is only the `id` that the card's own file has.
+- A card the browser fails (`error_doc`) and Node indexes, when the tab can't load the card's module: a template that doesn't compile, a name that an import doesn't export, `static icon of X is undefined`. Node never runs the module, so it indexes the card's data. It is the `browser-error` of the definitions, seen on a card.
 - A linked file or card only the browser's `deps` list, when a formula falls back to it, as `this.thumbnail?.url ?? this.heroImage?.url` does. While the link it prefers is still loading, the formula reads the fallback, and that read stays in the `deps`.
 - A file row whose first type is a parent of the Node row's, such as `RasterImageDef` for a `.png`. The type's own extractor failed in the tab, often because the realm server answered the tab's read of the file with a 5xx, and the parent's was used. The row records no error. The index job's worker log does: `extractor fallback while indexing file <path>: <error>`.
 

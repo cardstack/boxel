@@ -148,7 +148,8 @@ export class DefinitionInspector {
   ) {
     let context: ResolverContext = {
       lookupModule,
-      // Neither an icon nor a lowered operation rejects a definition.
+      // An icon rejects no definition. A lowered operation can, when it names a
+      // field Node left out of another definition, and that isn't reported.
       lookupIconModuleIR: async () => 'missing',
       lowerOperations: async () => ({ operations: {} }),
     };
@@ -518,11 +519,34 @@ class DefinitionResolver {
     if (Object.keys(declarations).length === 0) {
       return undefined;
     }
+    let others = new Map<Shape, CodeRef>();
     let { operations } = await this.#context.lowerOperations(declarations, {
       definition: shape.definition,
-      lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
+      lookupDefinition: async (codeRef) => {
+        let found = await this.#lookupShape(codeRef);
+        if (typeof found === 'object' && 'lineage' in found) {
+          others.set(found, codeRef);
+          return found.definition;
+        }
+        return found;
+      },
       identifyCard: (def) => classes.get(def),
     });
+    // When an operation is invalid, it may be because it names a field that
+    // Node left out of another definition, so that definition's reasons for
+    // leaving fields out are passed on. This also rejects some definitions
+    // whose operations a tab finds invalid too.
+    if (Object.values(operations).some(({ invalid }) => invalid)) {
+      for (let [other, codeRef] of others) {
+        let own = new ReasonList();
+        await this.#addReasons(other, own);
+        own.list = own.list.filter(
+          ({ field }) =>
+            field === undefined || !(field in other.definition.fields),
+        );
+        reasons.addThrough(codeRef, own);
+      }
+    }
     return operations;
   }
 
@@ -573,15 +597,16 @@ class DefinitionResolver {
   // The fields of another type, for lowering to check a path against. A type
   // that can't be resolved makes every path through it an issue on the
   // operation, as it does when a tab lowers it.
-  async #lookupDefinition(codeRef: CodeRef): Promise<Definition | undefined> {
+  async #lookupShape(
+    codeRef: CodeRef,
+  ): Promise<Shape | Definition | undefined> {
     try {
       let target = await this.#targetOf(codeRef);
       if (target?.kind === 'base-def') {
         return baseDefDefinition();
       }
       return target?.kind === 'class'
-        ? (await this.#shapeOf(await this.#graph.lineage(target), codeRef))
-            .definition
+        ? await this.#shapeOf(await this.#graph.lineage(target), codeRef)
         : undefined;
     } catch (error) {
       if (error instanceof ResolutionFailure) {
