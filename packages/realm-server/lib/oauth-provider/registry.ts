@@ -61,7 +61,11 @@ export { MCP_RESOURCE_PATH };
 // it under: the procedure it serves, or for a route that serves none, the
 // name below it is declared under (§1.3). A scope maps only what boxel-cli
 // calls and a realm's reads; every other route refuses its tokens, so a route
-// added later refuses them until it is mapped here (§1.3). None of key
+// added later under a name of its own refuses them until it is mapped here
+// (§1.3). A route added under a name already mapped, by serving a mapped
+// procedure at another path or by declaring a mapped name, is admitted with
+// no change here: `oauth-provider-route-reach.json` lists it, and a review of
+// that list's diff is what catches it. None of key
 // management, a secure-session route, a route that mints a token or a signed
 // URL, or a realm's permissions is mapped, nor may ever be (§1.6), but for
 // `/_oauth-sign-in-token`, behind its own scope (below): the realm's

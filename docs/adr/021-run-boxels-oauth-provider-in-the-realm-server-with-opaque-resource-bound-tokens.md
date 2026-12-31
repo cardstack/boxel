@@ -113,8 +113,11 @@ its scopes, what consent says for each, the kinds of client it accepts
 MUST be the issuer followed by the resource's path, with no trailing slash.
 
 A controller MUST refuse an OAuth token on a route its entry doesn't map to
-one of the token's scopes, so a route added later refuses OAuth tokens until
-an entry maps it. An entry MUST name a route by the name its router
+one of the token's scopes, so a route added later under a name of its own
+refuses OAuth tokens until an entry maps it. A route registered under a name
+an entry already maps is admitted with it, so a test MUST list every
+registered route each scope reaches, and a change to that list MUST be
+reviewed with the change that causes it. An entry MUST name a route by the name its router
 registers it under, and say whether the realm or the realm server registers
 it: a route that serves a procedure by its descriptor's name (ADR 055 §1.2),
 and any other route by the name it is declared with. A controller MUST match

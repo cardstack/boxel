@@ -74,7 +74,7 @@ import {
   OAUTH_SIGN_IN_TOKEN_ROUTE_NAME,
   type OAuthRoute,
 } from '../lib/oauth-provider/registry.ts';
-import { routeNameOf } from '../lib/route-guards.ts';
+import { describeRoutes, routeNameOf } from '../lib/route-guards.ts';
 import type Router from '@koa/router';
 import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
 import { SCOPED_CSS_SERVING_PREFIX } from '@cardstack/runtime-common/scoped-css';
@@ -1740,6 +1740,33 @@ module(basename(import.meta.filename), function (hooks) {
     // A guard reads a route's name from the first route registered for the
     // request's method and the path the router matched (`routeNameOf`), so
     // two routes registered for both would share the first one's name.
+    // A scope admits every route registered under a name it maps, so a route
+    // that takes a mapped name must be checked as the others under it are.
+    test('come by server routes that share a name only behind the same guards', async function (assert) {
+      let guardsByName = new Map<string, Set<string>>();
+      for (let middleware of started!.app.middleware) {
+        let router = (middleware as { router?: Router }).router;
+        if (!router) {
+          continue;
+        }
+        for (let route of describeRoutes(router)) {
+          if (!route.name) {
+            continue;
+          }
+          let guards = guardsByName.get(route.name.name) ?? new Set();
+          guards.add(JSON.stringify(route.guards));
+          guardsByName.set(route.name.name, guards);
+        }
+      }
+      for (let [name, guards] of guardsByName) {
+        assert.strictEqual(
+          guards.size,
+          1,
+          `${name}: one guard chain (${[...guards].join(' vs ')})`,
+        );
+      }
+    });
+
     test('come by one server route for each method and path', async function (assert) {
       let registered = new Map<string, unknown>();
       let shared: string[] = [];

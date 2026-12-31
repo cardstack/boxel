@@ -257,7 +257,7 @@ export async function clearRealmCall(
       // (so health checks don't read an archived realm as down) and
       // `_session` (so authentication still works). A call passes by the
       // dispatch that answers it, not by its path (see
-      // `RouteFacts.operationalEndpoint`), and a bare health probe that
+      // `RouteFacts.posture.operationalEndpoint`), and a bare health probe that
       // sends no `Accept` header passes too. The archive-management endpoints
       // live on the realm SERVER router and never reach this boundary, so
       // they stay reachable.

@@ -4199,8 +4199,8 @@ export type RequestContext = {
 };
 
 // What the realm's Clear reads of the route that answers a call: its name,
-// the route it came by, and the flags its posture generates, such as whether
-// it consumes the realm ACL's recorded outcome. The HTTP side reads them from
+// the route it came by, and its posture, such as whether it consumes the
+// realm ACL's recorded outcome. The HTTP side reads them from
 // the route it chose, before Clear; `/mcp` from the operation's posture.
 export interface RouteFacts {
   // The name the route that answers declares in its descriptor (see
