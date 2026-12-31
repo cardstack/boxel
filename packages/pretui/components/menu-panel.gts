@@ -280,6 +280,9 @@ export class MenuPanel extends Component<MenuPanelSignature> {
           );
           font-family: var(--font-sans);
           font-size: var(--text-ui-md, 12.5px);
+          /* the panel stays inside its caller in the DOM, so a caller's
+             nowrap would reach the rows and stop them wrapping */
+          white-space: normal;
           opacity: 1;
           transform: none;
           transition:
@@ -381,7 +384,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
           justify-content: center;
           inline-size: 1rem;
           block-size: 1lh;
-          margin-inline-end: var(--boxel-sp-xs);
+          margin-inline-end: var(--boxel-sp-2xs);
         }
         .pretui-menuimage {
           inline-size: 1rem;

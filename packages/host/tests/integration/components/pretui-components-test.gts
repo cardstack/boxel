@@ -612,6 +612,35 @@ module('Integration | pretui components', function (hooks) {
       .hasStyle({ color: 'rgb(255, 255, 255)' });
   });
 
+  test('a long Menu label wraps inside the panel where the caller sets nowrap', async function (assert) {
+    let noop = () => {};
+    let label = 'example-site.example.com/with/a/long/path/to/one/page';
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          {{! template-lint-disable no-inline-styles }}
+          <div style='white-space: nowrap'>
+            <Menu
+              @open={{true}}
+              @items={{array (hash label=label onSelect=noop)}}
+            >
+              <:trigger>
+                <Button>Actions</Button>
+              </:trigger>
+            </Menu>
+          </div>
+        </template>
+      },
+    );
+
+    let panel = document.querySelector('[data-test-pretui-menu-panel]')!;
+    assert.strictEqual(
+      panel.scrollWidth,
+      panel.clientWidth,
+      'nothing runs past the panel',
+    );
+  });
+
   test("a destructive Menu item takes the theme's -ink in light and dark", async function (assert) {
     let noop = () => {};
     await renderComponent(
