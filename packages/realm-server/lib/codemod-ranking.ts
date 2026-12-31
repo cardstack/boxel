@@ -15,10 +15,10 @@ import {
   hasExecutableExtension,
 } from '@cardstack/runtime-common/executable-extensions';
 import {
-  isPastLimit,
   parseModuleIR,
   parseProgram,
 } from '@cardstack/runtime-common/module-ir/parse';
+import { isPastLimit } from '@cardstack/runtime-common/syntax-nesting';
 import type { Span } from '@cardstack/runtime-common/module-ir/types';
 import { rri } from '@cardstack/runtime-common/realm-identifiers';
 import {
@@ -84,8 +84,8 @@ export interface CodemodRanking {
     matched: number;
     heldBack: number;
   };
-  // Modules a row or a comparison with the catalog needed that nest too deeply
-  // for the parser. They count as missing.
+  // Modules a row or a comparison with the catalog needed that are too
+  // large or nest too deeply for the parser. They count as missing.
   tooDeep: number;
   codes: ({ code: BlockerCode } & Weight)[];
   // The methods, globals and constructors with no translation.
@@ -248,7 +248,7 @@ export function rankingMarkdown(
       `- Rows held back: ${share(rows.heldBack)}`,
       ...Object.entries({
         ...notRead,
-        'modules nested too deeply to parse': ranking.tooDeep,
+        'modules too large or nested too deeply to parse': ranking.tooDeep,
       }).map(([gap, n]) => `- Not read, ${gap}: ${n}`),
     ].join('\n'),
     '## Reason codes',
@@ -598,7 +598,7 @@ const NAMED_CODES = new Set<BlockerCode>([
 
 class Modules {
   #realms: RankedRealm[];
-  // How many modules couldn't be parsed because they nest too deeply.
+  // How many modules were too large or nested too deeply to parse.
   tooDeep = 0;
   #parsed = new Map<string, Promise<Module | 'missing'>>();
   #catalogTexts: Promise<Set<string>> | undefined;

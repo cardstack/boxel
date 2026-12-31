@@ -1,6 +1,7 @@
 import { computeContentHash } from '../content-hash.ts';
 import type { SharedTests } from '../helpers/index.ts';
-import { isPastLimit, parseModuleIR } from '../module-ir/parse.ts';
+import { parseModuleIR } from '../module-ir/parse.ts';
+import { isPastLimit } from '../syntax-nesting.ts';
 import type {
   ClassIR,
   FieldIR,
@@ -2547,6 +2548,15 @@ export class Marked extends Mixin(CardDef) {
 import './side-effect';
 export * from "../b";
 const load = () => import('./lazy');
+const named = () => import(/* webpackChunkName: "chunk" */ './chunk');
+const all = { ...import('./spread') };
+import /* a */ { b } from // b
+  './comments';
+import qr from 'https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm';
+import dom from 'https://esm.sh/react-dom@18.2.0?deps=react@18.2.0,scheduler@0.23.0';
+import spaced from './my%20module';
+import internal from '#internal';
+const text = "nothing can be imported from '//'";
 export class Invoice extends CardDef {}
 `;
     let small = await parseModuleIR('https://realm/bundle.ts', imports);

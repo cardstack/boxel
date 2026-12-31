@@ -402,6 +402,8 @@ class JobDefinitionParity {
         for (let [name, stored] of await readVerdicts(dbAdapter, node)) {
           if (stored.reasons.includes('node-error')) {
             untrusted.set(name, 'mismatch');
+          } else if (stored.reasons.includes('module-past-limit')) {
+            untrusted.set(name, 'rejected');
           }
         }
       } else if (node) {
@@ -508,14 +510,17 @@ async function checkAndRecordRows(
         error,
       ),
   };
-  let chunks = await batchesToCheck(urls, { dbAdapter, realmURL });
+  let chunks = batchesToCheck(urls, { dbAdapter, realmURL });
+  let next = chunks.next();
   let nextReads:
-    | Promise<{ earlyReads: EarlyReads; isFromDisk: boolean }>
+    | Promise<{ earlyReads?: EarlyReads; isFromDisk: boolean }>
     | undefined;
-  for (let [i, chunk] of chunks.entries()) {
-    if (!beforeEach()) {
+  for (;;) {
+    let { value: chunk } = await next;
+    if (!chunk || !beforeEach()) {
       break;
     }
+    let following: typeof next | undefined;
     let startedAt = Date.now();
     let reader = await makeReader();
     let { earlyReads, isFromDisk } = (await nextReads) ?? {};
@@ -531,17 +536,21 @@ async function checkAndRecordRows(
       // The next chunk's first files are read while this one's rows are
       // compared, so that its first visit doesn't wait for a whole read.
       onFilesRead() {
-        let next = chunks[i + 1];
-        if (next) {
-          nextReads = makeReader().then(async (reader) => ({
-            earlyReads: await startReading(next, { ...context, reader }),
+        following = chunks.next();
+        nextReads = Promise.all([following, makeReader()]).then(
+          async ([{ value: urls }, reader]) => ({
+            earlyReads:
+              urls && (await startReading(urls, { ...context, reader })),
             isFromDisk: reader !== overHTTP,
-          }));
-          // The next chunk hears of it.
-          nextReads.catch(() => {});
-        }
+          }),
+        );
+        // The next chunk hears of it.
+        nextReads.catch(() => {});
       },
     });
+    next = following ?? chunks.next();
+    // Whatever ends the job first, the next chunk hears of it.
+    next.catch(() => {});
     done.checkMs += Date.now() - startedAt;
     done.failed += failed;
     // Made once the snapshot is closed, since it can wait on a tab for minutes.

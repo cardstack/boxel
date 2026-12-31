@@ -66,7 +66,7 @@ import {
   readCommittedRows,
   readGenerations,
   readIndexedModules,
-  readRowChars,
+  readFileChars,
   rowsOfVisit,
   type CommittedIndexRow,
   type CommittedRows,
@@ -107,7 +107,8 @@ export type RowCheckReason =
   | 'failed-formula'
   // The Node indexer can't compute a type the card needs.
   | 'definition-rejected'
-  // The row's documents are too long to compare in a worker's memory.
+  // The documents of the file's rows are too long to compare in a worker's
+  // memory.
   | 'row-too-large';
 
 export interface RowCheck {
@@ -195,40 +196,34 @@ const MAX_BATCH_FILES = 50;
 // heap. A file whose rows are longer has a batch of its own.
 const MAX_BATCH_CHARS = 4_000_000;
 
-// Files whose rows are measured in one query.
-const MEASURED_AT_ONCE = 500;
-
 // The given files, in order, in batches for `checkRows` that each fit in memory.
-export async function batchesToCheck(
+// Rows can grow while a job runs, so they are measured only as it gets to them.
+export async function* batchesToCheck(
   urls: readonly string[],
   { dbAdapter, realmURL }: Pick<RowCheckContext, 'dbAdapter' | 'realmURL'>,
-): Promise<string[][]> {
-  let batches: string[][] = [];
-  let batchChars = 0;
-  for (let i = 0; i < urls.length; i += MEASURED_AT_ONCE) {
-    let measured = urls.slice(i, i + MEASURED_AT_ONCE);
-    let sizes = await readRowChars(
+): AsyncGenerator<string[], undefined> {
+  for (let i = 0; i < urls.length; i += MAX_BATCH_FILES) {
+    let files = urls.slice(i, i + MAX_BATCH_FILES);
+    let sizes = await readFileChars(
       dbAdapterQuerier(dbAdapter),
       realmURL,
-      measured,
+      files,
     );
-    for (let url of measured) {
+    let batch: string[] = [];
+    let batchChars = 0;
+    for (let url of files) {
       let chars = sizes.get(url) ?? 0;
-      let batch = batches.at(-1);
-      if (
-        !batch ||
-        batch.length === MAX_BATCH_FILES ||
-        batchChars + chars > MAX_BATCH_CHARS
-      ) {
+      if (batch.length > 0 && batchChars + chars > MAX_BATCH_CHARS) {
+        yield batch;
         batch = [];
-        batches.push(batch);
         batchChars = 0;
       }
       batch.push(url);
       batchChars += chars;
     }
+    yield batch;
   }
-  return batches;
+  return undefined;
 }
 
 interface FileToVisit {

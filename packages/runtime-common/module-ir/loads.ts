@@ -66,11 +66,13 @@ export function readLoads(
 // The specifiers in the source of a module that is too large to parse. It takes
 // text that only looks like an import, such as one in a string, for one too: a
 // dependency too many re-indexes a card for nothing, and one missing leaves it
-// stale.
+// stale. It leaves out only what could never be resolved.
 export function scanLoads(source: string, hasTemplates: boolean): string[] {
   let loads = new Set<string>();
   for (let [, , specifier] of source.matchAll(IMPORT_TEXT)) {
-    loads.add(specifier);
+    if (URL.canParse(specifier, 'https://realm/')) {
+      loads.add(specifier);
+    }
   }
   if (hasTemplates) {
     TEMPLATE_EXPRESSION_MODULES.forEach((module) => loads.add(module));
@@ -81,9 +83,15 @@ export function scanLoads(source: string, hasTemplates: boolean): string[] {
   return [...loads];
 }
 
+// White space and comments. Their number and length are bounded, so that text
+// with thousands of unclosed comments isn't read to its end for each.
+const GAP = String.raw`\s*(?:(?:\/\/[^\n]{0,500}\n|\/\*(?:[^*]|\*(?!\/)){0,500}\*\/)\s*){0,8}`;
+
 // `import './x'`, `import('./x')`, and the `from './x'` of an import or export.
-const IMPORT_TEXT =
-  /(?<![\w$.])(?:from|import)\s*(?:\(\s*)?(["'])([\w@./][\w@./:?=&~-]*)\1/g;
+const IMPORT_TEXT = new RegExp(
+  String.raw`(?<![\w$])(?:from|import)${GAP}(?:\(${GAP})?(["'])([^"'\\\n]+)\1`,
+  'g',
+);
 
 // Whether a declaration names something and all of it is types, so compiling
 // removes the whole declaration. `import {} from './x'` still loads './x'.

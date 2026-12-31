@@ -237,7 +237,8 @@ export class ModuleGraph {
   #imports = new Map<string, Promise<string[]>>();
   #importGraphs = new Map<string, Promise<ReadonlySet<string>>>();
   #parsed = new ParsedModules();
-  #lastSchema: Promise<unknown> = Promise.resolve();
+  #lastBody: Promise<unknown> = Promise.resolve();
+  #schemasInProgress = 0;
 
   constructor(context: ModuleGraphContext) {
     this.#context = context;
@@ -274,11 +275,15 @@ export class ModuleGraph {
       return known.modules;
     }
     let read = new Map<string, IRMark>();
-    // One at a time: each holds the syntax trees of the modules its type's code
-    // reaches, and a card can link to dozens of types that reach most of a realm.
-    let schema = this.#lastSchema.then(() => this.#schemaOf(ref, read));
-    this.#lastSchema = schema.catch(() => {});
-    let modules = await schema;
+    let modules: Set<string>;
+    this.#schemasInProgress++;
+    try {
+      modules = await this.#schemaOf(ref, read);
+    } finally {
+      if (--this.#schemasInProgress === 0) {
+        this.#parsed = new ParsedModules();
+      }
+    }
     if (knownSchemas) {
       // Moved to the end, so that the first key is the oldest.
       knownSchemas.delete(key);
@@ -361,20 +366,27 @@ export class ModuleGraph {
       }
       let module = classes.withSource(ir);
       for (let { start, end } of javaScriptBodiesOf(cls)) {
-        // A translator holds every module it reads, so each body has its own.
-        let translator = new HelperTranslator(
-          lookup,
-          [],
-          undefined,
-          this.#parsed,
-        );
-        await translator.translateComputeVia(
-          module.source.slice(start, end),
-          module,
-        );
+        await this.#translate(module.source.slice(start, end), module, lookup);
       }
     }
     return modules;
+  }
+
+  // Translates one body at a time, whatever type it is of: a translator holds the
+  // syntax of every module the body's code reaches, and a card can link to dozens
+  // of types that reach most of a realm. The modules are shared from one body to
+  // the next, and let go of once no schema is being worked out.
+  async #translate(body: string, module: ModuleSource, lookup: LookupModule) {
+    let translated = this.#lastBody.then(() =>
+      new HelperTranslator(
+        lookup,
+        [],
+        undefined,
+        this.#parsed,
+      ).translateComputeVia(body, module),
+    );
+    this.#lastBody = translated.catch(() => {});
+    await translated;
   }
 
   // The given modules and every one they import, directly or not, whatever the

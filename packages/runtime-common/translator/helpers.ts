@@ -8,7 +8,7 @@ import {
   PlatformNames,
 } from '../module-ir/platform-names.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
-import { estimatedNodes } from '../syntax-nesting.ts';
+import { estimatedNodes, MAX_MODULE_NODES } from '../syntax-nesting.ts';
 import type { ModuleIR, Ref } from '../module-ir/types.ts';
 import {
   isInTemplate,
@@ -742,9 +742,9 @@ export class HelperTranslator {
   }
 }
 
-// How many nodes the modules a `ParsedModules` keeps may have between them. A
-// node takes about 800 bytes.
-const MAX_KEPT_NODES = 100_000;
+// How many nodes the modules a `ParsedModules` keeps may have between them, which
+// is enough for any one module.
+const MAX_KEPT_NODES = MAX_MODULE_NODES;
 
 // Modules parsed for translators that are made one after another, each let go of
 // before the next. It keeps the last ones read, so that few are parsed twice,
@@ -755,21 +755,23 @@ export class ParsedModules {
   #nodes = 0;
 
   read(module: ModuleSource): Promise<HelperModule> {
-    let kept = this.#kept.get(module.ir) ?? {
-      read: readHelperModule(module),
-      nodes: estimatedNodes(module.source),
-    };
-    this.#drop(module.ir);
-    this.#kept.set(module.ir, kept);
-    this.#nodes += kept.nodes;
-    kept.read.catch(() => this.#drop(module.ir));
+    let { ir, source } = module;
+    let kept = this.#kept.get(ir);
+    // A module that doesn't parse has no syntax to hold.
+    let nodes = kept?.nodes ?? (ir.parseError ? 0 : estimatedNodes(source));
+    this.#drop(ir);
+    // Before the module is parsed, so that both aren't held at once.
     for (let oldest of this.#kept.keys()) {
-      if (this.#nodes <= MAX_KEPT_NODES) {
+      if (this.#nodes + nodes <= MAX_KEPT_NODES) {
         break;
       }
       this.#drop(oldest);
     }
-    return kept.read;
+    let read = kept?.read ?? readHelperModule(module);
+    this.#kept.set(ir, { read, nodes });
+    this.#nodes += nodes;
+    read.catch(() => this.#drop(ir));
+    return read;
   }
 
   #drop(ir: ModuleIR) {

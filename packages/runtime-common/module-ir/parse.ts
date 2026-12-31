@@ -8,6 +8,8 @@ import {
   MAX_MODULE_NESTING,
   MAX_MODULE_NODES,
   nestsDeeperThan,
+  TOO_DEEP_MESSAGE,
+  TOO_LARGE_MESSAGE,
 } from '../syntax-nesting.ts';
 import { getBabelOptions } from '../babel-options.ts';
 import { computeContentHash } from '../content-hash.ts';
@@ -71,20 +73,7 @@ function hasTemplates(source: string): boolean {
 
 class TooDeep extends Error {}
 
-const TOO_DEEP_MESSAGE = `the module nests more than ${MAX_MODULE_NESTING} levels deep`;
-
 class TooLarge extends Error {}
-
-const TOO_LARGE_MESSAGE = `the module has more than ${MAX_MODULE_NODES} syntax nodes`;
-
-// Whether `ir` is of a module past `MAX_MODULE_NESTING` or `MAX_MODULE_NODES`,
-// which may be valid code that only the limit keeps from being read.
-export function isPastLimit({ parseError }: ModuleIR): boolean {
-  return (
-    parseError?.message === TOO_DEEP_MESSAGE ||
-    parseError?.message === TOO_LARGE_MESSAGE
-  );
-}
 
 function isStackOverflow(error: unknown): boolean {
   return (

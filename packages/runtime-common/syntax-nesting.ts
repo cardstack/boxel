@@ -1,5 +1,7 @@
 import type * as t from '@babel/types';
 
+import type { ModuleIR } from './module-ir/types.ts';
+
 // The module parser, the translator and the BXL parser all recurse into what
 // they read, so how deeply nested a module or a formula they accept would
 // depend on the stack of the thread they run on: a pool thread has four times
@@ -20,30 +22,63 @@ export const MAX_FORMULA_NESTING = 200;
 // modules past it are bundles: a library, or a whole app, built into one file.
 export const MAX_MODULE_NODES = 250_000;
 
+export const TOO_DEEP_MESSAGE = `the module nests more than ${MAX_MODULE_NESTING} levels deep`;
+export const TOO_LARGE_MESSAGE = `the module has more than ${MAX_MODULE_NODES} syntax nodes`;
+
+// Whether `ir` is of a module past `MAX_MODULE_NESTING` or `MAX_MODULE_NODES`,
+// which may be valid code that only the limit keeps from being read.
+export function isPastLimit({ parseError }: ModuleIR): boolean {
+  return (
+    parseError?.message === TOO_DEEP_MESSAGE ||
+    parseError?.message === TOO_LARGE_MESSAGE
+  );
+}
+
 // About how many nodes a module's source parses to, without parsing it: its
-// words and opening brackets. Most code has 0.9 to 1.7 nodes for each, so this
-// mostly errs low, and a module it lets through is counted exactly once parsed.
-// Text in a long string counts too, though it is one node; `+` and `/` are taken
-// as parts of words so that base64 counts as little as it can.
+// words and opening brackets. It mostly errs low, and a module it lets through is
+// counted exactly once parsed. The words of a string or a comment count too, so a
+// module with over a megabyte of prose in one is past the limit. Base64 isn't: it
+// has a `+` or `/` every 32 characters or so, which code has far more often.
 export function estimatedNodes(source: string): number {
   let count = 0;
-  let inWord = false;
+  let wordStart = 0;
+  let joins = 0;
+  // Counts the word that ends before `end`, and each `+` and `/` in it when they
+  // are too close together for base64.
+  let endWord = (end: number) => {
+    let length = end - wordStart;
+    count += (length > joins ? 1 : 0) + (joins * 16 > length ? joins : 0);
+    joins = 0;
+  };
   for (let i = 0; i < source.length; i++) {
     let c = source.charCodeAt(i);
-    let isWord =
-      (c >= 97 && c <= 122) || // a-z
-      (c >= 65 && c <= 90) || // A-Z
-      (c >= 46 && c <= 57) || // . / 0-9
-      c === 95 || // _
-      c === 36 || // $
-      c === 43 || // +
-      c > 127;
-    if ((isWord && !inWord) || c === 40 || c === 91 || c === 123) {
-      count++;
+    if (c === 43 || c === 47) {
+      joins++; // + /
+    } else if (c === 46) {
+      // The dot of a number isn't a node of its own.
+      if (isLetter(source.charCodeAt(i + 1))) {
+        count++;
+      }
+    } else if (!isLetter(c) && !(c >= 48 && c <= 57)) {
+      endWord(i);
+      wordStart = i + 1;
+      if (c === 40 || c === 91 || c === 123) {
+        count++;
+      }
     }
-    inWord = isWord;
   }
+  endWord(source.length);
   return count;
+}
+
+function isLetter(c: number): boolean {
+  return (
+    (c >= 97 && c <= 122) || // a-z
+    (c >= 65 && c <= 90) || // A-Z
+    c === 95 || // _
+    c === 36 || // $
+    c > 127
+  );
 }
 
 // Whether `node` and its descendants are more than `limit` nodes.

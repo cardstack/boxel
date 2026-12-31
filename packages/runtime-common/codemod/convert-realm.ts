@@ -19,8 +19,9 @@ import {
 } from '../definition-resolver/imported-targets.ts';
 import { contains } from '../definition-resolver/reasons.ts';
 import { DefinitionInspector } from '../definition-resolver/resolve.ts';
-import { isPastLimit, parseModuleIR } from '../module-ir/parse.ts';
+import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ClassIR, ModuleIR, Span } from '../module-ir/types.ts';
+import { isPastLimit } from '../syntax-nesting.ts';
 import { HelperTranslator, type ModuleSource } from '../translator/helpers.ts';
 import {
   CODEMOD_MARKER,

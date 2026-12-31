@@ -166,7 +166,7 @@ class ReportView {
             unread.why === 'parse-error'
               ? `Syntax error on line ${unread.line}`
               : unread.why === 'too-deep'
-                ? 'The code is nested too deeply to read'
+                ? 'The code is too large or nested too deeply to read. If the file holds computed fields, move the fields to a smaller file.'
                 : 'File not found',
           file:
             unread.why === 'missing' || unread.why === 'unmapped'

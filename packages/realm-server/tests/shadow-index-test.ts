@@ -1174,17 +1174,22 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     // Makes the search doc of a card's row this many characters longer.
-    async function growRow(card: string, chars: number) {
+    async function growRow(
+      card: string,
+      chars: number,
+      type: 'instance' | 'file' = 'instance',
+    ) {
       await dbAdapter.execute(
         `update boxel_index
             set search_doc = search_doc || jsonb_build_object('big', repeat('x', $2::int))
-          where url = $1 and type = 'instance'`,
-        { bind: [card, chars] },
+          where url = $1 and type = $3`,
+        { bind: [card, chars, type] },
       );
     }
 
-    test('a row too large to check is rejected without stopping the job', async function (assert) {
-      await growRow(mango, 16_000_000);
+    test('a file whose rows are too large to check is rejected without stopping the job', async function (assert) {
+      await growRow(mango, 9_000_000, 'instance');
+      await growRow(mango, 9_000_000, 'file');
       let rows = await checkRowsOf(mango, pair);
       assert.deepEqual(
         rows.map(({ url, verdict, reason }) => [url, verdict, reason]),
@@ -1196,11 +1201,16 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test('files whose rows are large are checked in smaller batches', async function (assert) {
-      let batches = () =>
-        batchesToCheck([mango, pair, `${testRealm}person.gts`], {
-          dbAdapter,
-          realmURL: realm.url,
-        });
+      let batches = async () => {
+        let found: string[][] = [];
+        for await (let batch of batchesToCheck(
+          [mango, pair, `${testRealm}person.gts`],
+          { dbAdapter, realmURL: realm.url },
+        )) {
+          found.push(batch);
+        }
+        return found;
+      };
       assert.deepEqual(await batches(), [
         [mango, pair, `${testRealm}person.gts`],
       ]);
