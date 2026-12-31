@@ -414,11 +414,12 @@ export interface RealmProcedureHost extends MatrixSignIn {
   // against the rows as they stand, or writes nothing and answers the refusal
   // `judge` returns. No other change made through this method runs between the
   // read `judge` is given and the write, on any replica, so a change that
-  // checks what the realm keeps is checked against the rows it replaces. `judge` may
-  // run more than once and must only judge. Once the change is written, tells
-  // whom it concerns: the realm's peers drop what they derived from the rows,
-  // the realm's event room loses a user whose grant was revoked or invites one
-  // newly named, and every affected user hears their set of realms changed.
+  // checks what the realm keeps is checked against the rows it replaces.
+  // `judge` may run more than once and must only judge. Once the change is
+  // written, tells whom it concerns: the realm's peers drop what they derived
+  // from the rows, the realm's event room loses a user whose grant was revoked
+  // or invites one newly named, and every affected user hears their set of
+  // realms changed.
   writePermissions(
     judge: (current: RealmPermissions) => RealmPermissions | Refusal,
   ): Promise<Refusal | undefined>;

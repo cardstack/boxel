@@ -74,6 +74,14 @@ reading a published realm's publish progress MUST be authorized against
 administering the realm it was published from. A `*` or `users` row names no one, so the
 `write` it grants MUST NOT admit administering.
 
+A change an administrator makes to a realm's permissions MUST be refused when
+the realm has an administrator before it and would have none after it. The
+change MUST be judged against the rows as they stand when it is written, so two
+changes made at once cannot each pass a check the other undoes. An operator's
+change, made outside the realm, is not held to this. A person's row counts
+toward this under any well-formed Matrix id, whether or not the id names a
+Boxel account.
+
 The permission check MUST test each level on its own and MUST NOT infer one
 level from another. A grant of `write` MUST include `read`, and every endpoint
 that grants permissions MUST refuse `write` without `read`.
@@ -180,6 +188,14 @@ loads the policy or evaluates a predicate, so a writer editing their own realm
 pays nothing for it [7]. And the permissions stay truthful: if they say a user
 may read a realm, nothing elsewhere takes that away.
 
+A realm keeps an administrator because only an administrator can change its
+permissions, so a realm left with none stays that way until an operator edits
+its rows [12]. An id that names no account still counts [13]. Requiring a
+Boxel account would also refuse handing a realm to a collaborator who has not
+signed in yet, and an id on another homeserver (ADR 004) cannot be checked
+that way at all. The cost is that a mistyped id can be left as a realm's only
+administrator.
+
 ## 3. Considered options
 
 - **Realm-wide permissions, widened by policy grants (chosen).**
@@ -206,6 +222,9 @@ may read a realm, nothing elsewhere takes that away.
   get a different write from one a grant admits, and a type's declaration
   would be unreachable from the host's editor, which saves cards through those
   routes [11].
+- **Count only administrators with a Boxel account.** Handing a realm to
+  someone who has not signed in yet would be refused until they do, and ids on
+  other homeservers would still go unchecked [13].
 - **Roles or groups as subjects.** Membership already lives in the data. A
   policy predicate over a card's fields, such as
   `.teacherIds | any(. == actor())`, expresses it with nothing separate to
@@ -242,6 +261,10 @@ may read a realm, nothing elsewhere takes that away.
 11. Luke Melia, 2026-11-18: a writer the permissions allow and a writer a
     grant admits run the same create, update and delete on every write route,
     the most specific in the card's adoption chain.
+12. #8686: `updatePermissions` refuses a change that leaves the realm with no
+    administrator, and #8724 judges it under a per-realm lock.
+13. Fadhlan Ridhwanallah, 2026-12-31: a well-formed id that names no account
+    still counts as an administrator.
 
 ## 5. Remediation
 

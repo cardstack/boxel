@@ -327,6 +327,27 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(written.length, 1);
     });
 
+    test('a change is judged against the rows the write finds, not an earlier read', async function (assert) {
+      // The realm had a second administrator when the call came in, whose
+      // `write` another change removed before this one is written.
+      const OTHER = '@other:example.test';
+      let { host, written } = realmHost(structuredClone(ROWS));
+      host.realmPermissions = async () => ({
+        ...structuredClone(ROWS),
+        [OTHER]: ['read', 'write'],
+      });
+      let { executed } = await execute(
+        updatePermissions,
+        { body: body({ [ADMIN]: ['read'] }) },
+        host,
+      );
+      assert.strictEqual(
+        refusalOf(executed).message,
+        'the realm must keep at least one administrator: a person whose own permissions include write, or a service account with write on a realm it created under its own name',
+      );
+      assert.strictEqual(written.length, 0, 'nothing was written');
+    });
+
     test('a row stored under a name that is no Matrix id can still be removed', async function (assert) {
       let rows: RealmPermissions = { ...structuredClone(ROWS), mary: ['read'] };
       let { host, written } = realmHost(rows);
