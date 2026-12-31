@@ -91,6 +91,35 @@ export async function removeRealmPermissions(
   ]);
 }
 
+// Prefixed onto the realm URL to form the key of the lock a change to the
+// realm's permission rows holds, so the key cannot coincide with any other
+// advisory lock taken on a realm.
+const PERMISSIONS_LOCK_NAMESPACE = 'realm-permissions:';
+
+// Runs `change` in one transaction holding a lock on the realm's permission
+// rows, so every change that reads the rows and writes them through here runs
+// one at a time per realm, across replicas: each reads the rows the previous
+// one wrote. The lock is a transaction-scoped advisory lock rather than row
+// locks, which would let a change that inserts a row run alongside one that
+// reads the others. SQLite runs every transaction on its one connection, so
+// there is nothing to lock there.
+export async function withRealmPermissionsLock<T>(
+  dbAdapter: DBAdapter,
+  realmURL: URL,
+  change: (q: Querier) => Promise<T>,
+): Promise<T> {
+  return await dbAdapter.withTransaction(async (q) => {
+    if (dbAdapter.kind === 'pg') {
+      await q([
+        'SELECT pg_advisory_xact_lock(hashtextextended(',
+        param(`${PERMISSIONS_LOCK_NAMESPACE}${realmURL.href}`),
+        ', 0))',
+      ] as Expression);
+    }
+    return await change(q);
+  });
+}
+
 export async function insertPermissions(
   dbAdapter: DBAdapter,
   realmURL: URL,

@@ -16,6 +16,7 @@ import {
   waitUntil,
   realmServerTestMatrix,
   realmSecretSeed,
+  grafanaSecret,
 } from '../helpers/index.ts';
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -999,6 +1000,57 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
                 permissions['@bob:localhost']?.includes('write'),
               ),
               `round ${round}: an administrator remains`,
+            );
+          }
+        });
+
+        test('an administrator who drops their own write while an operator removes the other administrator leaves the realm an administrator', async function (assert) {
+          let rows: RealmPermissions = {
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
+          };
+          // One pair can happen to run one after the other, so the test runs
+          // several.
+          for (let round = 0; round < 10; round++) {
+            await insertPermissions(dbAdapter, testRealmURL, rows);
+            let [maryResponse, operatorResponse] = await Promise.all([
+              request
+                .patch('/_permissions')
+                .set('Accept', 'application/vnd.api+json')
+                .set(
+                  'Authorization',
+                  `Bearer ${createJWT(testRealm, '@mary:localhost', rows['@mary:localhost'])}`,
+                )
+                .send({
+                  data: {
+                    id: testRealmHref,
+                    type: 'permissions',
+                    attributes: {
+                      permissions: { '@mary:localhost': ['read'] },
+                    },
+                  },
+                }),
+              request
+                .post(
+                  `/_grafana-remove-realm-user-permission` +
+                    `?realm=${encodeURIComponent(testRealmHref)}` +
+                    `&user=${encodeURIComponent('@bob:localhost')}`,
+                )
+                .set('Authorization', `Bearer ${grafanaSecret}`)
+                .set('Content-Type', 'application/json'),
+            ]);
+            let permissions = await fetchRealmPermissions(
+              dbAdapter,
+              testRealmURL,
+            );
+            assert.strictEqual(
+              operatorResponse.status,
+              200,
+              `round ${round}: the operator's removal succeeds`,
+            );
+            assert.true(
+              Boolean(permissions['@mary:localhost']?.includes('write')),
+              `round ${round}: mary stays an administrator (her PATCH answered ${maryResponse.status})`,
             );
           }
         });

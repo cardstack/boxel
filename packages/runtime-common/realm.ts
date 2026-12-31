@@ -383,6 +383,7 @@ import {
   SESSION_TOKEN_TTL,
   maybeURL,
   insertPermissions,
+  withRealmPermissionsLock,
   maybeHandleScopedCSSRequest,
   SCOPED_CSS_SERVING_PREFIX,
   authorizationMiddleware,
@@ -5839,11 +5840,6 @@ class CodecRedirect extends Error {
     this.location = location;
   }
 }
-
-// Prefixed onto the realm URL to form the key of the lock a change to the
-// realm's permission rows holds, so the key cannot coincide with any other
-// advisory lock taken on a realm.
-const PERMISSIONS_LOCK_NAMESPACE = 'realm-permissions:';
 
 export class Realm {
   #startedUp = new Deferred<void>();
@@ -27730,36 +27726,29 @@ export class Realm {
 
   // Writes the change `judge` makes to the realm's permission rows, and tells
   // whom it concerns. The read `judge` is given, its judgment and the write
-  // run in one transaction holding a lock on the realm's permissions, so the
-  // changes made here to one realm run one at a time across replicas. The lock
-  // is a transaction-scoped advisory lock rather than row locks, which would
-  // let a change that inserts a row run alongside one that reads the others.
-  // SQLite runs every transaction on its one connection, so there is nothing
-  // to lock there.
+  // run under the realm's permissions lock, so `judge` sees the rows any
+  // earlier change wrote.
   async #writePermissions(
     judge: (current: RealmPermissions) => RealmPermissions | Refusal,
   ): Promise<Refusal | undefined> {
     let realmURL = new URL(this.url);
-    let judged = await this.#dbAdapter.withTransaction(async (txQuery) => {
-      if (this.#dbAdapter.kind === 'pg') {
-        await txQuery([
-          'SELECT pg_advisory_xact_lock(hashtextextended(',
-          param(`${PERMISSIONS_LOCK_NAMESPACE}${realmURL.href}`),
-          ', 0))',
-        ] as Expression);
-      }
-      let current = await fetchRealmPermissions(
-        this.#dbAdapter,
-        realmURL,
-        txQuery,
-      );
-      let patch = judge(current);
-      if (isRefusal(patch)) {
-        return patch;
-      }
-      await insertPermissions(this.#dbAdapter, realmURL, patch, txQuery);
-      return { patch, current };
-    });
+    let judged = await withRealmPermissionsLock(
+      this.#dbAdapter,
+      realmURL,
+      async (txQuery) => {
+        let current = await fetchRealmPermissions(
+          this.#dbAdapter,
+          realmURL,
+          txQuery,
+        );
+        let patch = judge(current);
+        if (isRefusal(patch)) {
+          return patch;
+        }
+        await insertPermissions(this.#dbAdapter, realmURL, patch, txQuery);
+        return { patch, current };
+      },
+    );
     if (isRefusal(judged)) {
       return judged;
     }

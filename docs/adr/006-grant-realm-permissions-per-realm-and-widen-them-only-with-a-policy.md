@@ -9,6 +9,7 @@ scope:
   - packages/runtime-common/realm.ts
   - packages/runtime-common/realm-permission-checker.ts
   - packages/runtime-common/db-queries/realm-permission-queries.ts
+  - packages/runtime-common/realm-procedures/procedures/realm-permissions.ts
   - packages/runtime-common/card-operations/gate.ts
   - packages/runtime-common/card-operations/policy*.ts
   - packages/realm-server/handlers/create-realm.ts
@@ -78,7 +79,9 @@ A change an administrator makes to a realm's permissions MUST be refused when
 the realm has an administrator before it and would have none after it. The
 change MUST be judged against the rows as they stand when it is written, so two
 changes made at once cannot each pass a check the other undoes. An operator's
-change, made outside the realm, is not held to this. A person's row counts
+change, made outside the realm, is not held to this, but it MUST take the same
+per-realm lock around its read and write, so an administrator's change made
+alongside it is judged against the rows it leaves. A person's row counts
 toward this under any well-formed Matrix id, whether or not the id names a
 Boxel account.
 
