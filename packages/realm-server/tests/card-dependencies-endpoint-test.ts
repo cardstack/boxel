@@ -65,9 +65,13 @@ module(basename(import.meta.filename), function () {
             result.includes('@cardstack/base/card-api'),
             'card-api is a dependency',
           );
+          assert.true(
+            result.includes(`${testRealmHref}person`),
+            'the module the card adopts from is a dependency, though it has the name of the card',
+          );
           assert.false(
-            result.includes('http://127.0.0.1:4444/person'),
-            'self module is excluded from dependencies',
+            result.includes(`${testRealmHref}person.json`),
+            "the card's own file is not a dependency",
           );
         });
 
@@ -85,9 +89,13 @@ module(basename(import.meta.filename), function () {
             result.includes('@cardstack/base/card-api'),
             'card-api is a dependency',
           );
+          assert.true(
+            result.includes(`${testRealmHref}person`),
+            'the module the card adopts from is a dependency, though it has the name of the card',
+          );
           assert.false(
-            result.includes('http://127.0.0.1:4444/person'),
-            'self module is excluded from dependencies',
+            result.includes(`${testRealmHref}person.json`),
+            "the card's own file is not a dependency",
           );
         });
 

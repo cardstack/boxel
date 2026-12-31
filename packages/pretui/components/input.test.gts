@@ -6,11 +6,14 @@
 // attribute and delivers no stylesheet.
 import { module, test } from 'qunit';
 import { render, click, settled, fillIn, blur } from '@ember/test-helpers';
+import { on } from '@ember/modifier';
 import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 // Named PretInput so template-lint's rules for Ember's built-in <Input>,
 // which rewrite `@disabled` to `disabled` when fixing, don't apply here.
 import { Input as PretInput } from './input';
+import { Button } from './button';
+import { Field } from './field';
 import { Textarea } from './textarea';
 import { PasswordInput } from './password-input';
 import { SearchInput } from './search-input';
@@ -20,6 +23,7 @@ import { NumberInput } from './number-input';
 class InputState {
   @tracked invalid = true;
   @tracked disabled = true;
+  @tracked suffix: string | undefined;
 }
 
 function q(sel: string): HTMLElement {
@@ -185,17 +189,192 @@ module('Pretui | components/input', function (hooks) {
       <p id='name-note'>Start with a letter.</p>
       <PretInput @invalid={{true}} @describedBy='name-note' />
     </template>);
-    let marker = '[data-test-pretui-text-control-invalid]';
+    let marker = '[data-test-pretui-text-control-icon]';
     assert.strictEqual(
       document.querySelectorAll(marker).length,
       2,
       'an error row or a @describedBy note replaces the icon',
     );
     assert.strictEqual(q(marker).getAttribute('aria-hidden'), 'true');
-    assert.strictEqual(q('[data-test-bare]').dataset['hasEnd'], 'true', 'the text keeps clear of it');
+    assert.strictEqual(q('[data-test-bare]').dataset['hasEnd'], 'icon', 'the text keeps clear of it');
     state.invalid = false;
     await settled();
     assert.notOk(q(marker), 'a valid field shows no icon');
+  });
+
+  test('a prefix and suffix describe the Input before its note and error', async function (assert) {
+    await render(<template>
+      <p id='price-note'>Before tax.</p>
+      <PretInput
+        @prefix='$'
+        @suffix='per kg'
+        @value='-4'
+        @invalid={{true}}
+        @errorMessage='Enter a price above 0.'
+        @describedBy='price-note'
+        data-test-price
+      />
+    </template>);
+    let input = q('[data-test-price]');
+    assert.deepEqual(
+      ids(input, 'aria-describedby').map(
+        (id) => document.getElementById(id)?.textContent?.trim(),
+      ),
+      ['$', 'per kg', 'Before tax.', 'Enter a price above 0.'],
+    );
+    assert.strictEqual((input as HTMLInputElement).value, '-4', 'the value leaves them out');
+  });
+
+  test('an invalid Input with only a prefix still shows the alert icon', async function (assert) {
+    await render(<template><PretInput @prefix='$' @invalid={{true}} /></template>);
+    assert.ok(
+      q('[data-test-pretui-text-control-icon]'),
+      'a prefix describes the entry, not what is wrong with it',
+    );
+  });
+
+  test('the alert icon follows the suffix, and only without a message', async function (assert) {
+    await render(<template>
+      <PretInput @suffix='kg' @invalid={{true}} data-test-bare />
+      <PretInput @type='search' @suffix='files' @invalid={{true}} data-test-search />
+      <PretInput
+        @suffix='kg'
+        @invalid={{true}}
+        @errorMessage='Enter a weight.'
+        data-test-message
+      />
+      <PretInput @suffix='kg' @invalid={{true}} @describedBy='note' data-test-described />
+      <p id='note'>Enter a weight.</p>
+    </template>);
+    let icons = (name: string) => [
+      ...q(`[data-test-${name}]`)
+        .closest('[data-test-pretui-input]')!
+        .querySelectorAll('[data-test-pretui-text-control-icon]'),
+    ];
+    for (let name of ['bare', 'search']) {
+      assert.strictEqual(icons(name).length, 1, `${name}: one icon`);
+      assert.strictEqual(
+        icons(name)[0].previousElementSibling?.textContent?.trim(),
+        name === 'bare' ? 'kg' : 'files',
+        `${name}: right after the suffix`,
+      );
+    }
+    assert.strictEqual(icons('message').length, 0, 'an error message stands in for it');
+    assert.strictEqual(icons('described').length, 0, "so does the caller's own message");
+  });
+
+  test("a Field's status icon goes after a text suffix and describes the Input", async function (assert) {
+    await render(<template>
+      <Field @statusTone='success' as |controlId|>
+        <PretInput @controlId={{controlId}} @suffix='kg' data-test-weight />
+      </Field>
+    </template>);
+    let icons = document.querySelectorAll('[data-test-pretui-text-control-icon]');
+    assert.strictEqual(icons.length, 1, 'one icon');
+    assert.strictEqual(icons[0].previousElementSibling?.textContent?.trim(), 'kg');
+    assert.deepEqual(
+      ids(q('[data-test-weight]'), 'aria-describedby').map((id) => {
+        let el = document.getElementById(id);
+        return el?.getAttribute('aria-label') ?? el?.textContent?.trim();
+      }),
+      ['kg', 'Success'],
+    );
+  });
+
+  test('clicking a prefix or suffix focuses the Input', async function (assert) {
+    await render(<template>
+      <PretInput @prefix='$' @suffix='per kg' data-test-price />
+    </template>);
+    for (let affix of ['prefix', 'suffix']) {
+      await click(`[data-test-pretui-input-${affix}]`);
+      assert.strictEqual(document.activeElement, q('[data-test-price]'), affix);
+      await blur('[data-test-price]');
+    }
+  });
+
+  test('an icon and a button in the blocks replace the text and keep their own behavior', async function (assert) {
+    let submits = 0;
+    let submit = (event: Event) => {
+      event.preventDefault();
+      submits++;
+    };
+    await render(<template>
+      <form {{on 'submit' submit}}>
+        <PretInput @prefix='$' @suffix='kg' @helperText='A link.' data-test-url>
+          <:prefix><svg data-test-glyph width='14' height='14' aria-hidden='true' /></:prefix>
+          <:suffix><Button type='submit' data-test-add>Add</Button></:suffix>
+        </PretInput>
+      </form>
+    </template>);
+    let input = q('[data-test-url]');
+    assert.strictEqual(input.dataset['prefixed'], 'true', 'the box draws the edge');
+    assert.strictEqual(input.dataset['suffixed'], 'true');
+    assert.strictEqual(q('[data-test-pretui-input-prefix]').textContent?.trim(), '');
+    assert.strictEqual(q('[data-test-pretui-input-suffix]').textContent?.trim(), 'Add');
+    assert.deepEqual(
+      ids(input, 'aria-describedby').map(
+        (id) => document.getElementById(id)?.textContent?.trim(),
+      ),
+      ['A link.'],
+      "the button's label doesn't describe the entry",
+    );
+    assert.strictEqual(
+      q('[data-test-add]').parentElement,
+      q('[data-test-pretui-input-suffix]'),
+      "the block's styles reach only its own child",
+    );
+    await click('[data-test-add]');
+    assert.strictEqual(submits, 1);
+    assert.notStrictEqual(document.activeElement, input, 'the button keeps its click');
+    await click('[data-test-glyph]');
+    assert.strictEqual(document.activeElement, input, 'the icon focuses the entry');
+  });
+
+  test('the alert icon stays before a button in the suffix block', async function (assert) {
+    await render(<template>
+      <PretInput @invalid={{true}}>
+        <:suffix><button type='button' data-test-add>Add</button></:suffix>
+      </PretInput>
+    </template>);
+    let [first, second, ...rest] = document.querySelectorAll(
+      '[data-test-pretui-text-control-icon], [data-test-add]',
+    );
+    assert.strictEqual(first, q('[data-test-pretui-text-control-icon]'));
+    assert.strictEqual(second, q('[data-test-add]'));
+    assert.strictEqual(rest.length, 0, 'one icon');
+  });
+
+  test('a suffix keeps its own order in right-to-left text', async function (assert) {
+    await render(<template>
+      <div dir='rtl'><PretInput @suffix='.example.com' /></div>
+    </template>);
+    let text = document
+      .createTreeWalker(q('[data-test-pretui-input-suffix]'), NodeFilter.SHOW_TEXT)
+      .nextNode()!;
+    let left = (index: number) => {
+      let range = document.createRange();
+      range.setStart(text, index);
+      range.setEnd(text, index + 1);
+      return range.getBoundingClientRect().left;
+    };
+    assert.true(left(0) < left(1), 'the leading dot stays in front');
+  });
+
+  test('a suffix that arrives late keeps the entry and its focus', async function (assert) {
+    let state = new InputState();
+    await render(<template>
+      <PretInput @prefix='#' @suffix={{state.suffix}} data-test-username />
+    </template>);
+    let input = q('[data-test-username]');
+    assert.notOk(q('[data-test-pretui-input-suffix]'), 'no empty suffix');
+    await fillIn(input, 'someone');
+    input.focus();
+    state.suffix = 'boxel.ai';
+    await settled();
+    assert.strictEqual(q('[data-test-pretui-input-suffix]').textContent?.trim(), 'boxel.ai');
+    assert.strictEqual(q('[data-test-username]'), input, 'the same input');
+    assert.strictEqual((input as HTMLInputElement).value, 'someone');
+    assert.strictEqual(document.activeElement, input);
   });
 
   test('a disabled fieldset suppresses errors until it is enabled again', async function (assert) {
@@ -249,7 +428,7 @@ module('Pretui | components/input', function (hooks) {
 
   test('Input and the controls built on TextControl render no style attribute', async function (assert) {
     await render(<template>
-      <PretInput @type='search' data-test-a />
+      <PretInput @type='search' @prefix='in' @suffix='files' data-test-a />
       <Textarea data-test-b />
       <PasswordInput data-test-c />
       <SearchInput data-test-d />
@@ -298,6 +477,9 @@ module('Pretui | components/input', function (hooks) {
     assert.strictEqual(q('[data-test-password]').getAttribute('type'), 'text');
     assert.strictEqual(reveal.getAttribute('aria-label'), 'Show password');
     assert.strictEqual(reveal.getAttribute('aria-pressed'), 'true');
+
+    await click(reveal);
+    assert.strictEqual(q('[data-test-password]').getAttribute('type'), 'password');
   });
 
   test("SearchInput's clear button is labeled and empties the field", async function (assert) {

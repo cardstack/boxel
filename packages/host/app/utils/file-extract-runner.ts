@@ -31,10 +31,13 @@ const log = logger('host:file-extract');
 export function buildFileExtractError(url: string, error: any): RenderError {
   let errorJSONAPI = formattedError(url, error).errors[0];
   let renderError = errorJsonApiToErrorEntry(errorJSONAPI) as RenderError;
-  // The JSON:API form has no place for it, and the indexer reads it to keep the
-  // file's last good row (`isTransientRenderError`).
+  // The JSON:API form has no place for these, and the indexer reads them to
+  // keep the file's last good row (`isTransientRenderError`).
   if (error?.sessionExpired) {
     renderError.error.sessionExpired = true;
+  }
+  if (error?.fileReadFailure) {
+    renderError.error.fileReadFailure = true;
   }
   return renderError;
 }

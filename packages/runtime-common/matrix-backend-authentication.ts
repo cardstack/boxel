@@ -187,6 +187,45 @@ export async function signInWithOpenIdToken(
   return { user, sessionRoom: room.room };
 }
 
+// What exchanging a Matrix OpenID token for a session answers: the session's
+// token, or why none was minted. A body that asks for nothing a session can
+// be minted from and a token the issuing homeserver doesn't vouch for are a
+// bad request, whose message is already the `{"errors":[…]}` document; a
+// Matrix user with no Boxel account is refused.
+export type OpenIdSessionOutcome =
+  | { kind: 'session'; jwt: string }
+  | { kind: 'bad-request'; message: string }
+  | { kind: 'no-account'; message: string };
+
+// What minting a session reads: the `Utils` that word no response.
+export type OpenIdSessionUtils = Pick<Utils, 'createJWT' | 'ensureSessionRoom'>;
+
+// Exchanges the Matrix OpenID token a request body carries for a session:
+// signs in with it (`signInWithOpenIdToken`) and mints the session. Anything
+// that fails rather than refuses (the homeserver can't be logged in to, the
+// session room can't be made) throws.
+export async function exchangeOpenIdToken(
+  matrixClient: MatrixClient,
+  utils: OpenIdSessionUtils,
+  body: string,
+): Promise<OpenIdSessionOutcome> {
+  let parsed = parseSessionRequest(body);
+  let signedIn = await signInWithOpenIdToken(
+    parsed,
+    matrixSignIn(matrixClient, (user) => utils.ensureSessionRoom(user)),
+  );
+  if ('invalid' in signedIn) {
+    return { kind: 'bad-request', message: signedIn.invalid };
+  }
+  if ('noAccount' in signedIn) {
+    return { kind: 'no-account', message: signedIn.noAccount };
+  }
+  let jwt = await utils.createJWT(signedIn.user, signedIn.sessionRoom, {
+    extendedLifetime: !('malformed' in parsed) && parsed.extendedLifetime,
+  });
+  return { kind: 'session', jwt };
+}
+
 export class MatrixBackendAuthentication {
   private signIn: MatrixSignIn;
   private utils: Utils;

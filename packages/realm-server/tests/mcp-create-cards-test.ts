@@ -48,6 +48,7 @@ const MCP = buildRegistry(SERVER).find(
 const PERSON_MODULE = `
   import { contains, containsMany, field, linksTo, linksToMany, CardDef, FieldDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
   export class Address extends FieldDef {
     @field street = contains(StringField);
   }
@@ -56,9 +57,7 @@ const PERSON_MODULE = `
     @field address = contains(Address);
     @field addresses = containsMany(Address);
     @field shout = contains(StringField, {
-      computeVia: function (this: Person) {
-        return this.firstName?.toUpperCase();
-      },
+      computeVia: bxl(jq\`js_upper(.firstName)\`),
     });
     @field friend = linksTo(() => Person);
     @field friends = linksToMany(() => Person);
@@ -111,6 +110,7 @@ function callerOf(
     scopes,
     oauthCaller,
     requester: requesterFromOAuthCaller(oauthCaller, MCP),
+    callId: 'test-call',
   };
 }
 

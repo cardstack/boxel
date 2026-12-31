@@ -24,7 +24,6 @@ import {
   waitUntil,
 } from './helpers/index.ts';
 import { FailableChangeJournal } from './helpers/failable-change-journal.ts';
-import { recordNewRealms } from './helpers/realm-history.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 
 // Deleting a realm removes its history at once, archiving it keeps its
@@ -69,7 +68,7 @@ module(basename(import.meta.filename), function (hooks) {
     setChangeJournalSink((record) => reported.push(record));
     failures = [];
     historyRoot = await mkdtemp(join(tmpdir(), 'realm-history-delete-'));
-    await recordNewRealms(dbAdapter);
+    journal.recordNewRealms = true;
     historian = new Historian({
       db: dbAdapter,
       historyRoot,

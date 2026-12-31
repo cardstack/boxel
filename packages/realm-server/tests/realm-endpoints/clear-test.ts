@@ -44,7 +44,6 @@ import {
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
 import {
   createAutomationRunToken,
-  realmConfigCardJSON,
   realmSecretSeed,
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
@@ -2061,6 +2060,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           // Whether the caller reads the card every realm holds, so Clear
           // admits them to any card in this realm.
@@ -2220,6 +2220,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           },
         );
         return isRealmRefusal(read)
@@ -2396,6 +2397,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               scopes: lookup.caller.scopes,
               oauthCaller: lookup.caller,
               requester: requesterFromOAuthCaller(lookup.caller, mcp),
+              callId: 'test-call',
             };
             for (let [path, what] of [
               ['person.gts', 'a module'],
@@ -2489,6 +2491,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         scopes: lookup.caller.scopes,
         oauthCaller: lookup.caller,
         requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        callId: 'test-call',
       };
       // `é` and `ö` are two bytes each in UTF-8, so the text is 13 bytes and
       // a limit of 2 ends inside the `é`.
@@ -2619,6 +2622,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           scopes: lookup.caller.scopes,
           oauthCaller: lookup.caller,
           requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          callId: 'test-call',
         },
       );
       assert.strictEqual(
@@ -2672,6 +2676,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           // The realm's root, which every realm has; a directory only the
           // policy realm has (`policies/`); and one no realm has.
@@ -2816,6 +2821,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               scopes: lookup.caller.scopes,
               oauthCaller: lookup.caller,
               requester: requesterFromOAuthCaller(lookup.caller, mcp),
+              callId: 'test-call',
             },
           );
           assert.strictEqual(
@@ -3027,6 +3033,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [batch, operationsIn] of batches) {
             let at = `${kind} | ${label} | ${batch}`;
@@ -3217,6 +3224,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [batch, operationsIn] of batches) {
             let at = `${kind} | ${label} | ${batch}`;
@@ -3447,6 +3455,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [removal, call, name, holds] of removals) {
             let at = `${kind} | ${label} | ${removal}`;
@@ -3550,108 +3559,6 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
-  module('writing a declared create beside a policy change', function () {
-    // An OAuth bearer's batch through `POST /_atomic` is held to the
-    // policy-change guard (ADR 021 §1.6) on the path that writes a card
-    // through its type's declared `create`, as on the plain write path.
-    test('the route refuses it, and writes nothing', async function (assert) {
-      let target = started.realms.private;
-      let token = tokens.oauth.write;
-      let send = (
-        method: string,
-        path: string,
-        accept: string,
-        body?: string,
-      ) =>
-        target.handle(
-          new Request(`${target.url}${path}`, {
-            method,
-            headers: {
-              Accept: accept,
-              ...(body !== undefined ? { 'Content-Type': accept } : {}),
-              Authorization: `Bearer ${token}`,
-              [CLIENT_IP_HEADER]: '127.0.0.1',
-            },
-            ...(body !== undefined ? { body } : {}),
-          }),
-        );
-      let filesNow = async () => {
-        let response = await send('GET', '_mtimes', SupportedMimeType.Mtimes);
-        let { data } = (await response!.json()) as {
-          data: { attributes: { mtimes: Record<string, number> } };
-        };
-        return Object.keys(data.attributes.mtimes).sort();
-      };
-      await target.write(
-        'declared-memo.gts',
-        `
-          import { contains, field, CardDef } from "@cardstack/base/card-api";
-          import StringField from "@cardstack/base/string";
-          import { operation } from "@cardstack/base/operations";
-          export class Memo extends CardDef {
-            @field body = contains(StringField);
-            @field stamp = contains(StringField);
-            @operation static create = {
-              base: 'create',
-              of: () => Memo,
-              fill: { stamp: 'created' },
-            };
-          }
-        `,
-      );
-      let memo = {
-        type: 'card',
-        attributes: { body: 'Beside' },
-        meta: {
-          adoptsFrom: { module: `${target.url}declared-memo`, name: 'Memo' },
-        },
-      };
-      let before = await filesNow();
-      let configHeld = before.includes(`${target.url}realm.json`);
-      let configBefore = configHeld
-        ? await (
-            await send('GET', 'realm.json', SupportedMimeType.CardSource)
-          )?.text()
-        : undefined;
-      let response = await send(
-        'POST',
-        '_atomic',
-        SupportedMimeType.JSONAPI,
-        JSON.stringify({
-          'atomic:operations': [
-            { op: 'add', href: 'memos/declared.json', data: memo },
-            {
-              op: configHeld ? 'update' : 'add',
-              href: 'realm.json',
-              data: JSON.parse(
-                realmConfigCardJSON({
-                  name: 'Renamed',
-                  policy: `${target.url}policy`,
-                }),
-              ).data,
-            },
-          ],
-        }),
-      );
-      let answered = await response?.text();
-      assert.strictEqual(response?.status, 403, answered);
-      assert.ok(
-        answered?.includes('may not change'),
-        `the guard's words: ${answered}`,
-      );
-      assert.deepEqual(await filesNow(), before, 'no file was written');
-      if (configHeld) {
-        assert.strictEqual(
-          await (
-            await send('GET', 'realm.json', SupportedMimeType.CardSource)
-          )?.text(),
-          configBefore,
-          'the realm config is as it was',
-        );
-      }
-    });
-  });
-
   module('reading indexing errors through /mcp', function () {
     // The route and the connector's call run the one procedure under the
     // realm's Clear, so for each OAuth caller and realm kind they give one
@@ -3729,6 +3636,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           let response = await target.handle(
             new Request(`${target.url}_indexing-errors`, {
@@ -3815,6 +3723,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         scopes: lookup.caller.scopes,
         oauthCaller: lookup.caller,
         requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        callId: 'test-call',
       };
     }
 
@@ -4083,6 +3992,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [shape, source] of Object.entries(sources)) {
             let response = await target.handle(

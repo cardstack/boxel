@@ -3,11 +3,14 @@ import {
   ensureTrailingSlash,
   fetchRealmPermissions,
   insertPermissions,
+  isMatrixUserId,
+  isPermissionSubject,
   logger,
+  namedRealmUsers,
   type RealmAction,
   SupportedMimeType,
+  withRealmPermissionsLock,
 } from '@cardstack/runtime-common';
-import { REALMS_LIST_UPDATED_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import {
   sendResponseForBadRequest,
   setContextResponse,
@@ -24,6 +27,8 @@ import {
   logoutMatrixAccessToken,
 } from '../synapse.ts';
 import { withWorkspaceListLock } from '../lib/workspace-list.ts';
+import { dropCachesOfEveryoneGrant } from '../lib/everyone-grant.ts';
+import { notifyRealmsListUpdated } from './archive-realm-utils.ts';
 
 const log = logger('realm-server');
 
@@ -46,20 +51,13 @@ function parseBoolFlag(
   };
 }
 
-// Only fully-qualified matrix user-ids can carry account_data. Wildcards
-// (the public-read sentinel `*`) and bare localparts have no synapse
-// account to write to, so we skip the matrix sync rather than 400 — the
-// DB grant still stands.
-function isMatrixUserId(user: string): boolean {
-  return user.startsWith('@') && user.includes(':');
-}
-
 export default function handleUpsertRealmUserPermission({
   dbAdapter,
   matrixClient,
   matrixAdminUsername,
   matrixAdminPassword,
   sendEvent,
+  reconciler,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let realm = ctxt.URL.searchParams.get('realm');
@@ -70,6 +68,15 @@ export default function handleUpsertRealmUserPermission({
     let user = ctxt.URL.searchParams.get('user');
     if (!user) {
       await sendResponseForBadRequest(ctxt, `user param must be specified`);
+      return;
+    }
+    // A grant under any other name stores a row no one can sign in as, so it
+    // would answer as granted while granting nothing.
+    if (!isPermissionSubject(user)) {
+      await sendResponseForBadRequest(
+        ctxt,
+        `${JSON.stringify(user)} is not a user: name a user by their full Matrix id, such as @someone:example.com, or use * or users`,
+      );
       return;
     }
 
@@ -124,17 +131,31 @@ export default function handleUpsertRealmUserPermission({
     }
     // The upsert writes every permission column, so the realm owner's flag is
     // carried over: it names the user the realm is indexed as (ADR 006 §1.2).
-    // Every upsert grants `read`, which the owner keeps.
-    let currentPermissions = await fetchRealmPermissions(
+    // Every upsert grants `read`, which the owner keeps. Under the realm's
+    // permissions lock, so an administrator's change made at the same moment
+    // is judged against the rows this upsert leaves.
+    let realmURL = new URL(normalizedRealmHref);
+    let currentPermissions = await withRealmPermissionsLock(
       dbAdapter,
-      new URL(normalizedRealmHref),
+      realmURL,
+      async (q) => {
+        let current = await fetchRealmPermissions(dbAdapter, realmURL, q);
+        let granted: RealmAction[] = current[user]?.includes('realm-owner')
+          ? [...actions, 'realm-owner']
+          : actions;
+        await insertPermissions(dbAdapter, realmURL, { [user]: granted }, q);
+        return current;
+      },
     );
     if (currentPermissions[user]?.includes('realm-owner')) {
       actions.push('realm-owner');
     }
-    await insertPermissions(dbAdapter, new URL(normalizedRealmHref), {
-      [user]: actions,
-    });
+    if (user === '*') {
+      await dropCachesOfEveryoneGrant(
+        { dbAdapter, reconciler },
+        normalizedRealmHref,
+      );
+    }
 
     // The realm's event room holds the users its grants name, so the grant
     // invites this user to it. Through the realm server's own matrix client,
@@ -153,13 +174,13 @@ export default function handleUpsertRealmUserPermission({
     // which on its own produces no Matrix event. Best-effort: a delivery
     // failure must not fail the grant, and `sendEvent` is itself a no-op when
     // the user has no session room to deliver to.
-    try {
-      await sendEvent(user, REALMS_LIST_UPDATED_EVENT_TYPE);
-    } catch (e: any) {
-      log.warn(
-        `[grafana-upsert-realm-user-permission] failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} to ${user}: ${e?.message ?? String(e)}`,
-      );
-    }
+    // A change to the `*` row moves the realm's events between its event room
+    // and session rooms, so every user the realm names asks again which room
+    // to listen in.
+    await notifyRealmsListUpdated(
+      sendEvent,
+      user === '*' ? namedRealmUsers(currentPermissions) : [user],
+    );
 
     // The granted user only learns about the realm on their next host
     // load if it's present in their matrix `app.boxel.realms`
@@ -168,6 +189,8 @@ export default function handleUpsertRealmUserPermission({
     // the user manually adding it. Best-effort: a matrix failure logs a
     // warning and returns 200 so the DB grant doesn't roll back, and
     // re-running this endpoint is idempotent on both sides.
+    // The `*` and `users` grants name no Matrix account to write to, so they
+    // skip this sync.
     let matrixAccountDataWarning: string | undefined;
     let appendedToAccountData = false;
     if (isMatrixUserId(user)) {

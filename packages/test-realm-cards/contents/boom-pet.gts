@@ -8,6 +8,7 @@ export class Pet extends CardDef {
   @field name = contains(StringField);
   @field hasError = contains(BooleanField);
   @field boom = contains(StringField, {
+    // @js-compute-fixture: a card whose computeVia throws, to show how a card in error looks
     computeVia: function (this: Pet) {
       if (this.hasError) {
         throw new Error(

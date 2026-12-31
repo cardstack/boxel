@@ -628,6 +628,48 @@ module(basename(import.meta.filename), function () {
       assert.ok(res.body.meta?.pool?.pageId, 'has pool.pageId');
     });
 
+    test('it handles a definition icon prerender request', async function (assert) {
+      let url = `${realmURL.href}pet.gts`;
+      let send = (attributes: Record<string, unknown>) =>
+        request
+          .post('/prerender-definition-icon')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .send({
+            data: {
+              type: 'prerender-definition-icon-request',
+              attributes: {
+                url,
+                auth: testCreatePrerenderAuth(testUserId, {
+                  [realmURL.href]: ['read', 'write', 'realm-owner'],
+                }),
+                realm: realmURL.href,
+                affinityType: 'realm',
+                affinityValue: realmURL.href,
+                ...attributes,
+              },
+            },
+          });
+
+      let res = await send({ name: 'Pet' });
+      assert.strictEqual(res.status, 201, 'HTTP 201');
+      assert.strictEqual(
+        res.body.data.type,
+        'prerender-definition-icon-result',
+      );
+      assert.strictEqual(res.body.data.id, `${url}/Pet`);
+      assert.strictEqual(res.body.data.attributes.status, 'ready');
+      assert.true(res.body.data.attributes.iconHTML.startsWith('<svg'));
+      assert.ok(res.body.meta?.pool?.pageId, 'has pool.pageId');
+
+      let unnamed = await send({});
+      assert.strictEqual(
+        unnamed.status,
+        400,
+        'a request must name a definition',
+      );
+    });
+
     test('a module prerender that asks for a separate tab leaves the realm its own', async function (assert) {
       let auth = testCreatePrerenderAuth(
         testUserId,

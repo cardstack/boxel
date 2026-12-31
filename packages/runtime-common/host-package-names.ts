@@ -5,6 +5,15 @@
 export const PACKAGES_FAKE_ORIGIN = 'https://packages/';
 
 /**
+ * The package prefixes the Host maps to a URL under `PACKAGES_FAKE_ORIGIN`, so
+ * that a code ref to a module of one has an address. The Host registers these,
+ * and the Node indexer gives a spec's `moduleHref` by them.
+ */
+export const MAPPED_PACKAGE_PREFIXES: readonly string[] = [
+  '@cardstack/boxel-ui/',
+];
+
+/**
  * The `@cardstack/<name>/` names that belong to Host packages rather than to
  * realms.
  *

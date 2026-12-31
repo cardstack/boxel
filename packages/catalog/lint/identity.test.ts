@@ -36,6 +36,8 @@ const fixtures: Record<string, string> = {
     import { CardDef, Component } from '@cardstack/base/card-api';
     import StringField from '@cardstack/base/string';
     import enumField from '@cardstack/base/enum';
+    import * as enumModule from 'https://cardstack.com/base/enum';
+    import { default as enumAlias } from '@cardstack/base/enum.gts';
     import { tierField, notADefinition, untyped } from './factory';
 
     export class Holder extends CardDef {
@@ -49,8 +51,10 @@ const fixtures: Record<string, string> = {
     }
 
     export const StatusField = enumField(StringField, { options: ['a', 'b'] });
+    export const NamespacedEnum = enumModule.default(StringField, { options: ['n'] });
+    export const AliasedEnum = (enumAlias(StringField, { options: ['m'] }) as typeof StatusField);
     export const TierField = tierField(['gold']);
-    const Renamed = enumField(StringField, { options: ['c'] });
+    const Renamed = tierField(['c']);
     export { Renamed as RenamedField };
     export const Asserted = (tierField(['g']) as ReturnType<typeof tierField>);
     export const Satisfied = tierField(['h']) satisfies ReturnType<typeof tierField>;
@@ -65,6 +69,10 @@ const fixtures: Record<string, string> = {
     }
   `,
   'default-export.ts': `
+    import { tierField } from './factory';
+    export default tierField(['x']);
+  `,
+  'default-enum.ts': `
     import StringField from '@cardstack/base/string';
     import enumField from '@cardstack/base/enum';
     export default enumField(StringField, { options: ['x'] });
@@ -90,9 +98,9 @@ const fixtures: Record<string, string> = {
     export const Misspelled = markDefinition(tierField(['k']));
   `,
   'nested/imports-gts.ts': `
-    import { StatusField } from '../unmarked.gts';
+    import { TierField as Tier } from '../unmarked.gts';
     import { TierField } from '../unmarked';
-    export const Reexported = StatusField;
+    export const Reexported = Tier;
     export const AlsoTier = TierField;
   `,
 };
@@ -124,14 +132,13 @@ function reported(file: string) {
     .sort();
 }
 
-test('reports an exported definition made by a base factory or a realm factory', () => {
+test('reports an exported definition made by a realm factory', () => {
   assert.deepEqual(reported('unmarked.gts'), [
     'Asserted',
     'MultiLine',
     'NonNull',
     'RenamedField',
     'Satisfied',
-    'StatusField',
     'TierField',
   ]);
 });
@@ -140,9 +147,17 @@ test('reports a default export made by a call', () => {
   assert.deepEqual(reported('default-export.ts'), ['default']);
 });
 
-test('leaves alone a call that returns no definition, an untyped one, and an unexported definition', () => {
+test('leaves alone a call that returns no definition, an untyped one, an unexported definition, and a direct enumField call', () => {
+  assert.deepEqual(reported('default-enum.ts'), []);
   let names = found.map((d) => d.exportedName);
-  for (let name of ['NOT_A_DEFINITION', 'Untyped', 'Unexported']) {
+  for (let name of [
+    'NOT_A_DEFINITION',
+    'Untyped',
+    'Unexported',
+    'StatusField',
+    'NamespacedEnum',
+    'AliasedEnum',
+  ]) {
     assert.ok(!names.includes(name), `${name} was reported`);
   }
 });
@@ -177,11 +192,11 @@ test('leaves alone an exported binding that only aliases a definition', () => {
 });
 
 test('reports a position in the .gts source, below a template', () => {
-  let status = found.find((d) => d.exportedName === 'StatusField')!;
+  let tier = found.find((d) => d.exportedName === 'TierField')!;
   let source = fixtures['unmarked.gts'].replace(/^\n/, '').split('\n');
   assert.equal(
-    source[status.line - 1].slice(status.column - 1, status.column - 1 + 9),
-    'enumField',
+    source[tier.line - 1].slice(tier.column - 1, tier.column - 1 + 9),
+    'tierField',
   );
 });
 
@@ -189,7 +204,7 @@ test('names the wrap at the declaration of a binding exported by name', () => {
   let renamed = found.find((d) => d.exportedName === 'RenamedField')!;
   assert.match(
     renamed.message,
-    /const Renamed = markDefinition\(enumField\(\.\.\.\)\)/,
+    /const Renamed = markDefinition\(tierField\(\.\.\.\)\)/,
   );
 });
 

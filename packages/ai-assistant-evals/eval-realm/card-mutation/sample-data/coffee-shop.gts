@@ -16,15 +16,16 @@ import NumberField from '@cardstack/base/number';
 import PhoneNumberField from '@cardstack/base/phone-number';
 import StringField from '@cardstack/base/string';
 import UrlField from '@cardstack/base/url';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class ShopOwner extends CardDef {
   static displayName = 'Shop Owner';
   @field fullName = contains(StringField);
   @field email = contains(EmailField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: ShopOwner) {
-      return this.fullName ?? 'Unnamed owner';
-    },
+    computeVia: bxl(
+      jq`if .fullName == null then "Unnamed owner" else .fullName end`,
+    ),
   });
 }
 
@@ -50,8 +51,8 @@ export class CoffeeShop extends CardDef {
   @field menuHighlights = containsMany(StringField);
   @field owner = linksTo(() => ShopOwner);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: CoffeeShop) {
-      return this.name ?? 'Untitled coffee shop';
-    },
+    computeVia: bxl(
+      jq`if .name == null then "Untitled coffee shop" else .name end`,
+    ),
   });
 }

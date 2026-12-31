@@ -20,8 +20,9 @@ Two on-demand references carry the full detail:
 
 `@cardstack/base/<module>` — `card-api` provides `CardDef`,
 `FieldDef`, `Component`, `field`, `contains`, `containsMany`, `linksTo`,
-`linksToMany`, plus the `realmURL` Symbol on models. Field types each live in
-their own module (`string`, `number`, `boolean`, `date`, `datetime`,
+`linksToMany`, `MenuItemOptions` (the item type a card's `[getMenuItems]`
+returns), plus the `realmURL` Symbol on models. Field types each live in their
+own module (`string`, `number`, `boolean`, `date`, `datetime`,
 `markdown`, `enum`, `color`, `url`, `email`, …). File-backed fields
 (`FileDef`, `ImageDef`, `PngDef`, `MarkdownDef`, `CsvFileDef`, …) come from
 the `*-file-def` modules and are used via `linksTo`. Base field modules are
@@ -68,8 +69,7 @@ reindexing controls, catalog/listing operations, and more.
   (the slot layout for a card's fitted template), `FilterList`, and the kanban
   placement types and helpers `Board` takes (`KanbanColumnConfig`,
   `KanbanPlacement`, `autoPlaceKanban`, …); `/helpers`
-  `markdownEscape`, `MenuItemOptions` (the return type of a card's
-  `[getMenuItems]`), and the formatters for strings built in JS
+  `markdownEscape` and the formatters for strings built in JS
   (`formatDateTime`, `formatNumber`, `formatCurrency`, `formatRelativeTime`,
   …).
 

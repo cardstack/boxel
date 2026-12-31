@@ -244,6 +244,7 @@ class ContainsManyEditor extends GlimmerComponent<ContainsManyEditorSignature> {
         box-shadow: var(--boxel-box-shadow-hover);
       }
       .add-new {
+        --icon-color: currentColor;
         gap: var(--boxel-sp-3xs);
         width: fit-content;
         margin-left: calc(var(--boxel-icon-med) + var(--boxel-sp-xs));
@@ -255,6 +256,7 @@ class ContainsManyEditor extends GlimmerComponent<ContainsManyEditorSignature> {
       .sort {
         cursor: move;
         cursor: grab;
+        fill: currentColor;
         --boxel-icon-button-width: var(--boxel-icon-med);
         --boxel-icon-button-height: var(--boxel-icon-med);
         display: inline-flex;

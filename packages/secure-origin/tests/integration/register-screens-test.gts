@@ -16,7 +16,6 @@ module('Integration | register screens', function (hooks) {
           @name=''
           @email=''
           @username=''
-          @usernameState='initial'
           @onNameInput={{noop}}
           @onNameBlur={{noop}}
           @onEmailInput={{noop}}
@@ -42,7 +41,6 @@ module('Integration | register screens', function (hooks) {
           @name=''
           @email=''
           @username=''
-          @usernameState='initial'
           @onNameInput={{noop}}
           @onNameBlur={{noop}}
           @onEmailInput={{noop}}
@@ -67,7 +65,6 @@ module('Integration | register screens', function (hooks) {
           @name=''
           @email=''
           @username=''
-          @usernameState='initial'
           @onNameInput={{noop}}
           @onNameBlur={{noop}}
           @onEmailInput={{noop}}

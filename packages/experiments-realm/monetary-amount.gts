@@ -3,12 +3,7 @@ import NumberField, {
   serializeForUI,
 } from '@cardstack/base/number';
 import { TextInputValidator } from '@cardstack/base/text-input-validator';
-import {
-  FieldDef,
-  field,
-  contains,
-  linksTo,
-} from '@cardstack/base/card-api';
+import { FieldDef, field, contains, linksTo } from '@cardstack/base/card-api';
 import { Component } from '@cardstack/base/card-api';
 import { codeRef, NumberSerializer } from '@cardstack/runtime-common';
 import { Currency } from './asset';
@@ -18,8 +13,8 @@ import { action } from '@ember/object';
 const here: string = import.meta.url;
 
 const currencyRef = codeRef(here, './asset', 'Currency');
-import { BoxelInputGroup } from '@cardstack/boxel-ui/components';
-import { guidFor } from '@ember/object/internals';
+import { BoxelSelect } from '@cardstack/boxel-ui/components';
+import { Input } from '@cardstack/pretui/components/input';
 import GlimmerComponent from '@glimmer/component';
 
 interface MonetaryAmountAtomSignature {
@@ -30,21 +25,13 @@ interface MonetaryAmountAtomSignature {
 }
 
 export class MonetaryAmountAtom extends GlimmerComponent<MonetaryAmountAtomSignature> {
-  <template>
-    {{@model.formattedAmount}}
-  </template>
+  <template>{{@model.formattedAmount}}</template>
 }
 
 class Atom extends Component<typeof MonetaryAmount> {
-  <template>
-    {{@model.formattedAmount}}
-  </template>
+  <template>{{@model.formattedAmount}}</template>
 }
 class Edit extends Component<typeof MonetaryAmount> {
-  get id() {
-    return guidFor(this);
-  }
-
   liveCurrencyQuery = this.args.context?.getCards(
     this,
     () => {
@@ -57,7 +44,7 @@ class Edit extends Component<typeof MonetaryAmount> {
   );
 
   get currencyOptions() {
-    return this.liveCurrencyQuery?.instances ?? [];
+    return (this.liveCurrencyQuery?.instances ?? []) as Currency[];
   }
 
   @action
@@ -79,7 +66,10 @@ class Edit extends Component<typeof MonetaryAmount> {
   );
 
   @action
-  setCurrency(val: Currency) {
+  setCurrency(val: Currency | null) {
+    if (!val) {
+      return;
+    }
     let newModel = new MonetaryAmount();
     newModel.amount = this.args.model.amount as number;
     newModel.currency = val;
@@ -87,75 +77,73 @@ class Edit extends Component<typeof MonetaryAmount> {
   }
 
   <template>
-    <BoxelInputGroup
-      @id={{this.id}}
-      @placeholder='0.00'
-      @value={{this.textInputValidator.asString}}
-      @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
-      @errorMessage={{this.textInputValidator.errorMessage}}
-      @onInput={{this.textInputValidator.onInput}}
-      @autocomplete='off'
-      @inputmode='decimal'
-      class='input-selectable-currency-amount'
-    >
-      <:before as |Accessories|>
-        <Accessories.Text>{{@model.currency.sign}}</Accessories.Text>
-      </:before>
-      <:after as |Accessories|>
-        <Accessories.Select
-          class='input-selectable-currency-amount__select'
-          @placeholder='Choose...'
+    <div class='amount-row'>
+      <div class='amount-input'>
+        <Input
+          @prefix={{@model.currency.sign}}
+          @value={{this.textInputValidator.asString}}
+          @placeholder='0.00'
+          @invalid={{this.textInputValidator.isInvalid}}
+          @errorMessage={{this.textInputValidator.errorMessage}}
+          @announceErrors={{true}}
+          @onInput={{this.textInputValidator.onInput}}
+          autocomplete='off'
+          inputmode='decimal'
+          aria-label='Amount'
+        />
+      </div>
+      <div class='currency-select'>
+        <BoxelSelect
+          @ariaLabel='Currency'
+          @placeholder='Choose…'
           @options={{this.currencyOptions}}
           @selected={{@model.currency}}
           @onChange={{this.setCurrency}}
-          @dropdownClass='input-selectable-currency-amount__dropdown'
           @verticalPosition='below'
           as |item|
         >
           <div
             data-test-currency={{item.symbol}}
-            class='input-selectable-currency-amount__dropdown-item'
+            class='currency-option'
             title={{item.name}}
           >
             {{#if item.logoURL}}
               <img
                 src={{item.logoURL}}
-                class='boxel-selectable-currency-icon__icon'
+                class='currency-logo'
                 loading='lazy'
                 aria-hidden='true'
               />
             {{/if}}
             {{item.symbol}}
           </div>
-        </Accessories.Select>
-      </:after>
-    </BoxelInputGroup>
+        </BoxelSelect>
+      </div>
+    </div>
     <style scoped>
-      .input-selectable-currency-amount {
-        --input-selectable-currency-amount-input-font-size: var(
-          --boxel-font-size
-        );
+      .amount-row {
+        /* the currency picker's height and type size */
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+        --pretui-field-message-font-size: var(--boxel-font-size-xs);
 
-        position: relative;
-        width: 100%;
-        font-family: var(--boxel-font-family);
-        font-size: var(--input-selectable-currency-amount-input-font-size);
+        display: flex;
+        align-items: flex-start;
+        gap: var(--boxel-sp-xs);
       }
-
-      .input-selectable-currency-amount__select[aria-disabled='true'] {
-        opacity: 0.5;
+      .amount-input {
+        flex: 1;
+        min-width: 0;
       }
-
-      .input-selectable-currency-amount__dropdown-item {
+      .currency-select {
+        flex: none;
+        min-width: 6.25rem;
+      }
+      .currency-option {
         white-space: nowrap;
       }
-
-      .input-selectable-currency-amount__dropdown
-        :deep(.ember-power-select-options[role='listbox']) {
-        max-height: 18em;
-      }
-      .boxel-selectable-currency-icon__icon {
-        margin-right: var(--boxel-sp-xxxs);
+      .currency-logo {
+        margin-inline-end: var(--boxel-sp-3xs);
         vertical-align: bottom;
         width: var(--boxel-icon-sm);
         height: var(--boxel-icon-sm);
@@ -193,9 +181,7 @@ export class MonetaryAmountEmbedded extends GlimmerComponent<MonetaryAmountEmbed
 }
 
 class MonetaryAmountEmbeddedFormat extends Component<typeof MonetaryAmount> {
-  <template>
-    <MonetaryAmountEmbedded @model={{@model}} />
-  </template>
+  <template><MonetaryAmountEmbedded @model={{@model}} /></template>
 }
 
 export class MonetaryAmount extends FieldDef {

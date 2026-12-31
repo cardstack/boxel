@@ -2,6 +2,7 @@ import { service } from '@ember/service';
 
 import {
   ensureTrailingSlash,
+  PublishedCopyEditedError,
   resolvePublishedRealmUrl,
   type PublishTargetType,
 } from '@cardstack/runtime-common';
@@ -95,7 +96,9 @@ export default class PublishRealmTool extends HostBaseTool<
       }
     }
 
-    let settled = await this.realm.publish(realmURL, publishedRealmURLs);
+    let settled = await this.realm.publish(realmURL, publishedRealmURLs, {
+      overwriteEdits: input.overwriteEdits,
+    });
 
     let results = publishedRealmURLs.map((publishedRealmURL, i) => {
       let outcome = settled?.[i];
@@ -113,6 +116,19 @@ export default class PublishRealmTool extends HostBaseTool<
           publishedRealmURL,
           status: 'published-pending',
           error: errorMessage(outcome.reason),
+        });
+      }
+      // One target among several may be refused, so it is this target's
+      // outcome rather than a failure of the whole call.
+      if (
+        outcome?.status === 'rejected' &&
+        outcome.reason instanceof PublishedCopyEditedError
+      ) {
+        return new PublishTargetResult({
+          publishedRealmURL,
+          status: 'error',
+          error: `${errorMessage(outcome.reason)}. Nothing was published there. To replace the edits, publish again with overwriteEdits=true.`,
+          wasEdited: true,
         });
       }
       return new PublishTargetResult({

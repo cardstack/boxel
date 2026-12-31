@@ -59,6 +59,10 @@ export default class Room {
   constructor(public readonly roomId: string) {}
 
   readonly mutex = new Mutex();
+  // Messages on their way to the server, their uploads included.
+  @tracked messageSendsInFlight = 0;
+  // The state events this client saved, in the order the server stored them.
+  readonly savedStateEventIds: string[] = [];
   private readonly emitter = new EventEmitter();
 
   waitForNextEvent(): Promise<void> {
@@ -142,6 +146,10 @@ export default class Room {
     return event && (event as any).content?.mode
       ? ((event as any).content.mode as LLMMode)
       : 'ask';
+  }
+
+  stateEventId(eventType: string): string | undefined {
+    return this._roomState?.events.get(eventType)?.get('')?.event.event_id;
   }
 
   addEvent(event: TempEvent, oldEventId?: string) {

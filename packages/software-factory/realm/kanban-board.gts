@@ -15,7 +15,6 @@ import {
 import BooleanField from '@cardstack/base/boolean';
 
 import {
-  ContextButton,
   KanbanColumnConfigSidebar,
   KanbanPlane,
   Tooltip,
@@ -25,6 +24,7 @@ import type {
   KanbanPlacement,
 } from '@cardstack/boxel-ui/components';
 import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Switch } from '@cardstack/pretui/components/switch';
 
 import Settings from '@cardstack/boxel-icons/settings';
@@ -32,6 +32,7 @@ import SquareKanban from '@cardstack/boxel-icons/square-kanban';
 
 import { KanbanColumnField } from './kanban-column.gts';
 import { KanbanBoardPlacement } from './kanban-board-placement.gts';
+import { bxl, jq } from '@cardstack/bxl';
 
 class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
   @tracked isSidebarOpen = false;
@@ -237,7 +238,7 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
           {{/if}}
           <Tooltip @placement='bottom'>
             <:trigger>
-              <ContextButton
+              <IconButton
                 class='configure-btn'
                 @icon={{Settings}}
                 @label={{if
@@ -245,9 +246,12 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
                   'Close config sidebar'
                   'Open config sidebar'
                 }}
-                @variant='highlight'
-                @isToggle={{true}}
-                @isActive={{this.isSidebarOpen}}
+                @appearance='plain'
+                @size='l'
+                @iconWidth='1.25rem'
+                @iconHeight='1.25rem'
+                @pressed={{this.isSidebarOpen}}
+                title=''
                 data-test-configure-columns-btn
                 {{on 'click' this.toggleSidebar}}
               />
@@ -412,6 +416,14 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
       .kanban-config-sidebar-wrap.is-open {
         width: 19rem;
       }
+      .configure-btn {
+        --pretui-button-bg-hover: var(--primary);
+        --pretui-button-fg-hover: var(--primary-foreground);
+      }
+      .configure-btn[aria-pressed='true'] {
+        background-color: var(--primary);
+        color: var(--primary-foreground);
+      }
     </style>
   </template>
 }
@@ -429,11 +441,9 @@ export class KanbanBoard extends CardDef {
   @field hideEmptyColumns = contains(BooleanField);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: KanbanBoard) {
-      return this.cardInfo.name?.trim()?.length
-        ? this.cardInfo.name
-        : (this.boardTitle ?? 'Kanban Board');
-    },
+    computeVia: bxl(
+      jq`if js_truthy(js_length(js_trim(.cardInfo.name))) then .cardInfo.name else if .boardTitle == null then "Kanban Board" else .boardTitle end end`,
+    ),
   });
 
   static isolated: BaseDefComponent = KanbanBoardIsolated;

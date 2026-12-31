@@ -176,30 +176,28 @@ module('Integration | Command | show-card', function (hooks) {
           'person.gts': `
           import { CardDef, field, contains } from '@cardstack/base/card-api';
           import StringField from '@cardstack/base/string';
+          import { bxl, jq } from '@cardstack/bxl';
 
           export class Person extends CardDef {
             static displayName = 'Person';
             @field firstName = contains(StringField);
             @field lastName = contains(StringField);
             @field cardTitle = contains(StringField, {
-              computeVia: function (this: Person) {
-                return [this.firstName, this.lastName].filter(Boolean).join(' ');
-              },
+              computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
             });
           }
         `,
           'pet.gts': `
           import { CardDef, field, contains } from '@cardstack/base/card-api';
           import StringField from '@cardstack/base/string';
+          import { bxl, jq } from '@cardstack/bxl';
 
           export class Pet extends CardDef {
             static displayName = 'Pet';
             @field name = contains(StringField);
             @field species = contains(StringField);
             @field cardTitle = contains(StringField, {
-              computeVia: function (this: Pet) {
-                return this.name;
-              },
+              computeVia: bxl(jq\`.name\`),
             });
           }
         `,

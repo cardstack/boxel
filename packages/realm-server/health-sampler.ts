@@ -12,7 +12,7 @@ import {
 } from './prerender/heap-telemetry.ts';
 import { realmEventDispatcher } from './realm-event-dispatcher.ts';
 import type { SessionStats } from '@cardstack/postgres';
-import type { ModuleCompilePoolWindowStats } from './lib/module-compile-pool.ts';
+import type { ThreadPoolWindowStats } from './lib/thread-pool.ts';
 
 // Periodically samples the realm-server process's event-loop health, in-flight
 // search count, and heap usage, emitting a `realm:health` line every interval.
@@ -64,7 +64,10 @@ export interface HealthSamplerOptions {
   sessionStats?: () => SessionStats | undefined;
   // The module compile threads' state at the sample, and what their queue did
   // since the last one. Each call starts a new window.
-  compilePoolStats?: () => ModuleCompilePoolWindowStats;
+  compilePoolStats?: () => ThreadPoolWindowStats;
+  // The same for the threads that parse and resolve modules for Node
+  // definition builds.
+  definitionPoolStats?: () => ThreadPoolWindowStats;
 }
 
 export function startHealthSampler(
@@ -124,6 +127,12 @@ export function startHealthSampler(
     // died, ran out of memory or ran past the time limit.
     let compiles = takeModuleCompileStats();
     let compilePool = opts.compilePoolStats?.();
+    // `definitionThreads`, `definitionQueued`, `definitionQueuedMax`,
+    // `definitionWaitMsMax` and `definitionThreadFailures` say the same of
+    // the Node definition threads, where a parse or a resolve is one job. A
+    // resolve that needs a module parsed parses it on its own thread, so that
+    // parse neither queues nor counts as a busy thread of its own.
+    let definitionPool = opts.definitionPoolStats?.();
     // The realm event line toward synapse. `realmEventQueueAgeMs` is how long
     // the oldest event still waiting to start has waited — the delay a
     // subscriber sees on top of the send itself — and is the number to alert
@@ -157,6 +166,13 @@ export function startHealthSampler(
             `compileQueuedMax=${compilePool.queuedMax} ` +
             `compileWaitMsMax=${compilePool.waitMsMax.toFixed(0)} ` +
             `compileThreadFailures=${compilePool.threadFailures} `
+          : '') +
+        (definitionPool
+          ? `definitionThreads=${definitionPool.busyThreads}/${definitionPool.threads} ` +
+            `definitionQueued=${definitionPool.queued} ` +
+            `definitionQueuedMax=${definitionPool.queuedMax} ` +
+            `definitionWaitMsMax=${definitionPool.waitMsMax.toFixed(0)} ` +
+            `definitionThreadFailures=${definitionPool.threadFailures} `
           : '') +
         `realmEventsQueued=${realmEvents.queuedEvents} ` +
         `realmEventQueuedKB=${(realmEvents.queuedBytes / 1024).toFixed(0)} ` +

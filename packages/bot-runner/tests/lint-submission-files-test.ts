@@ -99,9 +99,10 @@ module('lint-submission-files', () => {
         args: {
           source: 'let a = 1',
           filename: 'catalog/MyListing/component.gts',
+          final: true,
         },
       },
-      'publishes the lint-source payload the worker task consumes',
+      'publishes the lint-source payload the worker task consumes, as a final source',
     );
     assert.strictEqual(
       publishedJobs[1].concurrencyGroup,

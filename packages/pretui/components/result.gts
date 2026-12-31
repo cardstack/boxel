@@ -4,6 +4,7 @@ import { htmlSafe } from '@ember/template';
 import { resolveTone } from '../pretui-primitives';
 import type { PretuiTone } from '../pretui-primitives';
 import { TONE_HUES, TONE_INKS } from '../internal/corner-mark';
+import { WarningTriangle } from '../internal/warning-triangle';
 
 export type ResultStatus =
   | 'success'
@@ -36,10 +37,9 @@ const STATUS_TONES: Record<ResultStatus, PretuiTone> = {
   '500': 'danger',
 };
 
-const GLYPHS: Record<ResultStatus, string> = {
+const GLYPHS: Record<Exclude<ResultStatus, 'warning'>, string> = {
   success: '✓',
   info: 'i',
-  warning: '!',
   danger: '✕',
   '403': '403',
   '404': '404',
@@ -101,8 +101,9 @@ export class Result extends Component<ResultSignature> {
     let level = this.args.headingLevel ?? 2;
     return level >= 1 && level <= 6 ? level : 2;
   }
-  get glyph(): string {
-    return GLYPHS[this.status];
+  /** undefined for a warning, which draws the warning triangle instead */
+  get glyph(): string | undefined {
+    return this.status === 'warning' ? undefined : GLYPHS[this.status];
   }
   get hueStyle() {
     let tone = STATUS_TONES[this.status];
@@ -122,8 +123,10 @@ export class Result extends Component<ResultSignature> {
           {{yield to='icon'}}
         {{else if this.isCode}}
           <span class='pretui-result-code'>{{this.glyph}}</span>
-        {{else}}
+        {{else if this.glyph}}
           <span class='pretui-result-glyph'>{{this.glyph}}</span>
+        {{else}}
+          <WarningTriangle class='pretui-result-triangle' width='56' height='56' />
         {{/if}}
       </div>
       {{#if this.title}}
@@ -169,6 +172,9 @@ export class Result extends Component<ResultSignature> {
           color: color-mix(in oklch, var(--foreground) 30%, var(--pretui-result-hue));
           background: color-mix(in oklch, var(--pretui-result-hue) var(--pretui-chip-mix, 20%), var(--card));
           box-shadow: 0 0 0 1px color-mix(in oklch, var(--pretui-result-hue) 45%, var(--border));
+        }
+        .pretui-result-triangle {
+          color: var(--pretui-result-hue);
         }
         .pretui-result-code {
           font-family: var(--font-serif);

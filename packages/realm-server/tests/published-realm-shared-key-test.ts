@@ -536,6 +536,53 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('the published realm holds back a call its source holds back, until a direct writer of the source allows it', async function (assert) {
+    await shareIntoSource();
+    let published = await publish();
+
+    // As every realm is before held openings ship: nothing records that the
+    // source accepted the call its policy opens to visitors with the shared
+    // key, so the source holds it, and so does its published copy, whose
+    // bindings are the source's.
+    await dbAdapter.execute(`DELETE FROM policy_shared_key_openings`);
+    source.__testOnlyClearCaches();
+    published.__testOnlyClearCaches();
+    let refused = await invoke(publishedRealmURL, 'forecast');
+    assert.notStrictEqual(refused.status, 200, JSON.stringify(refused.body));
+    assert.strictEqual(vendor.requests.length, 0, 'no key was sent');
+
+    let session = `Bearer ${createRealmServerJWT(
+      { user: OWNER, sessionRoom: 'session-room-test' },
+      realmSecretSeed,
+    )}`;
+    let listed = await request
+      .get('/_policy-held-openings')
+      .query({ realm: source.url })
+      .set('Authorization', session);
+    assert.strictEqual(listed.status, 200, listed.text);
+    let confirmation = listed.body.data?.attributes?.audit?.confirmation;
+    assert.ok(confirmation, 'the source shows what it holds back');
+    let allowed = await request
+      .post('/_policy-held-openings')
+      .set('Authorization', session)
+      .set('Content-Type', 'application/json')
+      .send({
+        data: {
+          type: 'policy-held-openings',
+          attributes: { realm: source.url, confirmation },
+        },
+      });
+    assert.strictEqual(allowed.status, 200, allowed.text);
+
+    published.__testOnlyClearCaches();
+    let served = await invoke(publishedRealmURL, 'forecast');
+    assert.strictEqual(
+      served.status,
+      200,
+      `once the source allows it, the published realm serves it: ${JSON.stringify(served.body)}`,
+    );
+  });
+
   test('the published realm keeps only the grants on calls that send a shared key, so it admits no write', async function (assert) {
     await shareIntoSource();
     let published = await publish();

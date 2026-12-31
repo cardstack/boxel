@@ -94,6 +94,10 @@ const REJECTED = {
     export class Invoice extends CardDef {
       «static icon = makeIcon();»
     }`,
+  'non-literal-captures': `
+    export class Invoice extends CardDef {
+      «static captures = CAPTURES;»
+    }`,
   'serializer-override': `
     export class EmailField extends FieldDef {
       «static [queryableValue](value) {
@@ -110,6 +114,19 @@ const REJECTED = {
     }`,
   'platform-name-not-static': `
     const stored = «field»;`,
+  'platform-name-not-imported': `
+    import { field as stored } from './shared';
+    export class Contact extends CardDef {
+      «@stored» email = contains(StringField);
+    }`,
+  'compiled-decorator': `
+    export class Contact extends CardDef {
+      static {
+        «dt7948.g(this.prototype, 'email', [field], function () {
+          return contains(StringField);
+        })»;
+      }
+    }`,
   'bxl-options': `
     export class Survey extends CardDef {
       @field best = contains(NumberField, {

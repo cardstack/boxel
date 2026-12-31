@@ -95,6 +95,9 @@ export interface SearchEntry {
   iconHtml?: string;
   displayName?: string;
   codeRef?: ResolvedCodeRef;
+  // Set when the icon is the one stored for the type's definition, which can
+  // change while both generations below stand still.
+  iconVersion?: string;
   // The two generations the row was served at (from response `meta`),
   // independent channels: the index-data generation and the generation the
   // chosen rendering was produced at (absent when the row carries no
@@ -252,7 +255,7 @@ export class SearchEntriesResource extends Resource<Args> {
 
   // The store whose readiness signal the active render context awaits. During a
   // prerender the render route settles on the *render* store's `loaded()` /
-  // `loadGeneration` (`routes/render.ts` `#waitForRenderLoadStability`), while a
+  // `loadGeneration` (`utils/render-load-stability.ts`), while a
   // component's injected `store` service is the live SPA store — so the search
   // fetch and its load-tracking must run against the render store for the
   // prerender to wait for results before HTML capture. Outside a prerender
@@ -1096,7 +1099,7 @@ export class SearchEntriesResource extends Resource<Args> {
   private buildEntries(doc: EntryCollectionDocument): SearchEntry[] {
     let htmlById = new Map<string, HtmlResource>();
     let cssHrefById = new Map<string, string>();
-    let iconById = new Map<string, IconResource['attributes']>();
+    let iconById = new Map<string, IconResource>();
     let itemsByIdentity = new Map<
       string,
       CardResource<Saved> | FileMetaResource
@@ -1107,7 +1110,7 @@ export class SearchEntriesResource extends Resource<Args> {
       } else if (isCssResource(resource)) {
         cssHrefById.set(resource.id, resource.attributes.href);
       } else if (isIconResource(resource)) {
-        iconById.set(resource.id, resource.attributes);
+        iconById.set(resource.id, resource);
       } else if (isCardResource(resource) || isFileMetaResource(resource)) {
         itemsByIdentity.set(
           resourceIdentity(resource.type, resource.id),
@@ -1155,9 +1158,10 @@ export class SearchEntriesResource extends Resource<Args> {
         ...(item ? { item } : {}),
         ...(icon
           ? {
-              iconHtml: icon.iconHtml,
-              displayName: icon.displayName,
-              codeRef: icon.codeRef,
+              iconHtml: icon.attributes.iconHtml,
+              displayName: icon.attributes.displayName,
+              codeRef: icon.attributes.codeRef,
+              ...(icon.meta ? { iconVersion: icon.meta.version } : {}),
             }
           : {}),
         ...(entry.meta?.generation !== undefined
@@ -1236,6 +1240,11 @@ function adoptFresh(
   } else {
     delete previous.htmlGeneration;
   }
+  if (fresh.iconVersion !== undefined) {
+    previous.iconVersion = fresh.iconVersion;
+  } else {
+    delete previous.iconVersion;
+  }
   return previous;
 }
 
@@ -1243,11 +1252,13 @@ function contentEquals(a: SearchEntry, b: SearchEntry): boolean {
   let {
     indexGeneration: _aIndexGeneration,
     htmlGeneration: _aHtmlGeneration,
+    iconVersion: _aIconVersion,
     ...aContent
   } = a;
   let {
     indexGeneration: _bIndexGeneration,
     htmlGeneration: _bHtmlGeneration,
+    iconVersion: _bIconVersion,
     ...bContent
   } = b;
   return isEqual(aContent, bContent);
@@ -1287,7 +1298,8 @@ function memberKind(member: SearchEntry): StoreReadType {
 }
 
 // The composite validator the member holds, in the `card+html` GET's ETag
-// spelling — `"<indexGeneration>:<htmlGeneration|none>"` (see
+// spelling — `"<indexGeneration>:<htmlGeneration|none>"`, then
+// `:icon-<version>` when the type's stored icon is shown (see
 // `buildEntryHtmlEtag`). For a member that holds a rendering this matches the
 // server's pure-html ETag exactly, so an unchanged rendering returns `304`.
 // The server folds a realm-info hash — which the client can't reconstruct —
@@ -1302,7 +1314,9 @@ function memberValidator(member: SearchEntry): string {
     member.htmlGeneration !== undefined
       ? String(member.htmlGeneration)
       : 'none';
-  return `"${indexSegment}:${htmlSegment}"`;
+  let iconSegment =
+    member.iconVersion !== undefined ? `:icon-${member.iconVersion}` : '';
+  return `"${indexSegment}:${htmlSegment}${iconSegment}"`;
 }
 
 // The one host live-search resource: issues the `entry` wire query

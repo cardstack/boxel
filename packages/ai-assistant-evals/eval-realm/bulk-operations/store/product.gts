@@ -9,6 +9,7 @@ import {
 import enumField from '@cardstack/base/enum';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export const ProductCategoryField = markDefinition(
   enumField(StringField, {
@@ -35,8 +36,6 @@ export class Product extends CardDef {
   @field origin = contains(StringField);
   @field variants = containsMany(ProductVariant);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Product) {
-      return this.name ?? 'Unnamed product';
-    },
+    computeVia: bxl(jq`if .name == null then "Unnamed product" else .name end`),
   });
 }

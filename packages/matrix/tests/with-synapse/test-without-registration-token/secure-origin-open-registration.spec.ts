@@ -38,7 +38,7 @@ test.describe('The secure origin’s pages where registration is open', () => {
     await expect(secure.locator('[data-test-register-btn]')).toBeEnabled();
     await expect(
       secure.locator(
-        '[data-test-secure-field="username"] [data-test-input-group-suffix]',
+        '[data-test-secure-field="username"] [data-test-pretui-input-suffix]',
       ),
     ).toHaveText('localhost');
     await snapshot(testInfo, secure, 'secure-register-1-form');

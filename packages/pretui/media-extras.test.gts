@@ -21,7 +21,13 @@ import { waveDelta } from './internal/media-wave';
 import { formatClock } from './internal/reading-format';
 import { Filmstrip, evenFrames, frameAt } from './components/filmstrip';
 import { CROP_RATIOS, ImageCropper } from './components/image-cropper';
-import { ModelViewer, orbitAttribute, orbitValueText, wrapAzimuth } from './components/model-viewer';
+import {
+  ModelViewer,
+  orbitAttribute,
+  orbitValueText,
+  resetWebGL2Check,
+  wrapAzimuth,
+} from './components/model-viewer';
 import { resolveAsset } from './internal/media-viewer';
 import type { MediaAssetSpec } from './internal/media-viewer';
 import { TONE_SECONDS, TONE_WAV, platePoster } from './media-examples';
@@ -433,6 +439,52 @@ module('Pretui | media extras', function (hooks) {
     assert.notOk(document.querySelector('model-viewer'), 'torn down');
   });
 
+  test('several ModelViewers share one WebGL2 check', async function (assert) {
+    // The engine creates its own shared context when its first element
+    // mounts, so mount one before counting.
+    await render(
+      <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+    );
+    await clearRender();
+    resetWebGL2Check();
+
+    let contexts = 0;
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      kind: string,
+      ...rest: unknown[]
+    ) {
+      if (kind === 'webgl2') {
+        contexts++;
+      }
+      return (getContext as (...a: unknown[]) => unknown).call(
+        this,
+        kind,
+        ...rest,
+      );
+    } as typeof getContext;
+    try {
+      await render(
+        <template>
+          <ModelViewer @src='one.glb' @alt='One' />
+          <ModelViewer @src='two.glb' @alt='Two' />
+          <ModelViewer @src='three.glb' @alt='Three' />
+        </template>,
+      );
+    } finally {
+      HTMLCanvasElement.prototype.getContext = getContext;
+    }
+    assert.strictEqual(
+      document.querySelectorAll(
+        '[data-test-pretui-model-viewer][data-phase="poster"]',
+      ).length,
+      3,
+      'all three rest at their posters',
+    );
+    assert.strictEqual(contexts, 1, 'only one context was created');
+  });
+
   test('ModelViewer shows its error state when the browser has no WebGL', async function (assert) {
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (
@@ -449,6 +501,7 @@ module('Pretui | media extras', function (hooks) {
         ...rest,
       );
     } as typeof getContext;
+    resetWebGL2Check();
     try {
       await render(
         <template>
@@ -504,6 +557,47 @@ module('Pretui | media extras', function (hooks) {
     assert.ok(
       cameraButtons.every((b) => b.disabled),
       'and are disabled',
+    );
+
+    await clearRender();
+    await render(
+      <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+    );
+    assert.strictEqual(
+      document
+        .querySelector('[data-test-pretui-model-viewer]')
+        ?.getAttribute('data-phase'),
+      'poster',
+      'a viewer rendered once WebGL is back can load its model',
+    );
+  });
+
+  test('ModelViewer checks for WebGL2 again after a viewer loses its context', async function (assert) {
+    await render(
+      <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+    );
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      null) as typeof getContext;
+    try {
+      document
+        .querySelector('[data-test-pretui-model-viewer] model-viewer')
+        ?.dispatchEvent(
+          new CustomEvent('error', { detail: { type: 'webglcontextlost' } }),
+        );
+      await clearRender();
+      await render(
+        <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+      );
+    } finally {
+      HTMLCanvasElement.prototype.getContext = getContext;
+    }
+    assert.strictEqual(
+      document
+        .querySelector('[data-test-pretui-model-viewer]')
+        ?.getAttribute('data-phase'),
+      'error',
+      'the next viewer shows the no-WebGL state',
     );
   });
 

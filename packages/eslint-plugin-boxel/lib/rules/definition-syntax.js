@@ -31,13 +31,15 @@ const REASONS = {
   'options-not-literal':
     "A field's options must be an object literal with no spread, written in the field call.",
   'unknown-option':
-    'A field takes only the options `computeVia`, `searchable`, `query`, `description`, `eager` and `configuration`.',
+    'A field takes only the options `computeVia`, `searchable`, `query`, `description`, `eager`, `configuration` and, on a `linksTo` without `computeVia` or `query`, `ownRealm`.',
   'non-literal-option':
-    '`searchable`, `query`, `description` and `eager` must be literal values. `searchable` is never `false`.',
+    '`searchable`, `query`, `description`, `eager` and `ownRealm` must be literal values. `searchable` and `ownRealm` are never `false`.',
   'non-literal-display-name':
     '`displayName` must be a string literal, and the second argument of `enumField` an object literal with no spread.',
   'non-literal-icon':
     '`icon` must be the name of a component. Assign a template to a constant and name that.',
+  'non-literal-captures':
+    '`captures` must be an object literal of named object literals, with no spread, and each `useAsThumbnail` must be `true` or `false`.',
   'serializer-override':
     "Only the base realm may define `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]`. Name one of the platform's serializers with `[fieldSerializer]` instead.",
   'non-literal-serializer': '`[fieldSerializer]` must be a string literal.',
@@ -45,6 +47,10 @@ const REASONS = {
     'An `@operation` must be a static property set to an object literal of plain values, class names (or `() => Name`) and the references `@cardstack/base/operations` exports.',
   'platform-name-not-static':
     "Use this platform function directly where it does its work. Don't assign it to another name, pass it to a function, wrap it or reach it with a computed key.",
+  'platform-name-not-imported':
+    'Import `field`, `contains`, `containsMany`, `linksTo` and `linksToMany` directly from `@cardstack/base/card-api`, and `operation` from `@cardstack/base/operations`, not through another module.',
+  'compiled-decorator':
+    'This is compiled output. Write each field as `@field name = contains(Type)` instead of applying `field` in a static block.',
   'bxl-options':
     "The only option a BXL formula takes is `{ as: SomeField }`, where `SomeField` is a field definition this module exports, or the type of one of the card's own fields.",
   'helper-name-mismatch':

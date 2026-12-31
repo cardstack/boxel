@@ -78,13 +78,12 @@ const CLASSROOM_MODULE = `
   import StringField from "@cardstack/base/string";
   import { operation, params } from "@cardstack/base/operations";
   import { Teacher } from "./teacher";
+  import { bxl, jq } from "@cardstack/bxl";
   export class Classroom extends CardDef {
     @field title = contains(StringField);
     @field teacherIds = containsMany(StringField);
     @field headTeacher = contains(StringField, {
-      computeVia: function (this: Classroom) {
-        return this.teacherIds?.[0];
-      },
+      computeVia: bxl(jq\`js_index(.teacherIds; 0)\`),
     });
     @field lead = linksTo(() => Teacher, { searchable: true });
 
@@ -110,12 +109,11 @@ const BULLETIN_MODULE = `
 const OFFICE_MODULE = `
   import { contains, field, CardDef, FieldDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
   export class Desk extends FieldDef {
     @field occupant = contains(StringField);
     @field nameplate = contains(StringField, {
-      computeVia: function (this: Desk) {
-        return this.occupant;
-      },
+      computeVia: bxl(jq\`.occupant\`),
     });
   }
   export class Office extends CardDef {

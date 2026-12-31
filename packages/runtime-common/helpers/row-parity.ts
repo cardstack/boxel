@@ -1,9 +1,7 @@
 import {
   compareFileResults,
   compareIndexResults,
-  describeDifference,
   errorKind,
-  type AllowedDifferenceCode,
   type BrowserIndexResult,
   type ComparedFileResult,
   type CompareIndexResultsOptions,
@@ -11,29 +9,20 @@ import {
   type NodeIndexResultFacts,
 } from '../index-runner/compare-index-results.ts';
 import type { IndexVisitOutput } from '../index-runner/index-visit-producer.ts';
+import { isScopedCSSRequest } from '../scoped-css.ts';
 
-export interface RowParityOptions extends CompareIndexResultsOptions {
-  // The allowed-difference codes this fixture is expected to produce. Any
-  // other code fails the assertion, so an allowed difference never passes
-  // unnoticed. Defaults to none.
-  expectedCodes?: AllowedDifferenceCode[];
-}
+type NodeVisitOutput = IndexVisitOutput &
+  Omit<NodeIndexResultFacts, 'crossRealmReads' | 'sameRealmReads'>;
 
-// Asserts that two producers' results for the same file agree as row parity
-// requires: the card's instance row a `match`, with only the allowed
-// differences the fixture expects, and the file row exactly equal. Indexing
-// tests call it on their fixtures, so a parity gap fails in CI before the
-// shadow sees it. The Node producer's output carries, beside the visit's
-// output, what only it reports. Both producers visit the same realm state, so
-// no read can be stale and the helper takes none. The failure
-// message lists each difference's row, column, path and code, never a value.
-// Returns the comparison, file-row differences included.
-export function assertRowParity(
-  assert: Assert,
+// How two producers' results for the same file compare: the card's instance
+// row, and then the file row, whose differences have no allowed code. The Node
+// producer's output carries, beside the visit's output, what only it reports.
+// Both producers visit the same realm state, so no read can be stale and the
+// comparison takes none.
+export function compareVisits(
   browser: IndexVisitOutput,
-  node: IndexVisitOutput &
-    Omit<NodeIndexResultFacts, 'crossRealmReads' | 'sameRealmReads'>,
-  { expectedCodes = [], ...options }: RowParityOptions,
+  node: NodeVisitOutput,
+  options: CompareIndexResultsOptions,
 ): IndexResultComparison {
   let {
     renderEdgeModules,
@@ -51,7 +40,7 @@ export function assertRowParity(
   // mean the fixture was never visited, not that the producers agree.
   if (!browserCard && !nodeCard && !browser.fileExtract && !node.fileExtract) {
     throw new Error(
-      'assertRowParity: neither producer returned a result for the file',
+      'row parity: neither producer returned a result for the file',
     );
   }
   let comparison: IndexResultComparison =
@@ -89,19 +78,6 @@ export function assertRowParity(
     comparison.verdict === 'match' && fileDifferences.length > 0
       ? 'mismatch'
       : comparison.verdict;
-  let unexpected = differences.filter(
-    (d) => d.code && !expectedCodes.includes(d.code),
-  );
-  assert.pushResult({
-    result: verdict === 'match' && unexpected.length === 0,
-    actual: verdict,
-    expected: 'match',
-    message: [
-      `row parity: ${verdict}` +
-        (unexpected.length ? ', with allowed differences not expected' : ''),
-      ...differences.map((d) => `  ${describeDifference(d)}`),
-    ].join('\n'),
-  });
   return { verdict, differences };
 }
 
@@ -118,7 +94,7 @@ function comparedResult(
       kind: 'error',
       sourceContentHash: card?.sourceContentHash ?? null,
       error: errorKind(errorEntry.type, errorEntry.error),
-      deps: errorEntry.error.deps ?? [],
+      deps: rowDeps(errorEntry.error.deps),
       types: errorEntry.types ?? null,
     };
   }
@@ -132,9 +108,15 @@ function comparedResult(
     searchDoc: card.searchDoc,
     types: card.types,
     displayNames: card.displayNames,
-    deps: card.deps ?? [],
+    deps: rowDeps(card.deps),
     brokenLinks: output.diagnostics?.brokenLinks ?? [],
   };
+}
+
+// The deps a row keeps: `boxel_index` holds no stylesheets, and the index writer
+// drops the ones a visit reports.
+function rowDeps(deps: string[] | null | undefined): string[] {
+  return (deps ?? []).filter((dep) => !isScopedCSSRequest(dep));
 }
 
 function comparedFile(
@@ -153,6 +135,12 @@ function comparedFile(
     resource: extract.resource ?? null,
     types: extract.types ?? null,
     displayNames: extract.displayNames ?? null,
-    deps: extract.deps,
+    deps: rowDeps(extract.deps),
+    frontmatterDiagnostics: {
+      ...extract.frontmatterDiagnostics,
+      ...(extract.frontmatterParseError
+        ? { frontmatterParseError: extract.frontmatterParseError }
+        : {}),
+    },
   };
 }

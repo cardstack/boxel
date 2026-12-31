@@ -95,15 +95,14 @@ const personTotalFieldCount = `${cardDefFieldCount + personOwnFieldCount}`;
 const personCardSource = `
   import { contains, containsMany, field, linksToMany, CardDef, Component, StringField } from "@cardstack/base/card-api";
   import { Friend } from './friend';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     @field friends = linksToMany(Friend);
     @field address = containsMany(StringField);
@@ -238,15 +237,14 @@ const inThisFileSource = `
 const friendCardSource = `
   import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Friend extends CardDef {
     static displayName = 'Friend';
     @field name = contains(StringField);
     @field friend = linksTo(() => Friend);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
       <template>
@@ -861,7 +859,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     );
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'luckyNumbers');
-    await click('[data-test-boxel-radio-option-id="many"]');
+    await click('[data-test-pretui-radio-option="many"]');
     await waitFor('.card-chooser-area [data-test-selected-type-display-name]');
     assert
       .dom('.card-chooser-area [data-test-selected-type-display-name]')
@@ -897,7 +895,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     );
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'favPerson');
-    await click('[data-test-boxel-radio-option-id="one"]');
+    await click('[data-test-pretui-radio-option="one"]');
 
     await click('[data-test-save-field-button]');
     await waitFor(
@@ -928,7 +926,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     );
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'favPeople');
-    await click('[data-test-boxel-radio-option-id="many"]');
+    await click('[data-test-pretui-radio-option="many"]');
     await click('[data-test-save-field-button]');
     await waitFor(
       '[data-test-card-schema="Person"] [data-test-field-name="favPeople"] [data-test-card-display-name="Person"]',
@@ -1041,7 +1039,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     );
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'friendCount');
-    await click('[data-test-boxel-radio-option-id="one"]');
+    await click('[data-test-pretui-radio-option="one"]');
 
     this.onSave((_, content) => {
       if (typeof content !== 'string') {
@@ -1078,7 +1076,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     await click(`[data-test-item-button="${testRealmURL}person-entry"]`);
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'supervisedBy');
-    await click('[data-test-boxel-radio-option-id="many"]');
+    await click('[data-test-pretui-radio-option="many"]');
 
     this.onSave((_, content) => {
       if (typeof content !== 'string') {
@@ -1119,15 +1117,14 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
         `
   import { contains, containsMany, field, linksToMany, CardDef, Component, StringField } from "@cardstack/base/card-api";
   import { Friend } from './friend';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     @field friends = linksToMany(Friend);
     @field address = containsMany(StringField);
@@ -1183,15 +1180,14 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
         `
   import { contains, containsMany, field, linksToMany, CardDef, Component, StringField } from "@cardstack/base/card-api";
   import { Friend } from './friend';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field givenName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     @field friends = linksToMany(Friend);
     @field address = containsMany(StringField);

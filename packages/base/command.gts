@@ -350,6 +350,20 @@ export class RealmKeySharesResult extends CardDef {
   @field shares = containsMany(RealmKeyShareField);
 }
 
+// The shared-key openings a workspace's policy holds back from people who
+// aren't signed in until one of its direct writers allows them. `visible` is
+// false for anyone who isn't a direct writer, who is shown nothing. `keys` is
+// how many shared keys allowing them would put in front of such callers.
+export class HeldPolicyOpeningsResult extends CardDef {
+  @field visible = contains(BooleanField);
+  @field keys = contains(NumberField);
+}
+
+// Whether the person allowed what the workspace's policy held back.
+export class ConfirmHeldPolicyOpeningsResult extends CardDef {
+  @field confirmed = contains(BooleanField);
+}
+
 // The workspace whose waiting automations to list, or, with `automation` (its
 // card id), that one automation alone. The code covers exactly the automations
 // listed, so it matches a popup opened for the same ones.
@@ -1560,6 +1574,10 @@ export class PublishRealmInput extends CardDef {
   // Bypass the pre-publish publishability gate (private-dependency and
   // error-document violations). Defaults to false.
   @field force = contains(BooleanField);
+  @field overwriteEdits = contains(BooleanField, {
+    description:
+      'Replace edits made to the published copy since it was last published. Without it, publishing over an edited copy is refused. Set it only after the user agrees to lose those edits.',
+  });
 }
 
 // Per-target outcome. 'status' is 'published' (the site is live),
@@ -1569,6 +1587,9 @@ export class PublishTargetResult extends FieldDef {
   @field publishedRealmURL = contains(StringField);
   @field status = contains(StringField);
   @field error = contains(StringField);
+  // Whether the 'error' is that the published copy was edited after it was last
+  // published. Publishing again with 'overwriteEdits' replaces those edits.
+  @field wasEdited = contains(BooleanField);
 }
 
 export class PublishRealmResult extends CardDef {

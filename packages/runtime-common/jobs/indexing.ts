@@ -238,19 +238,24 @@ export function prerenderSpawnedPriority({
 // deadline only between requests, so an attempt started just under the wire
 // overshoots by up to the length of the hold. A shorter budget bounds that
 // overshoot; no budget removes it.
-// Why a realm that has never had an index built has none: the failure of the
-// newest from-scratch job in its index lane, when that job was rejected.
-// Undefined when the realm has an index, when no from-scratch job has run, or
-// when the newest one completed.
+// Why a realm that has never had a full index built has none: the failure of
+// the newest from-scratch job in its index lane, when that job was rejected.
+// Undefined when a full index has been built, when no from-scratch job has
+// run, or when the newest one completed.
 //
-// "Never had an index built" is read from `realm_generations`: a pass inserts
-// the realm's row at generation 0 before it visits anything and advances the
-// generation only when it completes, so a row at 0 — or none — means no pass
-// has ever promoted rows. A rejected job over an index that a later pass built
-// is history and does not count. Both facts come from the rows every replica
-// reads, so the answer holds whichever replica ran the job and whichever path
-// enqueued it — a realm's own reindex endpoints, a publish, a system-wide
-// reindex — and a pass that completes from any of them clears it as it lands.
+// "Never had a full index built" is read from
+// `realm_generations.full_index_built`, which only a from-scratch pass's
+// commit sets. The generation is no answer: an incremental pass advances it
+// too, but indexes only the files a write named, so one write to a realm whose
+// boot index failed leaves most of it unindexed and must not clear the
+// failure. A rejected job over an index that a full pass built is history and
+// does not count: the realm serves what that pass indexed. Both facts come
+// from the rows every replica reads, so the answer holds whichever replica ran
+// the job and whichever path enqueued it — a realm's own reindex endpoints, a
+// publish, a system-wide reindex — and a pass that completes from any of them
+// clears it as it lands. The queue's cleanup keeps the newest from-scratch job
+// of a realm without a full index, so the failure outlives the retention of
+// finished jobs.
 export async function unbuiltIndexFailure(
   dbAdapter: DBAdapter,
   realmURL: string,
@@ -258,11 +263,11 @@ export async function unbuiltIndexFailure(
   if (dbAdapter.kind !== 'pg') {
     return undefined;
   }
-  let [generation] = (await query(dbAdapter, [
-    'SELECT current_generation FROM realm_generations WHERE realm_url =',
+  let [row] = (await query(dbAdapter, [
+    'SELECT full_index_built FROM realm_generations WHERE realm_url =',
     param(realmURL),
-  ])) as { current_generation: number | string }[];
-  if (generation && Number(generation.current_generation) > 0) {
+  ])) as { full_index_built: boolean }[];
+  if (row?.full_index_built) {
     return undefined;
   }
   let [job] = (await query(dbAdapter, [
@@ -612,7 +617,14 @@ export async function awaitRealmIndexSettled(
 // incremental pass lands.
 export type WriteIndexOutcome =
   | { kind: 'no-index-pass' }
-  | { kind: 'pending'; jobIds: number[]; writers: (string | null)[] }
+  | {
+      kind: 'pending';
+      jobIds: number[];
+      writers: (string | null)[];
+      // Nothing about the write was read before the wait ran out, so neither
+      // its jobs nor its writers are known (see `awaitWritesIndexed`).
+      unread?: true;
+    }
   | {
       kind: 'index-failed';
       jobId: number;
@@ -690,6 +702,14 @@ export async function awaitWriteIndexed(
 // writes still pending rather than one wake per write. With `untilQueued`,
 // it answers once a job carries each id, or the grace for one to be queued
 // runs out, without waiting for any write's indexing to finish.
+//
+// A wait longer than 0 answers within it, however long the database takes:
+// every read of the jobs table is given up once the wait has run out, so a
+// busy connection pool, whose queue can hold a read for longer than the wait
+// itself, cannot hold the answer past it. Each write then keeps the last
+// answer read for it, and one never read answers `pending` with no job ids
+// (`isUnreadWrite`). A wait of 0 reads the jobs as they stand, however long
+// that takes.
 export async function awaitWritesIndexed(
   dbAdapter: DBAdapter,
   realmURL: string,
@@ -701,31 +721,44 @@ export async function awaitWritesIndexed(
   }
   let timeoutMs = Math.max(0, opts.timeoutMs);
   let deadline = Date.now() + timeoutMs;
-  let outcomes = await readWriteIndexOutcomes(
-    dbAdapter,
-    realmURL,
-    clientRequestIds,
-  );
+  let read = (ids: readonly string[]) => {
+    let reading = readWriteIndexOutcomes(dbAdapter, realmURL, ids);
+    return timeoutMs > 0 ? byDeadline(reading, deadline) : reading;
+  };
+  let firstRead = await read(clientRequestIds);
+  if (firstRead === undefined) {
+    return clientRequestIds.map(unreadWrite);
+  }
+  let outcomes = firstRead;
   // Reads again, together, the writes whose last answer is `kind`, keeping
-  // the others'.
-  let reread = async (kind: WriteIndexOutcome['kind']) => {
+  // the others'. Says whether the read came back before the deadline.
+  let reread = async (kind: WriteIndexOutcome['kind']): Promise<boolean> => {
     let again = clientRequestIds.filter(
       (_id, index) => outcomes[index].kind === kind,
     );
-    let read = await readWriteIndexOutcomes(dbAdapter, realmURL, again);
-    let byId = new Map(again.map((id, index) => [id, read[index]]));
+    let answers = await read(again);
+    if (answers === undefined) {
+      return false;
+    }
+    let byId = new Map(again.map((id, index) => [id, answers[index]]));
     outcomes = outcomes.map((outcome, index) =>
       outcome.kind === kind
         ? (byId.get(clientRequestIds[index]) ?? outcome)
         : outcome,
     );
+    return true;
   };
 
   // A write whose wait for its indexing ran out may have answered before its
   // job was queued, so finding no job is taken as an answer only once it
   // holds for `WRITE_ENQUEUE_GRACE_MS` (or the whole wait, when that is
-  // shorter). Polled, since nothing signals a job being queued.
-  let graceEnd = Date.now() + Math.min(WRITE_ENQUEUE_GRACE_MS, timeoutMs);
+  // shorter). Polled, since nothing signals a job being queued. A look the
+  // wait runs out on keeps the answer the last one read, as a look made at
+  // the end of the wait would have.
+  let graceEnd = Math.min(
+    Date.now() + Math.min(WRITE_ENQUEUE_GRACE_MS, timeoutMs),
+    timeoutMs > 0 ? deadline : Infinity,
+  );
   while (
     outcomes.some((outcome) => outcome.kind === 'no-index-pass') &&
     Date.now() < graceEnd
@@ -736,7 +769,9 @@ export async function awaitWritesIndexed(
         Math.min(WRITE_ENQUEUE_POLL_MS, Math.max(0, graceEnd - Date.now())),
       ),
     );
-    await reread('no-index-pass');
+    if (!(await reread('no-index-pass'))) {
+      break;
+    }
   }
   if (
     opts.untilQueued ||
@@ -751,6 +786,8 @@ export async function awaitWritesIndexed(
   await waitForJobsFinished(
     dbAdapter,
     async () => {
+      // A check the wait runs out on leaves the answers as they were; the
+      // wait's own timer ends it.
       await reread('pending');
       return !outcomes.some((outcome) => outcome.kind === 'pending');
     },
@@ -760,6 +797,42 @@ export async function awaitWritesIndexed(
     },
   );
   return outcomes;
+}
+
+// The answer for a write whose jobs a wait could not read before it ran out:
+// `pending`, which says to ask again, with no job ids and no writers, since
+// none were read.
+function unreadWrite(): WriteIndexOutcome {
+  return { kind: 'pending', jobIds: [], writers: [], unread: true };
+}
+
+// Whether nothing about the write the outcome is for was read before the wait
+// ran out (see `awaitWritesIndexed`).
+export function isUnreadWrite(outcome: WriteIndexOutcome): boolean {
+  return outcome.kind === 'pending' && outcome.unread === true;
+}
+
+// `work`'s value, or undefined once `deadline` (a `Date.now()` time) passes
+// first. The work is left to finish on its own, as a query queued for a
+// connection cannot be withdrawn; its value, or its failure, is dropped.
+export async function byDeadline<T>(
+  work: Promise<T>,
+  deadline: number,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = new Promise<undefined>((resolve) => {
+    timer = setTimeout(
+      () => resolve(undefined),
+      Math.max(0, deadline - Date.now()),
+    );
+  });
+  // A failure after the deadline has no one to report to.
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface AwaitWritesIndexedOptions {
@@ -932,9 +1005,8 @@ function stepWriteIndexWalk(walk: WriteIndexWalk): number[] {
       walk.failed ??= { jobId: id, message: rejectionMessage(id, row.result) };
       continue;
     }
-    let toJobId = handedOffTo(row.result);
-    if (toJobId !== undefined) {
-      next.push(toJobId);
+    next.push(...indexJobsLeftBy(row.result));
+    if (handedOffTo(row.result) !== undefined) {
       continue;
     }
     walk.jobIds.push(id);
@@ -946,16 +1018,26 @@ function stepWriteIndexWalk(walk: WriteIndexWalk): number[] {
         walk.urls.add(url);
       }
     }
-    let { dependentsJobId, followUpJobId } = (
-      isObjectLike(result.phaseTimings) ? result.phaseTimings : {}
-    ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
-    for (let leftTo of [dependentsJobId, followUpJobId]) {
-      if (typeof leftTo === 'number') {
-        next.push(leftTo);
-      }
-    }
   }
   return [...new Set(next)].filter((id) => !walk.seen.has(id));
+}
+
+// The index jobs a finished one left work to, from its result: the job it
+// handed its own to, or its dependents and follow-up jobs.
+export function indexJobsLeftBy(result: PgPrimitive): number[] {
+  let toJobId = handedOffTo(result);
+  if (toJobId !== undefined) {
+    return [toJobId];
+  }
+  let phaseTimings = isObjectLike(result)
+    ? (result as Record<string, unknown>).phaseTimings
+    : undefined;
+  let { dependentsJobId, followUpJobId } = (
+    isObjectLike(phaseTimings) ? phaseTimings : {}
+  ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
+  return [dependentsJobId, followUpJobId].filter(
+    (id): id is number => typeof id === 'number',
+  );
 }
 
 // The message a rejected job's result carries: a worker's thrown error

@@ -22,6 +22,7 @@ import {
   fetchRealmPermissions,
   insertPermissions,
   insertRealmEventRoom,
+  REALM_INDEX_UPDATED_CHANNEL,
 } from '@cardstack/runtime-common';
 import {
   createJWT,
@@ -31,6 +32,7 @@ import {
   matrixRegistrationSecret,
   matrixURL,
   realmSecretSeed,
+  realmServerTestMatrix,
   waitUntil,
 } from '../helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
@@ -46,7 +48,13 @@ import {
   APP_BOXEL_REALMS_EVENT_TYPE,
   APP_BOXEL_REALM_SERVERS_EVENT_TYPE,
 } from '@cardstack/runtime-common';
-import { setupServerEndpointsTest, testRealmURL } from './helpers.ts';
+import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import {
+  createRealmServerSession,
+  receivedRealmsListUpdated,
+  setupServerEndpointsTest,
+  testRealmURL,
+} from './helpers.ts';
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
 
 module(`server-endpoints/${basename(import.meta.filename)}`, function () {
@@ -1953,6 +1961,54 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(response.status, 400, 'HTTP 400 status');
       });
 
+      test('refuses a name that is not *, users or a full Matrix id', async function (assert) {
+        let refused = [
+          'mary',
+          'mary@example.com',
+          '@mango',
+          '@padded:localhost ',
+        ];
+        for (let name of refused) {
+          let response = await context.request
+            .post(
+              `/_grafana-upsert-realm-user-permission` +
+                `?realm=${encodeURIComponent(testRealmURL.href)}` +
+                `&user=${encodeURIComponent(name)}` +
+                `&read=true&write=true`,
+            )
+            .set('Authorization', `Bearer ${grafanaSecret}`)
+            .set('Content-Type', 'application/json');
+          assert.strictEqual(response.status, 400, `HTTP 400 for "${name}"`);
+        }
+        let perms = await fetchRealmPermissions(
+          context.dbAdapter,
+          testRealmURL,
+        );
+        assert.deepEqual(
+          Object.keys(perms).filter((name) => refused.includes(name)),
+          [],
+          'no row is stored under a refused name',
+        );
+
+        let users = await context.request
+          .post(
+            `/_grafana-upsert-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=users` +
+              `&read=true&write=false`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`)
+          .set('Content-Type', 'application/json');
+        assert.strictEqual(users.status, 200, 'the users grant is accepted');
+        assert.deepEqual(
+          (await fetchRealmPermissions(context.dbAdapter, testRealmURL))[
+            'users'
+          ],
+          ['read'],
+          'the users row is stored',
+        );
+      });
+
       test('rejects non-boolean read/write flags', async function (assert) {
         let response = await context.request
           .post(
@@ -2490,38 +2546,56 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(badBearer.status, 401, 'HTTP 401 with a bad bearer');
       });
 
-      test('remove-realm-user-permission refuses the realm-wide * and users grants', async function (assert) {
+      test('remove-realm-user-permission refuses the realm-wide users grant', async function (assert) {
         await insertPermissions(context.dbAdapter, testRealmURL, {
           users: ['read'],
         });
-        for (let sentinel of ['*', 'users']) {
-          let response = await context.request
-            .post(
-              `/_grafana-remove-realm-user-permission` +
-                `?realm=${encodeURIComponent(testRealmURL.href)}` +
-                `&user=${encodeURIComponent(sentinel)}`,
-            )
-            .set('Authorization', `Bearer ${grafanaSecret}`)
-            .set('Content-Type', 'application/json');
-          assert.strictEqual(
-            response.status,
-            400,
-            `HTTP 400 for "${sentinel}"`,
-          );
-        }
+        let response = await context.request
+          .post(
+            `/_grafana-remove-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=users`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`)
+          .set('Content-Type', 'application/json');
+        assert.strictEqual(response.status, 400, 'HTTP 400 status');
         let perms = await fetchRealmPermissions(
           context.dbAdapter,
           testRealmURL,
         );
         assert.deepEqual(
-          perms['*'],
-          ['read', 'write'],
-          'the * row is untouched',
-        );
-        assert.deepEqual(
           perms['users'],
           ['read'],
           'the users row is untouched',
+        );
+      });
+
+      test('remove-realm-user-permission removes a row stored under a name that is no Matrix id', async function (assert) {
+        await insertPermissions(context.dbAdapter, testRealmURL, {
+          mary: ['read', 'write'],
+        });
+        let response = await context.request
+          .post(
+            `/_grafana-remove-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=mary`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`)
+          .set('Content-Type', 'application/json');
+        assert.strictEqual(response.status, 200, 'HTTP 200 status');
+        assert.true(
+          response.body.removedPermission,
+          'response signals the row was removed',
+        );
+        let perms = await fetchRealmPermissions(
+          context.dbAdapter,
+          testRealmURL,
+        );
+        assert.strictEqual(perms['mary'], undefined, 'the row is gone');
+        assert.strictEqual(
+          response.body.matrixAccountDataWarning,
+          'account_data sync skipped: "mary" is not a fully-qualified matrix user-id',
+          'no Matrix account is edited for a name that is no Matrix id',
         );
       });
 
@@ -2644,7 +2718,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
   module(
     'Realm Server Endpoints (realm with a read-only public grant)',
     function (hooks) {
-      let writer = '@op-test-removed-writer:localhost';
+      // An account the test homeserver has, so it can hold a session room.
+      let writer = '@test_realm:localhost';
       let context = setupServerEndpointsTest(hooks, {
         // `'*'` is read-only so a write presents the writer's realm session
         // rather than short-circuiting on a world-write grant.
@@ -2683,6 +2758,179 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Authorization', `Bearer ${token}`)
           .send('written after the grant was removed');
         assert.strictEqual(after.status, 401, 'HTTP 401 with the old session');
+      });
+
+      test('removing the * grant ends anonymous access and keeps the other grants', async function (assert) {
+        let anonymousRead = () =>
+          context.request
+            .get('/test/_mtimes')
+            .set('Accept', 'application/vnd.api+json');
+        assert.strictEqual(
+          (await anonymousRead()).status,
+          200,
+          'anyone can read while the * grant stands',
+        );
+        assert.strictEqual(
+          (await context.testRealm.getRealmInfo()).visibility,
+          'public',
+          'the realm info says public',
+        );
+        let catalogRealmIds = async () => {
+          let response = await context.request
+            .get('/_catalog-realms')
+            .set('Accept', 'application/json');
+          return (response.body.data as { id: string }[]).map(({ id }) => id);
+        };
+        await context.request
+          .post(
+            `/_grafana-set-realm-catalog` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}&catalog=true`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`);
+        assert.true(
+          (await catalogRealmIds()).includes(testRealmURL.href),
+          'the catalog lists the realm',
+        );
+        // Stands in for a peer replica, which drops its cached realm info on
+        // this notification.
+        let notified = false;
+        let subscription = await context.dbAdapter.subscribe(
+          REALM_INDEX_UPDATED_CHANNEL,
+          ({ payload }) => {
+            notified = notified || payload === testRealmURL.href;
+          },
+        );
+        try {
+          let removal = await context.request
+            .post(
+              `/_grafana-remove-realm-user-permission` +
+                `?realm=${encodeURIComponent(testRealmURL.href)}` +
+                `&user=${encodeURIComponent('*')}`,
+            )
+            .set('Authorization', `Bearer ${grafanaSecret}`)
+            .set('Content-Type', 'application/json');
+          assert.strictEqual(removal.status, 200, 'removal HTTP 200');
+          assert.true(removal.body.removedPermission, 'the row was removed');
+          assert.notOk(
+            removal.body.matrixAccountDataWarning,
+            'no account data warning: * has no account',
+          );
+          await waitUntil(async () => notified, {
+            timeout: 3000,
+            timeoutMessage: 'expected peers to be told the realm changed',
+          });
+        } finally {
+          await subscription.unsubscribe();
+        }
+
+        assert.strictEqual(
+          (await anonymousRead()).status,
+          401,
+          'an anonymous read is refused',
+        );
+        assert.strictEqual(
+          (await context.testRealm.getRealmInfo()).visibility,
+          'shared',
+          'the realm info says shared',
+        );
+        assert.false(
+          (await catalogRealmIds()).includes(testRealmURL.href),
+          'the catalog no longer lists the realm',
+        );
+        let perms = await fetchRealmPermissions(
+          context.dbAdapter,
+          testRealmURL,
+        );
+        assert.deepEqual(
+          Object.keys(perms).sort(),
+          ['@node-test_realm:localhost', writer].sort(),
+          'the other rows are untouched',
+        );
+
+        let grant = await context.request
+          .post(
+            `/_grafana-upsert-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=${encodeURIComponent('*')}&read=true&write=false`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`);
+        assert.strictEqual(grant.status, 200, 'granting * again HTTP 200');
+        assert.strictEqual(
+          (await context.testRealm.getRealmInfo()).visibility,
+          'public',
+          'the realm info says public again',
+        );
+      });
+
+      function removeEveryoneGrant() {
+        return context.request
+          .post(
+            `/_grafana-remove-realm-user-permission` +
+              `?realm=${encodeURIComponent(testRealmURL.href)}` +
+              `&user=${encodeURIComponent('*')}`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`);
+      }
+
+      test('removing the * grant tells the users the realm names', async function (assert) {
+        let matrixClient = new MatrixClient({
+          serverName: 'localhost',
+          matrixURL: realmServerTestMatrix.url,
+          username: 'test_realm',
+          seed: realmSecretSeed,
+        });
+        await matrixClient.login();
+        let { sessionRoom } = await createRealmServerSession(
+          matrixClient,
+          context.request,
+        );
+        let { joined_rooms: rooms } = await matrixClient.getJoinedRooms();
+        if (!rooms.includes(sessionRoom)) {
+          await matrixClient.joinRoom(sessionRoom);
+        }
+
+        let removal = await removeEveryoneGrant();
+        assert.strictEqual(removal.status, 200, 'removal HTTP 200');
+        assert.true(
+          await receivedRealmsListUpdated(matrixClient, sessionRoom),
+          'a realms-list-updated event reached the writer’s session room',
+        );
+      });
+
+      // A stored event room the realm server isn't in shows that the removal
+      // brings the realm's room in step with its grants, which forgets it.
+      test('removing the * grant syncs the realm event room', async function (assert) {
+        await insertRealmEventRoom(
+          context.dbAdapter,
+          testRealmURL.href,
+          '!not-a-room:localhost',
+        );
+        let removal = await removeEveryoneGrant();
+        assert.strictEqual(removal.status, 200, 'removal HTTP 200');
+        let storedRoom = async () =>
+          (await fetchRealmEventRoom(context.dbAdapter, testRealmURL.href))
+            .roomId;
+        await waitUntil(async () => !(await storedRoom()), {
+          timeout: 3000,
+          timeoutMessage: 'expected the unusable event room to be forgotten',
+        });
+        assert.notOk(await storedRoom(), 'the room is forgotten');
+      });
+
+      test('the * grant of a system realm is not removed', async function (assert) {
+        await context.dbAdapter.execute(
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
+             VALUES ($1, 'bootstrap', $1, 'system')
+             ON CONFLICT (url) DO UPDATE SET kind = 'bootstrap'`,
+          { bind: [testRealmURL.href] },
+        );
+        let removal = await removeEveryoneGrant();
+        assert.strictEqual(removal.status, 400, 'HTTP 400 status');
+        let perms = await fetchRealmPermissions(
+          context.dbAdapter,
+          testRealmURL,
+        );
+        assert.deepEqual(perms['*'], ['read'], 'the * row is untouched');
       });
     },
   );

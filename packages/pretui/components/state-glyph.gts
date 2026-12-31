@@ -1,7 +1,7 @@
-// Pretui — StateGlyph: the transcript's state marks, drawn from boxel-icons.
+// Pretui — StateGlyph: the transcript's state marks, drawn from boxel-icons,
+// with Pret UI's own filled warning and error marks.
 import Component from '@glimmer/component';
 import type { ComponentLike } from '@glint/template';
-import AlertCircle from '@cardstack/boxel-icons/alert-circle';
 import ArrowRight from '@cardstack/boxel-icons/arrow-right';
 import ArrowUpRight from '@cardstack/boxel-icons/arrow-up-right';
 import Check from '@cardstack/boxel-icons/check';
@@ -17,6 +17,8 @@ import Point from '@cardstack/boxel-icons/point';
 import RefreshCw from '@cardstack/boxel-icons/refresh-cw';
 import Stop from '@cardstack/boxel-icons/player-stop';
 import X from '@cardstack/boxel-icons/x';
+import { ErrorCircle } from '../internal/error-circle';
+import { WarningTriangle } from '../internal/warning-triangle';
 
 type Icon = ComponentLike<{ Element: SVGSVGElement }>;
 
@@ -40,8 +42,9 @@ const MARKS: Record<string, Icon> = {
   '–': Minus as Icon,
   '−': Minus as Icon,
   '-': Minus as Icon,
-  warning: AlertCircle as Icon,
-  '!': AlertCircle as Icon,
+  warning: WarningTriangle as Icon,
+  '!': WarningTriangle as Icon,
+  error: ErrorCircle as Icon,
   note: Point as Icon,
   '·': Point as Icon,
   ask: HelpCircle as Icon,
@@ -65,22 +68,25 @@ export function glyphIcon(glyph: string | undefined): Icon | undefined {
   return glyph ? MARKS[glyph] : undefined;
 }
 
+// solid shapes with an exclamation inside, which needs the extra room
+const SOLID = new Set(['warning', '!', 'error']);
+
 export interface StateGlyphSignature {
   Args: {
     /** a mark's name ('done', 'failed', 'current', 'next', 'retry',
-     * 'skipped', 'warning', 'note', 'ask', 'resolve', 'open', 'action',
+     * 'skipped', 'warning', 'error', 'note', 'ask', 'resolve', 'open', 'action',
      * 'steer', 'stop', 'add', 'needs') or the character it replaces
      * ('✓', '✕', '◐', '○', '↻', '–', '!', '·', '?', '◇', '↗', '→', '↳', '■',
      * '+', '●'). Any other character is drawn as text */
     glyph?: string;
-    /** px. Default 12 */
+    /** px. Default 12, or 14 for a warning or error */
     size?: number;
   };
   Element: HTMLSpanElement;
 }
 
 /**
- * One state mark, as an icon from boxel-icons in the current colour, so
+ * One state mark, as an icon in the current colour, so
  * every part draws ✓ ✕ ◐ ○ ↻ the same way and a theme recolours them all.
  * Decorative: the state is always said in words beside it.
  */
@@ -89,7 +95,9 @@ export class StateGlyph extends Component<StateGlyphSignature> {
     return glyphIcon(this.args.glyph);
   }
   get size(): string {
-    return String(this.args.size ?? 12);
+    return String(
+      this.args.size ?? (SOLID.has(this.args.glyph ?? '') ? 14 : 12),
+    );
   }
   <template>
     <span

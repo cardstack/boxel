@@ -87,7 +87,7 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   a later write sends back), and `can`, what the connection may do to it
   (`update`, `delete`), from a capability check. A card that failed to index
   is answered with its error. With `afterWrite` (a writeId this connection's
-  write answered), it first waits up to 5 seconds for that write to index, and
+  write answered), it first waits up to 10 seconds for that write to index, and
   answers its `check` as `boxel_check` does beside the card.
 - `fetch` (`boxel:read`): any file, by its URL, as it is saved, as ChatGPT's
   search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
@@ -98,7 +98,7 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `realm.fs.readText` does, and `boxel_read_card` as `realm.cards.get` does.
 - `boxel_check` (`boxel:read`): whether writes to one workspace indexed
   cleanly, by the workspace and the writeIds the writes answered with, within
-  30 seconds: `ok`, `errors` (listed, the cards that use what was written
+  40 seconds: `ok`, `errors` (listed, the cards that use what was written
   included), `pending`, `index-failed`, `unavailable` or `incomplete` (clean as
   far as one report follows, but indexing went further), overall and for each
   write, with what to do `next`. The writes are asked about in one
@@ -229,7 +229,7 @@ refuses a path outside the workspace (or starting with `_`, inside
 `.history/` or `.git/` anywhere in its URL, or one the realm reads as a
 folder) and a file over the realm's size limit
 (`Limits.writeBytes`) before anything is sent, then checks the write within
-5 seconds for card data and 20 for source files, and answers
+10 seconds for card data and 40 for source files, and answers
 `{ saved, indexed, checks, errors?, writeId, next }`. A refused save is
 answered as its refusal, with a `next` to read before writing again where a
 retry may have caused it. A write still in flight at the time limit, or whose
@@ -398,9 +398,12 @@ The caller passed to the handler goes to `toolCall` unchanged, so whoever
 mounts the handler can name the caller there. The realm server writes each
 record as a `tool-call` line on its `boxel:mcp` log channel, naming the client
 and, by pseudonym, the user and the grant
-(`packages/realm-server/lib/mcp-telemetry.ts`). A request the realm server
-refuses before the handler reads it, such as a body over its size limit, isn't
-a tool call the handler sees, and so has no line. The channel also has a
+(`packages/realm-server/lib/mcp-telemetry.ts`). The line also carries the
+call's `callId`, which the lines of the procedures the call runs
+(`boxel:procedures`) and the policy gate's records (`boxel:operations`) carry
+too, for a write as for a read; a write's line also names its writeId. A
+request the realm server refuses before the handler reads it, such as a body
+over its size limit, isn't a tool call the handler sees, and so has no line. The channel also has a
 `rate-limited` line for each call a connection's rate bucket refused, or whose
 bucket couldn't be read, and a `prerender-pool-use` line for each call that
 took from a bucket for the prerender pool.

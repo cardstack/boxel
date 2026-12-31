@@ -32,25 +32,31 @@ export const MCP_CHANNEL = 'boxel:mcp';
 const log = logger(MCP_CHANNEL);
 
 // The caller the realm server hands the MCP server: the scopes it reads, the
-// verified OAuth caller this telemetry names, and the requester that caller
-// is.
+// verified OAuth caller this telemetry names, the requester that caller is,
+// and the id the request's tool call shares with the lines of the procedures
+// it runs (`withCallId`).
 export interface RealmServerMcpCaller extends McpCaller {
   oauthCaller: OAuthCaller;
   requester: Requester;
+  callId: string;
 }
 
 export interface McpToolCallEvent extends McpToolCallRecord {
   event: 'tool-call';
+  // The id the call's procedure lines and the gate's records share, writes
+  // included; a write's `writeId` is a field of its own.
+  callId: string;
   client: string;
   user: Pseudonym;
   grant: Pseudonym;
 }
 
 export const mcpTelemetry: Telemetry<RealmServerMcpCaller> = {
-  toolCall(record, { oauthCaller }) {
+  toolCall(record, { oauthCaller, callId }) {
     let event: McpToolCallEvent = {
       event: 'tool-call',
       ...record,
+      callId,
       client: clientIdForLogs(oauthCaller.clientId),
       user: pseudonym(oauthCaller.userId),
       grant: pseudonym(oauthCaller.grantId),

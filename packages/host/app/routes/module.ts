@@ -134,7 +134,13 @@ export interface ModuleModelParams {
   renderOptions?: RenderRouteOptions;
 }
 
-export default class ModuleRoute extends Route<Model> {
+// What every route that renders from a module, rather than from a card, does
+// around its model: the render context and its sessions, the auth guard, the
+// timer stub, and keeping the tab's loader on the realm's loader epoch.
+export abstract class ModuleRenderRoute<
+  RenderModel,
+  RouteParams extends { options?: string },
+> extends Route<RenderModel> {
   @service declare router: RouterService;
   @service('render-store') declare store: RenderStoreService;
   @service declare loaderService: LoaderService;
@@ -181,26 +187,21 @@ export default class ModuleRoute extends Route<Model> {
     }
   }
 
-  async model({
-    id,
-    nonce,
-    options,
-  }: {
-    id: string;
-    nonce: string;
-    options?: string;
-  }) {
-    let parsedOptions = parseRenderRouteOptions(options);
-    this.#synchronizeLoaderEpoch(parsedOptions.loaderEpoch);
-    return await buildModuleModel(
-      {
-        id,
-        nonce,
-        renderOptions: parsedOptions,
-      },
+  async model(params: RouteParams): Promise<RenderModel> {
+    let renderOptions = parseRenderRouteOptions(params.options);
+    this.#synchronizeLoaderEpoch(renderOptions.loaderEpoch);
+    return await this.buildModel(
+      params,
+      renderOptions,
       this.#moduleModelContext(),
     );
   }
+
+  protected abstract buildModel(
+    params: RouteParams,
+    renderOptions: RenderRouteOptions,
+    context: ModuleModelContext,
+  ): Promise<RenderModel>;
 
   // Loader-epoch synchronization, this route's half of what routes/render.ts
   // does for visits: the realm's loader epoch is re-minted whenever its
@@ -271,15 +272,28 @@ export default class ModuleRoute extends Route<Model> {
   }
 }
 
-export async function buildModuleModel(
+export default class ModuleRoute extends ModuleRenderRoute<
+  Model,
+  { id: string; nonce: string; options?: string }
+> {
+  protected async buildModel(
+    { id, nonce }: { id: string; nonce: string },
+    renderOptions: RenderRouteOptions,
+    context: ModuleModelContext,
+  ) {
+    return await buildModuleModel({ id, nonce, renderOptions }, context);
+  }
+}
+
+// Installs the transition hook the prerender server drives the tab with, and
+// drops what the tab has cached when the render asks for that.
+export function prepareModuleRender(
   { id, nonce, renderOptions }: ModuleModelParams,
   context: ModuleModelContext,
-): Promise<Model> {
-  let parsedOptions = renderOptions ?? {};
-  let moduleURL = trimExecutableExtension(rri(id));
+) {
   registerBoxelTransitionTo(context.router, context.owner);
 
-  if (parsedOptions.clearCache) {
+  if (renderOptions?.clearCache) {
     context.state.setTypesCache(
       new WeakMap<typeof BaseDef, Promise<TypesWithErrors>>(),
     );
@@ -293,6 +307,47 @@ export async function buildModuleModel(
       context.state.setLastStoreResetKey(resetKey);
     }
   }
+}
+
+// The modules `id` imports, directly or not, along with those the error names.
+export async function moduleErrorDeps(
+  id: string,
+  err: unknown,
+  context: ModuleModelContext,
+): Promise<string[]> {
+  let deps = new Set(
+    (await context.loaderService.loader.getConsumedModules(id)).filter(
+      (u) => u !== id,
+    ),
+  );
+  if (isCardError(err) && err.deps) {
+    for (let dep of err.deps) {
+      deps.add(dep);
+    }
+  }
+  return [...deps];
+}
+
+export function modelWithAuthError(
+  { id, nonce }: ModuleModelParams,
+  err: Error & { status?: number },
+): Model {
+  return modelWithError({
+    id,
+    nonce,
+    message: err.message ?? 'Authorization error logging into realm',
+    err,
+    status: err.status ?? 401,
+  });
+}
+
+export async function buildModuleModel(
+  params: ModuleModelParams,
+  context: ModuleModelContext,
+): Promise<Model> {
+  let { id, nonce } = params;
+  let moduleURL = trimExecutableExtension(rri(id));
+  prepareModuleRender(params, context);
 
   try {
     return await context.authGuard.race(async () => {
@@ -303,20 +358,10 @@ export async function buildModuleModel(
         console.warn(
           `encountered error loading module "${id}": ${err.message}`,
         );
-        let depsSet = new Set(
-          await (
-            await context.loaderService.loader.getConsumedModules(id)
-          ).filter((u) => u !== id),
-        );
-        if (isCardError(err) && err.deps) {
-          for (let dep of err.deps) {
-            depsSet.add(dep);
-          }
-        }
         return modelWithError({
           id,
           nonce,
-          deps: [...depsSet],
+          deps: await moduleErrorDeps(id, err, context),
           message: `encountered error loading module "${id}": ${err.message}`,
           err,
         });
@@ -440,13 +485,7 @@ export async function buildModuleModel(
     });
   } catch (err: any) {
     if (context.authGuard.isAuthError(err)) {
-      return modelWithError({
-        id,
-        nonce,
-        message: err.message ?? 'Authorization error logging into realm',
-        err,
-        status: err.status ?? (isCardError(err) ? err.status : 401),
-      });
+      return modelWithAuthError(params, err);
     }
     throw err;
   }

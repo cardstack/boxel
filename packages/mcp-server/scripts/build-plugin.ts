@@ -6,7 +6,8 @@
 // - the Codex manifest, `.codex-plugin/plugin.json`, from the Claude Code one.
 //   The Claude manifest has no `version`, so the plugin moves with the
 //   commit; Codex keys its cache on the version, so the Codex manifest keeps
-//   the one it holds, and it is bumped by hand when the skill changes.
+//   the one it holds, and it is bumped by hand when the skill changes. CI
+//   fails a PR that changes the skills without raising it.
 //
 // Running it again on an unchanged checkout changes nothing.
 

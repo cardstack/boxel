@@ -47,6 +47,7 @@ const testRealm2URL = `http://test-realm/test2/`;
 const personCardSource = `
   import { contains, containsMany, field, linksTo, linksToMany, CardDef, Component, FieldDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class PersonField extends FieldDef {
     static displayName = 'PersonField';
@@ -60,9 +61,7 @@ const personCardSource = `
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
       <template>
@@ -94,6 +93,7 @@ const person1CardSource = `
 const petCardSource = `
   import { contains, field, Component, CardDef, FieldDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class PetField extends FieldDef {
     static displayName = 'PetField';
@@ -103,9 +103,7 @@ const petCardSource = `
     static displayName = 'Pet';
     @field name = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
     static embedded = class Embedded extends Component<typeof this> {
       <template>
@@ -128,14 +126,13 @@ const petCardSource = `
 const employeeCardSource = `
   import { contains, field, Component, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export default class Employee extends CardDef {
     static displayName = 'Employee';
     @field name = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.name;
-      },
+      computeVia: bxl(jq\`.name\`),
     });
   }
 `;
@@ -1107,7 +1104,7 @@ module('Acceptance | Spec preview', function (hooks) {
     let cardComponentId = find(
       `[data-test-card='${testRealmURL}person-entry']`,
     )?.id;
-    await fillIn('[data-test-readme] [data-test-boxel-input]', readMeInput);
+    await fillIn('[data-test-readme] [data-test-markdown-input]', readMeInput);
     let cardComponentIdAfter = find(
       `[data-test-card='${testRealmURL}person-entry']`,
     )?.id;
@@ -1203,7 +1200,7 @@ module('Acceptance | Spec preview', function (hooks) {
       );
     });
     await fillIn(
-      '[data-test-item="0"] [data-test-edit] [data-test-boxel-input]',
+      '[data-test-item="0"] [data-test-edit] [data-test-string-input]',
       firstNameToAdd,
     );
     assert.dom('[data-test-edit]').exists({ count: 1 });

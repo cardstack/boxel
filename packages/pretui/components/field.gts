@@ -5,6 +5,8 @@ import { guidFor } from '@ember/object/internals';
 import type { ComponentLike } from '@glint/template';
 import { firstDefined, resolveTone } from '../pretui-primitives';
 import type { PretuiToneArg } from '../pretui-primitives';
+import { iconsByControl } from '../internal/field-dress';
+import type { StatusIconStyle, StatusIconTone } from './status-icon';
 import { Cue, CUE_TONES } from './cue';
 import type { CueKind, CueTone } from './cue';
 
@@ -25,8 +27,22 @@ export interface FieldSignature {
      * so nothing moves, and announces itself when it changes.
      */
     status?: string;
-    /** tone for that status line (default 'info') */
+    /**
+     * The status's tone (default 'info'). With no status or error text, a tone
+     * shows as an icon inside the control, so pass one only while it holds.
+     */
     statusTone?: CueTone | PretuiToneArg;
+    /**
+     * Where the status's icon goes: `message` (default) beside its text, or
+     * inside the control when there is none; `field` always inside the
+     * control, for an error too, whose text has no icon; `none` nowhere,
+     * though an invalid control with no message still draws its own. Only a
+     * text control given `controlId` can draw one inside.
+     */
+    statusIcon?: FieldStatusIcon;
+    /** `filled` (default) draws the icon on a background in the tone;
+     * `outline` draws it with none */
+    statusIconStyle?: StatusIconStyle;
     /**
      * `vertical` (default) puts the label above the control; `horizontal`
      * puts it in a column of its own beside the control and its message line,
@@ -76,18 +92,34 @@ export interface FieldSignature {
 }
 
 export type FieldOrientation = 'vertical' | 'horizontal';
+export type FieldStatusIcon = 'message' | 'field' | 'none';
 export type FieldIcon = ComponentLike<{ Element: SVGSVGElement }>;
+
+const ICON_LABELS: Record<StatusIconTone, string> = {
+  info: 'Info',
+  success: 'Success',
+  warning: 'Warning',
+  danger: 'Error',
+};
 
 // THE wrapper every input needs: label[for] + reserved message line so
 // side-by-side fields never shift when an error appears (alignment law).
 //
 // The message line is a `Cue`, so its tone sets the color and a status
-// announces itself. Its glyph keeps the tone from being color alone.
+// announces itself. An error there is text alone, with no icon.
 // `<:inlineStart>` / `<:inlineEnd>` hold accessories at the LOGICAL edges of
 // the control row (a currency prefix, a unit suffix, a verified tick). The
 // message line's id is the block's second param, so a control can point
 // `aria-describedby` at it.
 export class Field extends Component<FieldSignature> {
+  constructor(owner: unknown, args: FieldSignature['Args']) {
+    super(owner as never, args);
+    iconsByControl.set(this.controlId, this);
+  }
+  willDestroy() {
+    super.willDestroy();
+    iconsByControl.delete(this.controlId);
+  }
   get controlId() {
     return `${guidFor(this)}-ctl`;
   }
@@ -130,11 +162,35 @@ export class Field extends Component<FieldSignature> {
     if (this.args.status) return resolveTone(this.args.statusTone, CUE_TONES, 'info');
     return 'neutral';
   }
+  get statusIcon(): FieldStatusIcon {
+    return this.args.statusIcon ?? 'message';
+  }
+  get iconByMessage() {
+    return this.statusIcon === 'message';
+  }
+  get iconStyle(): StatusIconStyle {
+    return this.args.statusIconStyle ?? 'filled';
+  }
+  get insideIcon(): StatusIconTone | undefined {
+    let hasText = Boolean(this.error || this.args.status);
+    if (this.statusIcon === 'none') return undefined;
+    if (hasText && this.iconByMessage) return undefined;
+    let tone = hasText
+      ? this.messageTone
+      : resolveTone(this.args.statusTone, CUE_TONES, 'neutral');
+    return tone === 'neutral' ? undefined : tone;
+  }
+  // an icon with no text beside it says its status
+  get insideIconLabel() {
+    let tone = this.insideIcon;
+    if (!tone || this.error || this.args.status) return undefined;
+    return ICON_LABELS[tone];
+  }
   get isStatus() {
     return this.messageKind === 'status';
   }
   get messageText() {
-    return this.error ?? this.args.status ?? this.hint;
+    return this.error || this.args.status || this.hint;
   }
   // the hint or error, which never announce on their own
   get quietText() {
@@ -221,7 +277,12 @@ export class Field extends Component<FieldSignature> {
             data-test-pretui-field-status
           >
             {{#if this.isStatus}}
-              <Cue @tone={{this.messageTone}} @text={{this.messageText}} />
+              <Cue
+                @tone={{this.messageTone}}
+                @text={{this.messageText}}
+                @glyph={{this.iconByMessage}}
+                @glyphStyle={{this.iconStyle}}
+              />
             {{/if}}
           </span>
           {{#if this.quietText}}
@@ -333,13 +394,11 @@ export class Field extends Component<FieldSignature> {
         }
         .pretui-fieldctl > :deep(.pretui-input),
         .pretui-fieldctl > :deep(.pretui-inputwrap),
-        .pretui-fieldctl > :deep(.pretui-boxelwrap),
         .pretui-fieldctl > :deep(.pretui-selectwrap) {
           width: 100%;
         }
         .pretui-fieldbody > :deep(.pretui-input),
         .pretui-fieldbody > :deep(.pretui-inputwrap),
-        .pretui-fieldbody > :deep(.pretui-boxelwrap),
         .pretui-fieldbody > :deep(.pretui-selectwrap) {
           justify-self: stretch;
         }
@@ -368,18 +427,17 @@ export class Field extends Component<FieldSignature> {
           ) {
           --input: var(--destructive-ink);
         }
-        /* Input's family and the boxel-ui-wrapped controls: the invalid
-           dress travels through tokens — repoint the wrapper's
-           --border/--background and the control inside draws from them.
+        /* Input's family: the invalid dress travels through tokens —
+           repoint the wrapper's --border/--background and the control
+           inside draws from them.
            A control sets --pretui-invalid-border/-background on its wrapper
            to choose its own dress. */
-        .pretui-fieldw[data-invalid] :deep(.pretui-inputwrap),
-        .pretui-fieldw[data-invalid] :deep(.pretui-boxelwrap) {
+        .pretui-fieldw[data-invalid] :deep(.pretui-inputwrap) {
           --border: var(--pretui-invalid-border, var(--destructive-ink));
           --background: var(--pretui-invalid-background, var(--field));
         }
-        /* Field's error line describes the control, so Input's invalid
-           icon is redundant. The hidden icon's end padding remains. */
+        /* Field's error line describes the control, so Input's automatic
+           invalid icon is redundant. The hidden icon's end padding remains. */
         .pretui-fieldw[data-invalid] {
           --pretui-invalid-icon-display: none;
         }

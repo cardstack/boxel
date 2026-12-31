@@ -95,7 +95,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   }
 
-  test('each is cleared for any signed-in user, about nothing but the caller', async function (assert) {
+  test('each is cleared for any signed-in user, about nothing but the caller, and a change refuses the connector', async function (assert) {
     for (let [procedure, level] of [
       [checkBoxelDomainAvailability, 'read'],
       [readClaimedBoxelDomain, 'read'],
@@ -107,7 +107,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(descriptor.target, 'caller', descriptor.name);
       assert.deepEqual(
         descriptor.posture,
-        { callers: 'user' },
+        level === 'write'
+          ? { callers: 'user', refusesConnector: true }
+          : { callers: 'user' },
         descriptor.name,
       );
     }
@@ -122,7 +124,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
     assert.deepEqual(
       await run(checkBoxelDomainAvailability, session(user), { subdomain }),
-      { available: true, hostname, error: undefined },
+      { available: true, hostname, error: undefined, reason: undefined },
     );
 
     let claimed = await run(claimBoxelDomain, session(user), {
@@ -138,8 +140,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
     assert.deepEqual(
       await run(checkBoxelDomainAvailability, session(user), { subdomain }),
-      { available: false, hostname, error: undefined },
-      'taken once claimed',
+      {
+        available: false,
+        hostname,
+        error: undefined,
+        reason: `Your workspace ${realmURL} holds ${hostname}. Unmount it or unclaim the site name there before you claim it for another workspace.`,
+      },
+      'taken once claimed, naming the workspace that holds it',
     );
 
     assert.deepEqual(
@@ -155,7 +162,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     assert.true(isRefusal(again));
     if (isRefusal(again)) {
       assert.deepEqual(again.reason, { code: 'unprocessable' });
-      assert.strictEqual(again.message, 'Hostname is already claimed');
+      assert.strictEqual(
+        again.message,
+        `This workspace already holds ${hostname}`,
+      );
     }
 
     assert.strictEqual(
@@ -166,7 +176,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     );
     assert.deepEqual(
       await run(checkBoxelDomainAvailability, session(user), { subdomain }),
-      { available: true, hostname, error: undefined },
+      { available: true, hostname, error: undefined, reason: undefined },
     );
   });
 

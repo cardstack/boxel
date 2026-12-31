@@ -8,6 +8,7 @@ import type {
   RenderResponse,
   RenderVisitResponse,
 } from '../index.ts';
+import type { LinkedCardReader } from './linked-card-reader.ts';
 import {
   renderFileForIndexing,
   type IndexVisitFileRead,
@@ -17,15 +18,16 @@ import {
 // The pass reads the file before the seam and writes rows after it, for every
 // producer alike, so a producer returns only what differs between producers.
 // The browser producer visits a file by asking the prerender server to render
-// it in a tab.
+// it in a tab. The Node producer (`node-indexer/index-visit.ts`) computes the
+// result in this process.
 //
 // A producer never writes to the database, never enqueues jobs, and never
 // reads the visited file other than through its input.
 export interface IndexVisitProducer {
   readonly kind: IndexVisitProducerKind;
   // Identifies the version of the code that shapes what the producer
-  // returns. Null for 'browser', whose rows are versioned by
-  // `host_shell_generation`.
+  // returns, which its rows carry as `indexer_version`. Null for 'browser',
+  // whose rows are versioned by `host_shell_generation`.
   readonly version: string | null;
   produce(input: IndexVisitInput): Promise<IndexVisitOutput>;
 }
@@ -37,15 +39,20 @@ export interface IndexVisitInput {
   realmURL: URL;
   // The file's bytes and index lookups, from `readFileForIndexing`. The pass
   // resolves a file with no recorded modified time to the visit's own time
-  // before the visit, so every producer stamps the same one.
+  // before the visit, so every producer stamps the same one. The Node producer
+  // needs a read made with `keepBytes`.
   fileRead: IndexVisitFileRead & { lastModified: number };
   // When the pass was ready to visit this file and claimed its read, which
   // may have run ahead of the visit. A producer measures the visit's
   // critical-path overhead from here.
   claimedAt: number;
   // The pass's definition lookup. The browser producer's tab looks
-  // definitions up for itself.
+  // definitions up for itself, and the Node producer reads the definitions
+  // built in Node, which it is made with.
   definitions: DefinitionLookup;
+  // Where linked cards are read. Only the Node producer reads through it, so a
+  // pass that visits files in the browser gives none.
+  links?: LinkedCardReader;
   jobInfo: JobInfo;
   // The job's priority on the tier scale in `queue.ts`.
   priority: number;

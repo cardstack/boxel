@@ -58,13 +58,17 @@ import {
   CHECK_CORRECTNESS_COMMAND_NAME,
   isAutoExecutableTool,
 } from '../lib/tool-auto-execute';
+import { withExtendableTimeout, withTimeout } from '../lib/with-timeout';
 import { isHostURLCall } from '../utils/host-urls';
 
 import type MessageTool from '../lib/matrix-classes/message-tool';
 import type { RealmFileEdit } from '../lib/realm-runner/edits';
+import type ToolCallTelemetry from '../lib/tool-call-telemetry';
 import type { RoomResource } from '../resources/room';
 import type { ScriptAsk } from '../tools/run-realm-code';
 import type { EntrySummary } from '../tools/search-entries';
+import type ClientTelemetryService from './client-telemetry';
+import type { ToolCallSkipReason } from './client-telemetry';
 import type LoaderService from './loader-service';
 import type MessageService from './message-service';
 import type NetworkService from './network';
@@ -122,56 +126,10 @@ const LINKED_INPUT_SETTLE_MS = isTesting() ? 3_000 : 30_000;
 // `failed`, since running it again unchanged cannot succeed.
 class ToolInputError extends Error {}
 
-// Promise.race with a cleared timer: the losing execute keeps running (we
-// cannot cancel it), but the run task settles and reports. That means a
-// timed-out execute may still commit its side effects later, and the Retry
-// the failure UI offers can then double-apply — idempotent for a re-write
-// of the same attributes, a genuine duplicate for a tool that creates
-// something. Real cancellation needs an abort signal threaded through
-// Command.execute.
-async function withTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-  label: string,
-): Promise<T> {
-  return await withExtendableTimeout(() => promise, ms, label);
-}
-
-// The same, for work that may learn it needs longer once it has started:
-// `extend` pushes the end out by that many ms.
-async function withExtendableTimeout<T>(
-  run: (extend: (ms: number) => void) => Promise<T>,
-  ms: number,
-  label: string,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  let total = ms;
-  let reject: (error: Error) => void;
-  let arm = (delay: number) => {
-    clearTimeout(timer);
-    timer = setTimeout(
-      () => reject(new Error(`${label} did not complete within ${total}ms`)),
-      delay,
-    );
-  };
-  let started = Date.now();
-  let timedOut = new Promise<never>((_, r) => {
-    reject = r;
-  });
-  arm(ms);
-  try {
-    return await Promise.race([
-      run((extra) => {
-        if (extra > 0) {
-          total += extra;
-          arm(total - (Date.now() - started));
-        }
-      }),
-      timedOut,
-    ]);
-  } finally {
-    clearTimeout(timer!);
-  }
+// Why the host passes over a call ai-bot runs itself: one ai-bot holds for
+// the user's approval waits on the user, the rest are ai-bot's to run.
+function botToolSkipReason(messageTool: MessageTool): ToolCallSkipReason {
+  return messageTool.awaitsApproval ? 'needs-approval' : 'run-by-ai-bot';
 }
 
 // A step of a tool validation, and when the validation entered it.
@@ -451,6 +409,7 @@ interface RenderedHTMLWatch {
 }
 
 export default class ToolService extends Service {
+  @service declare private clientTelemetry: ClientTelemetryService;
   @service declare private loaderService: LoaderService;
   @service declare private matrixService: MatrixService;
   @service declare private messageService: MessageService;
@@ -1019,6 +978,12 @@ export default class ToolService extends Service {
         'No room id found for event with commands, this should not happen',
       );
     }
+    this.toolCallTelemetry?.received(
+      roomId,
+      eventId,
+      getToolRequests(event.content),
+      event.unsigned?.age,
+    );
     let compoundKey = `${roomId}|${eventId}`;
     if (this.toolProcessingEventQueue.includes(compoundKey)) {
       return;
@@ -1027,6 +992,17 @@ export default class ToolService extends Service {
     this.toolProcessingEventQueue.push(compoundKey);
 
     debounce(this, this.drainToolProcessingQueue, 100);
+  }
+
+  // The tool-call step recorder, or undefined when the telemetry service
+  // can't be reached (an app being torn down): recording a step must never
+  // throw into the path that handles the call.
+  private get toolCallTelemetry(): ToolCallTelemetry | undefined {
+    try {
+      return this.clientTelemetry.toolCalls;
+    } catch {
+      return undefined;
+    }
   }
 
   private async drainToolProcessingQueue() {
@@ -1054,6 +1030,9 @@ export default class ToolService extends Service {
         let timeout = Date.now() + STUCK_PROCESSING_TIMEOUT_MS; // reset the timer to avoid a long wait if the room resource is processing
         let currentRoomProcessingTimestamp =
           roomResource.processingLastStartedAt;
+        if (roomResource.isProcessing) {
+          this.toolCallTelemetry?.waiting(roomId!, eventId!, 'room-processing');
+        }
         while (
           roomResource.isProcessing &&
           currentRoomProcessingTimestamp ===
@@ -1086,6 +1065,29 @@ export default class ToolService extends Service {
             roomId!,
             eventId!,
           );
+          // The calls it invalidated are answered. Of the rest, a call for
+          // another tab or one ai-bot runs was never this tab's to run; the
+          // others were left for the user.
+          let stuckMessage = roomResource.messageForEventId(eventId!);
+          for (let messageTool of stuckMessage?.tools ?? []) {
+            if (stuckMessage!.agentId !== this.matrixService.agentId) {
+              this.toolCallTelemetry?.skipped(
+                messageTool,
+                'another-tab',
+                stuckMessage!.agentId,
+              );
+            } else if (messageTool.executedBy === AI_BOT_EXECUTOR) {
+              this.toolCallTelemetry?.skipped(
+                messageTool,
+                botToolSkipReason(messageTool),
+              );
+            }
+          }
+          this.toolCallTelemetry?.skippedEvent(
+            roomId!,
+            eventId!,
+            'room-processing-stuck',
+          );
           continue;
         }
 
@@ -1116,6 +1118,7 @@ export default class ToolService extends Service {
           let compoundKey = `${roomId}|${eventId}`;
           let retries = this.toolFinalizationRetries.get(compoundKey) ?? 0;
           if (retries < MAX_TOOL_FINALIZATION_RETRIES) {
+            this.toolCallTelemetry?.waiting(roomId!, eventId!, 'message');
             this.toolFinalizationRetries.set(compoundKey, retries + 1);
             if (!this.toolProcessingEventQueue.includes(compoundKey)) {
               this.toolProcessingEventQueue.push(compoundKey);
@@ -1129,6 +1132,11 @@ export default class ToolService extends Service {
             console.error(
               `Tool processing gave up waiting for message ${eventId} in room ${roomId} to appear in the room resource`,
             );
+            this.toolCallTelemetry?.skippedEvent(
+              roomId!,
+              eventId!,
+              'message-missing',
+            );
             continue;
           }
         } else {
@@ -1136,23 +1144,35 @@ export default class ToolService extends Service {
         }
         if (message.agentId !== this.matrixService.agentId) {
           // This command was sent by another agent, so we will not auto-execute it
+          for (let messageTool of message.tools) {
+            this.toolCallTelemetry?.skipped(
+              messageTool,
+              'another-tab',
+              message.agentId,
+            );
+          }
           continue;
         }
 
         // Collect all ready commands for this message
         let readyTools: any[] = [];
         for (let messageTool of message.tools) {
+          let skip = (reason: ToolCallSkipReason) =>
+            this.toolCallTelemetry?.skipped(messageTool, reason);
           // ai-bot ran this one itself (e.g. readRealmFile). The host neither
           // validates nor runs it — it has no command class to resolve, and the
           // bot posts its own result. Must come before validate(), which would
           // otherwise mark it "No command found".
           if (messageTool.executedBy === AI_BOT_EXECUTOR) {
+            skip(botToolSkipReason(messageTool));
             continue;
           }
           if (this.currentlyExecutingToolRequestIds.has(messageTool.id!)) {
+            skip('already-running');
             continue;
           }
           if (this.executedToolRequestIds.has(messageTool.id!)) {
+            skip('already-run');
             continue;
           }
           // 'failed' is terminal for auto-execution too: the model has been
@@ -1165,9 +1185,11 @@ export default class ToolService extends Service {
             messageTool.status === 'failed' ||
             messageTool.status === 'canceled'
           ) {
+            skip('already-answered');
             continue;
           }
           if (!messageTool.name) {
+            skip('no-name');
             continue;
           }
           // Claim before validate's first await — the guards above are
@@ -1176,10 +1198,16 @@ export default class ToolService extends Service {
           // pass could also carry this request to a terminal result.
           if (messageTool.id) {
             if (this.claimedToolRequestIds.has(messageTool.id)) {
+              skip('already-claimed');
               continue;
             }
             this.claimedToolRequestIds.add(messageTool.id);
           }
+          this.toolCallTelemetry?.validating(
+            roomId!,
+            messageTool,
+            message.agentId,
+          );
 
           // validate() loads the tool's module and input schema over the
           // loader; against a realm that is busy (e.g. indexing files this
@@ -1288,6 +1316,8 @@ export default class ToolService extends Service {
             isAutoExecutableTool(messageTool, activeModeAtMessageTime, true)
           ) {
             readyTools.push(messageTool);
+          } else {
+            skip('needs-approval');
           }
         }
 
@@ -1716,6 +1746,7 @@ export default class ToolService extends Service {
         return; // already executing this command
       }
       let waiterToken = toolRunWaiter.beginAsync();
+      this.toolCallTelemetry?.started(command.message.roomId, command);
       try {
         this.matrixService.failedToolState.delete(commandRequestId!);
         this.currentlyExecutingToolRequestIds.add(commandRequestId!);

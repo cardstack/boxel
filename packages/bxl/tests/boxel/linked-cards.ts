@@ -230,6 +230,39 @@ await check(
   },
 );
 
+await check(
+  'a formula that goes over a limit says which one, and one that fails otherwise names none',
+  async () => {
+    const evaluate = async (source: string) =>
+      await createLinkedEvaluationPass(memoryReader({}).reader, {
+        runtimeLimits: { maxSteps: 5_000 },
+      }).evaluateField(
+        {
+          id: 'x/1',
+          type: {
+            fields: {
+              bad: { type: 'contains', computed: { mode: 'jq', source } },
+            },
+          },
+          fields: {},
+        },
+        'bad',
+      );
+    for (const [source, limit] of [
+      ['[range(100000)] | length', 'maxSteps'],
+      ['"x" * 1000000000 | length', 'maxAllocation'],
+      ['"a" | test("(?:a{0,1000}){0,1000}")', 'regexSize'],
+      ['"a" | test("(")', undefined],
+      ['"a" | tonumber', undefined],
+    ] as const) {
+      const result = await evaluate(source);
+      strictEqual(result.value, null, source);
+      strictEqual(result.reason, 'evaluation-error', source);
+      strictEqual(result.limit, limit, `${source}: ${result.error}`);
+    }
+  },
+);
+
 await check('one memo is shared across two cards in a pass', async () => {
   const { reader, reads } = memoryReader({ 'c/alice': alice, 'c/usa': usa });
   const p = createLinkedEvaluationPass(reader);
@@ -1060,6 +1093,9 @@ await check(
             'if $rate == null then 0 else $rate end',
         ),
         truthy: translated('if js_truthy(.tax) then "taxed" else "free" end'),
+        isText: translated('(js_typeof(.tax) == "string")'),
+        isDate: translated('js_is_date(.tax)'),
+        isList: translated('(js_typeof([.tax]) != "string")'),
         label: translated('js_add("Total "; .total)'),
         whenTotal: translated('if js_truthy(.plain) then 1 else 2 end'),
         authored: {
@@ -1253,6 +1289,50 @@ await check(
     // The title doesn't get to the count.
     deepStrictEqual(await tainted({ name: 'A' }), ['fails']);
     strictEqual(ran, false);
+  },
+);
+
+await check(
+  'a translated formula that reads a member of the type is tainted, and an authored one reads null',
+  async () => {
+    const { reader } = memoryReader({
+      'c/member': found(
+        { fields: { name: { type: 'contains' } }, members: ['label'] },
+        { name: 'A' },
+      ),
+      'c/plain': found({ fields: { name: { type: 'contains' } } }, {}),
+    });
+    const source = '.next.label // "none"';
+    const type: LinkedCardType = {
+      fields: {
+        next: { type: 'linksTo' },
+        translated: {
+          type: 'contains',
+          computed: { mode: 'jq', source, translated: true },
+        },
+        authored: { type: 'contains', computed: { mode: 'jq', source } },
+        whole: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: '.next | tostring | contains("label")',
+            translated: true,
+          },
+        },
+      },
+    };
+    const p = createLinkedEvaluationPass(reader);
+    const read = async (next: string, name: string) => {
+      const { value, tainted } = await p.evaluateField(
+        { id: `o/${next}`, type, fields: { next } },
+        name,
+      );
+      return tainted ? 'tainted' : value;
+    };
+    strictEqual(await read('c/member', 'translated'), 'tainted');
+    strictEqual(await read('c/plain', 'translated'), 'none');
+    strictEqual(await read('c/member', 'authored'), 'none');
+    strictEqual(await read('c/member', 'whole'), false);
   },
 );
 

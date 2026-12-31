@@ -92,5 +92,7 @@ export async function openManager() {
   });
   await click('[data-test-publish-realm-button]');
   await waitFor('[data-test-host-url-manager]');
-  await waitFor('[data-test-visibility-note]');
+  await waitFor(
+    '[data-test-host-url-wizard], [data-test-mounted-at], [data-test-host-urls-load-error]',
+  );
 }

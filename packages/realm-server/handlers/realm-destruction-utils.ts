@@ -14,6 +14,7 @@ import {
   ri,
   separatedByCommas,
 } from '@cardstack/runtime-common';
+import { removeFileMeta } from '@cardstack/runtime-common/file-meta';
 import { forgetDeletedReadRealm } from '@cardstack/runtime-common/automations';
 import { forgetDeletedRealmCommits } from '@cardstack/runtime-common/run-overlay';
 import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
@@ -62,30 +63,50 @@ export function collectAllFilePaths(realmPath: string): string[] {
   return allPaths;
 }
 
-// Deletes the realm's `module_transpile_cache` rows for files that are no
-// longer in `realmPath`. A republish swaps in the new files as a whole, which
-// reports no file as removed, and the full reindex after it keeps the realm's
-// rows (see `Realm#dropAllTranspiledModuleCacheEntries`), so a module the new
-// files leave out would keep its compiled code in the table. A row for a file
-// that is gone is never served, as no validator is built for it, so a plain
-// DELETE is safe here where a changed file needs a tombstone.
-export async function removeTranspiledModulesOfMissingFiles(args: {
+// Deletes the realm's `module_transpile_cache` and `realm_file_meta` rows for
+// files that are no longer in `realmPath`. A republish swaps in the new files
+// as a whole, which reports no file as removed, and the full reindex after it
+// keeps the realm's rows (see `Realm#dropAllTranspiledModuleCacheEntries`).
+//
+// A module the new files leave out would keep its compiled code in the table. A
+// row for a file that is gone is never served, as no validator is built for it,
+// so a plain DELETE is safe here where a changed file needs a tombstone.
+//
+// A file the new files leave out, such as a card saved to the published copy
+// itself, would keep the record of when the realm created it. A pass that
+// visits a file recorded as just created re-reads it for a minute before it
+// takes it as gone (see `WrittenFileRereads`), and the realm's other passes
+// wait behind it.
+export async function removeRecordsOfMissingFiles(args: {
   dbAdapter: DBAdapter;
   realmURL: string;
   realmPath: string;
 }): Promise<void> {
   let { dbAdapter, realmURL, realmPath } = args;
   let q = dbAdapterQuerier(dbAdapter);
-  let present = new Set(
-    collectAllFilePaths(realmPath).map((path) => new URL(path, realmURL).href),
+  let paths = collectAllFilePaths(realmPath);
+
+  let presentPaths = new Set(paths);
+  let recorded = (await q([
+    `SELECT file_path FROM realm_file_meta WHERE realm_url =`,
+    param(realmURL),
+  ])) as { file_path: string }[];
+  await removeFileMeta(
+    dbAdapter,
+    realmURL,
+    recorded
+      .map(({ file_path }) => file_path)
+      .filter((path) => !presentPaths.has(path)),
   );
+
+  let presentURLs = new Set(paths.map((path) => new URL(path, realmURL).href));
   let rows = (await q([
     `SELECT canonical_path FROM module_transpile_cache WHERE realm_url =`,
     param(realmURL),
   ])) as { canonical_path: string }[];
   let missing = rows
     .map(({ canonical_path }) => canonical_path)
-    .filter((path) => !present.has(path));
+    .filter((path) => !presentURLs.has(path));
   if (missing.length === 0) {
     return;
   }
@@ -117,6 +138,44 @@ export function removeRealmFiles(realmPath: string): void {
   if (pathExistsSync(realmPath)) {
     removeSync(realmPath);
   }
+}
+
+// Deletes how the rows of a realm's cards compared, for a realm that is going:
+// their checks, its failing cards, and the history of the definitions it holds.
+// The checks go too because the migration that fills the history from them
+// (`backfill-shadow-row-history`) can run again after this. The caller has
+// deleted the realm's registry row in the same transaction, so a shadow job
+// still running adds nothing after this.
+export async function deleteRowHistory(
+  q: Querier,
+  realmURL: string,
+): Promise<void> {
+  await q([`DELETE FROM shadow_index WHERE realm_url =`, param(realmURL)]);
+  await q([
+    `DELETE FROM shadow_failing_cards WHERE realm_url =`,
+    param(realmURL),
+  ]);
+  // A definition's history goes with the realm that holds the definition, so
+  // that one of the same name in a realm later made at the same URL starts its
+  // own. What this realm's cards added to the history of definitions in other
+  // realms stays, a realm under this one's URL included. The definitions are
+  // found by their keys, since `shadow_definitions` has forgotten those whose
+  // module is gone. The rows are locked in the order a shadow job of another
+  // realm takes them (`recordChecks`), so that neither can deadlock the other.
+  await q([
+    `DELETE FROM shadow_row_history WHERE definition IN (
+       SELECT h.definition FROM shadow_row_history h
+        WHERE starts_with(h.definition,`,
+    param(realmURL),
+    `) AND NOT EXISTS (
+            SELECT 1 FROM realm_registry r
+             WHERE r.url <>`,
+    param(realmURL),
+    `AND starts_with(r.url,`,
+    param(realmURL),
+    `) AND starts_with(h.definition, r.url))
+        ORDER BY h.definition FOR UPDATE OF h)`,
+  ]);
 }
 
 // Returns the automations in other realms whose runs read this realm, which
@@ -182,6 +241,7 @@ export async function removeRealmDatabaseArtifacts(args: {
     ]);
   }
   await q([`DELETE FROM modules WHERE resolved_realm_url =`, param(realmURL)]);
+  await q([`DELETE FROM definition_icons WHERE realm_url =`, param(realmURL)]);
   // A full reindex keeps these rows (see
   // `Realm#dropAllTranspiledModuleCacheEntries`), so without this a deleted
   // realm's compiled code would stay in the table.
@@ -212,7 +272,7 @@ export async function removeRealmDatabaseArtifacts(args: {
     `DELETE FROM realm_index_commits WHERE realm_url =`,
     param(realmURL),
   ]);
-  await q([`DELETE FROM shadow_index WHERE realm_url =`, param(realmURL)]);
+  await deleteRowHistory(q, realmURL);
   await q([
     `DELETE FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),

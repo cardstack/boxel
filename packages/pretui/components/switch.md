@@ -14,7 +14,7 @@ Hybrid controlled/uncontrolled — `@checked ?? @internal`, with `@internal` wri
 
 `@controlId` lands on the element so **Field**/**FormField** can wire `<label for>`. When nothing else names the switch, `@label` does: it renders inside the button as visually hidden text (VisuallyHidden's clip pattern on a plain span, since a switch's children are presentational), so it is read but takes no space. Leave it out when a `<label for>`, a Field or `aria-labelledby` already names the switch, or the name is read twice.
 
-`@size` takes the house scale `xs`–`xl` (and its aliases, `sm`, `lg` and the rest), and sets the font-size from the same `--pretui-size-*` steps Button reads. The track, thumb and travel are in em. `m` is the default: with the default tokens, a 30×18px track with a 14px thumb.
+`@size` takes the house scale `xs`–`xl` (and its aliases, `sm`, `lg` and the rest), and sets the font-size from the same `--pretui-size-*` steps Button reads. The track, thumb and travel are in em. `m` is the default: with the default tokens, a 34×20px track with a 16px thumb.
 
 The implementation is a `<button role="switch">` rather than `<input type="checkbox" role="switch">`. That is the one decision worth questioning: the checkbox route keeps native `checked` state, form participation and the platform's own toggle semantics, and it is what React Aria and Web Awesome both do. The button route is simpler to style and is what Radix does. Neither is wrong; the button route just means form submission is entirely on the caller.
 
@@ -41,24 +41,30 @@ Keyboard: it is a native `<button>`, so **Space and Enter both activate**. APG r
 
 Focus: `:focus-visible` draws a 2px `--ring` outline 2px clear of the track, the same ring as Button and Checkbox. It stays visible on a checked track, whose `--primary` fill would hide a ring drawn flush against it.
 
-Target size: at `m`, with the default tokens, the drawn track is 30×18 CSS px, and a transparent `::before` stretches the hit area to 30×24, the minimum of WCAG 2.5.8. The extra 3px above and below sits outside the button's box, so a control placed closer than that to a Switch shares those pixels with it. At `xs` the track is about 25px wide, still at the minimum.
+Target size: at `m`, with the default tokens, the drawn track is 34×20 CSS px, and a transparent `::before` stretches the hit area to 34×24, the minimum of WCAG 2.5.8. The extra 2px above and below sits outside the button's box, so a control placed closer than that to a Switch shares those pixels with it. At `xs` the track is about 29px wide, still over the minimum.
 
 Direction: the thumb starts at the inline start and travels toward the inline end, so in a right-to-left row a checked switch ends at the left.
+
+Forced colors: the track draws a `ButtonText` edge and the thumb a system color. When on, the track is `Highlight` and the thumb `HighlightText`.
 
 Gaps:
 
 - **A bare Switch still has no name.** Without `@label`, a Field, a `<label for>` or `aria-label`, it is announced as "switch, off" with no indication of what it controls. This is the most likely real-world failure, because a Switch is visually self-evident and developers do not notice the omission.
 - **`@disabled` uses the native attribute**, so a disabled switch leaves the tab order entirely and cannot be discovered by a keyboard user scanning a settings panel. `aria-disabled` would keep it readable.
+- **In the default light theme no part of the control reaches 3:1** (WCAG 1.4.11). Against a white page the edge and the off track are 1.50:1, and the on track is 1.31:1.
 - **`opacity: 0.45`** for disabled will fail contrast in most themes.
 - The label, if a wrapper supplies one, must not change with state — "Notifications", not "Notifications on". That is an APG requirement and a caller obligation.
 
 ## Theming
 
-Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on. Thumb: `--background`, with a 1px edge of `--foreground` at 12%. Pressed: `--shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
+Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on, both inside a 1px edge. Thumb: `--background`, on and off, with a 1px ring of `--foreground` at 12%. Pressed: `--shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
 
-A theme that sets `--primary` close in luminance to `--input` makes on and off indistinguishable for anyone not perceiving hue; the thumb position is the only other cue.
+The track's edge depends on the scheme:
 
-Visual changes from the earlier Switch: the off track follows the theme's `--input` (it was always `--boxel-400`, because the `--line-strong` it read is defined nowhere), the thumb is `--background` (it was `--card`) with a thin edge, so it stays visible where it meets `--input` in dark mode, the thumb mirrors in right-to-left text, and in forced-colors mode the track draws a system-color edge and the thumb a system color.
+- **Light:** `--border`. In the default theme that is the same `#d3d3d3` as `--input`, so the edge shows only when the switch is on. It is 1.50:1 against a white page, below the 3:1 of WCAG 1.4.11; the softer edge is a deliberate choice.
+- **Dark:** `--muted-foreground` mixed 70% into `--background`, which keeps 3:1 against the page and a card in the default theme. A theme whose `--muted-foreground` is close to `--background` takes it below that.
+
+A theme that sets `--primary` close in luminance to `--input` leaves little but the hue and the thumb's position to tell on from off. The light default is one: its on and off tracks are 1.14:1 apart. A theme that sets `--input` close to `--background` leaves only the thumb's faint ring to show its position when off.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

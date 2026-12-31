@@ -1,6 +1,7 @@
 import { computeContentHash } from '../content-hash.ts';
 import type { SharedTests } from '../helpers/index.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
+import { isPastLimit } from '../syntax-nesting.ts';
 import type {
   ClassIR,
   FieldIR,
@@ -43,7 +44,7 @@ type Members = Partial<
 // unless given.
 function cls(
   head: Pick<ClassIR, 'local' | 'form' | 'extends'> &
-    Partial<Pick<ClassIR, 'exportedAs' | 'marked' | 'displayName'>>,
+    Partial<Pick<ClassIR, 'exportedAs' | 'displayName'>>,
   span: Span,
   members: Members = {},
 ): ClassIR {
@@ -101,6 +102,8 @@ function moduleIR(
     ],
     classes: rest.classes ?? [],
     helpers: rest.helpers ?? [],
+    built: rest.built ?? [],
+    factories: rest.factories ?? [],
     icons: rest.icons ?? {},
     unread: rest.unread ?? [],
     ...(rest.parseError ? { parseError: rest.parseError } : {}),
@@ -250,6 +253,10 @@ const UNREAD_FIXTURES: Record<
     source: "export class A extends CardDef { static icon = '<svg></svg>'; }",
     at: "static icon = '<svg></svg>';",
   },
+  'non-literal-captures': {
+    source: 'export class A extends CardDef { static captures = someName; }',
+    at: 'static captures = someName;',
+  },
   'serializer-override': {
     source:
       'export class A extends CardDef { static [formatQuery](v) { return v; } }',
@@ -269,6 +276,16 @@ const UNREAD_FIXTURES: Record<
     source: 'const has = contains;',
     at: 'contains',
     after: 'const has',
+  },
+  'platform-name-not-imported': {
+    source:
+      "import { field as f } from './shared';\nexport class A extends CardDef { @f name = contains(StringField); }",
+    at: '@f',
+  },
+  'compiled-decorator': {
+    source:
+      'export class A extends CardDef { static { dt7948.g(this.prototype, "name", [field], function () { return contains(StringField); }); } }',
+    at: 'dt7948.g(this.prototype, "name", [field], function () { return contains(StringField); })',
   },
   'bxl-options': {
     source:
@@ -485,7 +502,6 @@ export const total = jq\`${blank}.price\`;`;
                 specifier: '@cardstack/base/string',
                 imported: 'default',
               },
-              marked: true,
             },
             at(
               TICKET,
@@ -558,15 +574,9 @@ export const Plain = makeEnum(StringField, { options: [] });
       imported: 'CardDef',
     });
     assert.deepEqual(
-      ir.classes.map((c) => [
-        c.local,
-        c.form,
-        c.extends,
-        c.marked,
-        c.displayName,
-      ]),
+      ir.classes.map((c) => [c.local, c.form, c.extends, c.displayName]),
       [
-        ['Note', 'class', CARD_DEF, undefined, undefined],
+        ['Note', 'class', CARD_DEF, undefined],
         [
           'Tone',
           'enumField',
@@ -575,7 +585,6 @@ export const Plain = makeEnum(StringField, { options: [] });
             specifier: `${BASE_URL}string`,
             imported: 'default',
           },
-          true,
           'Tone',
         ],
         [
@@ -586,7 +595,6 @@ export const Plain = makeEnum(StringField, { options: [] });
             specifier: `${BASE_URL}string`,
             imported: 'default',
           },
-          undefined,
           undefined,
         ],
       ],
@@ -606,8 +614,8 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
       // Under the URL spelling markDefinition is an ordinary call, so the
       // export it wraps is not read; the bare enumField still is.
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.marked]),
-        [['Bare', 'enumField', undefined]],
+        ir.classes.map((c) => [c.local, c.form]),
+        [['Bare', 'enumField']],
       );
       assert.deepEqual(ir.unread, []);
 
@@ -623,6 +631,119 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
       );
       assert.deepEqual(ir.classes, []);
     },
+
+  'records exported calls and the functions that build a class': async (
+    assert,
+  ) => {
+    let source = `import { FieldDef } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+import { statusField } from './status';
+import * as fields from './fields';
+import GlimmerComponent from '@glimmer/component';
+import { markDefinition } from '@cardstack/base/mark-definition';
+
+export function tierField(options: string[]) {
+  return class TierField extends FieldDef {
+    static options = options;
+  };
+}
+const kindField = (options: string[]) =>
+  enumField(StringField, { options });
+function plain() {
+  class Inner {}
+  return new Inner();
+}
+function namedField() {
+  class Named extends FieldDef {}
+  return Named;
+}
+function createStore() {
+  class NotFound extends Error {}
+  return { NotFound };
+}
+const makeModal = () => class Modal extends GlimmerComponent {};
+const makeError = () => class extends Error {};
+function boundEnum() {
+  const E = enumField(StringField, { options: [] });
+  return E;
+}
+function castClass() {
+  const S = class extends FieldDef {} as typeof FieldDef;
+  return S;
+}
+function either(x: boolean) {
+  return x ? class A extends FieldDef {} : class B extends FieldDef {};
+}
+function marked() {
+  return markDefinition(class S extends FieldDef {});
+}
+function looped() {
+  const a: any = b;
+  const b: any = a;
+  return a;
+}
+export const Tier = tierField(['gold']);
+export const Kind = (kindField(['a']) as typeof FieldDef);
+export const Status = statusField({ options: [] });
+const Size = fields.sizeField();
+export { Size };
+export default plain();
+const Private = tierField(['hidden']);
+export const value = globalThis.compute();
+`;
+    let ir = await parseModuleIR('https://realm/factories.gts', source);
+    assert.deepEqual(
+      ir.factories,
+      [
+        'tierField',
+        'kindField',
+        'namedField',
+        'boundEnum',
+        'castClass',
+        'either',
+        'marked',
+      ],
+      "a class a function only declares, or builds on a package's or a global, isn't one",
+    );
+    assert.deepEqual(
+      ir.built.map(({ local, callee, span }) => [
+        local,
+        callee,
+        source.slice(span.start, span.end),
+      ]),
+      [
+        [
+          'Tier',
+          { kind: 'local', name: 'tierField' },
+          "Tier = tierField(['gold'])",
+        ],
+        [
+          'Kind',
+          { kind: 'local', name: 'kindField' },
+          "Kind = (kindField(['a']) as typeof FieldDef)",
+        ],
+        [
+          'Status',
+          { kind: 'import', specifier: './status', imported: 'statusField' },
+          'Status = statusField({ options: [] })',
+        ],
+        [
+          'Size',
+          { kind: 'namespace', specifier: './fields', member: 'sizeField' },
+          'Size = fields.sizeField()',
+        ],
+        ['default', { kind: 'local', name: 'plain' }, 'plain()'],
+      ],
+      'a binding no export holds, and a call to a global, are left out',
+    );
+    assert.deepEqual(ir.classes, [], 'none is read as a class');
+    assert.deepEqual(
+      ir.unread.map(({ reason }) => reason),
+      ['platform-name-not-static', 'platform-name-not-static'],
+      'none has a marker but the enumField calls in two functions',
+    );
+  },
 
   'reads extends through a namespace import': async (assert) => {
     let source = `import * as api from '${BASE_URL}card-api';
@@ -798,13 +919,12 @@ export class Ticket extends CardDef {
       // The owner first, then each inline class in source order; none is
       // exported.
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.extends, c.marked, c.span]),
+        ir.classes.map((c) => [c.local, c.form, c.extends, c.span]),
         [
           [
             'Ticket',
             'class',
             CARD_DEF,
-            undefined,
             {
               start: source.indexOf('class Ticket'),
               end: source.lastIndexOf('}') + 1,
@@ -814,7 +934,6 @@ export class Ticket extends CardDef {
             'Ticket.kind',
             'enumField',
             stringField,
-            undefined,
             at(
               source,
               "enumField(StringField, { displayName: 'Kind', icon: Dot, options: ['a'] })",
@@ -824,7 +943,6 @@ export class Ticket extends CardDef {
             'Ticket.tone',
             'enumField',
             stringField,
-            true,
             at(
               source,
               "markDefinition(enumField(StringField, { options: ['b'] }))",
@@ -1108,8 +1226,8 @@ export const Status = markDefinition(enumField(StringField, { displayName: 'Stat
 `;
       let ir = await parseModuleIR('https://realm/template-only.gts', source);
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.marked, c.displayName]),
-        [['Status', 'enumField', true, 'Status']],
+        ir.classes.map((c) => [c.local, c.form, c.displayName]),
+        [['Status', 'enumField', 'Status']],
       );
       assert.deepEqual(ir.exports, [
         { exported: 'Status', local: 'Status' },
@@ -1301,6 +1419,59 @@ export const SpreadIcon = enumField(StringField, { ...extra, displayName: 'Kept'
     );
     assert.deepEqual(ir.icons, { Dot: '<svg><circle r="1"/></svg>' });
     assert.deepEqual(ir.unread, [text, both, spreadIcon]);
+  },
+
+  'reads the names of static captures and which feeds the thumbnail': async (
+    assert,
+  ) => {
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+const WIDTH = 80;
+export class A extends CardDef {
+  static captures: Record<string, CaptureSpec> = {
+    hero: { width: WIDTH, height: 60, useAsThumbnail: true, render: Hero },
+    'og-image': { width: 1200, height: 630 },
+    doc: { type: 'pdf', filename() { return 'x'; } },
+    off: { width: 1, height: 1, useAsThumbnail: false },
+  } satisfies Captures;
+}
+export class B extends CardDef { static captures?: Record<string, CaptureSpec>; }
+export class C extends CardDef { static captures = {}; }
+export class D extends CardDef { static captures = { ...shared }; }
+export class E extends CardDef { static captures = { hero: HERO }; }
+export class F extends CardDef { static captures = { hero: { ...HERO } }; }
+export class G extends CardDef { static captures = { hero: { useAsThumbnail: isOn } }; }
+export class H extends CardDef { static captures = { [name]: {} }; }
+export class I extends CardDef { static get captures() { return {}; } }
+export class J extends CardDef { captures = shared; }
+`;
+    let ir = await parseModuleIR('https://realm/captures.gts', source);
+    let markers = [
+      'static captures = { ...shared };',
+      'static captures = { hero: HERO };',
+      'static captures = { hero: { ...HERO } };',
+      'static captures = { hero: { useAsThumbnail: isOn } };',
+      'static captures = { [name]: {} };',
+      'static get captures() { return {}; }',
+    ].map((form) => unread('non-literal-captures', at(source, form)));
+    assert.deepEqual(
+      ir.classes.map((c) => [c.local, c.captures]),
+      [
+        [
+          'A',
+          {
+            hero: { useAsThumbnail: true },
+            'og-image': { useAsThumbnail: false },
+            doc: { useAsThumbnail: false },
+            off: { useAsThumbnail: false },
+          },
+        ],
+        ['B', undefined],
+        ['C', {}],
+        ...['D', 'E', 'F', 'G', 'H', 'I'].map((name, i) => [name, markers[i]]),
+        ['J', undefined],
+      ],
+    );
+    assert.deepEqual(ir.unread, markers);
   },
 
   'reads a static icon as a local name, an imported Ref or a marker': async (
@@ -1640,6 +1811,33 @@ export class Team extends CardDef {
     });
     assert.deepEqual(ir.unread, []);
   },
+
+  "reads ownRealm on a linksTo, and not beside another option that decides the link's target":
+    async (assert) => {
+      let source = `import { CardDef, field, linksTo, linksToMany } from '@cardstack/base/card-api';
+import { RealmConfig } from '@cardstack/base/realm-config';
+
+export class Office extends CardDef {
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+  @field queried = linksTo(() => RealmConfig, { ownRealm: true, query: { page: { size: 1 } } });
+  @field many = linksToMany(() => RealmConfig, { ownRealm: true });
+  @field off = linksTo(() => RealmConfig, { ownRealm: false });
+}
+`;
+      let ir = await parseModuleIR('https://realm/office.gts', source);
+      let [realmConfig, queried, many, off] = ir.classes[0].fields;
+      assert.deepEqual(realmConfig.options, { ownRealm: true });
+      assert.deepEqual(realmConfig.unknownOptions, []);
+      assert.deepEqual(queried.options, { query: { page: { size: 1 } } });
+      assert.strictEqual(queried.unknownOptions.length, 1);
+      assert.deepEqual(many.options, {});
+      assert.strictEqual(many.unknownOptions.length, 1);
+      assert.deepEqual(off.options, {});
+      assert.deepEqual(
+        ir.unread.map(({ reason }) => reason),
+        ['unknown-option', 'unknown-option', 'non-literal-option'],
+      );
+    },
 
   'reads the formula forms by their import bindings': async (assert) => {
     let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
@@ -2283,6 +2481,45 @@ export class Doc extends CardDef {
     }
   },
 
+  'marks a member only by its decorator, not by a call spelled like a field call':
+    async (assert) => {
+      let source = `import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+import { contains } from './array-utils';
+export class Picker extends Component { @tracked has = contains([1], 1); }
+`;
+      let ir = await parseModuleIR('https://realm/picker.gts', source);
+      assert.deepEqual(ir.unread, []);
+      assert.strictEqual(ir.classes[0].unreadMembers, undefined);
+    },
+
+  'names the getters, methods and plain properties of a class': async (
+    assert,
+  ) => {
+    let source = `import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+export class Result extends CardDef {
+  static kinds = ['a'];
+  static of() {}
+  @field name = contains(StringField);
+  color = 'red';
+  'quoted' = 1;
+  declare declared: string;
+  constructor() { super(); }
+  get label() { return 'Result'; }
+  set label(value) {}
+  set tint(value) {}
+  shout() {}
+  [computed]() {}
+}
+export class Plain extends CardDef { @field name = contains(StringField); }
+`;
+    let ir = await parseModuleIR('https://realm/result.gts', source);
+    assert.deepEqual(
+      ir.classes.map(({ otherMembers }) => otherMembers),
+      [['color', 'quoted', 'label', 'shout'], undefined],
+    );
+  },
+
   'reads a local extends only when it names a class in the module': async (
     assert,
   ) => {
@@ -2359,6 +2596,54 @@ export class Marked extends Mixin(CardDef) {
         ],
       );
     },
+
+  'reads only the imports of a module past the size limit': async (assert) => {
+    let imports = `import { a } from './a';
+import './side-effect';
+export * from "../b";
+const load = () => import('./lazy');
+const named = () => import(/* webpackChunkName: "chunk" */ './chunk');
+const all = { ...import('./spread') };
+import /* a */ { b } from // b
+  './comments';
+import qr from 'https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm';
+import dom from 'https://esm.sh/react-dom@18.2.0?deps=react@18.2.0,scheduler@0.23.0';
+import spaced from './my%20module';
+import internal from '#internal';
+const text = "nothing can be imported from '//'";
+export class Invoice extends CardDef {}
+`;
+    let small = await parseModuleIR('https://realm/bundle.ts', imports);
+    assert.strictEqual(small.parseError, undefined);
+
+    // One is past the limit by its text. In the other each `!` is a node of
+    // its own that the text doesn't show, so only parsing it tells.
+    for (let [what, filler] of [
+      ['many words', 'f(1);'.repeat(150_000)],
+      ['many operators', '!!!!!!!!a;'.repeat(30_000)],
+    ]) {
+      let ir = await parseModuleIR('https://realm/bundle.ts', imports + filler);
+      assert.true(isPastLimit(ir), what);
+      assert.deepEqual(ir.classes, [], what);
+      assert.deepEqual(ir.loads, small.loads, what);
+    }
+  },
+
+  'reads a module that is large only for the text in it': async (assert) => {
+    let data = 'q83vEjRWeJCrze8SNFZ4kKvN+/'.repeat(100_000);
+    let ir = await parseModuleIR(
+      'https://realm/texture.gts',
+      `import { CardDef } from '@cardstack/base/card-api';
+const texture = '${data}';
+export class Texture extends CardDef {}
+`,
+    );
+    assert.strictEqual(ir.parseError, undefined);
+    assert.deepEqual(
+      ir.classes.map(({ local }) => local),
+      ['Texture'],
+    );
+  },
 
   'gives the same bytes the same IR': async (assert) => {
     for (let [url, source] of [

@@ -237,7 +237,7 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       );
 
       await click(menuTrigger);
-      await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+      await click('[data-test-pretui-menu-item="Delete Workspace"]');
       await waitFor(`[data-test-delete-modal="${deletedURL}"]`);
       await click('[data-test-confirm-delete-button]');
 
@@ -608,11 +608,10 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       let rowName = workspaceNames(ROWS).find(
         (name) => name !== 'Workspace A',
       )!;
-      let now = TEST_CLOCK_INSTANT;
-      markHosted(urlFor(rowName), {
-        'https://older.example.com/': String(now - 60_000),
-        'https://newer.example.com/': String(now),
-      });
+      markHosted(urlFor(rowName), [
+        'https://first.example.com/',
+        'https://second.example.com/',
+      ]);
       await settled();
 
       let row = `${ROWS}[data-test-workspace="${rowName}"]`;
@@ -620,7 +619,7 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       assert.dom(`${row}[data-test-workspace-variant="row"]`).exists();
       assert
         .dom(`${row} [data-test-host-trigger]`)
-        .hasAttribute('aria-label', 'Hosted at newer.example.com');
+        .hasAttribute('aria-label', 'Hosted at first.example.com');
       assert.dom(menuItems).doesNotExist('the menu starts closed');
 
       let windowOpen = stubWindowOpen(window);
@@ -629,15 +628,15 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
 
         assert.deepEqual(
           findAll(menuItems).map((item) => item.textContent?.trim()),
-          ['newer.example.com', 'older.example.com'],
-          'every published site is listed, most recently published first',
+          ['first.example.com', 'second.example.com'],
+          'every site is listed, the canonical one first',
         );
 
         await click(findAll(menuItems)[1]);
 
         assert.deepEqual(windowOpen.calls, [
           {
-            url: 'https://older.example.com/',
+            url: 'https://second.example.com/',
             target: '_blank',
             features: 'noopener,noreferrer',
           },
@@ -919,6 +918,25 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
         assert.strictEqual(selectedName(), third);
         assert.dom('[data-test-workspace-ring]').exists({ count: 1 });
         assert.strictEqual(ringName(), third);
+      });
+
+      // Safari doesn't focus a button on a mouse click. `triggerEvent` sends
+      // the click alone; `click` would focus the button first.
+      test("a workspace's options menu opens when its button doesn't hold focus, and closing it moves the cursor there", async function (assert) {
+        await visitDashboard(assert, 2);
+        let [first, , third] = workspaceNames(RECENT_TILES);
+        await focus(`[data-test-workspace-button="${first}"]`);
+        let trigger = `[data-test-workspace="${third}"] [data-test-workspace-menu-trigger]`;
+
+        await triggerEvent(trigger, 'click');
+
+        assert.dom('[data-test-pretui-menu-item]').isFocused();
+
+        await pressKey('Escape');
+
+        assert.dom('[data-test-pretui-menu-item]').doesNotExist();
+        assert.dom(trigger).isFocused();
+        assert.strictEqual(selectedName(), third);
       });
     });
   });

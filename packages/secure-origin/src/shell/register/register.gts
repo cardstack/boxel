@@ -6,7 +6,6 @@ import Component from '@glimmer/component';
 
 import AuthButton from '../../components/auth-button.gts';
 import AuthContainer from '../../components/auth-container.gts';
-import type { InputGroupState } from '@cardstack/pretui/components/input-group';
 import { eq } from '@cardstack/pretui/helpers';
 import {
   AwaitingEmail,
@@ -141,16 +140,6 @@ export default class Register extends Component<Signature> {
     let { cli } = this.args;
     let { session } = this.state;
     return cli && session ? { callback: cli, session } : undefined;
-  }
-
-  private get usernameState(): InputGroupState {
-    if (this.state.usernameError) {
-      return 'invalid';
-    }
-    if (this.state.checkingUsername) {
-      return 'loading';
-    }
-    return this.state.usernameAvailable ? 'valid' : 'initial';
   }
 
   private get usernameValidAndAvailable() {
@@ -456,7 +445,6 @@ export default class Register extends Component<Signature> {
             @nameError={{this.state.nameError}}
             @emailError={{this.state.emailError}}
             @usernameError={{this.state.usernameError}}
-            @usernameState={{this.usernameState}}
             @usernameAvailable={{this.usernameValidAndAvailable}}
             @formError={{this.state.formError}}
             @submitDisabled={{this.state.registering}}

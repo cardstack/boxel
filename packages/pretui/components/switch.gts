@@ -100,12 +100,13 @@ export class Switch extends Component<SwitchSignature> {
     <style scoped>
       @layer PretComponent {
         /* @size sets the font-size from the --pretui-size-* steps Button
-           also reads, and the geometry is in em. At m the track is 30×18px
-           with a 14px thumb. */
+           also reads, and the geometry is in em. At m the track is 34×20px
+           with a 16px thumb. */
         .pretui-switch {
-          --_h: 1.44em;
-          --_w: 2.4em;
+          --_h: 1.603em;
+          --_w: 2.724em;
           --_pad: 0.16em;
+          --_edge: inset 0 0 0 1px var(--border);
           position: relative;
           flex: none;
           box-sizing: border-box;
@@ -115,10 +116,23 @@ export class Switch extends Component<SwitchSignature> {
           background-color: var(--pretui-control-border, var(--input));
           cursor: pointer;
           border: 0;
+          box-shadow: var(--_edge);
           padding: 0;
           font-size: var(--pretui-size-m, 0.78rem);
           transition: background-color var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
+        }
+        /* dark keeps a stronger edge: 70% is about the softest mix that
+           stays 3:1 on --background and --card in the default theme */
+        @container style(--boxel-color-scheme: dark) {
+          .pretui-switch {
+            --_edge: inset 0 0 0 1px
+              color-mix(
+                in oklch,
+                var(--muted-foreground) 70%,
+                var(--background)
+              );
+          }
         }
         .pretui-switch[data-size='xs'] {
           font-size: var(--pretui-size-xs, 0.66rem);
@@ -145,7 +159,7 @@ export class Switch extends Component<SwitchSignature> {
           outline-offset: 2px;
         }
         .pretui-switch:active:not(:disabled) {
-          box-shadow: var(--shadow-inset);
+          box-shadow: var(--_edge), var(--shadow-inset);
         }
         .pretui-switch[data-state='checked'] {
           background-color: var(--primary);
@@ -174,8 +188,6 @@ export class Switch extends Component<SwitchSignature> {
           /* --background rather than --card, which in a dark theme sits
              too close to --input */
           background-color: var(--background);
-          /* the edge keeps the thumb visible in a theme whose --background
-             and --input meet; --foreground so it inverts in dark mode */
           box-shadow: 0 0 0 1px
             color-mix(in oklch, var(--foreground) 12%, transparent);
           transition: transform var(--pretui-dur-snap, 180ms)

@@ -12,6 +12,7 @@ import {
   waitUntil,
 } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { getPageTitle } from 'ember-page-title/test-support';
 import window from 'ember-window-mock';
@@ -333,9 +334,7 @@ module('Acceptance | host mode tests', function (hooks) {
       static headerColor = '#355e3b';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -445,9 +444,7 @@ module('Acceptance | host mode tests', function (hooks) {
       static prefersWideFormat = true;
 
       @field cardTitle = contains(StringField, {
-        computeVia: function () {
-          return 'Boxel Whitepaper';
-        },
+        computeVia: bxl(jq`"Boxel Whitepaper"`),
       });
 
       static isolated = class Isolated extends Component<typeof this> {
@@ -549,9 +546,7 @@ module('Acceptance | host mode tests', function (hooks) {
       static displayName = 'Post';
       @field slug = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Post) {
-          return this.slug;
-        },
+        computeVia: bxl(jq`.slug`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>

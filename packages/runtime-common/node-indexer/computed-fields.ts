@@ -1,6 +1,7 @@
 import {
   createLinkedEvaluationPass,
   LinkedCompound,
+  type EvaluationLimit,
   type LinkedCard,
   type LinkedCardMeta,
   type LinkedCardRead,
@@ -13,8 +14,10 @@ import {
   type LinkedFormula,
   type LinkedStoredFields,
 } from '@cardstack/bxl';
+import { RuntimeLimitError } from '@cardstack/bxl/jqtools/evaluate/runtimeState';
 
 import type { CodeRef } from '../code-ref.ts';
+import type { DefinitionKind, FieldDefinition } from '../definitions.ts';
 import type {
   ComputedField,
   ResolvedDefinition,
@@ -28,6 +31,7 @@ import type {
 } from '../index-runner/linked-card-reader.ts';
 import type {
   ErrorRowRead,
+  NodeIndexResultFacts,
   UnreadLinkCheck,
 } from '../index-runner/compare-index-results.ts';
 import { internalKeyOf } from '../internal-key.ts';
@@ -36,6 +40,7 @@ import type { BrokenLinkSummary } from '../index.ts';
 import { resolveRRIReference, rri } from '../realm-identifiers.ts';
 import type { LooseCardResource } from '../resource-types.ts';
 import { baseComputed, type ComputedFieldContext } from './base-computeds.ts';
+import { DefinitionUnsupportedError } from './definition-errors.ts';
 import type { LinkedRead } from './index-deps.ts';
 import {
   buildSearchDoc,
@@ -51,18 +56,38 @@ import {
   type StoredFields,
   type StoredValue,
 } from './stored-fields.ts';
+import type { VisitClock } from './visit-clock.ts';
 
 export interface ComputedFieldsInput
   extends CardContext, Pick<ComputedFieldContext, 'resolveURL'> {
   // The card's own resource, as its file holds it.
   resource: LooseCardResource;
   // What the realm keeps beside the card's fields, as the browser's index
-  // visit gives it to the card: `lastModified` in epoch seconds, `realmInfo`,
-  // and the `captures` the card has.
+  // visit gives it to the card: `lastModified` in epoch seconds and the
+  // `captures` the card has.
   meta?: LinkedCardMeta;
   // The index pass the card is computed in. Without one, the card gets a pass
   // of its own in which every link reads as one that couldn't be loaded.
   pass?: ComputedFieldsPass;
+}
+
+export interface FailedField {
+  field: string;
+  error: string;
+  // The limit the formula went over, when that is why it failed.
+  limit?: EvaluationLimit;
+}
+
+// A formula that ran out of time. That depends on how busy the process is, so
+// it fails the card's visit rather than the field.
+export class EvaluationTimeoutError extends Error {
+  name = 'EvaluationTimeoutError';
+  readonly field: string;
+
+  constructor(field: string, cause: RuntimeLimitError) {
+    super(cause.message, { cause });
+    this.field = field;
+  }
 }
 
 // What the evaluation of a card gives beside the values of its computed fields.
@@ -82,12 +107,14 @@ export interface ComputedFieldFacts {
   // See `NodeIndexResultFacts.undefinedReads`.
   undefinedReads: string[];
   // The fields that are `null` because they read themselves, on this card or
-  // through links.
-  nulledFields: { field: string; reason: 'computed-cycle' }[];
+  // through links, and those that are where the JavaScript may have caught an
+  // error and returned a fallback. A field that would be `null` without the
+  // error is among the second, since the formula can't tell the two apart.
+  nulledFields: NonNullable<NodeIndexResultFacts['nulledFields']>;
   // The fields that are `null` because their evaluation failed. The browser
   // gives `null` only for a spreadsheet error, such as `#DIV/0!`, and for any
   // other fails to index the card.
-  failedFields: { field: string; error: string }[];
+  failedFields: FailedField[];
   // Every link target the card's computed fields and searchable routes read,
   // found, missing or broken, in the order first read, then the target of each
   // broken link that nothing read, as `computeCardDeps` takes them. Each joins
@@ -97,6 +124,10 @@ export interface ComputedFieldFacts {
   // built from. They read as broken, so a comparison with the browser's row
   // skips the card.
   supersededReads: string[];
+  // The targets whose read failed for a reason that says nothing about them,
+  // such as a realm that didn't answer. They read as broken links, as they do in
+  // the browser, so a comparison with the browser's row skips the card.
+  failedReads: string[];
   // The targets the indexing realm's identity couldn't read in a realm that
   // names a policy, which the browser may have read. They read as broken, and
   // a comparison sets the card aside.
@@ -117,13 +148,21 @@ export interface ComputedFieldsPassOptions
   // A URL in the prefix form of the realm it is in, when that realm has one,
   // which is how a card there spells its own id. Defaults to the URL as it is.
   unresolveURL?(url: string): string;
+  // Whether a type is a card's or a file's. Unlike `lookupDefinition`, it can
+  // answer for one the indexer can't compute, since a card that only stores a
+  // link takes nothing else from the link's type. Defaults to what
+  // `lookupDefinition` gives.
+  kindOf?(codeRef: CodeRef): Promise<DefinitionKind>;
+  // Told of the time the pass spends evaluating formulas.
+  clock?: VisitClock;
 }
 
 // Evaluates the computed fields of a card, and of every compound value in it,
 // adds their values to the stored ones, and builds the card's search doc from
 // both. A field whose value depends on a query's results has none, as the
-// browser's row leaves it out: one the definition marks `tainted` isn't run,
-// and any other shows it when it runs. Nor has a computed link that links to
+// browser's row leaves it out, which shows when it runs: a formula can name a
+// query's field and return before it reads it. Nor has one that reads a path
+// nothing is known about, which isn't run, or a computed link that links to
 // nothing. A field whose evaluation fails is `null`.
 //
 // Throws for a computed field of the base realm's that has no implementation
@@ -153,6 +192,15 @@ interface CardEvaluation {
 interface HeldCard extends WalkedCard {
   card: LinkedCard;
   resource: LooseCardResource;
+  // Records what reading it took.
+  context: CardContext;
+}
+
+// What it took to make something the pass keeps: the definitions looked up, and
+// what the types it is made of took.
+interface Uses {
+  lookups: Set<CodeRef>;
+  types: Set<Uses>;
 }
 
 function noteRead({ reads }: CardEvaluation, id: string, path: string) {
@@ -195,13 +243,16 @@ export class ComputedFieldsPass {
   // metadata document rather than its source.
   #files = new Set<string>();
   #superseded = new Set<string>();
+  #failed = new Set<string>();
   #underPolicy = new Set<string>();
   #errorRows = new Set<string>();
   // Set for a pass that computes one card and reads a link back to it as that
   // card, whatever its row says.
   #only: { id: string; read: LinkedCardRead } | undefined;
-  // Whether a definition is a file's, by its key.
-  #isFile = new Map<string, Promise<boolean>>();
+  // By the context that records them, or the type that was built.
+  #uses = new WeakMap<CardContext | LinkedCardType, Uses>();
+  // The work done in the passes of cards computed on their own.
+  #statsAlone: LinkedEvaluationStats[] = [];
 
   constructor(options: ComputedFieldsPassOptions) {
     this.#options = options;
@@ -210,10 +261,81 @@ export class ComputedFieldsPass {
     });
   }
 
+  // Whether a target's read failed for a reason that says nothing about it. The
+  // pass keeps the link broken, so a card computed after such a read needs a new
+  // pass to have it tried again.
+  get hasFailedReads(): boolean {
+    return this.#failed.size > 0;
+  }
+
   // How much work the pass has done and saved, for every card computed
   // through it so far.
   stats(): LinkedEvaluationStats {
-    return this.#pass.stats();
+    let total = this.#pass.stats();
+    for (let stats of this.#statsAlone) {
+      total.attempts += stats.attempts;
+      total.cardsRead += stats.cardsRead;
+      total.evaluations += stats.evaluations;
+      total.memoHits += stats.memoHits;
+    }
+    return total;
+  }
+
+  // The link targets a card whose evaluation fails reads, the target it fails
+  // on included, and those of every other link in the cards it reads. The card
+  // is evaluated again in a pass of its own, since this one also holds what
+  // other cards read, and the result can't depend on which came before. Throws
+  // what the evaluation does when `isFatal` says it isn't the card's failure.
+  async linksReadBy(
+    stored: StoredFields,
+    input: ComputedFieldsInput,
+    isFatal: (error: unknown) => boolean,
+  ): Promise<LinkedRead[]> {
+    let alone = new ComputedFieldsPass(this.#options);
+    try {
+      await alone.#evaluateCard(stored, input);
+    } catch (error) {
+      if (isFatal(error)) {
+        throw error;
+      }
+    } finally {
+      this.#statsAlone.push(alone.stats());
+    }
+    return await alone.#linksReachedFrom(stored);
+  }
+
+  // Every link target that can be reached from a card through the cards the
+  // pass holds.
+  async #linksReachedFrom(stored: StoredFields): Promise<LinkedRead[]> {
+    let reads = new Map<string, LinkedRead>();
+    let pending = [stored];
+    // An array grows safely while it is iterated.
+    for (let from of pending) {
+      for (let { field, reference } of linksIn(from)) {
+        let id = await this.#idOfTarget(reference, field);
+        if (reads.has(id)) {
+          continue;
+        }
+        let held = this.#held.get(id);
+        if (this.#files.has(id)) {
+          reads.set(id, {
+            kind: 'file',
+            id,
+            ...(this.#broken.has(id) ? { broken: true } : {}),
+          });
+        } else {
+          reads.set(id, {
+            kind: 'card',
+            id,
+            ...(held ? { resource: held.resource } : {}),
+          });
+        }
+        if (held) {
+          pending.push(held.stored);
+        }
+      }
+    }
+    return [...reads.values()];
   }
 
   // A card whose own links lead back to it reads itself, as it does in the
@@ -238,20 +360,31 @@ export class ComputedFieldsPass {
         meta: input.meta,
       },
     };
-    return await alone.#evaluateCard(stored, input);
+    try {
+      return await alone.#evaluateCard(stored, input);
+    } finally {
+      this.#statsAlone.push(alone.stats());
+    }
   }
 
   async #evaluateCard(
     stored: StoredFields,
-    input: ComputedFieldsInput,
+    given: ComputedFieldsInput,
   ): Promise<ComputedFieldFacts> {
+    let input = this.#recording(given);
     let card: LinkedCard = {
       id: input.id,
       type: await this.#typeOf(stored.definition, input),
       fields: await this.#fieldsOf(stored, input),
       meta: input.meta,
     };
-    let root = { id: input.id, card, stored, resource: input.resource };
+    let root = {
+      id: input.id,
+      card,
+      stored,
+      resource: input.resource,
+      context: input,
+    };
     let evaluation: CardEvaluation = {
       input,
       root,
@@ -270,6 +403,10 @@ export class ComputedFieldsPass {
     });
     let { brokenLinks, linkChecks } = await this.#brokenLinksOf(evaluation);
     let reads = [...evaluation.reads.keys()];
+    await this.#lookUpAgain(given, [
+      input,
+      ...reads.flatMap((id) => this.#held.get(id)?.context ?? []),
+    ]);
     return {
       searchDoc,
       unexpandedLinks: unexpandedLinks.sort(),
@@ -306,6 +443,7 @@ export class ComputedFieldsPass {
           ),
       ],
       supersededReads: reads.filter((id) => this.#superseded.has(id)),
+      failedReads: reads.filter((id) => this.#failed.has(id)),
       unreadableUnderPolicyReads: reads.filter((id) =>
         this.#underPolicy.has(id),
       ),
@@ -316,6 +454,39 @@ export class ComputedFieldsPass {
       ),
       linkChecks,
     };
+  }
+
+  // The same context, recording the definitions looked up through it and the
+  // types built or found for it.
+  #recording<T extends CardContext>(context: T): T {
+    let uses: Uses = { lookups: new Set(), types: new Set() };
+    let recording = {
+      ...context,
+      lookupDefinition: (codeRef: CodeRef) => {
+        uses.lookups.add(codeRef);
+        return context.lookupDefinition(codeRef);
+      },
+    };
+    this.#uses.set(recording, uses);
+    return recording;
+  }
+
+  // Looks up every definition behind the given contexts, those of the types and
+  // linked cards the pass already had included. The caller then sees all the
+  // definitions a card uses, whichever cards were computed before it.
+  async #lookUpAgain(card: CardContext, contexts: CardContext[]) {
+    let uses = new Set(contexts.map((context) => this.#uses.get(context)!));
+    let codeRefs = new Map<string, CodeRef>();
+    // A set grows safely while it is iterated.
+    for (let { lookups, types } of uses) {
+      for (let codeRef of lookups) {
+        codeRefs.set(internalKeyOf(codeRef), codeRef);
+      }
+      types.forEach((type) => uses.add(type));
+    }
+    for (let codeRef of codeRefs.values()) {
+      await card.lookupDefinition(codeRef);
+    }
   }
 
   // The value the search doc has for a field of a card or of a compound value
@@ -334,7 +505,7 @@ export class ComputedFieldsPass {
       throw new Error(`${internalKeyOf(codeRef)} does not have '${name}'`);
     }
     let field = fieldDefs[fields[name]];
-    if (!field.isComputed || id === evaluation.input.id) {
+    if (!isEvaluated(field) || id === evaluation.input.id) {
       return stored.queryDependent.has(name)
         ? 'omitted'
         : stored.values.get(name);
@@ -384,38 +555,15 @@ export class ComputedFieldsPass {
         return;
       }
       visited.add(stored);
-      let { fields, fieldDefs } = stored.definition;
-      for (let [name, fieldId] of Object.entries(fields)) {
-        let value = stored.values.get(name);
-        let field = fieldDefs[fieldId];
-        if (!value || field.isComputed || field.query) {
+      for (let { name, field, reference } of linksIn(stored)) {
+        let id = await this.#idOfTarget(reference, field);
+        let isRead = reads.has(id);
+        if (id === root.id || (!isOwn && !isRead)) {
           continue;
         }
-        if (value.kind === 'compound') {
-          await visit(value.value, isOwn);
-        } else if (value.kind === 'compounds') {
-          for (let item of value.values ?? []) {
-            await visit(item, isOwn);
-          }
-        }
-        for (let link of value.kind === 'link'
-          ? [value.reference]
-          : value.kind === 'links'
-            ? value.references
-            : []) {
-          if (link === null) {
-            continue;
-          }
-          let reference = resolveRRIReference(link, stored.base);
-          let id = await this.#idOfTarget(reference, field);
-          let isRead = reads.has(id);
-          if (id === root.id || (!isOwn && !isRead)) {
-            continue;
-          }
-          links.push({ id, fieldName: name, reference });
-          if (isRead && this.#held.has(id)) {
-            await visit(this.#held.get(id)!.stored, false);
-          }
+        links.push({ id, fieldName: name, reference });
+        if (isRead && this.#held.has(id)) {
+          await visit(this.#held.get(id)!.stored, false);
         }
       }
     };
@@ -509,8 +657,10 @@ export class ComputedFieldsPass {
       case 'found': {
         let resource = (JSON.parse(read.content) as { data: LooseCardResource })
           .data;
+        let realm = await links.realmOf(id);
         return await this.#hold(id, resource, {
           id: rri(id),
+          ...(realm ? { realmURL: new URL(realm) } : {}),
           lookupDefinition,
         });
       }
@@ -556,18 +706,27 @@ export class ComputedFieldsPass {
       this.#underPolicy.add(id);
     } else if (reason === 'error-row') {
       this.#errorRows.add(id);
+    } else if (reason === 'read-failed') {
+      this.#failed.add(id);
     }
   }
 
   async #hold(
     id: string,
     resource: LooseCardResource,
-    context: CardContext,
+    given: CardContext,
   ): Promise<LinkedCardRead> {
+    let context = this.#recording(given);
     let stored = await readStoredFields(resource, context);
     let type = await this.#typeOf(stored.definition, context);
     let fields = await this.#fieldsOf(stored, context);
-    this.#held.set(id, { id, card: { id, type, fields }, stored, resource });
+    this.#held.set(id, {
+      id,
+      card: { id, type, fields },
+      stored,
+      resource,
+      context,
+    });
     return { status: 'found', type, fields };
   }
 
@@ -585,7 +744,7 @@ export class ComputedFieldsPass {
     let { fields, fieldDefs } = stored.definition;
     for (let [name, id] of Object.entries(fields)) {
       let field: ResolvedFieldDefinition = fieldDefs[id];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         let result = await this.#evaluateField(
           evaluation,
           card,
@@ -608,7 +767,7 @@ export class ComputedFieldsPass {
       }
     }
     for (let [name, value] of stored.values) {
-      let isComputed = fieldDefs[fields[name]].isComputed;
+      let isComputed = isEvaluated(fieldDefs[fields[name]]);
       if (isComputed && depth === MAX_COMPUTED_DEPTH) {
         throw new Error(`computed field '${name}' computes values without end`);
       }
@@ -642,7 +801,7 @@ export class ComputedFieldsPass {
     compound: LinkedCompound | undefined,
     path: string,
   ): Promise<StoredValue | 'omitted' | undefined> {
-    if (field.computed?.tainted) {
+    if (field.computed?.tainted?.reason === 'unresolved-read') {
       return 'omitted';
     }
     let {
@@ -652,8 +811,17 @@ export class ComputedFieldsPass {
       tainted,
       reason,
       error,
+      limit,
       cardsRead,
-    } = await this.#pass.evaluateField(card, name, compound);
+    } = await this.#run(async () => {
+      try {
+        return await this.#pass.evaluateField(card, name, compound);
+      } catch (error) {
+        throw error instanceof RuntimeLimitError && error.limit === 'maxMillis'
+          ? new EvaluationTimeoutError(path, error)
+          : error;
+      }
+    });
     // The browser runs a field before it finds that it read a query's
     // results, so what it read is still a dependency.
     for (let read of cardsRead) {
@@ -668,7 +836,18 @@ export class ComputedFieldsPass {
     if (reason === 'computed-cycle') {
       evaluation.nulledFields.push({ field: path, reason });
     } else if (reason) {
-      evaluation.failedFields.push({ field: path, error: error ?? '' });
+      evaluation.failedFields.push({
+        field: path,
+        error: error ?? '',
+        ...(limit ? { limit } : {}),
+      });
+    } else if (value === null && field.computed?.caught) {
+      let { text } = field.computed.caught;
+      evaluation.nulledFields.push({
+        field: path,
+        reason: 'fallback-null',
+        ...(text === undefined ? {} : { fallback: text }),
+      });
     }
     if (isUndefined) {
       return { kind: 'primitive', value: undefined };
@@ -684,6 +863,11 @@ export class ComputedFieldsPass {
     return result;
   }
 
+  #run<T>(evaluate: () => Promise<T>): Promise<T> {
+    let { clock } = this.#options;
+    return clock ? clock.measure('evaluation', evaluate) : evaluate();
+  }
+
   // `context` is the card whose evaluation reached the type. The type is the
   // same for every card. `nested` is for a call from a type's build, which
   // may reach a type that build hasn't finished, such as itself.
@@ -691,6 +875,16 @@ export class ComputedFieldsPass {
     definition: ResolvedDefinition,
     context: CardContext,
     nested = false,
+  ): Promise<LinkedCardType> {
+    let type = await this.#findOrBuildType(definition, context, nested);
+    this.#uses.get(context)?.types.add(this.#uses.get(type)!);
+    return type;
+  }
+
+  async #findOrBuildType(
+    definition: ResolvedDefinition,
+    context: CardContext,
+    nested: boolean,
   ): Promise<LinkedCardType> {
     let keys = typeKeys(definition);
     let known = this.#types.get(keys[0]);
@@ -709,16 +903,19 @@ export class ComputedFieldsPass {
       fields,
       keys,
       displayName: definition.typeName ?? undefined,
+      members: definition.otherMembers,
     };
     this.#types.set(keys[0], type);
     this.#definitions.set(fields, definition);
     this.#building.push({ key: keys[0], type });
+    let recording = this.#recording(context);
+    this.#uses.set(type, this.#uses.get(recording)!);
     for (let [name, id] of Object.entries(definition.fields)) {
       fields[name] = await this.#fieldOf(
         name,
         definition.fieldDefs[id],
         definition,
-        context,
+        recording,
       );
     }
     return type;
@@ -766,8 +963,10 @@ export class ComputedFieldsPass {
         ? await this.#typeNamed(field.fieldOrCard, context, true)
         : {}),
       ...(empty?.kind === 'primitive' ? { emptyValue: empty.value } : {}),
-      ...(field.query || field.computed?.tainted ? { tainted: true } : {}),
-      ...(field.isComputed
+      ...(field.query || field.computed?.tainted?.reason === 'unresolved-read'
+        ? { tainted: true }
+        : {}),
+      ...(isEvaluated(field)
         ? { computed: await this.#computedOf(name, field, definition, context) }
         : {}),
     };
@@ -796,8 +995,9 @@ export class ComputedFieldsPass {
     }
     let native = computedBy && baseComputed(computedBy, name);
     if (!native) {
-      throw new Error(
+      throw new DefinitionUnsupportedError(
         `the Node indexer cannot compute '${name}' of ${internalKeyOf(definition.codeRef)}`,
+        ['no-node-computed'],
       );
     }
     let { resolveURL } = this.#options;
@@ -851,7 +1051,7 @@ export class ComputedFieldsPass {
     let fields: LinkedStoredFields = {};
     for (let [name, value] of values) {
       let field = definition.fieldDefs[definition.fields[name]];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         continue;
       }
       let targetOf = async (reference: string | null) =>
@@ -889,16 +1089,13 @@ export class ComputedFieldsPass {
     return fields;
   }
 
-  #holdsFiles({ fieldOrCard }: ResolvedFieldDefinition): Promise<boolean> {
-    let key = internalKeyOf(fieldOrCard);
-    let isFile = this.#isFile.get(key);
-    if (!isFile) {
-      isFile = this.#options
-        .lookupDefinition(fieldOrCard)
-        .then(({ type }) => type === 'file-def');
-      this.#isFile.set(key, isFile);
-    }
-    return isFile;
+  // Asked each time, so that a caller sees what every card takes.
+  async #holdsFiles({ fieldOrCard }: ResolvedFieldDefinition) {
+    let { kindOf, lookupDefinition } = this.#options;
+    let kind = kindOf
+      ? await kindOf(fieldOrCard)
+      : (await lookupDefinition(fieldOrCard)).type;
+    return kind === 'file-def';
   }
 
   async #compoundOf(
@@ -993,7 +1190,7 @@ export class ComputedFieldsPass {
     let values: StoredFields['values'] = new Map();
     for (let [fieldName, id] of Object.entries(definition.fields)) {
       let field = definition.fieldDefs[id];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         continue;
       }
       let held = Object.hasOwn(compound.fields, fieldName)
@@ -1024,6 +1221,49 @@ export class ComputedFieldsPass {
     this.#pair(stored, compound);
     return stored;
   }
+}
+
+// The links a card's file holds, those inside its compound values included, but
+// for a query field's. References are absolute.
+function* linksIn({ definition, values, base }: StoredFields): Generator<{
+  name: string;
+  field: ResolvedFieldDefinition;
+  reference: string;
+}> {
+  let { fields, fieldDefs } = definition;
+  for (let [name, fieldId] of Object.entries(fields)) {
+    let value = values.get(name);
+    let field = fieldDefs[fieldId];
+    if (!value || isEvaluated(field) || field.query) {
+      continue;
+    }
+    switch (value.kind) {
+      case 'compound':
+        yield* linksIn(value.value);
+        break;
+      case 'compounds':
+        for (let item of value.values ?? []) {
+          yield* linksIn(item);
+        }
+        break;
+      case 'link':
+      case 'links':
+        for (let link of value.kind === 'link'
+          ? [value.reference]
+          : value.references) {
+          if (link !== null) {
+            yield { name, field, reference: resolveRRIReference(link, base) };
+          }
+        }
+        break;
+    }
+  }
+}
+
+// Whether evaluating the card gives the field its value. An `ownRealm` link is
+// computed, but has its target from `readStoredFields`, as a stored link does.
+function isEvaluated({ isComputed, ownRealm }: FieldDefinition): boolean {
+  return isComputed && !ownRealm;
 }
 
 // A card's id as the pass keys what it holds: without `.json`, which a link

@@ -109,16 +109,21 @@ test('fetches Issue schema with enum fields', async ({ realm }) => {
     // The typical values are also surfaced as `examples`, which survives the
     // description being overwritten by a field-level description.
     expect(attrs.properties.issueType.description).toBe(
-      'Typical values: "bootstrap", "feature", "adjustment", "bug", "task", "research", "infrastructure"',
+      'Typical values: "bootstrap", "analysis", "design", "feature", "enhancement", "adjustment", "bug", "defect", "task", "research", "infrastructure", "hardening"',
     );
     expect(attrs.properties.issueType.examples).toEqual([
       'bootstrap',
+      'analysis',
+      'design',
       'feature',
+      'enhancement',
       'adjustment',
       'bug',
+      'defect',
       'task',
       'research',
       'infrastructure',
+      'hardening',
     ]);
     expect(attrs.properties.priority.description).toBe(
       'Typical values: "critical", "high", "medium", "low"',

@@ -500,7 +500,11 @@ Write them with parentheses: with them, any casing calls the builtin, but a
 bare PascalCase `CardDisplayName` in readable syntax is a field label and
 reads as `null`. `cardMeta` reads only `lastModified`: the realm fills in
 its other metadata after indexing or when it serves the card, so a computed
-field that stored it would disagree with the live card. A prefix-form `ref`
+field that stored it would disagree with the live card. A formula
+reads its realm's settings, such as its name, through a link on the card,
+`@field realmConfig = linksTo(() => RealmConfig, { ownRealm: true })`: see
+[Card definition syntax](../../docs/card-definition-syntax.md#own-realm-links).
+A prefix-form `ref`
 (`@scope/name/…`) is already absolute, and against a prefix-form base a
 reference resolves inside that realm, `$REALM/…` from its root. A
 value that isn't a card or field value has no type, metadata or location,

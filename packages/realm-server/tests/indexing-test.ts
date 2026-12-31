@@ -22,6 +22,7 @@ import type {
   DefinitionLookup,
   ExecuteOptions,
   Expression,
+  LooseCardResource,
   LooseSingleCardDocument,
   Query,
   Prerenderer,
@@ -53,6 +54,7 @@ import {
   settlePrerenderHtmlJobs,
   typeForIndexEntry,
 } from './helpers/indexing.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import stripScopedCSSAttributes from '@cardstack/runtime-common/helpers/strip-scoped-css-attributes';
 import { basename, join } from 'path';
 import { utimesSync } from 'fs';
@@ -114,17 +116,13 @@ function makeTestRealmFileSystem(): Record<
     'pet-person.gts': `
       import { contains, linksTo, field, CardDef, Component, StringField } from "@cardstack/base/card-api";
       import { Pet } from "./pet";
+      import { bxl, jq } from "@cardstack/bxl";
 
       export class PetPerson extends CardDef {
         @field firstName = contains(StringField);
         @field pet = linksTo(() => Pet, { searchable: true });
         @field nickName = contains(StringField, {
-          computeVia: function (this: Person) {
-            if (this.pet?.firstName) {
-              return this.pet.firstName + "'s buddy";
-            }
-            return 'buddy';
-          },
+          computeVia: bxl(jq\`if js_truthy(.pet.firstName) then js_add(.pet.firstName; "'s buddy") else "buddy" end\`),
         });
       }
     `,
@@ -999,6 +997,15 @@ module(basename(import.meta.filename), function () {
       assert.true(
         indexVisit <= serverMs + renderRpc,
         `indexVisitClientMs.indexVisit (${indexVisit}) is the server render (${serverMs}) plus transport (${renderRpc}) at most`,
+      );
+      // The visit's start, which the row's own write time can't give.
+      let { visitStartedAt, indexedAt } = diagRow!.diagnostics as {
+        visitStartedAt: number;
+        indexedAt: number;
+      };
+      assert.true(
+        visitStartedAt + indexVisit <= indexedAt,
+        `the visit started (${visitStartedAt}) at least its own time (${indexVisit}) before the row was written (${indexedAt})`,
       );
 
       // The model build's four stages ride the same channel. They are the
@@ -1954,10 +1961,32 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    // Last of the tests on this realm: it writes to the realm's permissions.
+    testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
+      knownGaps: {
+        'boom2.json': {
+          why: 'a template that does not compile fails the whole module in the browser, and Node compiles none',
+          differences: [
+            'error_doc (whole column), browser: instance-error 406, Node: none',
+          ],
+        },
+        'random-file.mismatch': {
+          why: 'the extension’s type is one of the realm’s own, as only tests have, and Node does not run its extractor',
+          differences: [
+            'file row error_doc (whole column), browser: instance-error 500, Node: none',
+          ],
+        },
+      },
+      unansweredLinks: {
+        'bad-link.json': ['http://localhost:9000/this-is-a-link-to-nowhere'],
+      },
+    });
+
     module('permissioned realm', function () {
       let testRealm1URL = 'http://127.0.0.1:4447/test/';
       let testRealm2URL = 'http://127.0.0.1:4448/test/';
       let permissionedDbAdapter: PgAdapter;
+      let consumer: Realm;
 
       function setupRealms(
         hooks: NestedHooks,
@@ -2008,8 +2037,9 @@ module(basename(import.meta.filename), function () {
               },
             },
           ],
-          onRealmSetup({ dbAdapter }) {
+          onRealmSetup({ dbAdapter, realms }) {
             permissionedDbAdapter = dbAdapter;
+            consumer = realms[1].realm;
           },
         });
       }
@@ -2044,6 +2074,11 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(instanceRows.length, 1, 'indexed instances');
           assert.strictEqual(rows.length, 3, 'total entries are correct');
         });
+
+        testRowParity(() => ({
+          realm: consumer,
+          dbAdapter: permissionedDbAdapter,
+        }));
       });
 
       module('un-readable realm', function (hooks) {
@@ -2082,6 +2117,21 @@ module(basename(import.meta.filename), function () {
             'no successfully indexed instances',
           );
         });
+
+        testRowParity(
+          () => ({ realm: consumer, dbAdapter: permissionedDbAdapter }),
+          {
+            knownGaps: {
+              'website-1.json': {
+                why: 'a module its realm may not read is missing (404) to Node and unauthorized (401) to the browser, which stops there, and fails the file’s extract too',
+                differences: [
+                  'error_doc (whole column), browser: instance-error 401, Node: instance-error 404',
+                  'file row error_doc (whole column), browser: instance-error 401, Node: none',
+                ],
+              },
+            },
+          },
+        );
       });
     });
   });
@@ -3032,6 +3082,227 @@ module(basename(import.meta.filename), function () {
           realm.realmIndexUpdater.stats.instancesIndexed,
           1,
           'indexed updated instance',
+        );
+      });
+
+      test('changing the realm’s config, or deleting it, indexes the cards that link to it, with the new settings', async function (assert) {
+        let instance = (
+          name: string,
+          relationships: Record<string, { links: { self: string } }> = {},
+        ) =>
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: {},
+              relationships,
+              meta: { adoptsFrom: { module: './branch', name } },
+            },
+          });
+        let config = (name: string, iconURL: string) =>
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { cardInfo: { name }, iconURL },
+              meta: {
+                adoptsFrom: {
+                  module: '@cardstack/base/realm-config',
+                  name: 'RealmConfig',
+                },
+              },
+            },
+          });
+        await realm.writeMany(
+          new Map([
+            ['realm.json', config('Harbor', 'https://i.test/a.png')],
+            [
+              'branch.gts',
+              `
+              import { contains, field, linksTo, realmInfo, CardDef, Component, StringField } from "@cardstack/base/card-api";
+              import { RealmConfig } from "@cardstack/base/realm-config";
+              import { bxl, jq } from "@cardstack/bxl";
+              export class Branch extends CardDef {
+                @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+                @field office = contains(StringField, { computeVia: bxl(jq\`(.realmConfig.cardInfo.name // "Unnamed") + " office"\`) });
+                @field icon = contains(StringField, { computeVia: bxl(jq\`.realmConfig.iconURL\`) });
+              }
+              export class Tour extends CardDef {
+                @field stop = linksTo(() => Branch);
+                @field stopName = contains(StringField, { computeVia: bxl\`Stop.Office\` });
+                @field stopRealm = contains(StringField, { computeVia: bxl(jq\`.stop.realmConfig.cardInfo.name\`) });
+              }
+              export class Sign extends CardDef {
+                static isolated = class Isolated extends Component<typeof this> {
+                  get name() { return this.args.model[realmInfo]?.name; }
+                  <template>Welcome to {{this.name}}</template>
+                };
+              }
+            `,
+            ],
+            ['east.json', instance('Branch')],
+            [
+              'tour.json',
+              instance('Tour', { stop: { links: { self: './east' } } }),
+            ],
+            ['sign.json', instance('Sign')],
+          ]),
+        );
+        let rowOf = async (file: string) => {
+          let [row] = (await testDbAdapter.execute(
+            `SELECT pristine_doc, generation FROM boxel_index WHERE url = '${testRealm}${file}' AND type = 'instance'`,
+            {
+              coerceTypes: { pristine_doc: 'JSON' },
+            },
+          )) as unknown as {
+            pristine_doc: LooseCardResource;
+            generation: number;
+          }[];
+          return {
+            attributes: row.pristine_doc.attributes!,
+            generation: Number(row.generation),
+          };
+        };
+        let east = (await rowOf('east.json')).attributes;
+        assert.deepEqual(
+          { office: east.office, icon: east.icon },
+          { office: 'Harbor office', icon: 'https://i.test/a.png' },
+        );
+        let sign = await rowOf('sign.json');
+        await settlePrerenderHtmlJobs(testDbAdapter, testRealm);
+        let signHTML = await prerenderedHtmlRowFor(
+          testDbAdapter,
+          `${testRealm}sign.json`,
+        );
+        assert.true(
+          signHTML!.isolated_html!.includes('Welcome to Harbor'),
+          'the template reads the name',
+        );
+        assert.false(
+          signHTML!.deps!.includes(`${testRealm}realm.json`),
+          'a template’s read of the name is not a dependency',
+        );
+
+        await realm.write(
+          'realm.json',
+          config('Airport', 'https://i.test/a.png'),
+        );
+
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.office,
+          'Airport office',
+        );
+        let { stopName, stopRealm } = (await rowOf('tour.json')).attributes;
+        assert.deepEqual(
+          { stopName, stopRealm },
+          { stopName: 'Airport office', stopRealm: 'Airport' },
+        );
+        assert.strictEqual(
+          (await rowOf('sign.json')).generation,
+          sign.generation,
+          'a card that doesn’t link to the config isn’t indexed again',
+        );
+
+        await realm.write(
+          'realm.json',
+          config('Airport', 'https://i.test/b.png'),
+        );
+
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.icon,
+          'https://i.test/b.png',
+          'a setting other than the name is current too',
+        );
+        assert.false(
+          (await realm.operationCore.readFileAsText('east.json'))!.includes(
+            'realmConfig',
+          ),
+          'the card’s file doesn’t hold the link',
+        );
+
+        await realm.delete('realm.json');
+
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.office,
+          'Unnamed office',
+        );
+        assert.strictEqual(
+          (await rowOf('tour.json')).attributes.stopRealm,
+          null,
+        );
+      });
+
+      test('a linked card’s computed field reads its realm’s name when only the card linking to it is indexed', async function (assert) {
+        let instance = (
+          name: string,
+          relationships: Record<string, { links: { self: string } }> = {},
+        ) =>
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: {},
+              relationships,
+              meta: { adoptsFrom: { module: './office', name } },
+            },
+          });
+        await realm.writeMany(
+          new Map([
+            [
+              'realm.json',
+              JSON.stringify({
+                data: {
+                  type: 'card',
+                  attributes: { cardInfo: { name: 'Harbor' } },
+                  meta: {
+                    adoptsFrom: {
+                      module: '@cardstack/base/realm-config',
+                      name: 'RealmConfig',
+                    },
+                  },
+                },
+              }),
+            ],
+            [
+              'office.gts',
+              `
+              import { contains, field, linksTo, realmInfo, CardDef, Component, StringField } from "@cardstack/base/card-api";
+              export class Office extends CardDef {
+                @field sign = contains(StringField, {
+                  computeVia: function (this: Office) { return this[realmInfo]?.name ?? 'NO NAME'; },
+                });
+              }
+              export class Tour extends CardDef {
+                @field stop = linksTo(() => Office);
+                @field stopSign = contains(StringField, {
+                  computeVia: function (this: Tour) { return this.stop?.sign; },
+                });
+                static isolated = class Isolated extends Component<typeof this> {
+                  <template>Stops at {{@model.stop.sign}}</template>
+                };
+              }
+            `,
+            ],
+            ['office.json', instance('Office')],
+          ]),
+        );
+
+        // On its own, so that nothing in the pass indexes the office.
+        await realm.write(
+          'tour.json',
+          instance('Tour', { stop: { links: { self: './office' } } }),
+        );
+
+        let [row] = (await testDbAdapter.execute(
+          `SELECT pristine_doc FROM boxel_index WHERE url = '${testRealm}tour.json' AND type = 'instance'`,
+          { coerceTypes: { pristine_doc: 'JSON' } },
+        )) as unknown as { pristine_doc: LooseCardResource }[];
+        assert.strictEqual(row.pristine_doc.attributes!.stopSign, 'Harbor');
+        await settlePrerenderHtmlJobs(testDbAdapter, testRealm);
+        let html = await prerenderedHtmlRowFor(
+          testDbAdapter,
+          `${testRealm}tour.json`,
+        );
+        assert.true(
+          html!.isolated_html!.includes('Stops at Harbor'),
+          'the prerendered HTML has the name too',
         );
       });
 
@@ -6121,6 +6392,21 @@ module(basename(import.meta.filename), function () {
         );
       });
 
+      test('a realm.json changed outside the realm is read again once its caches are invalidated', async function (assert) {
+        // As the file watcher and a peer instance's notification do, before any
+        // index pass.
+        let nameAfterChange = async (name: string) => {
+          await adapter.write(
+            'realm.json',
+            JSON.stringify({ data: { attributes: { cardInfo: { name } } } }),
+          );
+          realm.invalidateCache('realm.json');
+          return (await realm.getRealmInfo()).name;
+        };
+        assert.strictEqual(await nameAfterChange('Harbor'), 'Harbor');
+        assert.strictEqual(await nameAfterChange('Airport'), 'Airport');
+      });
+
       test('can incrementally index deleted instance', async function (assert) {
         await realm.delete('mango.json');
 
@@ -6156,14 +6442,13 @@ module(basename(import.meta.filename), function () {
         import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
         import { Person } from "./person";
+        import { bxl, jq } from "@cardstack/bxl";
 
         export class Post extends CardDef {
           @field author = linksTo(Person);
           @field message = contains(StringField);
           @field nickName = contains(StringField, {
-            computeVia: function() {
-              return this.author.firstName + '-poo';
-            }
+            computeVia: bxl(jq\`js_add(.author.firstName; "-poo")\`)
           })
           static isolated = class Isolated extends Component<typeof this> {
             <template>
@@ -6368,13 +6653,12 @@ module(basename(import.meta.filename), function () {
           `
           import { contains, field, Component, CardDef } from "@cardstack/base/card-api";
           import StringField from "@cardstack/base/string";
+          import { bxl, jq } from "@cardstack/bxl";
 
           export class Person extends CardDef {
             @field firstName = contains(StringField);
             @field nickName = contains(StringField, {
-              computeVia: function() {
-                return this.firstName + '-poo';
-              }
+              computeVia: bxl(jq\`js_add(.firstName; "-poo")\`)
             })
             static embedded = class Embedded extends Component<typeof this> {
               <template><@fields.firstName/> (<@fields.nickName/>)</template>
@@ -6486,14 +6770,13 @@ module(basename(import.meta.filename), function () {
         import { contains, linksTo, field, CardDef, Component } from "@cardstack/base/card-api";
         import StringField from "@cardstack/base/string";
         import { Person } from "./person";
+        import { bxl, jq } from "@cardstack/bxl";
 
         export class Post extends CardDef {
           @field author = linksTo(Person);
           @field message = contains(StringField);
           @field nickName = contains(StringField, {
-            computeVia: function() {
-              return this.author?.firstName + '-poo';
-            }
+            computeVia: bxl(jq\`js_add(.author.firstName; "-poo")\`)
           })
         }
       `,

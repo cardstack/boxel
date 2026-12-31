@@ -1,9 +1,16 @@
 // `indexer_version` identifies the code that shapes what the Node indexer
 // writes: the Module IR, resolved definitions in the `modules` table
-// (`builder = 'node'`) and, later, Node-built `boxel_index` rows. It is a
+// (`builder = 'node'`) and the `boxel_index` rows Node computes. It is a
 // content hash of that code as built into the image, so nobody bumps it by
-// hand: a change to any file under the inputs below changes it, and every
-// entry or row keyed by the old value is rebuilt on its next read.
+// hand: a change to any file under the inputs below changes it, every entry
+// keyed by the old value is rebuilt on its next read, and the rows computed by
+// the old code can be found by the value they carry.
+//
+// For a row, the hash covers what the Node producer computes. It doesn't cover
+// the code that turns a producer's result into rows (`index-runner/` and
+// `index-writer.ts`), which the browser's rows go through too. Neither stamp
+// moves when that code changes, so a deploy that changes what it writes needs a
+// full reindex.
 //
 // The realm server and the worker each compute it when they start, with the
 // same function over the same files (`packages/realm-server/lib/
@@ -99,6 +106,9 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/executable-extensions.ts',
   'packages/runtime-common/realm-prefixes.ts',
   'packages/runtime-common/realm-identifiers.ts',
+  // The nesting limits, which the parser, the translator and the formula
+  // analysis share.
+  'packages/runtime-common/syntax-nesting.ts',
   // The definition resolver, and what it imports beyond the parser's.
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
@@ -106,10 +116,12 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/translator',
   // What the Node definition builder stores for a module.
   'packages/runtime-common/node-definitions/build-entry.ts',
+  'packages/runtime-common/node-definitions/definition-hashes.ts',
   // The Node indexer's row computation, the serializers it runs, and what they
   // import beyond the above.
   'packages/runtime-common/node-indexer',
   'packages/runtime-common/serializers',
+  'packages/runtime-common/capture-name-url.ts',
   'packages/runtime-common/constants.ts',
   'packages/runtime-common/file-def-code-ref.ts',
   'packages/runtime-common/host-package-names.ts',
@@ -118,6 +130,12 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/relationship-utils.ts',
   'packages/runtime-common/searchable-routes.ts',
   'packages/runtime-common/url.ts',
+  // The platform's file extractors, and what they import beyond the above.
+  'packages/runtime-common/file-extract',
+  'packages/runtime-common/file-meta-timestamps.ts',
+  'packages/runtime-common/file-name-extension.ts',
+  'packages/runtime-common/frontmatter-parse.ts',
+  'packages/runtime-common/infer-content-type.ts',
   // What its implementations of the base realm's computed fields run.
   'packages/runtime-common/bfm-card-references.ts',
   'packages/runtime-common/formats.ts',
@@ -155,8 +173,11 @@ export const INDEXER_VERSION_PACKAGES: readonly {
       'date-fns',
       'ember-source',
       'ethers',
+      'fflate',
       'lodash-es',
+      'mime-types',
       'super-fast-md5',
+      'yaml',
     ],
   },
 ];

@@ -4,12 +4,14 @@ import * as os from 'os';
 import * as path from 'path';
 import { pull } from '../../src/commands/realm/pull.ts';
 import { pushCommand } from '../../src/commands/realm/push.ts';
+import { sync } from '../../src/commands/realm/sync.ts';
 import { FakeRealm, runCommand } from '../helpers/fake-realm.ts';
 
 // How `boxel realm push` treats files that changed on the realm since the last
 // pull or push, at the edges a realm server can't easily stage: lost
 // responses and unreadable mtimes. tests/integration/realm-push.test.ts covers
-// the main cases against a real realm server.
+// the main cases against a real realm server. Also how push and sync resend a
+// write the realm turns away for now.
 
 const ROOT = 'https://realms.example.test/example-user/example-realm/';
 
@@ -154,5 +156,141 @@ describe('realm push → changes made on the realm', () => {
 
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toContain('No files to upload');
+  });
+});
+
+describe('realm push and sync → writes the realm turns away for now', () => {
+  const atomicWrites = () =>
+    realm.writes.filter((write) => write.path === '_atomic').length;
+
+  it('sends a batch again after the realm turns it away with Retry-After', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({}, {});
+
+    const result = await runPush();
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(atomicWrites()).toBe(3);
+    expect(realm.files.get('a.gts')).toBe('a2\n');
+    expect(result.stdout).toContain('The realm is busy (503)');
+  });
+
+  it('lands a sync that waits for indexing once the realm stops turning it away', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({});
+    const atomicUrls: string[] = [];
+    const authenticator = realm.authenticator();
+    const recording = {
+      authedRealmFetch: (input: string | URL, init?: RequestInit) => {
+        if (String(input).includes('_atomic')) {
+          atomicUrls.push(String(input));
+        }
+        return authenticator.authedRealmFetch(input, init);
+      },
+    } as typeof authenticator;
+
+    const result = await runCommand(() =>
+      sync(localDir, ROOT, {
+        authenticator: recording,
+        preferLocal: true,
+        waitForIndex: true,
+        claudeSkills: false,
+      }),
+    );
+
+    expect(result.stderr).toBe('');
+    expect(atomicUrls).toEqual([
+      `${ROOT}_atomic?waitForIndex=true`,
+      `${ROOT}_atomic?waitForIndex=true`,
+    ]);
+    expect(realm.files.get('a.gts')).toBe('a2\n');
+  });
+
+  it("doesn't resend over a change made on the realm while the batch was turned away", async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({
+      meanwhile: () => realm.write('a.gts', 'theirs\n'),
+    });
+
+    const result = await runPush();
+
+    expect(result.exitCode).not.toBe(0);
+    expect(atomicWrites()).toBe(1);
+    expect(realm.files.get('a.gts')).toBe('theirs\n');
+    expect(result.stdout).toContain('Not sending the batch again');
+
+    const next = await runPush();
+    expect(next.exitCode).toBe(1);
+    expect(next.stderr).toContain('a.gts (changed on the realm)');
+  });
+
+  it("doesn't resend a sync batch over a change made on the realm meanwhile", async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({
+      meanwhile: () => realm.write('a.gts', 'theirs\n'),
+    });
+
+    let result: Awaited<ReturnType<typeof sync>> | undefined;
+    await runCommand(async () => {
+      result = await sync(localDir, ROOT, {
+        authenticator: realm.authenticator(),
+        claudeSkills: false,
+      });
+    });
+
+    expect(result?.error).toContain('503');
+    expect(atomicWrites()).toBe(1);
+    expect(realm.files.get('a.gts')).toBe('theirs\n');
+  });
+
+  it('resends over a change made on the realm meanwhile with --force', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({
+      meanwhile: () => realm.write('a.gts', 'theirs\n'),
+    });
+
+    const result = await runPush({ force: true });
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(atomicWrites()).toBe(2);
+    expect(realm.files.get('a.gts')).toBe('a2\n');
+  });
+
+  it('reports a batch the realm keeps turning away after three resends', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({}, {}, {}, {}, {});
+
+    const result = await runPush();
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain('503');
+    expect(atomicWrites()).toBe(4);
+    expect(realm.files.get('a.gts')).toBe('a1\n');
+  });
+
+  it('reports without resending a 503 that says part of the batch was written', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+    realm.turnedAwayAtomicWrites.push({ modulesWritten: true }, {});
+
+    const result = await runPush();
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain('503');
+    expect(atomicWrites()).toBe(1);
+    expect(result.stdout).not.toContain('The realm is busy');
   });
 });

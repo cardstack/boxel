@@ -10,6 +10,7 @@ import type { McpTool } from '@cardstack/mcp-server/src/types';
 import {
   ANSWER_MARGIN_MS,
   saveThenCheck,
+  WRITE_CHECK_BUDGET_MS,
 } from '@cardstack/mcp-server/src/write-core';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
@@ -19,8 +20,8 @@ import {
   waitUntil,
 } from './helpers/index.ts';
 import {
-  OAUTH_TEST_MCP,
-  OAUTH_TEST_SERVER_URL,
+  OAUTH_TEST_INDEXABLE_MCP,
+  OAUTH_TEST_INDEXABLE_SERVER_URL,
   connectMcpClient,
   mintOAuthToken,
   startOAuthProviderServer,
@@ -75,7 +76,7 @@ const TEST_WRITE_FILE: McpTool = {
       };
     }
     return saveThenCheck(context, caller, report, {
-      workspace: OAUTH_TEST_SERVER_URL.href,
+      workspace: OAUTH_TEST_INDEXABLE_SERVER_URL.href,
       kind: 'source',
       files: [{ path, bytes: Buffer.byteLength(content) }],
       async save(writeId, [url]) {
@@ -97,6 +98,7 @@ function start(args: {
   runner: QueueRunner;
 }): Promise<Server> {
   return startOAuthProviderServer(args, 'realm_server_mcp_write_telemetry', {
+    serverURL: OAUTH_TEST_INDEXABLE_SERVER_URL,
     mcpTools: [TEST_WRITE_FILE],
     permissions: { '*': ['read'], [WRITER]: ['read', 'write'] },
   });
@@ -149,10 +151,14 @@ module(basename(import.meta.filename), function (hooks) {
     )) as { id: string }[];
     let { token, grantId } = await mintOAuthToken(dbAdapter, {
       userId,
-      resource: OAUTH_TEST_MCP,
+      resource: OAUTH_TEST_INDEXABLE_MCP,
       scope: 'boxel:read boxel:write',
     });
-    let client = await connectMcpClient(server!, token);
+    let client = await connectMcpClient(
+      server!,
+      token,
+      OAUTH_TEST_INDEXABLE_MCP,
+    );
     clients.push(client);
     return { client, token, grantId };
   }
@@ -246,7 +252,10 @@ module(basename(import.meta.filename), function (hooks) {
         },
       );
       assert.ok(checkBudgetMs > 0, `budget ${checkBudgetMs}`);
-      assert.ok(checkBudgetMs <= 20_000, `budget ${checkBudgetMs}`);
+      assert.ok(
+        checkBudgetMs <= WRITE_CHECK_BUDGET_MS.source,
+        `budget ${checkBudgetMs}`,
+      );
       assert.ok(indexWaitMs >= 0, `waited ${indexWaitMs}`);
       assert.ok(indexWaitMs <= checkBudgetMs, `waited ${indexWaitMs}`);
     }

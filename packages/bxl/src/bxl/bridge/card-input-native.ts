@@ -6,10 +6,10 @@
  * BXL had no way to say: the display name of the card's type, the metadata
  * the realm keeps beside a card's fields, a URL resolved against the card it
  * sits on, a number formatted the way `toLocaleString` formats it, and the
- * plain text of a Markdown body. Each one reads only the value it is handed
- * and the card behind it, never the clock, the host's locale or zone, or the
- * network, so a field computed from them gets the same value in the indexer
- * as in any browser.
+ * plain text of a Markdown body. Each one
+ * reads only the value it is handed and the card behind it, never the clock,
+ * the host's locale or zone, or the network, so a field computed from them
+ * gets the same value in the indexer as in any browser.
  *
  * The three that read a card take it as their input, `.`. At the top of a
  * formula that is the card the field is on; after a path it is whatever the
@@ -66,7 +66,9 @@ function metaOf(card: object): Record<string, unknown> | null {
 // adds the others after the render (`resourceCreatedAt`), only to the
 // documents it serves (`generation`, `renderError`), or from its current
 // settings (`realmInfo`), so an indexed value of theirs would be `null` or
-// stale while the live card shows another.
+// stale while the live card shows another. A formula reads the settings in
+// `realm.json` through a link to it, `linksTo(RealmConfig, { ownRealm: true })`,
+// which indexes the card again when one changes.
 const STABLE_META_KEYS = ['lastModified'];
 
 function stableMetaValue(meta: Record<string, unknown>, key: string): unknown {

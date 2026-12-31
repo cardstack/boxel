@@ -1,5 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { readdirSync } from 'fs';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import supertest from 'supertest';
@@ -27,7 +28,6 @@ import {
 import { MCP_TOOLS } from '@cardstack/mcp-server/src/tools';
 import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
 import { CREATE_FILES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-files';
-import { DELETE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/delete';
 import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
 import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import { UPDATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/update-cards';
@@ -38,7 +38,54 @@ import {
 } from '@cardstack/mcp-server/src/realm-access';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import { execute } from '../realm-procedures/server.ts';
+import { clear } from '../realm-procedures/clear.ts';
+import type { Target } from '../realm-procedures/clearance.ts';
 import type { ServerProcedure } from '../realm-procedures/procedure.ts';
+import { deleteRealm } from '../realm-procedures/procedures/delete-realm.ts';
+import {
+  archiveRealm,
+  unarchiveRealm,
+} from '../realm-procedures/procedures/archive-realm.ts';
+import {
+  publishRealm,
+  publishRealmOverride,
+} from '../realm-procedures/procedures/publish-realm.ts';
+import { unpublishRealm } from '../realm-procedures/procedures/unpublish-realm.ts';
+import { readPublishProgress } from '../realm-procedures/procedures/publish-progress.ts';
+import {
+  checkHostURLHomePage,
+  listHostURLs,
+  mountHostURL,
+  takeOverLegacyAddress,
+  unmountHostURL,
+  updateHostURL,
+} from '../realm-procedures/procedures/host-urls.ts';
+import {
+  claimBoxelDomain,
+  releaseClaimedBoxelDomain,
+} from '../realm-procedures/procedures/boxel-domains.ts';
+import {
+  registerBot,
+  unregisterBot,
+} from '../realm-procedures/procedures/bot-registrations.ts';
+import {
+  addBotCommand,
+  deleteBotCommand,
+} from '../realm-procedures/procedures/bot-commands.ts';
+import {
+  addWebhookCommand,
+  deleteWebhookCommand,
+} from '../realm-procedures/procedures/webhook-commands.ts';
+import {
+  createIncomingWebhook,
+  deleteIncomingWebhook,
+  rotateIncomingWebhookSecret,
+} from '../realm-procedures/procedures/incoming-webhooks.ts';
+import { openEditablePublishedRealms } from '../realm-procedures/procedures/editable-published-realms.ts';
+import { mintRealmSessions } from '../realm-procedures/procedures/mint-realm-sessions.ts';
+import { runCommand } from '../realm-procedures/procedures/run-command.ts';
+import { downloadRealm } from '../realm-procedures/procedures/download-realm.ts';
+import { requestForward } from '../realm-procedures/procedures/request-forward.ts';
 import {
   addSystemKey,
   deleteSystemKey,
@@ -61,6 +108,7 @@ import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
   MCP_RESOURCE_PATH,
+  boxelApiResource,
   buildRegistry,
   type OAuthResource,
 } from '../lib/oauth-provider/registry.ts';
@@ -75,6 +123,7 @@ import {
   setupDB,
   setupTestDatabaseTemplate,
   testPort,
+  waitUntil,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import {
@@ -95,15 +144,16 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 // nowhere and whose policy grants them read and update. A connection reads
 // what its user may read on each, never more than its scopes or its user's
 // permission allow, and loses it on the next call once either is taken away.
-// A read-only connection writes nothing, a connection changes no realm's
-// policy, and none reaches the platform's system keys and data keys or a
-// realm's permissions through the procedures that serve them. A user's own
-// keys, their grants and bindings, sharing, publishing, archiving, realm
-// deletion and commands are kept from a connection by the connector alone:
-// it has no call for them, and an `/mcp` token is refused on every route
-// outside `/mcp`. Clear admits a `boxel:write` OAuth caller who administers a
-// realm to archive, delete or publish it, as it does a Boxel API token, so
-// the pinned list of the connector's calls is what fences them off. The
+// A read-only connection writes nothing, and none reaches the platform's
+// system keys and data keys or a realm's permissions through the procedures
+// that serve them. Clear refuses a `boxel:write` connection whose user
+// administers a realm every procedure that deletes, archives or publishes it,
+// manages its host URLs, claims a domain, changes the user's bots, commands or
+// incoming webhooks, mints realm sessions, runs a command, downloads the realm
+// or forwards a request that spends credits, while it admits the same user's
+// Boxel API token to each. A user's own keys, their grants and bindings, and
+// sharing are kept from a connection by the connector too: it has no call for
+// them, and an `/mcp` token is refused on every route outside `/mcp`. The
 // policy gate's counters show when the policy was asked.
 //
 // The rest of `/mcp`'s refusals are proven beside the code they refuse in:
@@ -113,8 +163,7 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 //   on every realm and realm-server route");
 // - a `callApi` operation refused through `/mcp` is
 //   `mcp-invoke-operation-test.ts`'s, and refused in a batch before anything
-//   is sent `mcp-realm-access-test.ts`'s, beside each write that would change
-//   a realm's policy, at the realm access;
+//   is sent `mcp-realm-access-test.ts`'s;
 // - each route's answer read back through the refusal mapper's inverse,
 //   against what `RealmAccess` answers for the same call, is
 //   `realm-endpoints/clear-test.ts`'s ("… through /mcp" modules), and the
@@ -407,6 +456,7 @@ module(basename(import.meta.filename), function (hooks) {
       scopes,
       oauthCaller,
       requester: requesterFromOAuthCaller(oauthCaller, MCP),
+      callId: 'test-call',
     };
     let access = inProcessRealmAccess(
       inProcessHostFor(dbAdapter, ORIGIN, async (url) =>
@@ -550,7 +600,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
       }
 
-      test('below the handler, a card write and a batch holding one write are refused on every realm: at Clear by the read ceiling without the policy, or, sent as a read, by the batch', async function (assert) {
+      test('below the handler, a card write and a batch holding one write are refused on every realm: at Clear by the read ceiling without the policy, or, sent as a read, before a grant is evaluated for the write', async function (assert) {
         let { caller, access } = seam(APP_USER, ['boxel:read']);
         for (let kind of KINDS) {
           let card = cardURLOf(kind);
@@ -590,14 +640,14 @@ module(basename(import.meta.filename), function (hooks) {
             `${kind}: the policy was never consulted for a batch sent as a write`,
           );
 
-          // Sent as a read, the batch is cleared at read, and the batch
-          // itself refuses the entry that writes. It resolves every entry,
-          // through the policy gate for a caller the ACL declines, before it
-          // looks at what an entry does, so on the policy realm the write's
-          // grant is evaluated, once, even though the write is then refused.
-          // §8.3 test 3 asks that the policy not be consulted for this write,
-          // so that one extra grant is a known gap. Closing it makes the
-          // policy realm's count match the others.
+          // Sent as a read, the batch is cleared at read, and the entry that
+          // writes is refused before any grant is evaluated for it, so the
+          // batch costs what its read costs. A realm whose ACL admits the
+          // caller says the batch should travel as a write. The policy
+          // realm's ACL declines them, so it says only that the write is not
+          // permitted, whether or not its policy grants it: the granted
+          // `update` and the ungranted `delete` get the same answer.
+          let remove = { op: 'invoke', 'boxel:name': 'delete', href: card };
           let beforeRead = consulted(kind);
           let readAlone = await send('read', [read]);
           assert.false(
@@ -611,16 +661,24 @@ module(basename(import.meta.filename), function (hooks) {
           let asRead = await send('read', [read, update]);
           assert.strictEqual(
             isRealmRefusal(asRead) ? asRead.refused : 'saved',
-            'invalid-input',
+            kind === 'policy' ? 'not-found' : 'invalid-input',
             `${kind}: a batch sent as a read refuses its write`,
           );
           assert.strictEqual(
             consulted(kind).predicateEvaluations -
               beforeBoth.predicateEvaluations,
-            readCost + (kind === 'policy' ? 1 : 0),
-            kind === 'policy'
-              ? 'policy: the write the batch refused had its grant evaluated once (a known gap)'
-              : `${kind}: a realm whose ACL admits the caller never asks the policy`,
+            readCost,
+            `${kind}: no grant is evaluated for the write the batch refuses`,
+          );
+          let removing = await send('read', [read, remove]);
+          let answer = (result: unknown) =>
+            isRealmRefusal(result)
+              ? { refused: result.refused, reason: result.reason }
+              : 'saved';
+          assert.deepEqual(
+            answer(removing),
+            answer(asRead),
+            `${kind}: a delete the batch refuses gets the update's answer`,
           );
           assert.strictEqual(
             await storedPerson(kind),
@@ -788,7 +846,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   module('changing a realm’s policy (B4)', function () {
-    test("a boxel:write connection of the realm's owner is refused every write that would change its policy, and nothing changes", async function (assert) {
+    test("a boxel:write connection of the realm's owner may change its policy, as the owner may (ADR 021 §1.6)", async function (assert) {
       let { token } = await tokenFor(OWNER, 'boxel:read boxel:write');
       let workspace = realmURLOf('policy');
       let realm = started!.realms.policy;
@@ -796,13 +854,163 @@ module(basename(import.meta.filename), function (hooks) {
         'policies/realm.json',
       );
       let configBefore = await realm.operationCore.readFileAsText('realm.json');
+      try {
+        // The versions a write sends back, as the owner reads them.
+        let read = await callTool(token, READ_CARD_TOOL_NAME, {
+          url: `${workspace}policies/realm`,
+        });
+        let { contentVersion } = read.body.result.structuredContent;
+        let fetched = await callTool(token, FETCH_TOOL_NAME, {
+          id: `${workspace}realm.json`,
+        });
+        let configEtag = fetched.body.result.structuredContent.metadata.etag;
 
-      // The versions a write sends back, as the owner reads them.
-      let read = await callTool(token, READ_CARD_TOOL_NAME, {
+        let writes: [string, string, Record<string, unknown>][] = [
+          [
+            'an update of the policy card',
+            UPDATE_CARDS_TOOL_NAME,
+            {
+              workspace,
+              updates: [
+                {
+                  path: 'policies/realm',
+                  attributes: { rules: [] },
+                  contentVersion,
+                },
+              ],
+            },
+          ],
+          [
+            "an edit of realm.json's policy",
+            EDIT_FILE_TOOL_NAME,
+            {
+              workspace,
+              path: 'realm.json',
+              etag: configEtag,
+              edits: [{ oldText: '"policy"', newText: '"formerPolicy"' }],
+            },
+          ],
+        ];
+        for (let [label, name, args] of writes) {
+          let response = await callTool(token, name, args);
+          assert.strictEqual(
+            response.status,
+            200,
+            `${label}: ${response.text}`,
+          );
+          let answer = response.body.result as ToolAnswer;
+          assert.notOk(
+            answer.isError,
+            `${label}: ${JSON.stringify(answer.structuredContent)}`,
+          );
+        }
+        assert.notStrictEqual(
+          await realm.operationCore.readFileAsText('policies/realm.json'),
+          policyBefore,
+          'the policy card holds the update',
+        );
+        assert.true(
+          (await realm.operationCore.readFileAsText('realm.json'))?.includes(
+            '"formerPolicy"',
+          ),
+          'realm.json holds the edit',
+        );
+      } finally {
+        if (policyBefore !== undefined) {
+          await realm.write('policies/realm.json', policyBefore);
+        }
+        if (configBefore !== undefined) {
+          await realm.write('realm.json', configBefore);
+        }
+      }
+    });
+
+    test("a grant the realm's owner adds through a boxel:write connection admits its user on the next call", async function (assert) {
+      let owner = await tokenFor(OWNER, 'boxel:read boxel:write');
+      let stranger = await tokenFor(STRANGER, 'boxel:read');
+      let workspace = realmURLOf('policy');
+      let realm = started!.realms.policy;
+      let policyBefore = await realm.operationCore.readFileAsText(
+        'policies/realm.json',
+      );
+      try {
+        let before = await readCard(stranger.token, 'policy');
+        assert.true(before.isError, 'the policy grants the stranger nothing');
+
+        let read = await callTool(owner.token, READ_CARD_TOOL_NAME, {
+          url: `${workspace}policies/realm`,
+        });
+        let { contentVersion, attributes } = read.body.result.structuredContent;
+        let [rule] = attributes.rules;
+        let response = await callTool(owner.token, UPDATE_CARDS_TOOL_NAME, {
+          workspace,
+          updates: [
+            {
+              path: 'policies/realm',
+              attributes: {
+                rules: [
+                  {
+                    targetType: rule.targetType,
+                    grants: [
+                      ...rule.grants,
+                      {
+                        operation: 'read',
+                        where: `actor() == "${STRANGER}"`,
+                      },
+                    ],
+                  },
+                ],
+              },
+              contentVersion,
+            },
+          ],
+        });
+        assert.notOk(
+          (response.body.result as ToolAnswer).isError,
+          JSON.stringify(response.body.result?.structuredContent),
+        );
+
+        // The compiled policy follows the policy card's index, which the
+        // update moves.
+        let after = await waitUntil(
+          async () => {
+            let answer = await readCard(stranger.token, 'policy');
+            return answer.isError ? undefined : answer;
+          },
+          {
+            timeout: 30000,
+            timeoutMessage: 'the stranger is never admitted',
+          },
+        );
+        assert.strictEqual(
+          after?.structuredContent?.attributes?.firstName,
+          'Mango',
+          'the stranger reads the card the new grant opens',
+        );
+      } finally {
+        if (policyBefore !== undefined) {
+          await realm.write('policies/realm.json', policyBefore);
+        }
+      }
+    });
+
+    test('a boxel:write connection of a user whom only the policy lets write changes neither the policy card nor realm.json (ADR 024 §1.3)', async function (assert) {
+      let owner = await tokenFor(OWNER, 'boxel:read boxel:write');
+      let { token } = await tokenFor(APP_USER, 'boxel:read boxel:write');
+      let workspace = realmURLOf('policy');
+      let realm = started!.realms.policy;
+      let policyBefore = await realm.operationCore.readFileAsText(
+        'policies/realm.json',
+      );
+      let configBefore = await realm.operationCore.readFileAsText('realm.json');
+
+      // The versions a write sends back, as the owner reads them, since the
+      // app's user may read neither file.
+      let read = await callTool(owner.token, READ_CARD_TOOL_NAME, {
         url: `${workspace}policies/realm`,
       });
-      let { contentVersion, etag } = read.body.result.structuredContent;
-      let fetched = await callTool(token, FETCH_TOOL_NAME, {
+      let { contentVersion } = read.body.result.structuredContent;
+      let fetched = await callTool(owner.token, FETCH_TOOL_NAME, {
         id: `${workspace}realm.json`,
       });
       let configEtag = fetched.body.result.structuredContent.metadata.etag;
@@ -823,11 +1031,6 @@ module(basename(import.meta.filename), function (hooks) {
           },
         ],
         [
-          'a removal of the policy card',
-          DELETE_TOOL_NAME,
-          { workspace, path: 'policies/realm', etag },
-        ],
-        [
           "an edit of realm.json's policy",
           EDIT_FILE_TOOL_NAME,
           {
@@ -840,16 +1043,10 @@ module(basename(import.meta.filename), function (hooks) {
       ];
       for (let [label, name, args] of writes) {
         let response = await callTool(token, name, args);
-        assert.strictEqual(response.status, 200, `${label}: ${response.text}`);
         let answer = response.body.result as ToolAnswer;
-        assert.strictEqual(
-          answer.structuredContent?.refused,
-          'forbidden',
-          `${label}: ${JSON.stringify(answer.structuredContent)}`,
-        );
         assert.true(
-          JSON.stringify(answer).includes('connected with OAuth'),
-          `${label}: refused by the policy guard: ${JSON.stringify(answer)}`,
+          answer.isError,
+          `${label} is refused: ${JSON.stringify(answer.structuredContent)}`,
         );
       }
       assert.strictEqual(
@@ -925,6 +1122,147 @@ module(basename(import.meta.filename), function (hooks) {
           );
         }
       }
+    });
+
+    // Asked of Clear alone, so the Boxel API token's admission runs no work:
+    // its clearance is what shows the refusal is the connector's.
+    test('a boxel:write connection is refused what administers a realm or its user’s account, though its user administers the realm, while their Boxel API token is admitted', async function (assert) {
+      let { caller } = seam(APP_USER, ['boxel:read', 'boxel:write']);
+      let boxelApi = requesterFromOAuthCaller(
+        caller.oauthCaller,
+        boxelApiResource(buildRegistry(ORIGIN), ORIGIN),
+      );
+      let host = clearedDepsFor(dbAdapter, `${ORIGIN}/`);
+      let owned: Target = {
+        kind: 'realm',
+        realm: realmURLOf('owned'),
+        registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+      };
+      let clearedAs = (outcome: unknown) =>
+        isRefusal(outcome)
+          ? `${outcome.kind} ${outcome.reason.code}: ${outcome.message}`
+          : 'admitted';
+
+      for (let procedure of [
+        deleteRealm,
+        archiveRealm,
+        unarchiveRealm,
+        publishRealm,
+        unpublishRealm,
+        publishRealmOverride,
+        readPublishProgress,
+        listHostURLs,
+        checkHostURLHomePage,
+        mountHostURL,
+        updateHostURL,
+        unmountHostURL,
+        takeOverLegacyAddress,
+        claimBoxelDomain,
+        releaseClaimedBoxelDomain,
+        registerBot,
+        unregisterBot,
+        addBotCommand,
+        deleteBotCommand,
+        addWebhookCommand,
+        deleteWebhookCommand,
+        createIncomingWebhook,
+        deleteIncomingWebhook,
+        rotateIncomingWebhookSecret,
+        mintRealmSessions,
+        openEditablePublishedRealms,
+        runCommand,
+        downloadRealm,
+        requestForward,
+      ] as ServerProcedure<any, any, any, any>[]) {
+        let { descriptor } = procedure;
+        let target: Target =
+          descriptor.target === 'realm' ? owned : { kind: 'caller' };
+        assert.strictEqual(
+          clearedAs(
+            await clear(caller.requester, descriptor, target, 'mcp', host),
+          ),
+          'final forbidden: this can’t be done through /mcp',
+          `${descriptor.name}: refused to the connector`,
+        );
+        assert.strictEqual(
+          clearedAs(await clear(boxelApi, descriptor, target, 'http', host)),
+          'admitted',
+          `${descriptor.name}: admitted to a Boxel API token`,
+        );
+      }
+    });
+
+    // Every realm-server procedure, cleared for a `boxel:write` connection
+    // whose user administers the realm. A procedure added later that Clear
+    // admits it to fails here until it is weighed against ADR 056 §1.5: it
+    // joins this list, or sets `refusesConnector`.
+    test('Clear admits a boxel:write connection to no realm-server procedure but those listed', async function (assert) {
+      let { caller } = seam(APP_USER, ['boxel:read', 'boxel:write']);
+      let host = clearedDepsFor(dbAdapter, `${ORIGIN}/`);
+      let targets: Record<string, Target> = {
+        caller: { kind: 'caller' },
+        realm: {
+          kind: 'realm',
+          realm: realmURLOf('owned'),
+          registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+        },
+        realms: { kind: 'realms', realms: [realmURLOf('owned')] } as Target,
+        server: { kind: 'server' },
+      };
+      let dir = join(import.meta.dirname, '../realm-procedures/procedures');
+      let admitted: string[] = [];
+      for (let file of readdirSync(dir).filter((f) => f.endsWith('.ts'))) {
+        for (let value of Object.values(await import(join(dir, file)))) {
+          let descriptor = (value as ServerProcedure<any, any, any, any>)
+            ?.descriptor;
+          if (!descriptor?.posture) {
+            continue;
+          }
+          let outcome = await clear(
+            caller.requester,
+            descriptor,
+            targets[descriptor.target],
+            'mcp',
+            host,
+          );
+          if (!isRefusal(outcome)) {
+            admitted.push(descriptor.name);
+          }
+        }
+      }
+      assert.deepEqual(admitted.sort(), [
+        'capture',
+        'checkBoxelDomainAvailability',
+        'connectStatus',
+        'createServerSession',
+        'createStripeSession',
+        'createUser',
+        'createWorkspace',
+        'editWorkspaces',
+        'fetchUser',
+        'findRealmEventRooms',
+        'listArchivedRealms',
+        'listBotCommands',
+        'listBotRegistrations',
+        'listCatalogRealms',
+        'listCodemodNotices',
+        'listIncomingWebhooks',
+        'listPublicRealms',
+        'listWebhookCommands',
+        'listWorkspaces',
+        'prerenderModule',
+        'readCardTypeSummaries',
+        'readClaimedBoxelDomain',
+        'readHostAppShell',
+        'readRealmIndexCounts',
+        'readRealmInfo',
+        'readSecureOriginInfo',
+        'readUserDisplayName',
+        'recordClientTelemetry',
+        'searchCards',
+        'searchEntries',
+        'waitingAutomationApprovals',
+      ]);
     });
 
     // `RealmAccess` is the only way a tool reaches a realm or the realm

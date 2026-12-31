@@ -85,7 +85,10 @@ import {
 } from './lib/outbound/client.ts';
 import { createCallApiSender } from './lib/outbound/call-api-sender.ts';
 import { publishedMountOf } from './lib/published-realm.ts';
-import { createPolicyWriteAuditor } from './lib/policy-share-audit.ts';
+import {
+  createPolicyWriteAuditor,
+  seedSharedKeyOpenings,
+} from './lib/policy-share-audit.ts';
 import { setKeyLimitNoticeSender } from './lib/key-limits.ts';
 import { setKeyApprovalNoticeSender } from './lib/automation-key-approval-notices.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
@@ -116,6 +119,7 @@ import { recordCurrentPricing } from './lib/metered-charge.ts';
 import { startRecordingFileTraffic } from './lib/file-traffic.ts';
 import { transpilerIdentity } from './lib/transpiler-identity.ts';
 import { ModuleCompilePool } from './lib/module-compile-pool.ts';
+import { NodeDefinitionPool } from './lib/node-definition-pool.ts';
 import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
 import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
@@ -777,11 +781,15 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // Compiles every mounted realm's modules on worker threads, so a large
   // module's compile holds up only its own request.
   let moduleCompilePool = new ModuleCompilePool();
+  // Parses and resolves modules for the realm server's Node definition
+  // builds on worker threads. Its threads start only when a build needs one.
+  let nodeDefinitionPool = new NodeDefinitionPool();
   let sessionSampling = startSessionSampling(new SessionProbe());
   let stopHealthSampler = startHealthSampler({
     connectionStats: () => dbAdapter.connectionStats,
     sessionStats: sessionSampling.latest,
     compilePoolStats: () => moduleCompilePool.takeStats(),
+    definitionPoolStats: () => nodeDefinitionPool.takeStats(),
   });
   let reconciler: RealmRegistryReconciler | undefined;
   let fileChangesListener: RealmFileChangesListener | undefined;
@@ -838,10 +846,15 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // realms whose recording is on, and create-realm appends a new realm's
   // `scan` event through it. `REALM_HISTORY_JOURNAL=off` is the kill switch:
   // no realm and no create-realm gets a journal, so nothing touches it.
+  // `REALM_HISTORY_RECORD_NEW_REALMS=true` turns recording on for each realm
+  // created from here on, once the rollout reaches this environment.
   let changeJournal =
     process.env.REALM_HISTORY_JOURNAL === 'off'
       ? undefined
-      : new PostgresChangeJournal();
+      : new PostgresChangeJournal({
+          recordNewRealms:
+            process.env.REALM_HISTORY_RECORD_NEW_REALMS === 'true',
+        });
   // One history reader for every realm this server mounts, so its cap on git
   // processes is this task's. It reads the repos realm-historian writes under
   // `REALM_HISTORY_ROOT`, read-only, and never calls realm-historian. Without
@@ -960,12 +973,13 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
 
   // One for every realm this process serves: a policy card in one realm can
   // govern another, so the audit of a write looks across all of them.
+  let policyRealmFor = (url: URL) =>
+    reconciler
+      ? findRealm(url, { realms, reconciler, dbAdapter })
+      : Promise.resolve(undefined);
   let policyWriteAuditor = createPolicyWriteAuditor({
     dbAdapter,
-    realmFor: (url: URL) =>
-      reconciler
-        ? findRealm(url, { realms, reconciler, dbAdapter })
-        : Promise.resolve(undefined),
+    realmFor: policyRealmFor,
     virtualNetwork,
     policyPointerOf: async (url: string) =>
       reconciler
@@ -1368,6 +1382,15 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // 30s safety poll). It picks up changes from peer instances (publish,
   // unpublish, delete) and reconciles them into local mounted state.
   await reconciler.start();
+
+  // Records, once, the shared-key openings already in force in the realms
+  // the deploy that began holding them listed, so calls visitors could make
+  // keep working. Not awaited: it mounts those realms and retries any whose
+  // policy can't be read yet, and never rejects.
+  void seedSharedKeyOpenings({ dbAdapter, realmFor: policyRealmFor }).catch(
+    (err: unknown) =>
+      log.warn(`could not record shared-key openings in force: ${String(err)}`),
+  );
 
   // Cross-instance cache invalidation. Realm.write() emits NOTIFY
   // realm_file_changes; this listener receives those and forwards to the

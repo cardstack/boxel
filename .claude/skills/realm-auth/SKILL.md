@@ -206,9 +206,11 @@ token the lookup refuses, or one on a route no scope maps, is answered 401
 `invalid_token` whatever the reason; a scope the grant lacks, 403
 `insufficient_scope`; a token sent in the query string or a form body, 400; a
 form body too large to read, 413. The caller it yields never carries
-`secureSession` and is never turned into session claims. `/mcp`'s controller
-serves the placeholder `POST /mcp`, wherever the provider is on, which has no
-tools.
+`secureSession` and is never turned into session claims. Behind `/mcp`'s
+controller is the MCP server, whose tool calls run realm procedures as the
+OAuth caller, decided by Clear and, where the ACL declines them, by the
+realm's policy; the `mcp-diagnosis` skill traces one from its `boxel:mcp`
+line.
 
 The **Boxel API** is the resource boxel-cli calls realm and realm-server routes
 with. Its identifier is the issuer itself, and only pre-registered clients get
@@ -225,8 +227,10 @@ user's effective permissions read fresh, never `isSessionRevoked`, and never
 the exact permission match. Its scopes cap what a realm requires of it
 (`boxel:read` reads, `boxel:write` reads and writes, nothing administers;
 `boxel:spend-credit` admits nothing in a realm and reaches only the two routes
-that spend AI credits), and
-in a realm it can't change what a policy admits (ADR 021 §1.6). The map in
+that spend AI credits). In a realm it may change what a policy admits as its
+user may, and a write that opens shared keys to people who aren't signed in is
+audited as the user's would be, except that `/mcp` can't confirm it (ADR 021
+§1.6). The map in
 `lib/oauth-provider/registry.ts` lists what each scope reaches; every other
 route refuses the token, including every key, secure-session, token-minting
 and permissions route. A route that checks a session token itself
@@ -299,8 +303,9 @@ is the standing bug in this area: on a realm with a shared grant it yields a
 token that can never match, and the failure is a flat `PermissionMismatch` 401
 with nothing pointing at the minter. `fetchUserPermissions` is _not_ a
 substitute — its wildcard arm drops the `*` grant for any realm the user has a
-row in, and it ignores `users` rows entirely — so the realms it enumerates for a
-multi-realm bundle still carry row-only claims.
+row in, and it ignores `users` rows entirely — so a minter that lists realms
+with it takes their claims from `fetchEffectivePermissionsByRealm`, as
+`mintRealmSessions` does.
 
 **Direct writers** are the opposite question: not "may this request write?" but
 "is this person a writer of the realm in their own name?", asked before a realm
@@ -451,7 +456,8 @@ re-mint, while a legitimate device recovers without the user noticing.
 
 - Add a new endpoint behind `jwtMiddleware` or `identifyFederatedCaller` and the
   revocation check comes with it. It refuses OAuth tokens until a Boxel API
-  scope maps it in `lib/oauth-provider/registry.ts`; a handler a scope maps
+  scope maps its name (its procedure's descriptor's, or the one `nameRoute`
+  gives it) in `lib/oauth-provider/registry.ts`; a handler a scope maps
   reads its user through `requestUser(ctxt)`, since an OAuth caller has no
   `ctxt.state.token`. Never map a key, secure-session, token-minting or
   permissions route (ADR 021 §1.6). A handler that verifies its own token and

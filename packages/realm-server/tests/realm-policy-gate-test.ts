@@ -6,6 +6,8 @@ import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
   archiveRealm,
+  DURING_PRERENDER_HEADER,
+  insertPermissions,
   rri,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
@@ -31,11 +33,13 @@ import {
   createVirtualNetwork,
   matrixURL,
   realmConfigCardJSON,
+  realmSecretSeed,
   runTestRealmServerWithRealms,
   setupDB,
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { policyWarningsDuring } from './helpers/policy-log.ts';
 
 // The worked example's topology. The Education realm holds the cards a policy
@@ -125,6 +129,11 @@ const CLASSROOM_MODULE = `
       params: { note: StringField },
       fill: { note: params('note'), author: actor() },
     };
+
+    @operation static notifyParents = {
+      base: 'callApi',
+      url: 'https://api.example.com/notify',
+    };
   }
 
   export class Homeroom extends Classroom {}
@@ -163,7 +172,8 @@ type Rule = { targetType: { module: string; name: string }; grants: Grant[] };
 // Two rules name `Classroom`, so a grant in either one admits a read. The
 // writes on `Classroom` are the named operations `rename` and
 // `appendActivity`, granted outright, and a `delete` that rests on a
-// predicate. `Bulletin` takes its plain writes outright. A `Syllabus` read
+// predicate. Its `notifyParents` request outside the realm is granted
+// outright too. `Bulletin` takes its plain writes outright. A `Syllabus` read
 // rests on a predicate that throws for any title that is not a number.
 const RULES: Rule[] = [
   {
@@ -172,6 +182,7 @@ const RULES: Rule[] = [
       { operation: 'read', where: TEACHES },
       { operation: 'rename' },
       { operation: 'appendActivity' },
+      { operation: 'notifyParents' },
       { operation: 'delete', where: TEACHES },
     ],
   },
@@ -1083,6 +1094,59 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a predicate reads the realm’s settings for a card whose realmConfig field links to its realm’s config', async function (assert) {
+      const DESK = `${EDUCATION}desks/one`;
+      await education.write(
+        'desk.gts',
+        `
+        import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        import { RealmConfig } from "@cardstack/base/realm-config";
+        export class Desk extends CardDef {
+          @field label = contains(StringField);
+          @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+        }
+      `,
+      );
+      await education.write(
+        'desks/one.json',
+        card({ module: '../desk', name: 'Desk' }, { label: 'Front desk' }),
+      );
+      await org.write(
+        'policies/desks.json',
+        policyCard([
+          ...RULES,
+          {
+            targetType: { module: `${EDUCATION}desk`, name: 'Desk' },
+            grants: [
+              {
+                operation: 'read',
+                where: 'realmConfig("approver") == actor()',
+              },
+            ],
+          },
+        ]),
+      );
+      await org.indexing();
+      await education.write(
+        'realm.json',
+        realmConfigCardJSON({
+          name: 'Education',
+          policy: `${ORG}policies/desks`,
+          config: { approver: TEACHER },
+        }),
+      );
+      await education.indexing();
+
+      let granted = await getCard(DESK, AUTH.teacher());
+      assert.strictEqual(granted.status, 200, 'the approver is let in');
+      assertNotThere(
+        assert,
+        await getCard(DESK, bearer(COLLEAGUE)),
+        'and nobody else is',
+      );
+    });
+
     test('a realm whose settings cannot be read fails the gate, and no predicate is blamed for it', async function (assert) {
       const ADA = `${EDUCATION}students/ada`;
       const BEN = `${EDUCATION}students/ben`;
@@ -1346,6 +1410,251 @@ module(basename(import.meta.filename), function (hooks) {
         await getCard(`${EDUCATION}students/ben`, AUTH.teacher()),
         'though no rule admits a read of the student itself',
       );
+    });
+
+    module('an ownRealm link', function () {
+      const DESK_TYPE = { module: `${EDUCATION}desk`, name: 'Desk' };
+      const FRONT = `${EDUCATION}desks/front`;
+      const BACK = `${EDUCATION}desks/back`;
+      const LAMP = `${EDUCATION}lamps/reading`;
+      const CONFIG = `${EDUCATION}realm`;
+
+      let deskModule = (name: string) => `
+        import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        import { RealmConfig } from "@cardstack/base/realm-config";
+        export class ${name} extends CardDef {
+          @field place = contains(StringField);
+          @field next = linksTo(() => CardDef);
+          @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+        }
+      `;
+
+      // The front desk, which the policy lets a teacher read and edit, links
+      // to the back desk, which it doesn't. That one links to a lamp whose
+      // type the Org realm defines.
+      async function writeDesks() {
+        await insertPermissions(db, new URL(ORG), { [ADMIN]: ['read'] });
+        await org.write('lamp.gts', deskModule('Lamp'));
+        await org.write(
+          'policies/desks.json',
+          policyCard([
+            {
+              targetType: DESK_TYPE,
+              grants: ['read', 'query', 'update'].map((operation) => ({
+                operation,
+                where: '.place == "Front"',
+              })),
+            },
+          ]),
+        );
+        await org.indexing();
+
+        let place = (
+          type: { module: string; name: string },
+          at: string,
+          next?: string,
+        ) => {
+          let doc = JSON.parse(card(type, { place: at }));
+          doc.data.relationships = next
+            ? { next: { links: { self: next } } }
+            : {};
+          return JSON.stringify(doc);
+        };
+        let desk = { module: '../desk', name: 'Desk' };
+        await education.write('desk.gts', deskModule('Desk'));
+        await education.write(
+          'lamps/reading.json',
+          place({ module: `${ORG}lamp`, name: 'Lamp' }, 'Lamp'),
+        );
+        await education.write(
+          'desks/back.json',
+          place(desk, 'Back', '../lamps/reading'),
+        );
+        await education.write(
+          'desks/front.json',
+          place(desk, 'Front', './back'),
+        );
+        await education.write(
+          'realm.json',
+          realmConfigCardJSON({
+            name: 'Education',
+            policy: `${ORG}policies/desks`,
+            config: { approver: 'a-private-setting' },
+          }),
+        );
+        await education.indexing();
+      }
+
+      type Who = 'admin' | 'teacher';
+
+      function search(
+        url: string,
+        auth: string,
+        { item = 'item', prerender = false } = {},
+      ) {
+        let req = request
+          .post(url)
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Authorization', auth);
+        if (prerender) {
+          req = req.set(DURING_PRERENDER_HEADER, '1');
+        }
+        return req.send({
+          filter: { 'item.on': DESK_TYPE, eq: { 'item.place': 'Front' } },
+          fields: { entry: [item] },
+          realms: [EDUCATION],
+        });
+      }
+
+      // The routes that send the cards a card links to along with it.
+      const ROUTES_WITH_LINKS: [string, (who: Who) => Promise<Response>][] = [
+        ['card read', async (who) => await getCard(FRONT, AUTH[who]())],
+        [
+          'operations read',
+          async (who) =>
+            await operations(
+              EDUCATION,
+              AUTH[who](),
+              invoke('read', { href: FRONT }),
+            ),
+        ],
+        [
+          'realm search',
+          async (who) => await search(`${path(EDUCATION)}_search`, AUTH[who]()),
+        ],
+        [
+          'federated search',
+          async (who) => {
+            let user = who === 'admin' ? ADMIN : TEACHER;
+            return await search(
+              '/_federated-search',
+              `Bearer ${createRealmServerJWT(
+                { user, sessionRoom: `session-room-${user}` },
+                realmSecretSeed,
+              )}`,
+            );
+          },
+        ],
+      ];
+
+      async function assertConfigWithheld(assert: Assert) {
+        for (let [label, send] of ROUTES_WITH_LINKS) {
+          // The admin's first, so a response kept for them could reach the
+          // teacher.
+          let admin = await send('admin');
+          assert.strictEqual(
+            admin.status,
+            200,
+            `${label}: the admin is served`,
+          );
+          assert.true(
+            admin.text.includes('a-private-setting'),
+            `${label}: the admin is sent the config the link leads to`,
+          );
+          let teacher = await send('teacher');
+          assert.strictEqual(
+            teacher.status,
+            200,
+            `${label}: the teacher is served`,
+          );
+          for (let linked of ['Back', 'Lamp']) {
+            assert.true(
+              teacher.text.includes(`"${linked}"`),
+              `${label}: the teacher is sent the linked card ${linked}`,
+            );
+          }
+          assert.false(
+            teacher.text.includes('a-private-setting'),
+            `${label}: and none of the config`,
+          );
+          assert.false(
+            /"realmConfig"\s*:/.test(teacher.text),
+            `${label}: nor a link to it, on any card`,
+          );
+        }
+      }
+
+      test('sends a caller only the policy admits nothing of the realm’s config', async function (assert) {
+        await writeDesks();
+        await assertConfigWithheld(assert);
+        for (let url of [BACK, LAMP, CONFIG]) {
+          assert.strictEqual(
+            (await getCard(url, AUTH.teacher())).status,
+            404,
+            `no grant admits a read of ${url}`,
+          );
+        }
+      });
+
+      test('is withheld from a card whose type can no longer be looked up', async function (assert) {
+        await writeDesks();
+        await org.delete('lamp.gts');
+        await org.indexing();
+        await assertConfigWithheld(assert);
+      });
+
+      test('is left out of answers that send no linked cards', async function (assert) {
+        await writeDesks();
+        let searchURL = `${path(EDUCATION)}_search`;
+        let routes: [string, (who: Who) => Promise<Response>][] = [
+          [
+            'a prerender’s search',
+            async (who) =>
+              await search(searchURL, AUTH[who](), { prerender: true }),
+          ],
+          [
+            'a search for the field',
+            async (who) =>
+              await search(searchURL, AUTH[who](), {
+                item: 'item.realmConfig',
+              }),
+          ],
+          [
+            'a patch',
+            async (who) =>
+              await request
+                .patch(path(FRONT))
+                .set('Accept', SupportedMimeType.CardJson)
+                .set('Authorization', AUTH[who]())
+                .send({
+                  data: {
+                    type: 'card',
+                    attributes: { cardInfo: { summary: `Seen by the ${who}` } },
+                    meta: { adoptsFrom: adoptsFrom(DESK_TYPE) },
+                  },
+                }),
+          ],
+        ];
+        for (let [label, send] of routes) {
+          let admin = await send('admin');
+          assert.strictEqual(
+            admin.status,
+            200,
+            `${label}: the admin is served`,
+          );
+          assert.true(
+            /"realmConfig"\s*:/.test(admin.text),
+            `${label}: the admin is sent the link`,
+          );
+          let teacher = await send('teacher');
+          assert.strictEqual(
+            teacher.status,
+            200,
+            `${label}: the teacher is served`,
+          );
+          assert.true(
+            teacher.text.includes(FRONT),
+            `${label}: the teacher is sent the desk`,
+          );
+          assert.false(
+            /"realmConfig"\s*:/.test(teacher.text),
+            `${label}: without the link`,
+          );
+        }
+      });
     });
   });
 
@@ -1763,13 +2072,43 @@ module(basename(import.meta.filename), function (hooks) {
           .set('Content-Type', SupportedMimeType.BoxelOperations)
           .set('Authorization', AUTH.teacher())
           .send(envelope(...entries));
+      let before = gateStats().predicateEvaluations;
       let existing = await query(invoke('delete', { href: ROOM_205 }));
       let missing = await query(invoke('delete', { href: ROOM_999 }));
+      // A QUERY can't write, so the batch refuses a write the policy grants
+      // outright with the same answer, and never runs the delete's predicate.
+      // Nor can it send a request outside the realm, which needs the realm's
+      // write permission too, so a granted one is answered alike and sent
+      // nowhere.
+      let granted = await query(
+        invoke('rename', { href: ROOM_204, data: { title: 'Room 204B' } }),
+      );
+      let calling = await query(invoke('notifyParents', { href: ROOM_204 }));
       assert.strictEqual(existing.status, 404, 'QUERY: a card that exists');
       assert.strictEqual(
         existing.text,
         missing.text,
         'QUERY: the same answer as one that does not',
+      );
+      assert.strictEqual(
+        granted.text,
+        missing.text,
+        'QUERY: and as a write the policy grants',
+      );
+      assert.strictEqual(
+        calling.text,
+        missing.text,
+        'QUERY: and as a request outside the realm the policy grants',
+      );
+      assert.strictEqual(
+        gateStats().predicateEvaluations,
+        before,
+        'QUERY: no predicate was evaluated for any of them',
+      );
+      assert.strictEqual(
+        await titleOf(ROOM_204),
+        'Room 204',
+        'QUERY: renamed nothing',
       );
       let first = await operations(
         EDUCATION,

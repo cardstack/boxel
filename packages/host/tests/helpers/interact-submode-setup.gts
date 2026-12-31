@@ -1,5 +1,6 @@
 import { on } from '@ember/modifier';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { FieldContainer, GridContainer } from '@cardstack/boxel-ui/components';
@@ -106,9 +107,7 @@ export function setupInteractSubmodeTests(
       @field favoriteTreat = contains(StringField);
 
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static fitted = class Fitted extends Component<typeof this> {
         <template>
@@ -148,9 +147,7 @@ export function setupInteractSubmodeTests(
       @field preferredCarrier = contains(StringField);
       @field remarks = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: ShippingInfo) {
-          return this.preferredCarrier;
-        },
+        computeVia: bxl(jq`.preferredCarrier`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -208,17 +205,12 @@ export function setupInteractSubmodeTests(
       @field pet = linksTo(Pet);
       @field friends = linksToMany(Pet);
       @field firstLetterOfTheName = contains(StringField, {
-        computeVia: function (this: Person) {
-          if (!this.firstName) {
-            return;
-          }
-          return this.firstName[0];
-        },
+        computeVia: bxl(
+          jq`if (js_truthy(.firstName) | not) then null else js_index(.firstName; 0) end`,
+        ),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field primaryAddress = contains(Address);
       @field additionalAddresses = containsMany(Address);

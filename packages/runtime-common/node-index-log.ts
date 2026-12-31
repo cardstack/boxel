@@ -5,14 +5,24 @@
 // carry URLs, counts, reason codes and timings, never field values.
 //
 // Stage 1 emits one event per `shadow_index` job that succeeds
-// (`shadow-job`), and one per definition a job checks (`definition-verdict`).
+// (`shadow-job`), one per file it checks whose rows don't match or whose
+// formulas failed (`row-verdict`), and one per definition it checks
+// (`definition-verdict`).
+// From stage 2, a definition lookup with the Node option emits one when the
+// builder that answers for a definition, or why not Node, changes
+// (`definition-answer`).
 // Each codemod dry run that stores its outcome emits one too
-// (`codemod-dry-run`).
+// (`codemod-dry-run`), and each realm a codemod batch converts or leaves
+// (`codemod-apply`).
 // The `node-index-diagnosis` skill reads this channel.
 import { logger } from './log.ts';
+import type { IndexResultVerdict } from './index-runner/compare-index-results.ts';
 import type { DefinitionCheck } from './node-definitions/compare-definitions.ts';
+import type { UntrustedReason } from './node-definitions/definition-trust.ts';
 import type { Translation } from './definition-resolver/types.ts';
+import type { CodemodRefusal } from './codemod-batch-realms.ts';
 import type { RealmReport } from './codemod/realm-report.ts';
+import type { CodemodOutcome } from './tasks/codemod-apply.ts';
 import type {
   CodemodSkipReason,
   CodemodState,
@@ -27,9 +37,22 @@ export interface ShadowJobEvent {
   // URLs the job was given, and how many it recorded a verdict for.
   urls: number;
   recorded: number;
-  // How many of the recorded verdicts were `rejected`, and why.
+  // How many of the recorded verdicts were `rejected`. `reason` is present when
+  // all were, because the process runs no Node indexer, and the counts up to
+  // `rowsMs` when it runs one.
   rejected: number;
-  reason: string;
+  reason?: string;
+  matches?: number;
+  mismatches?: number;
+  superseded?: number;
+  timeouts?: number;
+  // URLs that couldn't be checked for a reason that says nothing about them,
+  // and so have no verdict.
+  failedChecks?: number;
+  // Formulas that went over a time, memory or regex limit.
+  overBudgetFormulas?: number;
+  // How long the visits and comparisons took.
+  rowsMs?: number;
   // The index passes the job waited on, and how many of them it stopped
   // waiting on without seeing them commit.
   spawningPasses: number;
@@ -58,6 +81,25 @@ export interface ShadowJobEvent {
   parityMs?: number;
 }
 
+export interface RowVerdictEvent {
+  event: 'row-verdict';
+  realmURL: string;
+  jobId: number;
+  url: string;
+  verdict: IndexResultVerdict;
+  reason: string | null;
+  // The definition that fails definition parity, or the card's own type.
+  definition: string | null;
+  // The first differences, each where the rows differ and its
+  // allowed-difference code, and how many there are in all.
+  differences: string[];
+  differenceCount: number;
+  // The first fields whose formulas failed, each with the limit it went over.
+  failedFields: string[];
+  browserCostMs?: number;
+  nodeCostMs?: number;
+}
+
 export interface DefinitionVerdictEvent {
   event: 'definition-verdict';
   // The realm that holds the definition's module, which can differ from the
@@ -75,6 +117,41 @@ export interface DefinitionVerdictEvent {
   // are in all.
   differences: string[];
   differenceCount: number;
+  indexerVersion: string;
+}
+
+// Why a lookup with the Node option answered for a definition with the tab's
+// entry: the Node definition isn't trusted (`UntrustedReason`), or
+// `unserved-realm`  no realm on this server holds the module, or its owner is
+//                   on another homeserver, and the Node builder reads neither;
+// `not-built`       the Node entry holds an error or lacks the export, as when
+//                   the Node build failed;
+// `node-failed`     reading or building the Node entry, or its trust, threw or
+//                   took longer than the lookup waits; a build that threw
+//                   isn't tried again for 30 s.
+export type DefinitionAnswerReason =
+  | UntrustedReason
+  | 'unserved-realm'
+  | 'not-built'
+  | 'node-failed';
+
+// One process's answer for a definition, written when it differs from the last
+// one the process wrote for that definition, so not once per lookup.
+export interface DefinitionAnswerEvent {
+  event: 'definition-answer';
+  // The realm the definition is cached under: the one that holds the module.
+  realmURL: string;
+  // The module's URL without its extension, and the export.
+  module: string;
+  name: string;
+  cacheScope: string;
+  builder: 'node' | 'tab';
+  // For Node's: whether its sources changed since the shadow last checked it,
+  // so a check is due.
+  due?: boolean;
+  // For the tab's: why not Node.
+  reason?: DefinitionAnswerReason;
+  // The Node builder's version.
   indexerVersion: string;
 }
 
@@ -102,10 +179,27 @@ export interface CodemodDryRunEvent {
   dryRunMs: number;
 }
 
+export interface CodemodApplyEvent {
+  event: 'codemod-apply';
+  realmURL: string;
+  jobId: number;
+  batchId: number;
+  outcome: CodemodOutcome;
+  // Present only for a realm that was refused.
+  refusal?: CodemodRefusal;
+  // Files that kept changing while the realm was converted.
+  filesLeftOut: number;
+  translatorVersion: string;
+  applyMs: number;
+}
+
 export type NodeIndexEvent =
   | ShadowJobEvent
+  | RowVerdictEvent
   | DefinitionVerdictEvent
-  | CodemodDryRunEvent;
+  | DefinitionAnswerEvent
+  | CodemodDryRunEvent
+  | CodemodApplyEvent;
 
 // Created lazily, as in capture-perf.ts: a module-scope `logger()` can race
 // the circular import that installs the log-definitions factory.

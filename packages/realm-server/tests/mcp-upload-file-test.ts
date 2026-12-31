@@ -21,8 +21,8 @@ import {
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import {
-  OAUTH_TEST_MCP,
-  OAUTH_TEST_SERVER_URL,
+  OAUTH_TEST_INDEXABLE_MCP,
+  OAUTH_TEST_INDEXABLE_SERVER_URL,
   connectMcpClient,
   mintOAuthToken,
   startOAuthProviderServer,
@@ -59,6 +59,7 @@ function start(
   onRealm?: (realm: Realm) => void,
 ): Promise<Server> {
   return startOAuthProviderServer(args, 'realm_server_mcp_upload_file', {
+    serverURL: OAUTH_TEST_INDEXABLE_SERVER_URL,
     ...(onRealm ? { onRealm } : {}),
   });
 }
@@ -195,7 +196,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     let { token } = await mintOAuthToken(dbAdapter, {
       userId,
-      resource: OAUTH_TEST_MCP,
+      resource: OAUTH_TEST_INDEXABLE_MCP,
       scope,
     });
     return token;
@@ -205,6 +206,7 @@ module(basename(import.meta.filename), function (hooks) {
     let client = await connectMcpClient(
       server!,
       await tokenFor('boxel:read boxel:write'),
+      OAUTH_TEST_INDEXABLE_MCP,
     );
     clients.push(client);
     return client;
@@ -225,7 +227,7 @@ module(basename(import.meta.filename), function (hooks) {
   async function stored(path: string): Promise<Buffer | undefined> {
     let response = await supertest(server!)
       .get(`/${path}`)
-      .set('Host', OAUTH_TEST_SERVER_URL.host)
+      .set('Host', OAUTH_TEST_INDEXABLE_SERVER_URL.host)
       .set('Accept', 'application/vnd.card+source')
       .buffer(true)
       .parse((res, done) => {
@@ -337,6 +339,7 @@ module(basename(import.meta.filename), function (hooks) {
     let client = await connectMcpClient(
       server!,
       await tokenFor('boxel:read boxel:write', ['read']),
+      OAUTH_TEST_INDEXABLE_MCP,
     );
     clients.push(client);
     let answer = await upload(client, {
@@ -404,7 +407,7 @@ module(basename(import.meta.filename), function (hooks) {
     let token = await tokenFor('boxel:read');
     let response = await supertest(server!)
       .post('/mcp')
-      .set('Host', OAUTH_TEST_SERVER_URL.host)
+      .set('Host', OAUTH_TEST_INDEXABLE_SERVER_URL.host)
       .set('Accept', 'application/json, text/event-stream')
       .set('Content-Type', 'application/json')
       .set('MCP-Protocol-Version', '2025-06-18')

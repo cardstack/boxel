@@ -16,8 +16,9 @@ import {
 import {
   baseRealmAliasURL,
   baseRealmRRI,
-  PREFIX_REALM_PREFIXES,
+  namesRealmModule,
 } from '../realm-prefixes.ts';
+import { isPastLimit } from '../syntax-nesting.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import type {
   PlatformIconSpecifier,
@@ -47,8 +48,9 @@ export type Target =
   // IR doesn't record it.
   | { kind: 'base-def' }
   // Something the module declares that the IR holds no class for: a function,
-  // a value, a class that extends nothing, or a class a function built. `ir`
-  // is the module that declares it, and `helper` is set for a BXL helper.
+  // a value, a class that extends nothing, a class a function built, or
+  // anything a module past a limit of the parser's exports. `ir` is the module
+  // that declares it, and `helper` is set for a BXL helper.
   | { kind: 'other'; ir?: ModuleIR; helper?: HelperIR }
   // An import from a package or the host.
   | { kind: 'non-realm' };
@@ -71,7 +73,9 @@ export interface ResolvedField {
 }
 
 export interface FieldType {
-  target: Target;
+  // `missing-export` is for a thunk, as in `linksTo(() => Gone)`, that names
+  // something the module it is imported from doesn't export.
+  target: Target | { kind: 'missing-export' };
   // Set for a class.
   lineage?: Lineage;
 }
@@ -83,6 +87,9 @@ export class ResolutionFailure extends Error {
     this.error = { module, message };
   }
 }
+
+// A module that was read doesn't export the name asked of it.
+class MissingExport extends ResolutionFailure {}
 
 // All that is needed of a module to say which one it is.
 export type ModuleAddress = Pick<ModuleIR, 'moduleURL'>;
@@ -113,17 +120,7 @@ function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
   return cls.local === name && moduleOf(ir) === CARD_API;
 }
 
-const RELATIVE = /^\.{0,2}\//;
-
-// Whether a module specifier may name a module a realm serves, rather than a
-// package or a host module.
-export function namesRealmModule(specifier: string): boolean {
-  return (
-    RELATIVE.test(specifier) ||
-    /^https?:\/\//.test(specifier) ||
-    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
-  );
-}
+const RELATIVE = /^(\.{0,2}\/|\.{1,2}$)/;
 
 export function isCardAPISpecifier(specifier: string): boolean {
   return canonical(specifier) === CARD_API;
@@ -140,6 +137,11 @@ const PLATFORM_ICON_MODULE =
 const IMPORTABLE_ICON_MODULE =
   /^@cardstack\/(boxel-icons\/[\w-]+|boxel-ui\/icons)$/;
 
+// What the host loads in place of a boxel-icons module that doesn't exist, so
+// a card module that imports one still loads, with the 404 icon as the
+// module's default export (`makeInstance` in the host's loader service).
+const MISSING_BOXEL_ICON = '@cardstack/boxel-icons/error-404';
+
 function isPlatformIcon(module: string): module is PlatformIconSpecifier {
   return PLATFORM_ICON_MODULE.test(module);
 }
@@ -148,8 +150,9 @@ function isPlatformIcon(module: string): module is PlatformIconSpecifier {
 // which that module exports as `exported`.
 type Declaration =
   | { kind: 'declared'; ir: ModuleIR; local: string; exported: string }
-  // A whole module, as `export * as ns` gives.
-  | { kind: 'other' }
+  // A whole module, as `export * as ns` gives, or whatever the module `ir`, past
+  // a limit of the parser's, exports.
+  | { kind: 'other'; ir?: ModuleIR }
   | { kind: 'non-realm' };
 
 // A module specifier as an absolute identifier, or undefined when it names a
@@ -160,7 +163,12 @@ export function realmModule(
 ): RealmResourceIdentifier | undefined {
   let absolute;
   if (RELATIVE.test(specifier)) {
-    absolute = resolveRRIReference(specifier, rri(ir.moduleURL));
+    // A path that ends in a folder names the module beside it, as `..` does
+    // `trip.gts` in a module of `trip/Trip/`.
+    absolute = resolveRRIReference(specifier, rri(ir.moduleURL)).replace(
+      /\/$/,
+      '',
+    );
   } else if (namesRealmModule(specifier)) {
     absolute = specifier;
   }
@@ -178,17 +186,20 @@ type ModuleLookups = Pick<
 export class ClassGraph {
   #context: ModuleLookups;
   #modules = new Map<string, Promise<ModuleIR | 'missing' | 'non-realm'>>();
+  // The classes `#local` makes for exports a function builds, by module and
+  // name, so each is one class however it is reached.
+  #built = new Map<string, ClassIR>();
   // The authored source of each realm module read.
   #sources = new Map<string, string>();
   #lineages = new Map<ClassIR, Promise<Lineage>>();
   #fields = new Map<ClassIR, Promise<Map<string, ResolvedField>>>();
 
-  // `root` is a module the caller has read already.
-  constructor(context: ModuleLookups, root?: ModuleSource) {
+  // `known` is the modules the caller has read already.
+  constructor(context: ModuleLookups, ...known: ModuleSource[]) {
     this.#context = context;
-    if (root) {
-      this.#modules.set(moduleOf(root.ir), Promise.resolve(root.ir));
-      this.#sources.set(moduleOf(root.ir), root.source);
+    for (let { ir, source } of known) {
+      this.#modules.set(moduleOf(ir), Promise.resolve(ir));
+      this.#sources.set(moduleOf(ir), source);
     }
   }
 
@@ -237,7 +248,7 @@ export class ClassGraph {
     let pending = this.#modules.get(identifier);
     if (!pending) {
       pending = isPlatformIcon(identifier)
-        ? this.#context.lookupIconModuleIR(identifier)
+        ? this.#readIconModule(identifier)
         : this.#readModule(identifier);
       this.#modules.set(identifier, pending);
     }
@@ -251,7 +262,23 @@ export class ClassGraph {
         `${identifier}, ${why}, does not exist`,
       );
     }
-    assertParsed(ir);
+    if (!isPastLimit(ir)) {
+      assertParsed(ir);
+    }
+    return ir;
+  }
+
+  async #readIconModule(
+    identifier: PlatformIconSpecifier,
+  ): Promise<ModuleIR | 'missing'> {
+    let ir = await this.#context.lookupIconModuleIR(identifier);
+    if (
+      ir === 'missing' &&
+      identifier.startsWith('@cardstack/boxel-icons/') &&
+      identifier !== MISSING_BOXEL_ICON
+    ) {
+      return await this.#context.lookupIconModuleIR(MISSING_BOXEL_ICON);
+    }
     return ir;
   }
 
@@ -269,7 +296,7 @@ export class ClassGraph {
   // What a reference written in `from` names.
   async resolve(ref: Ref, from: ModuleIR): Promise<Target> {
     if (ref.kind === 'local') {
-      return localTarget(ref.name, from);
+      return await this.#local(ref.name, from);
     }
     let ir = await this.#import(ref.specifier, from, false);
     if (!ir) {
@@ -298,9 +325,10 @@ export class ClassGraph {
     let name = exportNamedBy(icon);
     let found = await this.#findDeclaration(source, name, true);
     let module = moduleOf(source);
-    if (!found && isPlatformIcon(module)) {
-      // The host's packages throw for a name they don't export. A realm's
-      // module gives undefined.
+    if (!found && module.startsWith('@cardstack/boxel-ui/')) {
+      // The host shims boxel-ui's icons, and its strict namespace throws for
+      // a name the index doesn't export. A boxel-icons module and a realm's
+      // module are loaded as any module is, and give undefined.
       throw new ResolutionFailure(module, `${module} does not export ${name}`);
     }
     return found?.kind === 'declared' ? found.ir.icons[found.local] : undefined;
@@ -319,7 +347,7 @@ export class ClassGraph {
   async resolveExport(ir: ModuleIR, name: string): Promise<Target> {
     let target = await this.findExport(ir, name);
     if (!target) {
-      throw new ResolutionFailure(
+      throw new MissingExport(
         moduleOf(ir),
         `${moduleOf(ir)} does not export ${name}`,
       );
@@ -333,8 +361,65 @@ export class ClassGraph {
   async findExport(ir: ModuleIR, name: string): Promise<Target | undefined> {
     let found = await this.#findDeclaration(ir, name, false);
     return found?.kind === 'declared'
-      ? localTarget(found.local, found.ir, found.exported)
+      ? await this.#local(found.local, found.ir, found.exported)
       : found;
+  }
+
+  // As `localTarget`, but an export that a call to a function builds is a
+  // class when that function builds a class: one whose `extends` is a
+  // `class-factory` marker, so whatever reaches it is rejected rather than
+  // left out (ADR 066 §1.5).
+  async #local(local: string, ir: ModuleIR, exported?: string) {
+    let target = localTarget(local, ir, exported);
+    if (target.kind !== 'other' || target.helper) {
+      return target;
+    }
+    let built = ir.built.find((b) => b.local === local);
+    if (!built || !(await this.#isFactory(built.callee, ir))) {
+      return target;
+    }
+    let key = `${moduleOf(ir)} ${local}`;
+    let cls = this.#built.get(key);
+    if (!cls) {
+      cls = {
+        local,
+        form: 'class',
+        extends: { kind: 'unread', reason: 'class-factory', span: built.span },
+        fields: [],
+        operations: [],
+        overrides: [],
+        span: built.span,
+      };
+      this.#built.set(key, cls);
+    }
+    return { kind: 'class' as const, ir, cls };
+  }
+
+  // Whether `#local` made the class for an export a function builds.
+  isBuilt(cls: ClassIR): boolean {
+    return [...this.#built.values()].includes(cls);
+  }
+
+  // Whether the function a call names is one its module records as building
+  // a class. One the resolver can't find, such as a package's, isn't.
+  async #isFactory(callee: Ref, from: ModuleIR): Promise<boolean> {
+    if (callee.kind === 'local') {
+      return from.factories.includes(callee.name);
+    }
+    try {
+      let source = await this.#import(callee.specifier, from, false);
+      let found =
+        source &&
+        (await this.#findDeclaration(source, exportNamedBy(callee), false));
+      return (
+        found?.kind === 'declared' && found.ir.factories.includes(found.local)
+      );
+    } catch (error) {
+      if (error instanceof ResolutionFailure) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async #findDeclaration(
@@ -350,6 +435,11 @@ export class ClassGraph {
       return undefined;
     }
     visited.add(key);
+    if (isPastLimit(ir)) {
+      // Nothing is known of what the module exports, so a definition that uses
+      // any of it is rejected, and the others beside that one are still built.
+      return { kind: 'other', ir };
+    }
     let entry = ir.exports.find((e) => e.exported === name && name !== '*');
     if (entry) {
       let from: { specifier: string; imported: string } | undefined;
@@ -378,6 +468,7 @@ export class ClassGraph {
     // When two `export *` hold the name, the loader installs the last one's:
     // it doesn't leave the name out, as a native module namespace does.
     let throughPackage = false;
+    let pastLimit: Declaration | undefined;
     for (let star of [...ir.exports].reverse()) {
       if (star.exported !== '*' || !('from' in star)) {
         continue;
@@ -388,9 +479,15 @@ export class ClassGraph {
         continue;
       }
       let found = await this.#findDeclaration(source, name, forIcon, visited);
-      if (found) {
+      if (found?.kind === 'other' && found.ir) {
+        // It may not export the name, so one known to goes first.
+        pastLimit ??= found;
+      } else if (found) {
         return found;
       }
+    }
+    if (pastLimit) {
+      return pastLimit;
     }
     // A package's names can't be listed, so one re-exported whole may hold it.
     return throughPackage ? { kind: 'non-realm' } : undefined;
@@ -414,6 +511,8 @@ export class ClassGraph {
       } else if ('from' in entry) {
         let source = await this.#import(entry.from.specifier, ir, false);
         if (source) {
+          // A module past a limit doesn't say what it exports.
+          assertParsed(source);
           for (let name of await this.exportedNames(source, visited)) {
             if (name !== 'default') {
               names.add(name);
@@ -468,7 +567,17 @@ export class ClassGraph {
     if (field.type.kind === 'unread') {
       return undefined;
     }
-    let target = await this.resolve(field.type, ir);
+    let target: Target;
+    try {
+      target = await this.resolve(field.type, ir);
+    } catch (error) {
+      // Loading the module calls no thunk, so only the definition that has the
+      // field fails. A type named without one fails the whole module.
+      if (field.thunk && error instanceof MissingExport) {
+        return { target: { kind: 'missing-export' } };
+      }
+      throw error;
+    }
     return target.kind === 'class'
       ? { target, lineage: await this.lineage(target) }
       : { target };
@@ -543,13 +652,9 @@ function localHelper(local: string, ir: ModuleIR, exported?: string) {
 
 // The name the compiler tags a class with, which is the name its code ref
 // carries, or undefined for a class with no identity of its own: one the
-// module doesn't export, or an `enumField` without `markDefinition`. The name
-// its own declaration exports it under comes first, then the first in source
-// order.
+// module doesn't export. The name its own declaration exports it under comes
+// first, then the first in source order.
 export function exportedNameOf({ ir, cls }: ClassNode): string | undefined {
-  if (cls.form === 'enumField' && !cls.marked) {
-    return undefined;
-  }
   return (
     cls.exportedAs ??
     ir.exports.find((e) => 'local' in e && e.local === cls.local)?.exported

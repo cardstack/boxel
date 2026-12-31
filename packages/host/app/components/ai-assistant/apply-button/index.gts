@@ -1,6 +1,6 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
-import { eq } from '@cardstack/pretui/helpers';
+import { eq, or } from '@cardstack/pretui/helpers';
 
 import { BoxelButton, CircleSpinner } from '@cardstack/boxel-ui/components';
 import { cn } from '@cardstack/boxel-ui/helpers';
@@ -8,7 +8,7 @@ import {
   CheckMark,
   Exclamation,
   IconX,
-  Warning,
+  WarningTriangleFilled,
 } from '@cardstack/boxel-ui/icons';
 
 export type ApplyButtonState =
@@ -54,10 +54,8 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
     {{else if (eq @state 'applied')}}
       <CheckMark width='16' height='16' />
     {{else if (eq @state 'applied-with-error')}}
-      <Warning width='16' height='16' />
-    {{else if (eq @state 'failed')}}
-      <Exclamation width='16' height='16' />
-    {{else if (eq @state 'invalid')}}
+      <WarningTriangleFilled width='20' height='20' />
+    {{else if (or (eq @state 'failed') (eq @state 'invalid'))}}
       <Exclamation width='16' height='16' />
     {{else if (eq @state 'canceled')}}
       <IconX width='10' height='10' />
@@ -225,9 +223,11 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
       height: 10px;
     }
     .state-indicator.compact.applied-with-error svg {
-      margin-top: -1px;
+      width: 1rem;
+      height: 1rem;
     }
-    .state-indicator.failed {
+    .state-indicator.failed,
+    .state-indicator.invalid {
       --icon-color: var(--boxel-light);
       background-color: var(--boxel-error-400);
       border-color: var(--boxel-error-400);
@@ -237,11 +237,10 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
       background-color: var(--boxel-450);
       border-color: var(--boxel-450);
     }
-    .state-indicator.invalid,
     .state-indicator.applied-with-error {
-      --icon-color: var(--boxel-light);
-      background-color: var(--boxel-warning-200);
-      border-color: var(--boxel-warning-200);
+      --icon-background-color: var(--boxel-warning-200);
+      /* the triangle is its own shape, so no disc behind it */
+      background-color: transparent;
     }
 
     @keyframes spin {

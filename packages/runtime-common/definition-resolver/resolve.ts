@@ -3,6 +3,7 @@ import type { Definition, FieldDefinition } from '../definitions.ts';
 import { internFieldDefinitions } from '../intern-field-definitions.ts';
 import type { FieldIR, JsonLike, ModuleIR, Ref } from '../module-ir/types.ts';
 import type { Query } from '../query.ts';
+import { rri } from '../realm-identifiers.ts';
 import { isSerializerName, type SerializerName } from '../serializers/names.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import {
@@ -11,12 +12,14 @@ import {
   canonical,
   cardDefRef,
   ClassGraph,
+  type ClassNode,
   exportedRefOf,
   familyOf,
   lineageRefs,
   moduleOf,
   ResolutionFailure,
   type Lineage,
+  type FieldType,
   type ResolvedField,
   type Target,
 } from './class-graph.ts';
@@ -24,12 +27,14 @@ import { FormulaResolver, HelperTable } from './formulas.ts';
 import {
   codeOf,
   fieldTypeReasons,
+  hasDefinitionMembers,
   isDefinition,
   isUnread,
   lineageReasons,
   ReasonList,
 } from './reasons.ts';
 import type {
+  RejectReason,
   ResolvedDefinition,
   ResolvedFieldDefinition,
   ResolvedIcon,
@@ -67,6 +72,10 @@ export async function resolveModuleDefinitions(
   for (let exported of names) {
     try {
       let target = await graph.findExport(ir, exported);
+      if (target?.kind === 'other' && target.ir) {
+        // Whether it is a definition can't be told of a module past a limit.
+        assertParsed(target.ir);
+      }
       let definition =
         target &&
         (await builder.resolve(target, {
@@ -87,16 +96,18 @@ export async function resolveModuleDefinitions(
 // definitions have an entry for: a class its module doesn't export, which is
 // named by the field that holds it or the class that extends it. Undefined
 // when the ref names something that isn't a card or field definition.
+//
+// `declaredAs` is the same for every ref that names the class. A class that
+// isn't exported has as many refs as there are ways to reach it.
 export async function resolveDefinition(
   codeRef: CodeRef,
   context: ResolverContext,
-): Promise<ResolvedModuleDefinitions[string] | undefined> {
+): Promise<
+  (ResolvedModuleDefinitions[string] & { declaredAs?: string }) | undefined
+> {
   let graph = new ClassGraph(context);
   try {
-    let definition = await new DefinitionResolver(graph, context).resolveRef(
-      codeRef,
-    );
-    return definition && { definition };
+    return await new DefinitionResolver(graph, context).resolveRef(codeRef);
   } catch (error) {
     return { error: resolutionErrorOf(error) };
   }
@@ -109,6 +120,60 @@ function resolutionErrorOf(error: unknown) {
   throw error;
 }
 
+// What Node needs of a class to index a card with a value of it.
+export interface DefinitionNeeds {
+  // Why Node rejects the class, inherited reasons included. The modules are the
+  // ones to change.
+  rejectedFor: Pick<RejectReason, 'module'>[];
+  // The types of its fields that Node reads too, a base realm's included. A
+  // link that is only stored needs nothing of its type but whether it is a
+  // card's or a file's, so its type is here only when its parents don't say.
+  types: {
+    node: ClassNode;
+    // Whether Node reads everything the type needs, as it does for a contained
+    // value and for a card that a formula or a searchable route leads to. For
+    // a link that is only stored it reads the type's own definition, once a
+    // card holds the link.
+    whole: boolean;
+  }[];
+}
+
+// Answers for the classes of `modules`, and for those `needsOf` leads to.
+export class DefinitionInspector {
+  #resolver: DefinitionResolver;
+
+  constructor(
+    modules: ModuleSource[],
+    lookupModule: ResolverContext['lookupModule'],
+  ) {
+    let context: ResolverContext = {
+      lookupModule,
+      // An icon rejects no definition. A lowered operation can, when it names a
+      // field Node left out of another definition, and that isn't reported.
+      lookupIconModuleIR: async () => 'missing',
+      lowerOperations: async () => ({ operations: {} }),
+    };
+    this.#resolver = new DefinitionResolver(
+      new ClassGraph(context, ...modules),
+      context,
+    );
+  }
+
+  // Undefined when the class isn't a card or field definition. One that can't
+  // be built is rejected for the module that is missing or doesn't parse, when
+  // its own members say it is a definition: what it extends may be unknown.
+  async needsOf(node: ClassNode): Promise<DefinitionNeeds | undefined> {
+    try {
+      return await this.#resolver.needsOf(node);
+    } catch (error) {
+      let { module } = resolutionErrorOf(error);
+      return hasDefinitionMembers(node, 'other')
+        ? { rejectedFor: [{ module: rri(module) }], types: [] }
+        : undefined;
+    }
+  }
+}
+
 // Everything a definition holds but its operations and its formulas.
 interface Shape {
   definition: Definition;
@@ -117,7 +182,16 @@ interface Shape {
   fields: Map<string, ResolvedField>;
   // The code ref of a class as this definition names it, or undefined when
   // nothing can name it.
-  refOf(target: Target): CodeRef | undefined;
+  refOf(target: FieldType['target']): CodeRef | undefined;
+}
+
+// The names a type gives its instances that no field of it has.
+function otherMembersOf(
+  { classes }: Lineage,
+  fields: Map<string, ResolvedField>,
+): string[] {
+  let names = new Set(classes.flatMap(({ cls }) => cls.otherMembers ?? []));
+  return [...names].filter((name) => !fields.has(name)).sort();
 }
 
 class DefinitionResolver {
@@ -131,10 +205,21 @@ class DefinitionResolver {
     this.#context = context;
   }
 
-  async resolveRef(codeRef: CodeRef): Promise<ResolvedDefinition | undefined> {
+  async resolveRef(
+    codeRef: CodeRef,
+  ): Promise<
+    { definition: ResolvedDefinition; declaredAs?: string } | undefined
+  > {
     let target = await this.#targetOf(codeRef);
+    let definition =
+      target && (await this.resolve(target, await this.#canonicalRef(codeRef)));
     return (
-      target && (await this.resolve(target, await this.#canonicalRef(codeRef)))
+      definition && {
+        definition,
+        ...(target?.kind === 'class'
+          ? { declaredAs: `${moduleOf(target.ir)}#${target.cls.local}` }
+          : {}),
+      }
     );
   }
 
@@ -182,6 +267,11 @@ class DefinitionResolver {
     let { depth } = familyOf(lineage);
     let serializerName = serializerNameOf(lineage);
     let icon = await this.#iconOf(shape);
+    let thumbnailCapture =
+      shape.definition.type === 'card-def'
+        ? thumbnailCaptureOf(lineage)
+        : undefined;
+    let otherMembers = otherMembersOf(lineage, shape.fields);
     let { translated, ...computedFields } = await this.#computedFieldsOf(shape);
     return {
       ...shape.definition,
@@ -197,8 +287,10 @@ class DefinitionResolver {
       typeName:
         displayNameOf(lineage) ??
         (lineage.end === 'base-def' ? BASE_DEF_DISPLAY_NAME : null),
+      ...(otherMembers.length > 0 ? { otherMembers } : {}),
       ...(serializerName ? { serializerName } : {}),
       ...(icon ? { icon } : {}),
+      ...(thumbnailCapture !== undefined ? { thumbnailCapture } : {}),
       route: 'browser',
       translation: reasons.list.length
         ? { status: 'rejected', reasons: reasons.list }
@@ -206,6 +298,52 @@ class DefinitionResolver {
           ? { status: 'translated', fields: translated }
           : { status: 'authored' },
     };
+  }
+
+  async needsOf(node: ClassNode): Promise<DefinitionNeeds | undefined> {
+    let lineage = await this.#graph.lineage(node);
+    if (!isDefinition(lineage)) {
+      return undefined;
+    }
+    let shape = await this.#shapeOf(
+      lineage,
+      exportedRefOf(node) ?? {
+        module: moduleOf(node.ir),
+        name: node.cls.local,
+      },
+    );
+    let reasons = new ReasonList();
+    await this.#addReasons(shape, reasons);
+    await this.#operationsOf(shape, reasons);
+    let formulas = Object.values(
+      (await this.#computedFieldsOf(shape)).fieldDefs,
+    ).flatMap(({ computed }) => computed ?? []);
+    let reads = formulas.flatMap((formula) => formula.reads);
+    let types: DefinitionNeeds['types'] = [];
+    for (let [name, { field, type }] of shape.fields) {
+      let isLink = field.call === 'linksTo' || field.call === 'linksToMany';
+      if (
+        type?.target.kind !== 'class' ||
+        field.options.query !== undefined ||
+        (!isLink && type.lineage?.classes.some(({ cls }) => cls.primitive))
+      ) {
+        continue;
+      }
+      let whole =
+        !isLink ||
+        field.options.searchable !== undefined ||
+        reads.some((path) => path === name || path.startsWith(`${name}.`));
+      if (whole || familyOf(type.lineage!).type === 'field-def') {
+        types.push({ node: type.target, whole });
+      }
+    }
+    for (let { as } of formulas) {
+      let target = as && (await this.#targetOf(as));
+      if (target?.kind === 'class') {
+        types.push({ node: target, whole: true });
+      }
+    }
+    return { rejectedFor: reasons.list, types };
   }
 
   // The definition's fields with their formulas, the helpers those reach, and
@@ -302,7 +440,7 @@ class DefinitionResolver {
         namedBy.set(target.cls, name);
       }
     }
-    let refOf = (target: Target): CodeRef | undefined => {
+    let refOf = (target: FieldType['target']): CodeRef | undefined => {
       if (target.kind === 'base-def') {
         return baseDefRef;
       }
@@ -381,11 +519,34 @@ class DefinitionResolver {
     if (Object.keys(declarations).length === 0) {
       return undefined;
     }
+    let others = new Map<Shape, CodeRef>();
     let { operations } = await this.#context.lowerOperations(declarations, {
       definition: shape.definition,
-      lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
+      lookupDefinition: async (codeRef) => {
+        let found = await this.#lookupShape(codeRef);
+        if (typeof found === 'object' && 'lineage' in found) {
+          others.set(found, codeRef);
+          return found.definition;
+        }
+        return found;
+      },
       identifyCard: (def) => classes.get(def),
     });
+    // When an operation is invalid, it may be because it names a field that
+    // Node left out of another definition, so that definition's reasons for
+    // leaving fields out are passed on. This also rejects some definitions
+    // whose operations a tab finds invalid too.
+    if (Object.values(operations).some(({ invalid }) => invalid)) {
+      for (let [other, codeRef] of others) {
+        let own = new ReasonList();
+        await this.#addReasons(other, own);
+        own.list = own.list.filter(
+          ({ field }) =>
+            field === undefined || !(field in other.definition.fields),
+        );
+        reasons.addThrough(codeRef, own);
+      }
+    }
     return operations;
   }
 
@@ -436,15 +597,16 @@ class DefinitionResolver {
   // The fields of another type, for lowering to check a path against. A type
   // that can't be resolved makes every path through it an issue on the
   // operation, as it does when a tab lowers it.
-  async #lookupDefinition(codeRef: CodeRef): Promise<Definition | undefined> {
+  async #lookupShape(
+    codeRef: CodeRef,
+  ): Promise<Shape | Definition | undefined> {
     try {
       let target = await this.#targetOf(codeRef);
       if (target?.kind === 'base-def') {
         return baseDefDefinition();
       }
       return target?.kind === 'class'
-        ? (await this.#shapeOf(await this.#graph.lineage(target), codeRef))
-            .definition
+        ? await this.#shapeOf(await this.#graph.lineage(target), codeRef)
         : undefined;
     } catch (error) {
       if (error instanceof ResolutionFailure) {
@@ -467,7 +629,8 @@ class DefinitionResolver {
     let lineage = await this.#graph.lineage(from);
     if (codeRef.type === 'fieldOf') {
       let { fields } = await this.#shapeOf(lineage, codeRef.card);
-      return fields.get(codeRef.field)?.type?.target;
+      let target = fields.get(codeRef.field)?.type?.target;
+      return target?.kind === 'missing-export' ? undefined : target;
     }
     let parent = lineage.classes[1];
     if (parent) {
@@ -502,9 +665,16 @@ class DefinitionResolver {
       }
       let { target } = type;
       let reachedBy = through ?? name;
-      if (target.kind === 'non-realm' || target.kind === 'other') {
+      if (
+        target.kind === 'non-realm' ||
+        target.kind === 'other' ||
+        target.kind === 'missing-export'
+      ) {
         reasons.add(ir, {
-          code: codeOf(target.kind),
+          code:
+            target.kind === 'missing-export'
+              ? 'missing-export'
+              : codeOf(target.kind),
           field: reachedBy,
           at: owner === 0 && through === undefined ? undefined : refs[owner],
           span: field.span,
@@ -549,17 +719,18 @@ function fieldDefinitionOf(
   // The type's; undefined for `BaseDef`.
   lineage: Lineage | undefined,
 ): FieldDefinition {
-  let { computeVia, query, searchable } = field.options;
+  let { computeVia, query, searchable, ownRealm } = field.options;
   let isLink = field.call === 'linksTo' || field.call === 'linksToMany';
   let serializerName = lineage && serializerNameOf(lineage);
   return {
     type: field.call,
     isPrimitive: Boolean(lineage?.classes.some(({ cls }) => cls.primitive)),
-    isComputed: computeVia !== undefined,
+    isComputed: computeVia !== undefined || ownRealm === true,
     fieldOrCard,
     ...(serializerName ? { serializerName } : {}),
     ...(isLink && query !== undefined ? { query: query as Query } : {}),
     ...(searchable !== undefined ? { searchable } : {}),
+    ...(ownRealm ? { ownRealm } : {}),
   };
 }
 
@@ -602,6 +773,23 @@ function displayNamesOf(
         : cls.local
       : name;
   });
+}
+
+// A class's captures add to those it inherits, and replace one of the same name
+// whole, as `getCaptures` in `packages/base/card-api.gts` merges them.
+function thumbnailCaptureOf({ classes }: Lineage): string | undefined {
+  let merged = new Map<string, { useAsThumbnail: boolean }>();
+  for (let { cls } of [...classes].reverse()) {
+    if (cls.captures && !isUnread(cls.captures)) {
+      for (let [name, capture] of Object.entries(cls.captures)) {
+        merged.set(name, capture);
+      }
+    }
+  }
+  let thumbnails = [...merged].filter(
+    ([, { useAsThumbnail }]) => useAsThumbnail,
+  );
+  return thumbnails.length === 1 ? thumbnails[0][0] : undefined;
 }
 
 function serializerNameOf({ classes }: Lineage): SerializerName | undefined {

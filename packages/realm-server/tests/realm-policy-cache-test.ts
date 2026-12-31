@@ -20,10 +20,10 @@ const ORG = 'http://policy-cache.test/org/';
 const EDUCATION = 'http://policy-cache.test/education/';
 const ELSEWHERE = 'http://policy-cache.test/elsewhere/';
 
-async function until(done: () => boolean, what: string) {
+async function until(done: () => boolean, what: string, timeoutMs = 3_000) {
   let started = Date.now();
   while (!done()) {
-    if (Date.now() - started > 3_000) {
+    if (Date.now() - started > timeoutMs) {
       throw new Error(`timed out waiting until ${what}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -71,7 +71,7 @@ module(basename(import.meta.filename), function (hooks) {
     let { cache, state } = setup();
     setNow(1_000_000);
     let first = await cache.get();
-    setNow(1_004_000);
+    setNow(1_002_000);
     assert.strictEqual(await cache.get(), first);
     assert.strictEqual(state.reads, 1, 'answered from memory within the bound');
 
@@ -84,6 +84,111 @@ module(basename(import.meta.filename), function (hooks) {
       'v2',
       'and finds the edit that no move announced',
     );
+  });
+
+  test('a read nearing the bound is answered from memory and revalidates in the background, so a steady stream of reads never waits', async function (assert) {
+    let { cache, state } = setup();
+    setNow(1_000_000);
+    let first = await cache.get();
+
+    let release!: () => void;
+    state.readGate = new Promise((resolve) => (release = resolve));
+    state.version = 'v2';
+    setNow(1_003_000);
+    assert.strictEqual(
+      await cache.get(),
+      first,
+      'answered from memory while the revalidation is held up',
+    );
+    assert.strictEqual(state.reads, 2, 'the read started a revalidation');
+    setNow(1_003_500);
+    assert.strictEqual(await cache.get(), first);
+    assert.strictEqual(
+      state.reads,
+      2,
+      'a read while it runs joins it rather than starting another',
+    );
+
+    state.readGate = undefined;
+    release();
+    await until(() => cache.stats.compiles === 2, 'the revalidation lands');
+    setNow(1_005_200);
+    let later = await cache.get();
+    assert.strictEqual(
+      later?.version,
+      'v2',
+      'the background revalidation found the edit no move announced',
+    );
+    assert.strictEqual(
+      state.reads,
+      2,
+      'and restarted the bound, so a read past the old one waits for nothing',
+    );
+  });
+
+  test('a policy read twice within half a minute is revalidated ahead of the bound with no read to start it, a single read is not, and it stops once reads stop', async function (assert) {
+    let { cache, state } = setup();
+    setNow(1_000_000);
+    await cache.get();
+    state.version = 'v2';
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.strictEqual(state.reads, 1, 'a single read keeps nothing warm');
+
+    setNow(1_001_000);
+    await cache.get();
+    assert.strictEqual(state.reads, 1, 'a second read is answered from memory');
+    setNow(1_002_600);
+    await until(
+      () => cache.stats.compiles === 2,
+      'the revalidation kept ahead of the bound finds the edit',
+      4_000,
+    );
+    assert.strictEqual(state.reads, 2, 'with no read to start it');
+    assert.strictEqual(
+      (await cache.get())?.version,
+      'v2',
+      'so a read lands on a warm entry holding the edit',
+    );
+    assert.strictEqual(state.reads, 2, 'and is answered from memory');
+
+    setNow(1_040_000);
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    assert.strictEqual(
+      state.reads,
+      2,
+      'half a minute after the last read, nothing more is revalidated',
+    );
+    cache.clear();
+  });
+
+  test('a read past the bound does not join a revalidation that began more than the bound before it', async function (assert) {
+    let { cache, state } = setup();
+    setNow(1_000_000);
+    await cache.get();
+
+    let release!: () => void;
+    state.readGate = new Promise((resolve) => (release = resolve));
+    setNow(1_003_000);
+    await cache.get();
+    assert.strictEqual(state.reads, 2, 'a revalidation starts and is held up');
+
+    state.readGate = undefined;
+    state.version = 'v2';
+    setNow(1_008_100);
+    let later = await cache.get();
+    assert.strictEqual(
+      state.reads,
+      3,
+      'the read starts its own revalidation rather than joining the held one',
+    );
+    assert.strictEqual(later?.version, 'v2', 'and is answered with the edit');
+
+    release();
+    await until(
+      () => cache.stats.revalidations + cache.stats.compiles === 3,
+      'the held revalidation settles',
+    );
+    cache.clear();
   });
 
   test('a definition lookup that fails is thrown and not kept, so the next read tries again', async function (assert) {
@@ -835,5 +940,35 @@ module(basename(import.meta.filename), function (hooks) {
       'v2',
       'the next read does not take the superseded refresh from memory',
     );
+  });
+
+  test('a move that lands while a warm entry is being refreshed starts a refresh of its own, so one edit can compile twice', async function (assert) {
+    let { cache, state } = setup();
+    setNow(1_000_000);
+    let before = await cache.get();
+    assert.strictEqual(cache.stats.compiles, 1);
+
+    let release!: () => void;
+    state.readGate = new Promise((resolve) => (release = resolve));
+    setNow(1_003_000);
+    assert.strictEqual(
+      await cache.get(),
+      before,
+      'a read nearing the bound is answered from memory',
+    );
+    await until(() => state.reads === 2, 'the refresh it starts is under way');
+
+    state.fields = { teacherUserIds: 'contains' };
+    noteRealmIndexMoved(EDUCATION);
+    await until(() => state.reads === 3, 'the move starts a second refresh');
+    state.readGate = undefined;
+    release();
+    await until(() => cache.stats.compiles === 3, 'both refreshes compile');
+
+    let after = await cache.get();
+    assert.notStrictEqual(after, before, 'the edit is compiled');
+    assert.strictEqual(await cache.get(), after, 'and is kept');
+    assert.strictEqual(state.reads, 3, 'with no further read of the card');
+    assert.strictEqual(cache.stats.compiles, 3, 'and no further compile');
   });
 });

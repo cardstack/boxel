@@ -64,6 +64,7 @@ const PlanAndCredit: TemplateOnlyComponent<Signature> = <template>
                     @appearance='plain'
                     @size='xs'
                     @shape='pill'
+                    aria-haspopup='dialog'
                     aria-expanded={{if open 'true' 'false'}}
                     {{on 'click' toggle}}
                     data-test-daily-grant-button

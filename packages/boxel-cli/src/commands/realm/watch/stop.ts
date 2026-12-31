@@ -1,7 +1,14 @@
 import { execSync } from 'child_process';
 import type { Command } from 'commander';
 import { listRegisteredProcesses } from '../../../lib/watch-process-registry.ts';
-import { DIM, FG_GREEN, FG_RED, RESET } from '../../../lib/colors.ts';
+import { isProcessAlive } from '../../../lib/watch-lock.ts';
+import {
+  DIM,
+  FG_GREEN,
+  FG_RED,
+  FG_YELLOW,
+  RESET,
+} from '../../../lib/colors.ts';
 
 export interface StoppedProcess {
   pid: number;
@@ -11,9 +18,14 @@ export interface StoppedProcess {
 export interface StopResult {
   stopped: StoppedProcess[];
   failed: StoppedProcess[];
+  /** Signalled, but still running when the wait for them ran out. */
+  finishing: StoppedProcess[];
 }
 
-const SETTLE_MS = 200;
+// A stopped watch exits once it has saved what it downloaded, checkpoint
+// included, and holds its directory's lock until then.
+const EXIT_WAIT_MS = 10_000;
+const EXIT_POLL_MS = 50;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -76,8 +88,14 @@ function findViaProcessTable(): PsHit[] {
   return hits;
 }
 
-export async function stopWatchProcesses(): Promise<StopResult> {
-  const stopped: StoppedProcess[] = [];
+/**
+ * Signal every running watch and wait for them to exit, for at most
+ * `exitWaitMs` in all.
+ */
+export async function stopWatchProcesses(
+  exitWaitMs = EXIT_WAIT_MS,
+): Promise<StopResult> {
+  const signalled: StoppedProcess[] = [];
   const failed: StoppedProcess[] = [];
   const targetedPids = new Set<number>();
 
@@ -88,7 +106,7 @@ export async function stopWatchProcesses(): Promise<StopResult> {
     const result = signalProcess(proc.pid);
     const record: StoppedProcess = { pid: proc.pid, workspace: proc.workspace };
     if (result.ok) {
-      stopped.push(record);
+      signalled.push(record);
     } else {
       failed.push(record);
     }
@@ -101,30 +119,46 @@ export async function stopWatchProcesses(): Promise<StopResult> {
     const result = signalProcess(hit.pid);
     const record: StoppedProcess = { pid: hit.pid, workspace: hit.workspace };
     if (result.ok) {
-      stopped.push(record);
+      signalled.push(record);
     } else {
       failed.push(record);
     }
   }
 
+  const deadline = Date.now() + exitWaitMs;
+  let finishing = signalled.filter((proc) => isProcessAlive(proc.pid));
+  while (finishing.length > 0 && Date.now() < deadline) {
+    await sleep(EXIT_POLL_MS);
+    finishing = finishing.filter((proc) => isProcessAlive(proc.pid));
+  }
+  const stopped = signalled.filter((proc) => !finishing.includes(proc));
+
   if (stopped.length > 0) {
-    await sleep(SETTLE_MS);
     // Trigger another prune so the registry doesn't keep stale entries
     // for processes that exited cleanly above.
     await listRegisteredProcesses();
   }
 
-  return { stopped, failed };
+  return { stopped, failed, finishing };
 }
 
 function printResult(result: StopResult): void {
-  if (result.stopped.length === 0 && result.failed.length === 0) {
+  if (
+    result.stopped.length === 0 &&
+    result.failed.length === 0 &&
+    result.finishing.length === 0
+  ) {
     console.log('No running watch processes found.');
     return;
   }
   for (const proc of result.stopped) {
     console.log(
       `  ${DIM}⇅${RESET} Stopped: boxel realm watch ${proc.workspace} (PID ${proc.pid})`,
+    );
+  }
+  for (const proc of result.finishing) {
+    console.log(
+      `  ${FG_YELLOW}⇅${RESET} Still finishing: boxel realm watch ${proc.workspace} (PID ${proc.pid}). It exits once it has saved what it downloaded.`,
     );
   }
   for (const proc of result.failed) {

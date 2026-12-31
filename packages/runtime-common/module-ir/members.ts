@@ -16,14 +16,18 @@ import type {
   JsonLike,
   OperationIR,
   Ref,
+  Span,
   Unread,
 } from './types.ts';
 
 type Members = Pick<
   ClassIR,
   | 'icon'
+  | 'captures'
   | 'fields'
   | 'operations'
+  | 'unreadMembers'
+  | 'otherMembers'
   | 'primitive'
   | 'serializerName'
   | 'overrides'
@@ -47,10 +51,11 @@ type Override = (typeof OVERRIDES)[number];
 
 // A class body's members, as far as the index row depends on them: `@field`
 // and `@operation` members, `static [primitive]`, `static [fieldSerializer]`,
-// overrides of the serialization hooks, and `static icon`. `static
-// displayName` is read with the class header. Templates, methods, getters and
-// other statics are ignored. `owner` is the class's local name, which names an
-// `enumField(…)` written as a field's type.
+// overrides of the serialization hooks, `static icon` and `static captures`.
+// `static displayName` is read with the class header. Of methods, getters and
+// plain properties only the name is read, and templates and other statics are
+// ignored. `owner` is the class's local name, which names an `enumField(…)`
+// written as a field's type.
 export function readClassMembers(
   body: t.ClassBody,
   owner: string,
@@ -58,12 +63,22 @@ export function readClassMembers(
 ): Members {
   let fields: FieldIR[] = [];
   let operations: OperationIR[] = [];
+  let unreadMembers: { name: string; span: Span }[] = [];
+  let otherMembers = new Set<string>();
   let overrides: Override[] = [];
   let icon: ClassIR['icon'];
+  let captures: ClassIR['captures'];
   let primitive = false;
   let serializerName: string | Unread | undefined;
 
   for (let member of body.body) {
+    if (member.type === 'StaticBlock') {
+      for (let applied of compiledDecorators(member, ctx)) {
+        ctx.marker('compiled-decorator', applied.call);
+        unreadMembers.push({ name: applied.name, span: spanOf(member) });
+      }
+      continue;
+    }
     if (
       member.type !== 'ClassProperty' &&
       member.type !== 'ClassMethod' &&
@@ -95,7 +110,26 @@ export function readClassMembers(
       }
       continue;
     }
+    let lookalike = platformLookalike(decorators, ctx);
+    if (lookalike) {
+      ctx.marker('platform-name-not-imported', lookalike);
+      let name = memberName(member);
+      if (name !== undefined) {
+        unreadMembers.push({ name, span: spanOf(member) });
+      }
+      continue;
+    }
     if (!member.static) {
+      let name = memberName(member);
+      if (
+        name !== undefined &&
+        !(
+          member.type === 'ClassMethod' &&
+          (member.kind === 'set' || member.kind === 'constructor')
+        )
+      ) {
+        otherMembers.add(name);
+      }
       continue;
     }
     if (member.computed) {
@@ -120,23 +154,145 @@ export function readClassMembers(
       }
       continue;
     }
-    if (memberName(member) === 'icon') {
+    let name = memberName(member);
+    if (name === 'icon') {
       icon = readIcon(
         member.type === 'ClassProperty' ? member.value : undefined,
         member,
         ctx,
       );
+    } else if (
+      name === 'captures' &&
+      // One with no value, as in `static captures?: Captures`, declares none.
+      !(member.type === 'ClassProperty' && !member.value)
+    ) {
+      captures =
+        (member.type === 'ClassProperty'
+          ? capturesOf(member.value!)
+          : undefined) ?? ctx.marker('non-literal-captures', member);
     }
   }
 
   return {
     ...(icon ? { icon } : {}),
+    ...(captures ? { captures } : {}),
     fields,
     operations,
+    ...(unreadMembers.length > 0 ? { unreadMembers } : {}),
+    ...(otherMembers.size > 0 ? { otherMembers: [...otherMembers] } : {}),
     ...(primitive ? { primitive: true as const } : {}),
     ...(serializerName !== undefined ? { serializerName } : {}),
     overrides,
   };
+}
+
+// A decorator spelled `field` or `operation` that isn't the platform's. The
+// browser runs such a member as a field or an operation when the name reaches
+// the card API some way the parser doesn't follow, such as a realm module that
+// re-exports it, so leaving it out would lose it without saying so. Only the
+// decorator decides: `@tracked has = contains(…)` is never a field.
+function platformLookalike(
+  decorators: t.Decorator[],
+  ctx: ReaderContext,
+): t.Decorator | undefined {
+  return decorators.find((d) => {
+    let name = ctx.platform.spelledName(d.expression);
+    return name === 'field' || name === 'operation';
+  });
+}
+
+// The members a static block decorates with `field` or `operation` the way
+// compiled output does: `static { dt7948.g(this.prototype, "name", [field],
+// function () { return contains(StringField); }); }`. Source a realm stores
+// already compiled runs in the browser with the fields, so each is reported
+// rather than skipped.
+function compiledDecorators(
+  block: t.StaticBlock,
+  ctx: ReaderContext,
+): { name: string; call: t.CallExpression }[] {
+  let found: { name: string; call: t.CallExpression }[] = [];
+  for (let statement of block.body) {
+    let call =
+      statement.type === 'ExpressionStatement'
+        ? unwrap(statement.expression)
+        : undefined;
+    if (
+      call?.type !== 'CallExpression' ||
+      call.callee.type !== 'MemberExpression' ||
+      call.callee.computed ||
+      call.callee.property.type !== 'Identifier' ||
+      call.callee.property.name !== 'g'
+    ) {
+      continue;
+    }
+    let [, nameArg, decoratorsArg] = call.arguments;
+    let name = nameArg ? stringValue(nameArg) : undefined;
+    let decorators =
+      decoratorsArg && unwrap(decoratorsArg).type === 'ArrayExpression'
+        ? (unwrap(decoratorsArg) as t.ArrayExpression).elements
+        : [];
+    let decorates = decorators.some((d) => {
+      if (!d || d.type === 'SpreadElement') {
+        return false;
+      }
+      let spelled = ctx.platform.of(d)?.name ?? ctx.platform.spelledName(d);
+      return spelled === 'field' || spelled === 'operation';
+    });
+    if (name !== undefined && decorates) {
+      found.push({ name, call });
+    }
+  }
+  return found;
+}
+
+// The names in a `static captures`, and which of them feeds the thumbnail. The
+// rest of a declaration, such as its size and its capture-only component, may
+// be any JavaScript. Undefined when a spread, a computed key or a value that
+// isn't written there could hide a name or the flag.
+function capturesOf(
+  node: t.Node,
+): Exclude<ClassIR['captures'], Unread | undefined> | undefined {
+  let captures: Record<string, { useAsThumbnail: boolean }> = {};
+  for (let [name, value] of propertiesOf(node) ?? [[undefined, node]]) {
+    let spec = name === undefined ? undefined : propertiesOf(value);
+    if (name === undefined || !spec) {
+      return undefined;
+    }
+    let useAsThumbnail = false;
+    for (let [key, option] of spec) {
+      if (key === 'useAsThumbnail') {
+        let flag = unwrap(option);
+        if (flag.type !== 'BooleanLiteral') {
+          return undefined;
+        }
+        useAsThumbnail = flag.value;
+      }
+    }
+    captures[name] = { useAsThumbnail };
+  }
+  return captures;
+}
+
+// An object literal's keys and values, or undefined for any other expression
+// and for one with a spread or a key that isn't written plainly.
+function propertiesOf(node: t.Node): [string, t.Node][] | undefined {
+  let object = unwrap(node);
+  if (object.type !== 'ObjectExpression') {
+    return undefined;
+  }
+  let properties: [string, t.Node][] = [];
+  for (let property of object.properties) {
+    let key =
+      property.type === 'SpreadElement' ? undefined : memberName(property);
+    if (key === undefined || property.type === 'SpreadElement') {
+      return undefined;
+    }
+    properties.push([
+      key,
+      property.type === 'ObjectMethod' ? property : property.value,
+    ]);
+  }
+  return properties;
 }
 
 // A later member of the same name replaces an earlier one where it stood, as
@@ -177,7 +333,17 @@ function readField(
     }
   }
   if (name === undefined || !call || value?.type !== 'CallExpression') {
-    ctx.marker('field-initializer', value ?? member);
+    // A field call that a realm module re-exports, say, is spelled as one.
+    let spelled =
+      value?.type === 'CallExpression'
+        ? ctx.platform.spelledName(value.callee)
+        : undefined;
+    ctx.marker(
+      (FIELD_CALLS as readonly (string | undefined)[]).includes(spelled)
+        ? 'platform-name-not-imported'
+        : 'field-initializer',
+      value ?? member,
+    );
     return undefined;
   }
 
@@ -207,7 +373,7 @@ function readField(
     ctx.marker('non-reference-type', typeArg ?? value);
 
   let { options, unknownOptions } = optionsArg
-    ? readOptions(optionsArg, ctx)
+    ? readOptions(optionsArg, call, ctx)
     : { options: {}, unknownOptions: [] };
 
   return {
@@ -230,6 +396,7 @@ type Options = FieldIR['options'];
 // `non-literal-option` marker, and the option is left out.
 function readOptions(
   arg: t.Node,
+  call: FieldCall,
   ctx: ReaderContext,
 ): { options: Options; unknownOptions: Unread[] } {
   let object = unwrap(arg);
@@ -242,6 +409,7 @@ function readOptions(
   }
   let read: Partial<Record<keyof Options, Options[keyof Options] | null>> = {};
   let unknownOptions: Unread[] = [];
+  let ownRealmProperty: t.Node | undefined;
   for (let property of object.properties) {
     if (property.type === 'SpreadElement') {
       continue;
@@ -279,9 +447,32 @@ function readOptions(
         );
         break;
       }
+      case 'ownRealm': {
+        let ownRealm = unwrap(value);
+        ownRealmProperty = property;
+        read.ownRealm = literalOption(
+          ownRealm.type === 'BooleanLiteral' && ownRealm.value
+            ? true
+            : undefined,
+          property,
+          ctx,
+        );
+        break;
+      }
       default:
         unknownOptions.push(ctx.marker('unknown-option', property));
     }
+  }
+  // Only a `linksTo` can lead to one realm's config. card-api throws on
+  // `ownRealm` beside these options, since each decides what the field links to.
+  if (
+    ownRealmProperty &&
+    (call !== 'linksTo' ||
+      read.computeVia !== undefined ||
+      read.query !== undefined)
+  ) {
+    unknownOptions.push(ctx.marker('unknown-option', ownRealmProperty));
+    read.ownRealm = null;
   }
   // A fixed key order, whatever the source's, so the IR is byte for byte.
   let options: Options = {};
@@ -291,6 +482,7 @@ function readOptions(
     'query',
     'description',
     'eager',
+    'ownRealm',
   ] as const) {
     if (read[key] !== undefined && read[key] !== null) {
       (options as Record<string, unknown>)[key] = read[key];

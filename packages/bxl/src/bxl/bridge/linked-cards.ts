@@ -51,6 +51,7 @@ import {
   READS_UNDEFINED,
   UndefinedReads,
 } from '../../jqtools/evaluate/undefinedReads.ts';
+import { RegexSizeError } from '../../jqtools/evaluate/utils/regex.ts';
 import { bxlAstProgramFromNativeParsed } from '../ast/index.ts';
 import type { BuiltinLibraryName } from '../registry/index.ts';
 import { DEFAULT_BUILTIN_LIBRARIES } from '../registry/index.ts';
@@ -140,6 +141,8 @@ export interface LinkedFieldDefinition {
   displayName?: string;
   /** As on `LinkedCardType`, for a compound value's field type. */
   keys?: string[];
+  /** As on `LinkedCardType`, for a compound value's field type. */
+  members?: readonly string[];
   /**
    * What a primitive `contains` field holds when its JavaScript computes
    * `undefined`, such as `false` for a boolean.
@@ -165,6 +168,13 @@ export interface LinkedCardType {
    * value that already is one of the type it names.
    */
   keys?: string[];
+  /**
+   * The names the type's class gives its instances other than by a field:
+   * getters, methods and plain properties. A formula reads `null` for one. The
+   * JavaScript a formula was translated from reads the member's own value, which
+   * the pass doesn't have, so a computed field that does so is `tainted`.
+   */
+  members?: readonly string[];
 }
 
 /**
@@ -233,6 +243,12 @@ export interface LinkedEvaluationPassOptions {
 
 export type LinkedNullReason = 'computed-cycle' | 'evaluation-error';
 
+/**
+ * The limit an evaluation went over: a runtime limit, or `regexSize` for a
+ * pattern too large to compile.
+ */
+export type EvaluationLimit = RuntimeLimitError['limit'] | 'regexSize';
+
 export interface LinkedFieldEvaluation {
   /**
    * The field's value as JSON. A linked card in the output is written as
@@ -250,6 +266,8 @@ export interface LinkedFieldEvaluation {
   reason?: LinkedNullReason;
   /** The error message, when `reason` is `evaluation-error`. */
   error?: string;
+  /** The limit the formula went over, when that is why it failed. */
+  limit?: EvaluationLimit;
   /**
    * Set when a value JavaScript saw as `undefined`, and BXL reads as `null`,
    * reached the field's value, through its own formula, when that is a
@@ -260,7 +278,8 @@ export interface LinkedFieldEvaluation {
   tainted?: true;
   /**
    * Every linked card the evaluation read, found, missing or broken,
-   * through the root's formula and every computed field it reached.
+   * through the root's formula and every computed field it reached, and the
+   * `source` of every realm name it read.
    */
   cardsRead: string[];
 }
@@ -318,6 +337,8 @@ interface RecordNode {
   stored: LinkedStoredFields;
   // The type's keys, when the host gives them.
   keys: string[] | undefined;
+  // The names the type gives other than by a field.
+  members: readonly string[] | undefined;
   // For a compound value, what its owner's stored fields hold: `stored`
   // itself, or the `LinkedCompound` it is in.
   value: unknown;
@@ -332,6 +353,7 @@ interface Evaluated {
   value: unknown;
   reason?: LinkedNullReason;
   error?: string;
+  limit?: EvaluationLimit;
   undefinedRead?: boolean;
   tainted?: boolean;
   cardsRead: Set<string>;
@@ -391,15 +413,15 @@ interface Frame {
   tainted: boolean;
 }
 
-// A runtime limit that says nothing about the formula, such as an aborted
-// signal or the clock running out, rejects the evaluation instead of
-// becoming a `null` that the memo would keep. The evaluator wraps what it
+// The limit an error says was exceeded, if any. The evaluator wraps what it
 // catches, so the original is looked for down the `cause` chain.
-function runtimeAbort(error: unknown): RuntimeLimitError | undefined {
+function limitError(
+  error: unknown,
+): RuntimeLimitError | RegexSizeError | undefined {
   for (let current = error; current; ) {
     if (
-      current instanceof RuntimeLimitError &&
-      (current.limit === 'signal' || current.limit === 'maxMillis')
+      current instanceof RuntimeLimitError ||
+      current instanceof RegexSizeError
     ) {
       return current;
     }
@@ -507,6 +529,7 @@ class Pass implements LinkedEvaluationPass {
                 ...(evaluated.error !== undefined
                   ? { error: evaluated.error }
                   : {}),
+                ...(evaluated.limit ? { limit: evaluated.limit } : {}),
                 cardsRead,
               };
             }
@@ -605,7 +628,7 @@ class Pass implements LinkedEvaluationPass {
 
   #makeNode(
     id: string | undefined,
-    { fields, displayName, keys }: LinkedCardType,
+    { fields, displayName, keys, members }: LinkedCardType,
     stored: LinkedStoredFields,
     about: {
       meta?: LinkedCardMeta;
@@ -623,13 +646,14 @@ class Pass implements LinkedEvaluationPass {
       fields,
       stored,
       keys,
+      members,
       value: about.value ?? stored,
       view,
       memo: new Map(),
     };
     // What the card-input builtins read: the type's display name, the card's
-    // metadata, and, for a compound value, the card it sits on, under the
-    // symbol card-api keeps a field value's location under.
+    // metadata, and, for a compound value, the card it sits on, under
+    // the symbol card-api keeps a field value's location under.
     if (displayName !== undefined) {
       Object.defineProperty(view, CARD_DISPLAY_NAME, { value: displayName });
     }
@@ -656,6 +680,11 @@ class Pass implements LinkedEvaluationPass {
       value: (name: string) => {
         let definition = Object.hasOwn(fields, name) ? fields[name] : undefined;
         if (!definition || (name === 'id' && id !== undefined)) {
+          // Only the run of a translated formula asks, for a name it reads.
+          let reader = this.#frames.at(-1);
+          if (reader && !definition && members?.includes(name)) {
+            reader.tainted = true;
+          }
           return !Object.hasOwn(view, name);
         }
         // A computed that has no kept result was read as a placeholder, and
@@ -823,6 +852,7 @@ class Pass implements LinkedEvaluationPass {
                 fields: source.fields,
                 displayName: source.displayName,
                 keys: source.keys,
+                members: source.members,
               },
               source.stored,
             );
@@ -990,14 +1020,21 @@ class Pass implements LinkedEvaluationPass {
         cardsRead: frame.cardsRead,
       };
     } catch (error) {
-      let abort = runtimeAbort(error);
-      if (abort) {
-        throw abort;
+      let exceeded = limitError(error);
+      let limit: EvaluationLimit | undefined =
+        exceeded instanceof RuntimeLimitError
+          ? exceeded.limit
+          : exceeded && 'regexSize';
+      // These say nothing about the formula, so they reject the evaluation
+      // instead of becoming a `null` that the memo would keep.
+      if (limit === 'signal' || limit === 'maxMillis') {
+        throw exceeded;
       }
       evaluated = {
         value: null,
         reason: 'evaluation-error',
         error: error instanceof Error ? error.message : String(error),
+        ...(limit ? { limit } : {}),
         cardsRead: frame.cardsRead,
       };
     } finally {

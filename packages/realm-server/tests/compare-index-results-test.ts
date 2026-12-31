@@ -3,13 +3,14 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import {
   compareIndexResults,
+  describeDifference,
   type ComparedCardError,
   type ComparedCardResult,
   type IndexResultComparison,
   type NodeIndexResult,
 } from '@cardstack/runtime-common/index-runner/compare-index-results';
 import type { IndexVisitOutput } from '@cardstack/runtime-common/index-runner/index-visit-producer';
-import { assertRowParity } from '@cardstack/runtime-common/helpers/row-parity';
+import { compareVisits } from '@cardstack/runtime-common/helpers/row-parity';
 import type { BrokenLinkSummary } from '@cardstack/runtime-common';
 import { runNativeJq } from '@cardstack/bxl';
 
@@ -261,6 +262,8 @@ module(basename(import.meta.filename), function () {
       for (let [browser, node] of [
         [dark, `${catalog}themes/dark`],
         [dark, `${dark}.json`],
+        // A link the tab hasn't loaded, resolved against the card's URL.
+        [`${catalog}themes/dark`, dark],
         [`${realm}a`, `${realm}a.json`],
       ]) {
         assert.deepEqual(
@@ -280,9 +283,9 @@ module(basename(import.meta.filename), function () {
       }
       for (let [browser, node] of [
         [{ id: dark }, { id: `${catalog}themes/light` }],
+        [{ id: `${catalog}themes/light` }, { id: dark }],
         // The browser writes the target's own id or the card's spelling, and
         // the Node result the card's.
-        [{ id: `${catalog}themes/dark` }, { id: dark }],
         [{ id: `${realm}a.json` }, { id: `${realm}a` }],
         // An expanded target has one spelling.
         [
@@ -378,6 +381,45 @@ module(basename(import.meta.filename), function () {
         expected,
         "the modules of the browser's own types are schema modules, whatever the caller says",
       );
+    });
+
+    test('a type past the first bundled one is no schema module of its own', function (assert) {
+      let image = '@cardstack/base/image';
+      let cardAPI = '@cardstack/base/card-api';
+      let types = [
+        `${personModule}/Person`,
+        `${image}/default`,
+        `${cardAPI}/CardDef`,
+      ];
+      let deps = [...cardResult().deps, image, cardAPI];
+      let compareWithout = (dep: string) =>
+        compareIndexResults(
+          cardResult({ types, deps }),
+          {
+            ...cardResult({ types, deps: deps.filter((d) => d !== dep) }),
+            renderEdgeModules: [personModule, image, cardAPI],
+          },
+          {
+            staticImportGraph: new Set([...staticImportGraph, image, cardAPI]),
+            isModule: (dep) => dep === image || dep === cardAPI,
+            isSchemaModule: () => false,
+          },
+        );
+      assert.deepEqual(compareWithout(cardAPI), {
+        verdict: 'match',
+        differences: [
+          {
+            column: 'deps',
+            path: '',
+            url: cardAPI,
+            code: 'narrower-index-edge',
+          },
+        ],
+      });
+      assert.deepEqual(compareWithout(image), {
+        verdict: 'mismatch',
+        differences: [{ column: 'deps', path: '', url: image }],
+      });
     });
 
     test('a module neither Node edge holds and no reached definition imports is browser-overcapture', function (assert) {
@@ -514,6 +556,26 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test('a broken link may spell its realm by the prefix or the URL', function (assert) {
+      let catalog = 'https://catalog.test/catalog/';
+      let brokenAt = (reference: string) =>
+        cardResult({ brokenLinks: [{ ...missing, reference }] });
+      let compareAt = (browser: string, node: string) =>
+        compareIndexResults(brokenAt(browser), brokenAt(node), {
+          ...options,
+          unresolveURL: (url) => url.replace(catalog, '@cardstack/catalog/'),
+        });
+      assert.deepEqual(
+        compareAt(`${catalog}License/mit`, '@cardstack/catalog/License/mit'),
+        { verdict: 'match', differences: [] },
+      );
+      assert.strictEqual(
+        compareAt(`${catalog}License/mit`, '@cardstack/catalog/License/gpl')
+          .verdict,
+        'mismatch',
+      );
+    });
+
     test('the Node dep on the target of a broken link it adds is extra-broken-links', function (assert) {
       let browser = cardResult();
       let depOn = (id: string) =>
@@ -644,6 +706,11 @@ module(basename(import.meta.filename), function () {
         verdict: 'mismatch',
         differences: [{ column: 'deps', path: '', url: personModule }],
       });
+      assert.strictEqual(
+        compare(errorResult({}, []), errorResult()).verdict,
+        'match',
+        'the browser had not got to a module when it failed',
+      );
     });
 
     test('an error on one side only is a mismatch', function (assert) {
@@ -740,6 +807,15 @@ module(basename(import.meta.filename), function () {
             { column: 'search_doc', path: 'title', code: 'fallback-null' },
           ],
         },
+      );
+      assert.deepEqual(
+        compare(browser, {
+          ...nulled,
+          searchDoc: {},
+          nulledFields: reported,
+        }).differences.map((d) => d.code),
+        ['fallback-null', 'fallback-null'],
+        'a search doc may leave the value out',
       );
       assert.strictEqual(
         compare(browser, nulled).verdict,
@@ -1530,7 +1606,7 @@ module(basename(import.meta.filename), function () {
     });
   });
 
-  module('assertRowParity', function () {
+  module('compareVisits', function () {
     function visitOutput(
       card: Partial<NonNullable<IndexVisitOutput['card']>>,
       brokenLinks?: BrokenLinkSummary[],
@@ -1545,51 +1621,22 @@ module(basename(import.meta.filename), function () {
       };
     }
 
-    function recordingAssert() {
-      let results: { result: boolean; message?: string }[] = [];
-      return {
-        results,
-        assert: {
-          pushResult(r: { result: boolean; message?: string }) {
-            results.push(r);
-          },
-        } as unknown as Assert,
-      };
-    }
-
-    test('passes when two producers match', function (assert) {
-      let { assert: recording, results } = recordingAssert();
-      let comparison = assertRowParity(
-        recording,
-        visitOutput({}),
-        visitOutput({}),
-        options,
-      );
-      assert.strictEqual(comparison.verdict, 'match');
-      assert.deepEqual(
-        results.map((r) => r.result),
-        [true],
-      );
+    test('matches when two producers agree', function (assert) {
+      let comparison = compareVisits(visitOutput({}), visitOutput({}), options);
+      assert.deepEqual(comparison, { verdict: 'match', differences: [] });
     });
 
-    test('fails on a mismatch, naming each difference without its values', function (assert) {
-      let { assert: recording, results } = recordingAssert();
-      assertRowParity(
-        recording,
+    test('is a mismatch on a difference with no allowed code', function (assert) {
+      let comparison = compareVisits(
         visitOutput({ searchDoc: { name: 'SECRET-A', notes: null } }),
         visitOutput({ searchDoc: { name: 'SECRET-B' } }),
         options,
       );
-      assert.strictEqual(results.length, 1);
-      assert.false(results[0].result);
-      assert.strictEqual(
-        results[0].message,
-        [
-          'row parity: mismatch',
-          '  search_doc name',
-          '  search_doc notes (null versus absent)',
-        ].join('\n'),
-      );
+      assert.strictEqual(comparison.verdict, 'mismatch');
+      assert.deepEqual(comparison.differences.map(describeDifference), [
+        'search_doc name',
+        'search_doc notes (null versus absent)',
+      ]);
     });
 
     test('compares the error kind of each producer, not the message', function (assert) {
@@ -1597,26 +1644,19 @@ module(basename(import.meta.filename), function () {
         type: 'instance-error' as const,
         error: { message, status: 500, additionalErrors: null },
       });
-      let { assert: recording, results } = recordingAssert();
-      assertRowParity(
-        recording,
+      let comparison = compareVisits(
         visitOutput({ error: renderError('browser said this') }),
         visitOutput({ error: renderError('node said that') }),
         options,
       );
-      assert.deepEqual(
-        results.map((r) => r.result),
-        [true],
-      );
+      assert.deepEqual(comparison, { verdict: 'match', differences: [] });
     });
 
     test('carries what only the Node producer reports', function (assert) {
-      let { assert: recording, results } = recordingAssert();
-      let comparison = assertRowParity(
-        recording,
+      let comparison = compareVisits(
         visitOutput({ deps: [...cardResult().deps, templateOnlyModule] }),
         { ...visitOutput({}), renderEdgeModules: [templateOnlyModule] },
-        { ...options, expectedCodes: ['narrower-index-edge'] },
+        options,
       );
       assert.deepEqual(comparison.differences, [
         {
@@ -1626,33 +1666,27 @@ module(basename(import.meta.filename), function () {
           code: 'narrower-index-edge',
         },
       ]);
-      assert.deepEqual(
-        results.map((r) => r.result),
-        [true],
-      );
+      assert.strictEqual(comparison.verdict, 'match');
     });
 
     test('carries the undefined reads the Node producer reports', function (assert) {
-      let { assert: recording, results } = recordingAssert();
-      assertRowParity(
-        recording,
+      let comparison = compareVisits(
         visitOutput({ searchDoc: { fullName: 'Ada undefined' } }),
         {
           ...visitOutput({ searchDoc: { fullName: 'Ada null' } }),
           undefinedReads: ['fullName'],
         },
-        { ...options, expectedCodes: ['undefined-read'] },
+        options,
       );
+      assert.strictEqual(comparison.verdict, 'match');
       assert.deepEqual(
-        results.map((r) => r.result),
-        [true],
+        comparison.differences.map(({ code }) => code),
+        ['undefined-read'],
       );
     });
 
     test('reads a stack overflow as the browser side of a computed cycle', function (assert) {
-      let { assert: recording, results } = recordingAssert();
-      assertRowParity(
-        recording,
+      let comparison = compareVisits(
         visitOutput({
           error: {
             type: 'instance-error',
@@ -1667,29 +1701,12 @@ module(basename(import.meta.filename), function () {
           ...visitOutput({ searchDoc: { summary: null } }),
           nulledFields: [{ field: 'summary', reason: 'computed-cycle' }],
         },
-        { ...options, expectedCodes: ['computed-cycle'] },
-      );
-      assert.deepEqual(
-        results.map((r) => r.result),
-        [true],
-      );
-    });
-
-    test('fails on an allowed difference the fixture does not expect', function (assert) {
-      let { assert: recording, results } = recordingAssert();
-      assertRowParity(
-        recording,
-        visitOutput({ deps: [...cardResult().deps, commandModule] }),
-        visitOutput({}),
         options,
       );
-      assert.false(results[0].result);
-      assert.strictEqual(
-        results[0].message,
-        [
-          'row parity: match, with allowed differences not expected',
-          `  relationship_deps (whole column) ${commandModule} [browser-overcapture]`,
-        ].join('\n'),
+      assert.strictEqual(comparison.verdict, 'match');
+      assert.deepEqual(
+        comparison.differences.map(({ code }) => code),
+        ['computed-cycle'],
       );
     });
 
@@ -1698,9 +1715,7 @@ module(basename(import.meta.filename), function () {
         type: 'instance-error' as const,
         error: { message: 'tab crashed', status: 500, additionalErrors: null },
       };
-      let { assert: recording, results } = recordingAssert();
-      assertRowParity(
-        recording,
+      let comparison = compareVisits(
         {
           ...visitOutput({ searchDoc: { name: 'A' } }),
           pageUnusableError: pageDied,
@@ -1711,7 +1726,11 @@ module(basename(import.meta.filename), function () {
         },
         options,
       );
-      assert.false(results[0].result, 'the two cards are compared');
+      assert.strictEqual(
+        comparison.verdict,
+        'mismatch',
+        'the two cards are compared',
+      );
     });
 
     test('compares file rows exactly', function (assert) {
@@ -1729,18 +1748,12 @@ module(basename(import.meta.filename), function () {
         card: undefined,
         fileExtract: extract(title),
       });
-      let { assert: recording, results } = recordingAssert();
-      assertRowParity(recording, fileOnly('a'), fileOnly('a'), options);
-      let comparison = assertRowParity(
-        recording,
-        fileOnly('a'),
-        fileOnly('b'),
-        options,
-      );
-      assert.deepEqual(
-        results.map((r) => r.result),
-        [true, false],
-      );
+      assert.deepEqual(compareVisits(fileOnly('a'), fileOnly('a'), options), {
+        verdict: 'match',
+        differences: [],
+      });
+      let comparison = compareVisits(fileOnly('a'), fileOnly('b'), options);
+      assert.strictEqual(comparison.verdict, 'mismatch');
       assert.deepEqual(comparison.differences, [
         { row: 'file', column: 'search_doc', path: 'title' },
       ]);
@@ -1762,8 +1775,7 @@ module(basename(import.meta.filename), function () {
         },
       });
       assert.deepEqual(
-        assertRowParity(recording, fileError(true), fileError(), options)
-          .differences,
+        compareVisits(fileError(true), fileError(), options).differences,
         [{ row: 'file', column: 'error_doc', path: '' }],
         'a timed-out file error differs from a plain one with the same status',
       );
@@ -1772,7 +1784,7 @@ module(basename(import.meta.filename), function () {
     test('throws when neither producer returned a result', function (assert) {
       let empty: IndexVisitOutput = { ...visitOutput({}), card: undefined };
       assert.throws(
-        () => assertRowParity(recordingAssert().assert, empty, empty, options),
+        () => compareVisits(empty, empty, options),
         /neither producer returned a result/,
       );
     });
@@ -1783,9 +1795,7 @@ module(basename(import.meta.filename), function () {
         reference: `${realm}Person/9`,
         kind: 'not-found' as const,
       };
-      let { assert: recording } = recordingAssert();
-      let comparison = assertRowParity(
-        recording,
+      let comparison = compareVisits(
         visitOutput({}),
         visitOutput({}, [link]),
         options,

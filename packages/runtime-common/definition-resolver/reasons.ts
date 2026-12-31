@@ -18,11 +18,13 @@ import type { RejectReason } from './types.ts';
 
 // Base realm modules are platform code, which the supported syntax doesn't
 // govern (ADR 066 §1.1). These markers in one leave nothing out of a
-// definition: an option that isn't a literal is a description. Any other
+// definition: an option that isn't a literal is a description, and only file
+// types share their captures through a constant, which no card adopts. Any other
 // marker there hides part of the definition, so it rejects as it does anywhere
 // else.
 const HARMLESS_IN_BASE = new Set<UnreadReason>([
   'non-literal-option',
+  'non-literal-captures',
   'platform-name-not-static',
 ]);
 
@@ -51,6 +53,14 @@ export class ReasonList {
       span,
     });
   }
+
+  // The reasons another definition is rejected, which this one uses under the
+  // name `at`.
+  addThrough(at: CodeRef, { list }: ReasonList) {
+    for (let { code, at: within = at, module, span } of list) {
+      this.add({ moduleURL: module }, { code, at: within, span });
+    }
+  }
 }
 
 export function contains(outer: Span, inner: Span): boolean {
@@ -61,8 +71,18 @@ export function contains(outer: Span, inner: Span): boolean {
 const DEFINITION_MARKERS = new Set<UnreadReason>([
   'field-initializer',
   'operation-form',
+  'platform-name-not-imported',
+  'compiled-decorator',
   'non-literal-serializer',
   'serializer-override',
+]);
+
+// Markers for a decorator spelled `field` or `operation` that may not be the
+// platform's. A class on a package's, such as a Glimmer component with its own
+// `@field`, can't be a definition, so they don't make it one.
+const SPELLED_MARKERS = new Set<UnreadReason>([
+  'platform-name-not-imported',
+  'compiled-decorator',
 ]);
 
 // Whether a class has members only a card or field definition has. `end` is
@@ -82,7 +102,9 @@ export function hasDefinitionMembers(
     (end !== 'non-realm' && cls.displayName !== undefined) ||
     ir.unread.some(
       ({ reason, span }) =>
-        DEFINITION_MARKERS.has(reason) && contains(cls.span, span),
+        DEFINITION_MARKERS.has(reason) &&
+        !(end === 'non-realm' && SPELLED_MARKERS.has(reason)) &&
+        contains(cls.span, span),
     )
   );
 }
@@ -114,6 +136,23 @@ function hidesMembers({ reason, span }: Unread, { classes }: ModuleIR) {
   );
 }
 
+// Markers in place of a member that may be a field.
+const FIELD_MARKERS = new Set<UnreadReason>([
+  'field-initializer',
+  'platform-name-not-imported',
+  'compiled-decorator',
+]);
+
+// Whether a class may have a field the parser couldn't read, so that a name it
+// doesn't declare can't be taken for one it lacks.
+export function mayHideField({ ir, cls }: ClassNode): boolean {
+  return ir.unread.some(
+    (marker) =>
+      (FIELD_MARKERS.has(marker.reason) && contains(cls.span, marker.span)) ||
+      (hidesMembers(marker, ir) && !inBaseRealm(ir)),
+  );
+}
+
 // Whether a marker in the class `cls` is in a member that one of the classes
 // `nearer` to a definition declares again, which puts it out of the definition's
 // reach. A display name never is: `displayNames` holds every ancestor's own.
@@ -125,6 +164,15 @@ export function isRedeclared(
   let field = cls.fields.find((f) => contains(f.span, marker.span));
   if (field) {
     return declaresField(nearer, field.name);
+  }
+  // A member the parser couldn't tell is a field or an operation is neither
+  // once a nearer class declares its name as either.
+  let unread = cls.unreadMembers?.find((m) => contains(m.span, marker.span));
+  if (unread) {
+    return (
+      declaresField(nearer, unread.name) ||
+      nearer.some((c) => c.operations.some((o) => o.name === unread.name))
+    );
   }
   let operation = cls.operations.find((o) => contains(o.span, marker.span));
   if (operation) {
@@ -223,12 +271,25 @@ function endReason(
   field: string | undefined,
   reasons: ReasonList,
 ) {
-  if (end !== 'non-realm' && end !== 'other') {
-    // An `extends` the parser couldn't read is a marker already.
-    return;
-  }
   let last = classes.length - 1;
   let { ir, cls } = classes[last];
+  if (end === 'unread') {
+    // An `extends` the parser couldn't read is a marker already, unless the
+    // resolver made the class for an export a function builds.
+    let marker = cls.extends as Unread;
+    if (!ir.unread.some((m) => isMarker(marker, m))) {
+      reasons.add(ir, {
+        code: marker.reason,
+        field,
+        at: last === 0 && field === undefined ? undefined : refs[last],
+        span: marker.span,
+      });
+    }
+    return;
+  }
+  if (end !== 'non-realm' && end !== 'other') {
+    return;
+  }
   reasons.add(ir, {
     code: codeOf(end),
     field,

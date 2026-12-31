@@ -28,6 +28,7 @@ function scope(name: string, realmPermission?: 'read' | 'write'): OAuthScope {
   };
 }
 const RESOURCE = {
+  id: 'http://127.0.0.1:4444',
   scopes: [
     scope('boxel:read', 'read'),
     scope('boxel:write', 'write'),
@@ -74,6 +75,24 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         RESOURCE,
       );
       assert.strictEqual(requester.limits.ceiling, 'write');
+    });
+
+    test('a token for /mcp is a connector caller, and one for another resource is not', function (assert) {
+      let caller = oauthCaller(['boxel:read', 'boxel:write']);
+      let connector = requesterFromOAuthCaller(caller, {
+        ...RESOURCE,
+        id: 'http://127.0.0.1:4444/mcp',
+      });
+      assert.true(connector.oauth?.connector);
+      assert.strictEqual(connector.limits.ceiling, 'write');
+      for (let id of [
+        'http://127.0.0.1:4444',
+        'http://127.0.0.1:4444/mcp/other',
+        'http://127.0.0.1:4444/other/mcp',
+      ]) {
+        let other = requesterFromOAuthCaller(caller, { ...RESOURCE, id });
+        assert.false('connector' in other.oauth!, id);
+      }
     });
 
     test('a token whose scopes allow nothing in a realm has no ceiling', function (assert) {

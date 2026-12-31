@@ -13,6 +13,10 @@ import {
   extractFileReferenceUrls,
 } from '../bfm-card-references.ts';
 import type { CodeRef } from '../code-ref.ts';
+import {
+  MAPPED_PACKAGE_PREFIXES,
+  PACKAGES_FAKE_ORIGIN,
+} from '../host-package-names.ts';
 import { internalKeyOf } from '../internal-key.ts';
 import {
   computeSkillSetContentToc,
@@ -82,14 +86,6 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
         .filter((row) => row.length > 0)
         .map((row) => row.join(', '))
         .join(', '),
-  },
-  [`${realm}cards-grid/CardsGrid`]: {
-    realmName: (_self, { meta }) => meta?.realmInfo?.name,
-    cardTitle: ({ realmName }) => realmName,
-  },
-  [`${realm}workspace/Workspace`]: {
-    realmName: (_self, { meta }) => meta?.realmInfo?.name,
-    cardTitle: ({ realmName }) => realmName,
   },
   [`${realm}commands/search-card-result/SearchCardsResult`]: {
     cardTitle: () => 'Search Results',
@@ -229,11 +225,15 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
     isComponent: ({ specType }) => specType === 'component',
     isFile: ({ specType }) => specType === 'file',
     moduleHref: ({ ref }, { base, resolveURL }) => {
-      if (!ref?.module) {
+      let module: string | undefined = ref?.module;
+      if (!module) {
         return undefined;
       }
+      if (MAPPED_PACKAGE_PREFIXES.some((prefix) => module.startsWith(prefix))) {
+        return `${PACKAGES_FAKE_ORIGIN}${module}`;
+      }
       try {
-        return resolveURL(ref.module, base)?.href;
+        return resolveURL(module, base)?.href;
       } catch {
         return undefined;
       }
@@ -314,16 +314,171 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
   },
 };
 
+// The field paths each implementation reads, dotted, through links and list
+// fields alike, as a formula's `reads` in a resolved definition. A path to a
+// compound value stands for every field in it. A test runs each implementation
+// and fails when it reads a path that isn't here.
+const skillReads = ['cardTitle', 'instructions'].map(
+  (name) => `relatedSkills.skill.${name}`,
+);
+const skillEntryReads = ['topicName', 'inclusionMode', 'essentials'].map(
+  (name) => `relatedSkills.${name}`,
+);
+const themeReads = ['rootVariables', 'darkModeVariables', 'typography'];
+
+const computedReads: Record<string, Record<string, string[]>> = {
+  [`${realm}card-api/CardDef`]: {
+    cardTitle: ['cardInfo.name'],
+    cardDescription: ['cardInfo.summary'],
+    cardTheme: ['cardInfo.theme'],
+    cardThumbnailURL: [
+      'cardInfo.cardThumbnailURL',
+      'cardInfo.cardThumbnail.url',
+    ],
+  },
+  [`${realm}address/default`]: {
+    fullAddress: [
+      'poBoxNumber',
+      'addressLine1',
+      'addressLine2',
+      'city',
+      'state',
+      'postalCode',
+      'country.name',
+    ],
+  },
+  [`${realm}commands/search-card-result/SearchCardsResult`]: { cardTitle: [] },
+  [`${realm}country/Country`]: { cardTitle: ['name'] },
+  [`${realm}date-range-field/default`]: { cardTitle: [] },
+  [`${metadataFields}QuantityField`]: {
+    display: ['displayText', 'value', 'unit'],
+  },
+  [`${metadataFields}CodedValueField`]: { label: ['scheme', 'code'] },
+  [`${metadataFields}CameraCaptureField`]: {
+    cameraName: ['make', 'cameraModel'],
+  },
+  [`${metadataFields}GeoLocationField`]: {
+    coordinates: ['latitude', 'longitude'],
+    place: ['placeName', 'city', 'region', 'country'],
+  },
+  [`${metadataFields}ColorProfileField`]: { hasAlphaLabel: ['hasAlpha'] },
+  [`${metadataFields}HtmlMetadataField`]: {
+    interactivityLabel: ['isInteractive'],
+  },
+  [`${realm}markdown-file-def/MarkdownDef`]: {
+    cardReferenceUrls: ['content'],
+    fileReferenceUrls: ['content'],
+  },
+  [`${realm}rich-markdown/RichMarkdownField`]: {
+    cardReferenceUrls: ['content'],
+    fileReferenceUrls: ['content'],
+  },
+  [`${realm}process-card/ProcessCard`]: { cardTitle: ['listingName'] },
+  [`${realm}realm-config/RealmConfig`]: { cardTitle: ['cardInfo.name'] },
+  [`${realm}remix-card/RemixCard`]: { cardTitle: ['listingName'] },
+  [`${realm}skill-plus/SkillPlus`]: {
+    cardTitle: ['cardInfo.name'],
+    cardDescription: ['cardInfo.summary'],
+    instructionsWithIds: ['instructions'],
+    toc: ['instructions'],
+  },
+  [`${realm}skill-plus/SkillPlusMarkdown`]: {
+    instructions: ['instructionsSource.content'],
+    cardTitle: ['cardInfo.name', 'instructionsSource.title'],
+  },
+  [`${realm}skill-reference/SkillReference`]: {
+    topicName: ['alternateTitle', 'skill.cardInfo.name'],
+    essentials: ['skill.instructions'],
+  },
+  [`${realm}skill-set/SkillSet`]: {
+    cardTitle: ['cardInfo.name'],
+    tableOfContents: [...skillReads, ...skillEntryReads],
+    frontMatterToc: ['frontMatter', 'toc'],
+    backMatterToc: ['backMatter', 'toc'],
+    contentToc: [
+      'toc',
+      'frontMatter',
+      'backMatter',
+      ...skillReads,
+      ...skillEntryReads,
+    ],
+    instructions: [
+      'frontMatter',
+      'backMatter',
+      'relatedSkills.contentSummary',
+      'relatedSkills.skill.id',
+      'relatedSkills.skill.instructions',
+      ...skillEntryReads,
+    ],
+  },
+  [`${realm}brand-guide/default`]: {
+    cssVariables: [
+      ...themeReads,
+      'functionalPalette',
+      'brandColorPalette',
+      'markUsage',
+      'brandImageAttachments.name',
+      'brandImageAttachments.image.url',
+      'customCssVariables',
+    ],
+    cardThumbnailURL: [
+      'cardInfo.cardThumbnail.url',
+      'cardInfo.cardThumbnailURL',
+      'markUsage.socialMediaProfileIcon',
+    ],
+  },
+  [`${realm}spec/Spec`]: {
+    isField: ['specType'],
+    isCard: ['specType'],
+    isComponent: ['specType'],
+    isFile: ['specType'],
+    moduleHref: ['ref'],
+  },
+  [`${realm}structured-theme/default`]: {
+    cardTitle: ['cardInfo.name'],
+    cssImports: ['customCssImports', ...themeReads],
+    cssVariables: themeReads,
+  },
+  [`${realm}style-reference/default`]: {
+    themeName: ['cardTitle'],
+    cardTitle: ['cardInfo.name', 'styleName'],
+    cardDescription: ['cardInfo.summary', 'visualDNA'],
+    cardThumbnailURL: ['cardInfo.cardThumbnailURL', 'wallpaperImages'],
+  },
+  [`${realm}tag/default`]: { cardTitle: ['name'] },
+  [`${realm}tool-field/ToolField`]: {
+    cardTitle: ['codeRef'],
+    functionName: ['codeRef'],
+  },
+  [`${realm}zip-file-def/ArchiveEntryField`]: { name: ['path'] },
+};
+
 // The implementation of a field that `computedBy`, a class of the base realm,
 // computes. Undefined for one that has none.
 export function baseComputed(
   computedBy: CodeRef,
   fieldName: string,
 ): BaseComputed | undefined {
+  return ofField(computeds, computedBy, fieldName);
+}
+
+// The field paths that implementation reads. Undefined for a field that has
+// none.
+export function baseComputedReads(
+  computedBy: CodeRef,
+  fieldName: string,
+): string[] | undefined {
+  return ofField(computedReads, computedBy, fieldName);
+}
+
+function ofField<T>(
+  from: Record<string, Record<string, T>>,
+  computedBy: CodeRef,
+  fieldName: string,
+): T | undefined {
   let key = internalKeyOf(computedBy);
-  return Object.hasOwn(computeds, key) &&
-    Object.hasOwn(computeds[key], fieldName)
-    ? computeds[key][fieldName]
+  return Object.hasOwn(from, key) && Object.hasOwn(from[key], fieldName)
+    ? from[key][fieldName]
     : undefined;
 }
 
@@ -361,13 +516,61 @@ function absoluteModule(module: string, base: string | undefined): string {
 // How a card or compound value gives its own `getFields`, without card-api.
 const GET_FIELDS = Symbol.for('cardstack.getFields');
 
+// The fields of each compound value that CSS variables are written from, in the
+// order its class declares them, which is the order the browser writes them in.
+// A stored definition doesn't keep it: Postgres orders the keys of a `jsonb`
+// object itself.
+export const themeTypographyFields = [
+  'heading',
+  'sectionHeading',
+  'subheading',
+  'body',
+  'caption',
+  'label',
+  'eyebrow',
+];
+export const typographyFields = [
+  'fontFamily',
+  'fontSize',
+  'fontWeight',
+  'lineHeight',
+  'letterSpacing',
+  'sampleText',
+];
+export const brandFunctionalPaletteFields = [
+  'primary',
+  'secondary',
+  'accent',
+  'light',
+  'dark',
+];
+export const brandLogoFields = [
+  'primaryMarkClearanceRatio',
+  'primaryMarkMinHeight',
+  'primaryMark1',
+  'primaryMark2',
+  'primaryMarkGreyscale1',
+  'primaryMarkGreyscale2',
+  'secondaryMarkClearanceRatio',
+  'secondaryMarkMinHeight',
+  'secondaryMark1',
+  'secondaryMark2',
+  'secondaryMarkGreyscale1',
+  'secondaryMarkGreyscale2',
+  'socialMediaProfileIcon',
+];
+
 // The fields of a compound value that aren't computed, with their values, as
 // card-api's `getFields` names them. Empty for a value that isn't compound.
-function storedEntries(value: any): [string, any][] {
-  return Object.keys(value?.[GET_FIELDS]?.(value) ?? {}).map((name) => [
-    name,
-    value[name],
-  ]);
+// Those a subclass adds come before the `declared` ones, as they do there. The
+// order among them isn't known, nor that the subclass declares one again.
+function storedEntries(
+  value: any,
+  declared: readonly string[] = [],
+): [string, any][] {
+  return Object.keys(value?.[GET_FIELDS]?.(value) ?? {})
+    .sort((a, b) => declared.indexOf(a) - declared.indexOf(b))
+    .map((name) => [name, value[name]]);
 }
 
 // `ThemeVarField.cssRuleMap` in `packages/base/structured-theme-variables.gts`.
@@ -383,16 +586,17 @@ function themeRules(variables: object | undefined): CssRuleMap {
 function typographyVariables(
   typography: object | undefined,
 ): (CssVariableEntry & { name: string })[] {
-  return storedEntries(typography).flatMap(([slot, style]) =>
-    storedEntries(style)
-      .filter(([name, value]) => value && name !== 'sampleText')
-      .map(([name, value]) => ({
-        name: buildCssVariableName(
-          `${slot}${name.charAt(0).toUpperCase()}${name.slice(1)}`,
-          { prefix: 'theme' },
-        ),
-        value,
-      })),
+  return storedEntries(typography, themeTypographyFields).flatMap(
+    ([slot, style]) =>
+      storedEntries(style, typographyFields)
+        .filter(([name, value]) => value && name !== 'sampleText')
+        .map(([name, value]) => ({
+          name: buildCssVariableName(
+            `${slot}${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+            { prefix: 'theme' },
+          ),
+          value,
+        })),
   );
 }
 
@@ -421,7 +625,7 @@ const darkToBrandVariableMapping: Record<string, string> = {
 function brandGuideCssVariables(self: any): string {
   let brandRules = brandRuleMap(self);
   let darkBrandRules = brandRuleMap(self, { darkMode: true });
-  let markMap = brandRulesOf(self.markUsage);
+  let markMap = brandRulesOf(self.markUsage, brandLogoFields);
   let toUrlValue = (url?: string) => (url ? `url(${url})` : undefined);
   let aliases = (dark: boolean) =>
     new Map(
@@ -465,9 +669,12 @@ function brandGuideCssVariables(self: any): string {
 }
 
 // `cssRuleMap` of `BrandFunctionalPalette` and of `BrandLogo`.
-function brandRulesOf(value: object | undefined): CssRuleMap {
+function brandRulesOf(
+  value: object | undefined,
+  declared: readonly string[],
+): CssRuleMap {
   return entriesToCssRuleMap(
-    storedEntries(value).map(([name, entry]) => ({
+    storedEntries(value, declared).map(([name, entry]) => ({
       name: buildCssVariableName(name, { prefix: 'brand' }),
       value: entry,
     })),
@@ -489,7 +696,10 @@ function brandRuleMap(
   opts?: { darkMode: true },
 ): CssRuleMap | undefined {
   let brandRules: CssRuleMap = new Map();
-  appendRules(brandRulesOf(self.functionalPalette), brandRules);
+  appendRules(
+    brandRulesOf(self.functionalPalette, brandFunctionalPaletteFields),
+    brandRules,
+  );
   if (self.brandColorPalette?.length) {
     for (let [name, value] of entriesToCssRuleMap(self.brandColorPalette)) {
       if (name && value) {
@@ -501,7 +711,7 @@ function brandRuleMap(
     entriesToCssRuleMap(typographyVariables(self.typography)),
     brandRules,
   );
-  for (let [name, value] of brandRulesOf(self.markUsage)) {
+  for (let [name, value] of brandRulesOf(self.markUsage, brandLogoFields)) {
     if (name && value && !brandRules.has(name) && !/-(1|2)$/.test(name)) {
       brandRules.set(name, value);
     }
@@ -533,7 +743,10 @@ function calculatedBrandRules(
   let rootRules = themeRules(
     opts?.darkMode ? self.darkModeVariables : self.rootVariables,
   );
-  let functionalRules = brandRulesOf(self.functionalPalette);
+  let functionalRules = brandRulesOf(
+    self.functionalPalette,
+    brandFunctionalPaletteFields,
+  );
   let combinedRules: CssRuleMap = new Map(rootRules);
   let variablesMap = opts?.darkMode
     ? darkToBrandVariableMapping

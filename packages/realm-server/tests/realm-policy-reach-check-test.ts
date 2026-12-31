@@ -66,6 +66,7 @@ const BROKEN_CLASSROOM = type('classroom', 'BrokenClassroom');
 const HONORS_BOARD = type('classroom', 'HonorsBoard');
 const EXCURSION = type('classroom', 'Excursion');
 const LEDGER = type('classroom', 'Ledger');
+const KIOSK = type('classroom', 'Kiosk');
 const NOTICEBOARD = type('classroom', 'Noticeboard');
 const STUDENT = type('student', 'Student');
 const GUARDIAN = type('student', 'Guardian');
@@ -97,7 +98,7 @@ function studentModule({ withGuardian }: { withGuardian: boolean }) {
 // `HonorsBoard` reaches students only through a query-backed field, and
 // `Excursion` reaches guardians only through a field it contains. `Ledger`
 // links to authorization infrastructure: a policy card and a realm config
-// card. `Noticeboard` pins a card of any type.
+// card. `Kiosk` links to its own realm's config. `Noticeboard` pins a card of any type.
 const CLASSROOM_MODULE = `
   import { contains, containsMany, field, linksTo, linksToMany, CardDef, FieldDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
@@ -105,6 +106,7 @@ const CLASSROOM_MODULE = `
   import { RealmConfig } from "@cardstack/base/realm-config";
   import { RealmPolicy } from "@cardstack/catalog/realm-policy/realm-policy";
   import { Guardian, Student } from "./student";
+  import { bxl, jq } from "@cardstack/bxl";
 
   function allClassrooms() {
     return { filter: { type: () => Classroom } };
@@ -114,9 +116,7 @@ const CLASSROOM_MODULE = `
     @field title = contains(StringField);
     @field teacherIds = containsMany(StringField);
     @field headTeacher = contains(StringField, {
-      computeVia: function (this: Classroom) {
-        return this.teacherIds?.[0];
-      },
+      computeVia: bxl(jq\`js_index(.teacherIds; 0)\`),
     });
     @field students = linksToMany(() => Student);
 
@@ -184,6 +184,11 @@ const CLASSROOM_MODULE = `
     @field teacherIds = containsMany(StringField);
     @field policy = linksTo(() => RealmPolicy);
     @field settings = linksTo(() => RealmConfig);
+  }
+
+  export class Kiosk extends CardDef {
+    @field teacherIds = containsMany(StringField);
+    @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
   }
 
   export class Noticeboard extends CardDef {
@@ -815,6 +820,22 @@ module(basename(import.meta.filename), function (hooks) {
       configIssue.includes("RealmConfig is the realm's settings card"),
       `and the config card as a config card: ${configIssue}`,
     );
+  });
+
+  test('an ownRealm link is flagged only where a rendering can draw the config, since the document leaves it out', async function (assert) {
+    let policy = await compile([rule(KIOSK, 'read', 'query')]);
+    assert.deepEqual(reached(policy), [
+      {
+        code: 'render-reaches-ungranted-type',
+        path: 'rules[0].grants[1]',
+        via: 'realmConfig',
+      },
+      {
+        code: 'render-reaches-ungranted-type',
+        path: 'rules[0].grants[1]',
+        via: 'realmConfig.hostRoutingRules.instance',
+      },
+    ]);
   });
 
   test('the issue is a warning: the grant stays live, unlike an invalid grant', async function (assert) {

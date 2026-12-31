@@ -13,6 +13,8 @@ import {
   prerenderedHtmlRowFor,
   settlePrerenderHtmlJobs,
 } from './helpers/indexing.ts';
+import { testRowParity } from './helpers/row-parity.ts';
+import type { PgAdapter } from '@cardstack/postgres';
 
 const testRealm = new URL('http://127.0.0.1:4445/test/');
 
@@ -124,6 +126,11 @@ module(basename(import.meta.filename), function (hooks) {
       testDbAdapter = dbAdapter;
       realm = r;
     },
+  });
+
+  testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
+    // Only the shelf's template uses it.
+    isRenderEdgeOnly: (_file, dep) => dep === '@cardstack/base/href-to',
   });
 
   async function newestIndexJob(afterJobId = 0) {

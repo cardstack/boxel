@@ -10,6 +10,7 @@ import {
   settled,
 } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { getPageTitle } from 'ember-page-title/test-support';
 import window from 'ember-window-mock';
@@ -61,6 +62,7 @@ import {
 } from '../helpers';
 import { setupFeatureFlag } from '../helpers/feature-flags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
+import { MockClient } from '../helpers/mock-matrix/_client';
 import {
   getPlaygroundSelections,
   setPlaygroundSelections,
@@ -131,9 +133,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       static headerColor = '#355e3b';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -168,9 +168,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       @field preferredCarrier = contains(StringField);
       @field remarks = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: ShippingInfo) {
-          return this.preferredCarrier;
-        },
+        computeVia: bxl(jq`.preferredCarrier`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -184,9 +182,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       static displayName = 'Country';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia(this: CountryWithNoEmbedded) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
     }
 
@@ -253,17 +249,12 @@ module('Acceptance | operator mode tests', function (hooks) {
       @field pet = linksTo(Pet);
       @field friends = linksToMany(Pet);
       @field firstLetterOfTheName = contains(StringField, {
-        computeVia: function (this: Person) {
-          if (!this.firstName) {
-            return;
-          }
-          return this.firstName[0];
-        },
+        computeVia: bxl(
+          jq`if (js_truthy(.firstName) | not) then null else js_index(.firstName; 0) end`,
+        ),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field address = contains(Address);
       @field addressWithNoEmbedded = contains(AddressWithNoEmbedded);
@@ -297,14 +288,13 @@ module('Acceptance | operator mode tests', function (hooks) {
       static displayName = 'Boom Person';
       @field firstName = contains(StringField);
       @field boom = contains(StringField, {
+        // @js-compute-fixture: it throws, and a formula gives null instead of an error
         computeVia: function (this: BoomPerson) {
           throw new Error('Boom!');
         },
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: BoomPerson) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
     }
 
@@ -317,6 +307,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       @field firstName = contains(StringField);
       @field status = contains(StringField);
       @field cardTitle = contains(StringField, {
+        // @js-compute-fixture: it throws, and a formula gives null instead of an error
         computeVia: function (this: ExplodingPerson) {
           if (this.status === 'boom') {
             throw new Error('Boom!');
@@ -1937,6 +1928,42 @@ module('Acceptance | operator mode tests', function (hooks) {
         );
         // The module's teardown makes requests of its own.
         releaseSharedSessions();
+      });
+
+      test('a tab another tab switched while it was booting offers to reload, and is not sent to sign in', async function (assert) {
+        let readAccountData = MockClient.prototype.getAccountDataFromServer;
+        MockClient.prototype.getAccountDataFromServer = async () => {
+          let error = new Error('fetch failed');
+          error.name = 'ConnectionError';
+          throw error;
+        };
+        let waited = false;
+        getService('matrix-service').waitToBootAgain = async () => {
+          if (waited) {
+            throw new Error('the boot waited a second time');
+          }
+          waited = true;
+          window.localStorage.setItem(
+            'auth',
+            JSON.stringify({
+              user_id: '@someone-else:localhost',
+              access_token: 'other-token',
+              device_id: 'other-device',
+            }),
+          );
+        };
+        try {
+          await visit('/');
+          assert
+            .dom('[data-test-other-tab-account]')
+            .hasText('@someone-else:localhost');
+          assert.dom('[data-test-other-tab-reload]').exists();
+          assert.dom('[data-test-secure-sign-in-landing]').doesNotExist();
+        } finally {
+          MockClient.prototype.getAccountDataFromServer = readAccountData;
+          // The module's teardown makes requests of its own.
+          releaseSharedSessions();
+        }
       });
 
       test('a refused card opens the account menu from its Switch account', async function (assert) {

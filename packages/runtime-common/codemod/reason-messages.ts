@@ -19,6 +19,7 @@ export type ReasonCode =
   | TranslatorReasonCode
   | 'import-cycle'
   | 'class-name-hidden'
+  | 'reads-getter'
   | 'table-changed';
 
 const REFERENCE =
@@ -48,13 +49,15 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
   'options-not-literal':
     "This field's options come from a variable or a spread. Write them out here as an object literal.",
   'unknown-option':
-    'This field has an option that does nothing. Remove it. Settings for how a field is edited or shown go in `configuration`.',
+    'This field has an option that does nothing, or `ownRealm` beside a `computeVia` or `query`. Remove it. Settings for how a field is edited or shown go in `configuration`.',
   'non-literal-option':
-    "This field's `searchable`, `query`, `description` or `eager` isn't written out as one literal, or its `searchable` is false. Write the whole value here, with no constant, call, spread or `+`, or leave the option out. In a query, a `'$this.<path>'` string reads one of the card's own fields.",
+    "This field's `searchable`, `query`, `description`, `eager` or `ownRealm` isn't written out as one literal, or its `searchable` or `ownRealm` is false. Write the whole value here, with no constant, call, spread or `+`, or leave the option out. In a query, a `'$this.<path>'` string reads one of the card's own fields.",
   'non-literal-display-name':
     'This displayName is computed. Write the whole name as one string literal. For an enumField, also write its second argument out as an object literal with no spread.',
   'non-literal-icon':
     "This icon is written in place, or is a call or a string. Assign the icon's template to a constant in this module, and set the icon to the constant's name.",
+  'non-literal-captures':
+    "This card's captures come from a variable, a call or a spread. Write them out here as an object literal, one named object for each capture, with `useAsThumbnail` as `true` or `false`. A capture's other settings can still be variables.",
   'serializer-override':
     "This class changes how its value is saved or searched with a function of its own. Name one of the platform's serializers with `[fieldSerializer]` instead. To search or sort by a changed value, add a computed field that holds it.",
   'non-literal-serializer':
@@ -63,6 +66,10 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
     "This operation isn't a static property, or part of its declaration comes from a call, a spread, an import or another expression. Declare it as `@operation static name = { … }`. Write each value out, take it as a parameter with `params(…)`, or keep it in a constant above the class.",
   'platform-name-not-static':
     "This code gives one of the card API's functions another name, passes it on, wraps it or reaches it with a computed key. Call the function itself wherever it is needed. To shorten its name, rename it in the import.",
+  'platform-name-not-imported':
+    "This field or operation gets `field`, `operation` or its field call from somewhere other than the card API's own module, such as a module of this realm that re-exports it. Import it directly from `@cardstack/base/card-api`, or `@cardstack/base/operations` for `operation`.",
+  'compiled-decorator':
+    'This class is compiled output: its fields are applied in `static { … }` blocks rather than declared with `@field`. Replace the file with its source, where each field is written as `@field name = contains(Type)`.',
   'bxl-options':
     "This formula has an option other than `as`, or an `as` that names a class it can't use. Remove every option but `as`, and export the field definition that `as` names. Before you remove `schema`, change each quoted field name to PascalCase, as in `TaxRate`, or it becomes text.",
   'non-realm-definition':
@@ -117,9 +124,9 @@ const TRANSLATOR_MESSAGES: Record<
   'has-parameters':
     "This computed field's function declares parameters, and it is called with none. Remove them, and read the card's fields in a BXL formula.",
   'this-escape':
-    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`.",
+    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`. For the name of its realm, or another setting in `realm.json`, add a link to the realm's config, `@field realmConfig = linksTo(() => RealmConfig, { ownRealm: true })`, and read `.realmConfig.cardInfo.name`.",
   'computed-member':
-    "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
+    "This code looks a property up by a name it works out, or uses an item a list may not have, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. If it takes a list apart, as in `const [first, last] = names`, give each name a fallback where it is used, as in `last ?? ''`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':
     'This code reads a property that every JavaScript value has, such as `constructor`. A formula reads only fields. Store what you need in a field, and read that.',
   'method-call':
@@ -132,6 +139,8 @@ const TRANSLATOR_MESSAGES: Record<
     "This computed field calls a function from a module that imports this one, directly or through others. As a BXL helper it might not exist yet when this class is defined. Move the function to a module that doesn't import this one, or write the value here as a BXL formula.",
   'class-name-hidden':
     'This computed field builds a value of a class that has the same name as the class expression around the field, so a formula here would name the wrong one. Rename the class expression.',
+  'reads-getter':
+    "This code reads a getter, a method or a property that isn't a field, on this card or on one it reaches. A formula reads only fields, so it would get null there. Make it a computed field with a formula of its own, or write what it gives into this one.",
   'table-changed':
     'This code changes a list or object that a computed field reads, or uses it in a way that could, such as returning it, or passing it to a function or a template. A formula would hold a copy that misses the change, so the field is still JavaScript. Only read the list or object here, or write the field as a BXL formula.',
   'missing-argument':
@@ -165,11 +174,11 @@ const TRANSLATOR_MESSAGES: Record<
   'loose-equality':
     'This code compares with `==` or `!=`, which convert the values first. Compare with `===`, or write the comparison in a BXL formula.',
   'equality-without-literal':
-    'This code compares two values that may be objects, and JavaScript asks whether they are the same object. In a BXL formula, compare numbers and text with `==`, as in ``bxl(jq`.a == .b`)``, and compare objects by something that identifies each one, such as its `id`.',
+    'This code compares two values that may both be objects, where JavaScript asks whether they are the same object, or may both be empty, where it tells null from undefined. In a BXL formula, compare numbers and text with `==`, as in ``bxl(jq`.a == .b`)``, and compare objects by something that identifies each one, such as its `id`.',
   'strict-nullish-equality':
     "This code tells null from undefined, and a formula has only null. If the code doesn't need to tell a stored null from an unset field, compare with `== null`. If it does, store what tells them apart in a field of its own, and read that.",
   'unsupported-operator':
-    "This code uses a JavaScript operator the codemod can't translate. Write the value as a BXL formula.",
+    "This code uses a JavaScript operator the codemod can't translate. If it uses `typeof` to ask whether a field is set, and doesn't need to tell a stored null from an unset field, compare the field with `!= null` instead. Otherwise write the value as a BXL formula.",
   'new-expression':
     "This code uses `new` in a way the codemod can't translate, such as for a class other than the field's own, or for an object the code goes on to read. If the field holds a compound value, build it in a formula, as in ``bxl(jq`{ amount: .price }`, { as: MoneyField })``, where `as` names the field's class. Otherwise work the value out from the card's fields.",
   callback:

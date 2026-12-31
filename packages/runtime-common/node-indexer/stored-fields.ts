@@ -29,6 +29,9 @@ export interface CardContext {
   // The card's canonical identifier, without `.json`. References in its file
   // are relative to it.
   id: RealmResourceIdentifier;
+  // The realm the card is in, whose `realm.json` an `ownRealm` link leads to.
+  // Absent when that can't be told, as for a card on a server that didn't say.
+  realmURL?: URL;
   // The resolved definition a code ref names. The ref's module is absolute, in
   // URL or prefix form, and may have its extension. The ref may be a `fieldOf`
   // or `ancestorOf` one, which `resolveDefinition` builds. Throws when there is
@@ -109,7 +112,15 @@ async function readFields(
   }
   for (let name of Object.keys(definition.fields)) {
     let field = fieldNamed(definition, name)!;
-    if (!field.isComputed && !values.has(name)) {
+    if (field.ownRealm) {
+      // Without a realm the link has no target, and is left out.
+      if (context.realmURL) {
+        values.set(name, {
+          kind: 'link',
+          reference: `${context.realmURL.href}realm`,
+        });
+      }
+    } else if (!field.isComputed && !values.has(name)) {
       let value = await missingValue(name, field, context, emptyWithin);
       if (value) {
         values.set(name, value);
@@ -431,7 +442,9 @@ export function absoluteRef(
     if (!isUrlLike(module) && !isPrefixForm(module)) {
       throw new Error(`Cannot resolve bare package specifier "${module}"`);
     }
-    return resolveRRIReference(module, cardId);
+    // A path that ends in a folder names the module beside it: a card in
+    // `trip/Trip/` whose module is `trip.gts` names it as `..`.
+    return resolveRRIReference(module, cardId).replace(/\/$/, '');
   });
 }
 

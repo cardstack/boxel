@@ -535,8 +535,10 @@ export async function query(
 // fresh pool client per call). Helpers use this as the fallback when no
 // pinned Querier is passed in.
 export function dbAdapterQuerier(dbAdapter: DBAdapter): Querier {
-  return (expression: Expression) =>
-    query(dbAdapter, expression) as Promise<Record<string, PgPrimitive>[]>;
+  return (expression: Expression, coerceTypes?: TypeCoercion) =>
+    query(dbAdapter, expression, coerceTypes) as Promise<
+      Record<string, PgPrimitive>[]
+    >;
 }
 
 export function expressionToSql(

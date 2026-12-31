@@ -2,10 +2,8 @@ import QUnit from 'qunit';
 import { randomUUID } from 'crypto';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
-import type { Dirent } from 'fs';
 import fsExtra from 'fs-extra';
-const { existsSync, readdirSync, readFileSync, removeSync, writeFileSync } =
-  fsExtra;
+const { existsSync, readFileSync, removeSync, writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
 import {
   DBRateLimitStore,
@@ -153,12 +151,11 @@ const READ_REALM_FILES = {
   [`${READ_WORKSPACE.typeModule}.gts`]: `
     import { contains, field, CardDef } from "@cardstack/base/card-api";
     import StringField from "@cardstack/base/string";
+    import { bxl, jq } from "@cardstack/bxl";
     export class Person extends CardDef {
       @field firstName = contains(StringField);
       @field greeting = contains(StringField, {
-        computeVia: function (this: Person) {
-          return 'Hello, ' + this.firstName;
-        },
+        computeVia: bxl(jq\`js_add("Hello, "; .firstName)\`),
       });
     }
   `,
@@ -235,12 +232,11 @@ const PET_MODULE = `
   import StringField from "@cardstack/base/string";
   import { operation } from "@cardstack/base/operations";
   import { ${READ_WORKSPACE.typeName} } from "./${READ_WORKSPACE.typeModule}";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Pet extends ${READ_WORKSPACE.typeName} {
     @field nickname = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.firstName;
-      },
+      computeVia: bxl(jq\`.firstName\`),
     });
     @field owner = linksTo(${READ_WORKSPACE.typeName});
     @field tags = containsMany(StringField);
@@ -260,16 +256,6 @@ const BROKEN_MODULE = `
     @field title = contains(NoSuchField);
   }
 `;
-
-// Every file under `dir`, by its path there, sorted.
-function filesIn(dir: string): string[] {
-  return (
-    readdirSync(dir, { recursive: true, withFileTypes: true }) as Dirent[]
-  )
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
-    .sort();
-}
 
 // The test server mounts the read workspace without the `realm_registry` row
 // a deployment gives it; a realm-server procedure that names it as its target
@@ -321,6 +307,7 @@ function callerOf(
     scopes,
     oauthCaller: caller,
     requester: requesterFromOAuthCaller(caller, MCP),
+    callId: 'test-call',
   };
 }
 
@@ -478,53 +465,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
-  test("an OAuth caller's write that would change the realm's policy is refused, and nothing is written", async function (assert) {
-    let access = inProcessRealmAccess(mcpHost(db, readRealm));
-    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
-    let url = `${READ_REALM}realm.json`;
-    let policy = JSON.stringify({
-      data: {
-        type: 'card',
-        attributes: { policy: './realm-policy' },
-        meta: {
-          adoptsFrom: {
-            module: '@cardstack/base/realm-config',
-            name: 'RealmConfig',
-          },
-        },
-      },
-    });
-    for (let write of [
-      () =>
-        access.writeSource(
-          { url, content: policy, writeId: 'w-policy' },
-          writer,
-        ),
-      () =>
-        access.writeBinary(
-          {
-            url,
-            contentType: 'application/octet-stream',
-            bytes: new TextEncoder().encode(policy),
-            writeId: 'w-policy-binary',
-          },
-          writer,
-        ),
-    ]) {
-      let refused = refusalIn(await write());
-      assert.strictEqual(refused.refused, 'forbidden');
-      assert.ok(
-        refused.message.includes('connected with OAuth'),
-        refused.message,
-      );
-    }
-    let read = await access.readFile({ url }, writer);
-    let holdsWrite =
-      !isRealmRefusal(read) && read.content.includes('./realm-policy');
-    assert.false(holdsWrite, 'realm.json does not hold the write');
-  });
-
-  test("an OAuth caller's batch that would change the realm's policy card is refused, and nothing is written", async function (assert) {
+  test("an OAuth caller may change the realm's policy pointer and its policy card (ADR 021 §1.6)", async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
     let original = await readRealm.operationCore.readFileAsText('realm.json');
@@ -537,113 +478,51 @@ module(basename(import.meta.filename), function (hooks) {
         },
       },
     });
-    await readRealm.write(
-      'realm.json',
-      realmConfigCardJSON({ policy: `${READ_REALM}policy` }),
-    );
     await readRealm.write('policy.json', policyCard);
     try {
-      let changed = JSON.parse(policyCard);
-      changed.data.attributes.cardInfo.name = 'Taken';
-      for (let entry of [
+      let pointed = await access.writeSource(
         {
-          op: 'invoke',
-          'boxel:name': 'update',
-          href: `${READ_REALM}policy`,
-          data: changed.data,
+          url: `${READ_REALM}realm.json`,
+          content: realmConfigCardJSON({ policy: `${READ_REALM}policy` }),
+          writeId: randomUUID(),
         },
-        { op: 'invoke', 'boxel:name': 'delete', href: `${READ_REALM}policy` },
-      ]) {
-        let refused = refusalIn(
-          await access.runOperations(
-            {
-              realm: READ_REALM,
-              mode: 'write',
-              writeId: randomUUID(),
-              body: { 'boxel:operations': [entry] },
-            },
-            writer,
-          ),
-        );
-        assert.strictEqual(
-          refused.refused,
-          'forbidden',
-          `${entry['boxel:name']}: ${refused.message}`,
-        );
-        assert.strictEqual(
-          await readRealm.operationCore.readFileAsText('policy.json'),
-          policyCard,
-          `${entry['boxel:name']}: the policy card is untouched`,
-        );
-      }
-    } finally {
-      if (original !== undefined) {
-        await readRealm.write('realm.json', original);
-      }
-      await readRealm.delete('policy.json');
-    }
-  });
+        writer,
+      );
+      assert.false(isRealmRefusal(pointed), JSON.stringify(pointed));
+      assert.true(
+        (await readRealm.operationCore.readFileAsText('realm.json'))?.includes(
+          `${READ_REALM}policy`,
+        ),
+        'realm.json names the policy card',
+      );
 
-  test("an OAuth caller's removal of the realm's policy card or config is refused, and nothing is removed", async function (assert) {
-    let access = inProcessRealmAccess(mcpHost(db, readRealm));
-    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
-    let original = await readRealm.operationCore.readFileAsText('realm.json');
-    let policyCard = JSON.stringify({
-      data: {
-        type: 'card',
-        attributes: { cardInfo: { name: 'Policy' } },
-        meta: {
-          adoptsFrom: { module: '@cardstack/base/card-api', name: 'CardDef' },
+      let changed = JSON.parse(policyCard);
+      changed.data.attributes.cardInfo.name = 'Changed';
+      let updated = await access.runOperations(
+        {
+          realm: READ_REALM,
+          mode: 'write',
+          writeId: randomUUID(),
+          body: {
+            'boxel:operations': [
+              {
+                op: 'invoke',
+                'boxel:name': 'update',
+                href: `${READ_REALM}policy`,
+                data: changed.data,
+              },
+            ],
+          },
         },
-      },
-    });
-    let config = realmConfigCardJSON({ policy: `${READ_REALM}policy` });
-    await readRealm.write('realm.json', config);
-    await readRealm.write('policy.json', policyCard);
-    try {
-      for (let [label, remove] of [
-        [
-          'deleteCard of the policy card',
-          () =>
-            access.deleteCard(
-              { url: `${READ_REALM}policy`, writeId: randomUUID() },
-              writer,
-            ),
-        ],
-        [
-          'deleteFile of the policy card',
-          () =>
-            access.deleteFile(
-              { url: `${READ_REALM}policy.json`, writeId: randomUUID() },
-              writer,
-            ),
-        ],
-        [
-          'deleteFile of realm.json',
-          () =>
-            access.deleteFile(
-              { url: `${READ_REALM}realm.json`, writeId: randomUUID() },
-              writer,
-            ),
-        ],
-      ] as const) {
-        let refused = refusalIn(await remove());
-        assert.strictEqual(
-          refused.refused,
-          'forbidden',
-          `${label}: ${refused.message}`,
-        );
-        assert.strictEqual(
-          await readRealm.operationCore.readFileAsText('policy.json'),
-          policyCard,
-          `${label}: the policy card is untouched`,
-        );
-        assert.strictEqual(
-          await readRealm.operationCore.readFileAsText('realm.json'),
-          config,
-          `${label}: realm.json is untouched`,
-        );
-      }
+        writer,
+      );
+      assert.false(isRealmRefusal(updated), JSON.stringify(updated));
+      assert.true(
+        (await readRealm.operationCore.readFileAsText('policy.json'))?.includes(
+          'Changed',
+        ),
+        'the policy card holds the update',
+      );
     } finally {
       if (original !== undefined) {
         await readRealm.write('realm.json', original);
@@ -1204,58 +1083,6 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  // An OAuth caller's batch is held to the policy-change guard (ADR 021
-  // §1.6): one that would change what the realm's policy admits is refused
-  // whole, as a forbidden write, and leaves the realm as it was.
-  test("a batch that would change the realm's policy is refused forbidden, and nothing is written", async function (assert) {
-    await registerReadRealm(db);
-    let configPath = join(readRealmPath, 'realm.json');
-    let before = existsSync(configPath)
-      ? readFileSync(configPath, 'utf8')
-      : undefined;
-    let outcome = await inProcessRealmAccess(
-      mcpHost(db, readRealm),
-    ).atomicWrite(
-      {
-        realm: READ_REALM,
-        writeId: 'w-atomic-1',
-        operations: [
-          {
-            op: 'add',
-            href: 'notes/beside-the-policy.md',
-            data: { type: 'source', attributes: { content: '# Beside\n' } },
-          },
-          {
-            op: before === undefined ? 'add' : 'update',
-            href: 'realm.json',
-            data: JSON.parse(
-              realmConfigCardJSON({
-                name: 'Renamed',
-                policy: `${READ_REALM}policy`,
-              }),
-            ).data,
-          },
-        ],
-      },
-      callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
-    );
-    let refused = refusalIn(outcome);
-    assert.strictEqual(refused.refused, 'forbidden', refused.message);
-    assert.ok(
-      refused.message.includes('may not change'),
-      `the guard's words: ${refused.message}`,
-    );
-    assert.false(
-      existsSync(join(readRealmPath, 'notes/beside-the-policy.md')),
-      'the rest of the batch was not written',
-    );
-    assert.strictEqual(
-      existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined,
-      before,
-      'the realm config is as it was',
-    );
-  });
-
   // A card over the realm's size limit refuses the batch as input the realm
   // won't take, saying so, and nothing in it is written.
   test('a batch with a card over the size limit is refused invalid-input, and nothing is written', async function (assert) {
@@ -1302,8 +1129,8 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // A card whose type declares its own `create` is written through that
-  // declaration, on a path of its own: the guard holds there too.
-  test('a batch that creates a card its type declares a create for, beside a policy change, is refused forbidden, and nothing is written', async function (assert) {
+  // declaration, on a path of its own.
+  test('a batch that creates a card its type declares a create for writes it through that create', async function (assert) {
     await registerReadRealm(db);
     writeFileSync(
       join(readRealmPath, 'memo.gts'),
@@ -1360,48 +1187,6 @@ module(basename(import.meta.filename), function (hooks) {
       stamped.data.attributes.stamp,
       'created',
       "the memo was written through its type's create",
-    );
-
-    let configPath = join(readRealmPath, 'realm.json');
-    let before = existsSync(configPath)
-      ? readFileSync(configPath, 'utf8')
-      : undefined;
-    let filesBefore = filesIn(readRealmPath);
-    let outcome = await access.atomicWrite(
-      {
-        realm: READ_REALM,
-        writeId: 'w-atomic-beside',
-        operations: [
-          { op: 'add', href: 'memos/beside.json', data: memo('Beside') },
-          {
-            op: before === undefined ? 'add' : 'update',
-            href: 'realm.json',
-            data: JSON.parse(
-              realmConfigCardJSON({
-                name: 'Renamed',
-                policy: `${READ_REALM}policy`,
-              }),
-            ).data,
-          },
-        ],
-      },
-      writer,
-    );
-    let refused = refusalIn(outcome);
-    assert.strictEqual(refused.refused, 'forbidden', refused.message);
-    assert.ok(
-      refused.message.includes('may not change'),
-      `the guard's words: ${refused.message}`,
-    );
-    assert.deepEqual(
-      filesIn(readRealmPath),
-      filesBefore,
-      'no memo was written, wherever its create would have put it',
-    );
-    assert.strictEqual(
-      existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined,
-      before,
-      'the realm config is as it was',
     );
   });
 
@@ -1982,8 +1767,7 @@ module(basename(import.meta.filename), function (hooks) {
                         as: 'error',
                         status: 403,
                         title: 'Forbidden',
-                        detail:
-                          'An app connected with OAuth may not change the policy',
+                        detail: 'This caller may not write realm-policy.json',
                       },
                     }
                   : code === 'run-staged'
@@ -2131,7 +1915,7 @@ module(basename(import.meta.filename), function (hooks) {
     }
     // An atomic batch's other refusals are named by the status the batch
     // answered with: an `update` of a missing path, a malformed batch, a card
-    // error the write raised (an OAuth caller's policy change, say).
+    // error the write raised.
     for (let [refused, code] of [
       [
         {
