@@ -16,7 +16,12 @@ import { TEMPLATE_EXPRESSION_MODULES } from '../module-ir/loads.ts';
 import type { ClassIR, ModuleIR, Ref, Span } from '../module-ir/types.ts';
 import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { CardFields, LooseCardResource, Meta } from '../resource-types.ts';
-import { HelperTranslator, type ModuleSource } from '../translator/helpers.ts';
+import {
+  HelperTranslator,
+  ParsedModules,
+  type LookupModule,
+  type ModuleSource,
+} from '../translator/helpers.ts';
 import { isBundledModule } from './bundled-modules.ts';
 import {
   absoluteRef,
@@ -231,6 +236,8 @@ export class ModuleGraph {
   #schemas = new Map<string, Promise<Set<string>>>();
   #imports = new Map<string, Promise<string[]>>();
   #importGraphs = new Map<string, Promise<ReadonlySet<string>>>();
+  #parsed = new ParsedModules();
+  #lastSchema: Promise<unknown> = Promise.resolve();
 
   constructor(context: ModuleGraphContext) {
     this.#context = context;
@@ -267,7 +274,11 @@ export class ModuleGraph {
       return known.modules;
     }
     let read = new Map<string, IRMark>();
-    let modules = await this.#schemaOf(ref, read);
+    // One at a time: each holds the syntax trees of the modules its type's code
+    // reaches, and a card can link to dozens of types that reach most of a realm.
+    let schema = this.#lastSchema.then(() => this.#schemaOf(ref, read));
+    this.#lastSchema = schema.catch(() => {});
+    let modules = await schema;
     if (knownSchemas) {
       // Moved to the end, so that the first key is the oldest.
       knownSchemas.delete(key);
@@ -312,7 +323,7 @@ export class ModuleGraph {
     // imports, to find every name that code there has for the table. The
     // translator rejects a table that code there or in the declaring module may
     // change. It doesn't see a change made in any other module.
-    let translator = new HelperTranslator(async (specifier, from) => {
+    let lookup: LookupModule = async (specifier, from) => {
       try {
         return await classes.importedModule(specifier, from);
       } catch (error) {
@@ -322,7 +333,7 @@ export class ModuleGraph {
         }
         throw error;
       }
-    });
+    };
     let seen = new Set<ClassIR>();
     let pending: { ir: ModuleIR; cls: ClassIR }[] = [];
     let follow = async (find: () => Promise<Target>) => {
@@ -350,6 +361,13 @@ export class ModuleGraph {
       }
       let module = classes.withSource(ir);
       for (let { start, end } of javaScriptBodiesOf(cls)) {
+        // A translator holds every module it reads, so each body has its own.
+        let translator = new HelperTranslator(
+          lookup,
+          [],
+          undefined,
+          this.#parsed,
+        );
         await translator.translateComputeVia(
           module.source.slice(start, end),
           module,

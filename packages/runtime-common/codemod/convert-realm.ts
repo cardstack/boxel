@@ -19,7 +19,7 @@ import {
 } from '../definition-resolver/imported-targets.ts';
 import { contains } from '../definition-resolver/reasons.ts';
 import { DefinitionInspector } from '../definition-resolver/resolve.ts';
-import { isNestedTooDeeply, parseModuleIR } from '../module-ir/parse.ts';
+import { isPastLimit, parseModuleIR } from '../module-ir/parse.ts';
 import type { ClassIR, ModuleIR, Span } from '../module-ir/types.ts';
 import { HelperTranslator, type ModuleSource } from '../translator/helpers.ts';
 import {
@@ -692,8 +692,8 @@ class ModuleReader {
     };
     this.#files.set(url, file);
     let ir = await parseModuleIR(url, source);
-    if (isNestedTooDeeply(ir)) {
-      // Nested past the parser's limit, though it may be valid.
+    if (isPastLimit(ir)) {
+      // Past a limit of the parser's, though it may be valid.
       return { why: 'too-deep' };
     }
     if (ir.parseError) {

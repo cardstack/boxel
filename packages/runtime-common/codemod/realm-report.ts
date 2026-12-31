@@ -430,7 +430,7 @@ function unreadText(unread: Unread): string {
     case 'parse-error':
       return `syntax error on line ${unread.line}`;
     case 'too-deep':
-      return 'code nested too deeply to read';
+      return 'code too large or nested too deeply to read';
   }
 }
 

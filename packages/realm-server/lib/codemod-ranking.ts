@@ -15,7 +15,7 @@ import {
   hasExecutableExtension,
 } from '@cardstack/runtime-common/executable-extensions';
 import {
-  isNestedTooDeeply,
+  isPastLimit,
   parseModuleIR,
   parseProgram,
 } from '@cardstack/runtime-common/module-ir/parse';
@@ -668,8 +668,8 @@ class Modules {
     let parsed = this.#parsed.get(moduleURL);
     if (!parsed) {
       parsed = parseModuleIR(moduleURL, source).then((ir) => {
-        // Nested past the parser's limit.
-        if (isNestedTooDeeply(ir)) {
+        // Past a limit of the parser's.
+        if (isPastLimit(ir)) {
           this.tooDeep++;
           return 'missing' as const;
         }

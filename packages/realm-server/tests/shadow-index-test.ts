@@ -30,6 +30,7 @@ import {
   readRowHistory,
   type RowHistory,
 } from '@cardstack/runtime-common/node-definitions/row-history';
+import { batchesToCheck } from '@cardstack/runtime-common/shadow-index/check-rows';
 import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
 import sinon from 'sinon';
 import { removeRealmDatabaseArtifacts } from '../handlers/realm-destruction-utils.ts';
@@ -1170,6 +1171,45 @@ module(basename(import.meta.filename), function (hooks) {
         row.differences!.filter(({ code }) => !code),
         [{ column: 'deps', path: '', url: photo }],
       );
+    });
+
+    // Makes the search doc of a card's row this many characters longer.
+    async function growRow(card: string, chars: number) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set search_doc = search_doc || jsonb_build_object('big', repeat('x', $2::int))
+          where url = $1 and type = 'instance'`,
+        { bind: [card, chars] },
+      );
+    }
+
+    test('a row too large to check is rejected without stopping the job', async function (assert) {
+      await growRow(mango, 16_000_000);
+      let rows = await checkRowsOf(mango, pair);
+      assert.deepEqual(
+        rows.map(({ url, verdict, reason }) => [url, verdict, reason]),
+        [
+          [mango, 'rejected', 'row-too-large'],
+          [pair, 'match', null],
+        ],
+      );
+    });
+
+    test('files whose rows are large are checked in smaller batches', async function (assert) {
+      let batches = () =>
+        batchesToCheck([mango, pair, `${testRealm}person.gts`], {
+          dbAdapter,
+          realmURL: realm.url,
+        });
+      assert.deepEqual(await batches(), [
+        [mango, pair, `${testRealm}person.gts`],
+      ]);
+      await growRow(mango, 3_000_000);
+      await growRow(pair, 3_000_000);
+      assert.deepEqual(await batches(), [
+        [mango],
+        [pair, `${testRealm}person.gts`],
+      ]);
     });
 
     test('a job whose files all have no row completes', async function (assert) {

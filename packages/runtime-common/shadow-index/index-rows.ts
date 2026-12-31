@@ -62,6 +62,8 @@ export interface CommittedIndexRow extends IndexRow {
   // When the pass that wrote the row committed. Null once the ledger has
   // pruned it.
   pass_committed_at: number | null;
+  // Set when the row's documents are past `MAX_ROW_CHARS`. They are null then.
+  is_too_large: boolean;
 }
 
 export type CommittedRows = Partial<Record<RowType, CommittedIndexRow>>;
@@ -90,6 +92,43 @@ function isAnyOf(column: string, values: readonly string[]): Expression {
 
 const numberOrNull = (value: unknown) => (value == null ? null : Number(value));
 
+// How long a row's documents can be, as JSON text, for the row to be checked. A
+// card of 800 bytes can have a search doc of millions of characters, from the
+// cards it links to. Checking one of 14 million takes about 280 MB of heap.
+export const MAX_ROW_CHARS = 16_000_000;
+
+// About how long the documents of the row `i` are as text. Only a value that
+// Postgres stores in more than 2,000 bytes is worth expanding to measure:
+// compression makes the text at most about 90 times that.
+const ROW_CHARS = ['i.search_doc', 'i.pristine_doc']
+  .map(
+    (column) =>
+      `(CASE WHEN pg_column_size(${column}) > 2000 THEN length(${column}::text)
+             ELSE coalesce(pg_column_size(${column}), 0) END)`,
+  )
+  .join(' + ');
+
+// About how long the documents of each file's live rows are together, by URL. A
+// row whose documents are past `MAX_ROW_CHARS` adds nothing, since
+// `readCommittedRows` leaves them out.
+export async function readRowChars(
+  querier: Querier,
+  realmURL: string,
+  urls: readonly string[],
+): Promise<Map<string, number>> {
+  let rows = (await querier([
+    `SELECT url, sum(CASE WHEN chars > ${MAX_ROW_CHARS} THEN 0 ELSE chars END) AS chars
+       FROM (SELECT i.url, ${ROW_CHARS} AS chars FROM boxel_index i
+              WHERE i.is_deleted IS NOT TRUE AND i.type IN ('instance', 'file')
+                AND i.realm_url =`,
+    param(realmURL),
+    'AND',
+    ...isAnyOf('i.url', urls),
+    ') sized GROUP BY url',
+  ] as Expression)) as { url: string; chars: string | number }[];
+  return new Map(rows.map(({ url, chars }) => [url, Number(chars)]));
+}
+
 // The live committed rows of the given files, by URL. A card's file has two.
 export async function readCommittedRows(
   querier: Querier,
@@ -98,12 +137,17 @@ export async function readCommittedRows(
 ): Promise<Map<string, CommittedRows>> {
   let rows = (await querier(
     [
-      `SELECT i.url, i.type, i.pristine_doc, i.search_doc, i.types,
+      `SELECT i.url, i.type, sized.is_too_large,
+              CASE WHEN NOT sized.is_too_large THEN i.pristine_doc END AS pristine_doc,
+              CASE WHEN NOT sized.is_too_large THEN i.search_doc END AS search_doc,
+              i.types,
               i.display_names, i.deps, i.relationship_deps,
               i.source_content_hash, i.has_error, i.error_doc, i.diagnostics,
               i.generation, i.last_modified, i.resource_created_at,
               c.committed_at AS pass_committed_at
        FROM boxel_index i
+       CROSS JOIN LATERAL
+         (SELECT ${ROW_CHARS} > ${MAX_ROW_CHARS} AS is_too_large OFFSET 0) sized
        LEFT JOIN realm_index_commits c
          ON c.realm_url = i.realm_url AND c.pass_id = i.diagnostics->>'passId'
        WHERE i.is_deleted IS NOT TRUE AND i.type IN ('instance', 'file')

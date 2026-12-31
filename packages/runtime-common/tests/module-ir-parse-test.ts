@@ -1,6 +1,6 @@
 import { computeContentHash } from '../content-hash.ts';
 import type { SharedTests } from '../helpers/index.ts';
-import { parseModuleIR } from '../module-ir/parse.ts';
+import { isPastLimit, parseModuleIR } from '../module-ir/parse.ts';
 import type {
   ClassIR,
   FieldIR,
@@ -2541,6 +2541,45 @@ export class Marked extends Mixin(CardDef) {
         ],
       );
     },
+
+  'reads only the imports of a module past the size limit': async (assert) => {
+    let imports = `import { a } from './a';
+import './side-effect';
+export * from "../b";
+const load = () => import('./lazy');
+export class Invoice extends CardDef {}
+`;
+    let small = await parseModuleIR('https://realm/bundle.ts', imports);
+    assert.strictEqual(small.parseError, undefined);
+
+    // One is past the limit by its text. In the other each `!` is a node of
+    // its own that the text doesn't show, so only parsing it tells.
+    for (let [what, filler] of [
+      ['many words', 'f(1);'.repeat(150_000)],
+      ['many operators', '!!!!!!!!a;'.repeat(30_000)],
+    ]) {
+      let ir = await parseModuleIR('https://realm/bundle.ts', imports + filler);
+      assert.true(isPastLimit(ir), what);
+      assert.deepEqual(ir.classes, [], what);
+      assert.deepEqual(ir.loads, small.loads, what);
+    }
+  },
+
+  'reads a module that is large only for the text in it': async (assert) => {
+    let data = 'q83vEjRWeJCrze8SNFZ4kKvN+/'.repeat(100_000);
+    let ir = await parseModuleIR(
+      'https://realm/texture.gts',
+      `import { CardDef } from '@cardstack/base/card-api';
+const texture = '${data}';
+export class Texture extends CardDef {}
+`,
+    );
+    assert.strictEqual(ir.parseError, undefined);
+    assert.deepEqual(
+      ir.classes.map(({ local }) => local),
+      ['Texture'],
+    );
+  },
 
   'gives the same bytes the same IR': async (assert) => {
     for (let [url, source] of [

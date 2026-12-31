@@ -2,7 +2,13 @@ import { parse as babelParse } from '@babel/parser';
 import type { NodePath } from '@babel/traverse';
 import type * as t from '@babel/types';
 
-import { MAX_MODULE_NESTING, nestsDeeperThan } from '../syntax-nesting.ts';
+import {
+  estimatedNodes,
+  hasMoreNodesThan,
+  MAX_MODULE_NESTING,
+  MAX_MODULE_NODES,
+  nestsDeeperThan,
+} from '../syntax-nesting.ts';
 import { getBabelOptions } from '../babel-options.ts';
 import { computeContentHash } from '../content-hash.ts';
 import {
@@ -12,7 +18,7 @@ import {
 import { namesRealmModule } from '../realm-prefixes.ts';
 import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { liftIcon, readIcon } from './icons.ts';
-import { readLoads } from './loads.ts';
+import { readLoads, scanLoads } from './loads.ts';
 import { readClassMembers } from './members.ts';
 import { baseRealmModuleURL, PlatformNames } from './platform-names.ts';
 import {
@@ -67,10 +73,17 @@ class TooDeep extends Error {}
 
 const TOO_DEEP_MESSAGE = `the module nests more than ${MAX_MODULE_NESTING} levels deep`;
 
-// Whether `ir` is of a module nested past `MAX_MODULE_NESTING`, which may be
-// valid code that only the limit keeps from being read.
-export function isNestedTooDeeply(ir: ModuleIR): boolean {
-  return ir.parseError?.message === TOO_DEEP_MESSAGE;
+class TooLarge extends Error {}
+
+const TOO_LARGE_MESSAGE = `the module has more than ${MAX_MODULE_NODES} syntax nodes`;
+
+// Whether `ir` is of a module past `MAX_MODULE_NESTING` or `MAX_MODULE_NODES`,
+// which may be valid code that only the limit keeps from being read.
+export function isPastLimit({ parseError }: ModuleIR): boolean {
+  return (
+    parseError?.message === TOO_DEEP_MESSAGE ||
+    parseError?.message === TOO_LARGE_MESSAGE
+  );
 }
 
 function isStackOverflow(error: unknown): boolean {
@@ -88,10 +101,18 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
   let templates: Templates = new Map();
   let js = source;
   try {
+    // Checked before anything is parsed, then exactly, before the scopes are
+    // tracked, which takes twice the memory the parse did.
+    if (estimatedNodes(source) > MAX_MODULE_NODES) {
+      throw new TooLarge();
+    }
     if (hasTemplates(source)) {
       js = blankTemplates(source, templates);
     }
     let file = parseScript(js);
+    if (hasMoreNodesThan(file, MAX_MODULE_NODES)) {
+      throw new TooLarge();
+    }
     if (nestsDeeperThan(file, MAX_MODULE_NESTING)) {
       throw new TooDeep();
     }
@@ -99,10 +120,15 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
   } catch (error) {
     // Babel runs out of stack only on a module nested far deeper than the
     // limit, so a module past it gets the same parse error on any thread.
-    let parseError =
-      error instanceof TooDeep || isStackOverflow(error)
-        ? { message: TOO_DEEP_MESSAGE, span: { start: 0, end: 0 } }
-        : parseErrorOf(error, source);
+    let isTooLarge = error instanceof TooLarge;
+    let limit = isTooLarge
+      ? TOO_LARGE_MESSAGE
+      : error instanceof TooDeep || isStackOverflow(error)
+        ? TOO_DEEP_MESSAGE
+        : undefined;
+    let parseError = limit
+      ? { message: limit, span: { start: 0, end: 0 } }
+      : parseErrorOf(error, source);
     if (!parseError) {
       // Not a syntax error: the result would depend on the machine rather
       // than the bytes.
@@ -113,7 +139,9 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
       contentHash,
       imports: [],
       exports: [],
-      loads: [],
+      // The browser loads the module, so what it imports is still part of what
+      // the cards that reach it depend on.
+      loads: isTooLarge ? scanLoads(source, hasTemplates(source)) : [],
       classes: [],
       helpers: [],
       built: [],

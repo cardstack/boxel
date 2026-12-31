@@ -107,11 +107,6 @@ export const SHADOW_INDEX_RETENTION_MS = 28 * 24 * 60 * 60 * 1000;
 // URLs recorded per statement, which bounds the statement's bind parameters.
 const RECORD_CHUNK_SIZE = 500;
 
-// Files checked against one snapshot of the index. The snapshot holds a
-// transaction open, and what a check makes is held until all of them are
-// compared.
-const CHECK_CHUNK_SIZE = 50;
-
 // How many of a check's differences its log line lists. Its row has them all.
 const MAX_LOGGED_DIFFERENCES = 20;
 
@@ -489,7 +484,7 @@ async function checkAndRecordRows(
   });
   // Loaded when a job needs it: it brings the module parser, and it can't be
   // evaluated before the package's index, which loads this file.
-  let { checkRows, startReading } =
+  let { batchesToCheck, checkRows, startReading } =
     await import('../shadow-index/check-rows.ts');
   let overHTTP = taskArgs.getReader(fetch, realmURL);
   // Made for each chunk, so that a realm archived while the job runs stops being
@@ -513,7 +508,7 @@ async function checkAndRecordRows(
         error,
       ),
   };
-  let chunks = chunksOf(urls, CHECK_CHUNK_SIZE);
+  let chunks = await batchesToCheck(urls, { dbAdapter, realmURL });
   let nextReads:
     | Promise<{ earlyReads: EarlyReads; isFromDisk: boolean }>
     | undefined;
