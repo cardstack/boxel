@@ -1,5 +1,9 @@
 // Pretui — Select example gallery.
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
+import ChevronDown from '@cardstack/boxel-icons/chevron-down';
+import ChevronUp from '@cardstack/boxel-icons/chevron-up';
+import ChevronsUp from '@cardstack/boxel-icons/chevrons-up';
+import Circle from '@cardstack/boxel-icons/circle';
 import {
   PLACES,
   SUPPLIERS,
@@ -30,6 +34,13 @@ const selPlaceOptions: SelectOption[] = take(SEL, 1, 5, PLACES).map((p) => ({
   value: slugOf(p),
   label: p,
 }));
+const selPriorities: SelectOption[] = [
+  { value: 'urgent', label: 'Urgent', icon: ChevronsUp },
+  { value: 'high', label: 'High', icon: ChevronUp },
+  { value: 'medium', label: 'Medium', icon: Circle },
+  { value: 'low', label: 'Low', icon: ChevronDown },
+  { value: 'none', label: 'No priority' },
+];
 
 const SelectCurrency: TemplateOnlyComponent = <template>
   <Field @label='Settlement currency' as |id|>
@@ -58,6 +69,16 @@ const SelectPlaceholder: TemplateOnlyComponent = <template>
   </Field>
 </template>;
 
+const SelectPriority: TemplateOnlyComponent = <template>
+  <Field @label='Priority' as |id|>
+    <Select
+      @controlId={{id}}
+      @options={{selPriorities}}
+      @defaultValue='medium'
+    />
+  </Field>
+</template>;
+
 export const EXAMPLES_SELECT: Record<string, ExampleSpec[]> = {
   Select: [
     {
@@ -74,6 +95,11 @@ export const EXAMPLES_SELECT: Record<string, ExampleSpec[]> = {
       title: 'Awaiting a choice',
       note: 'Placeholder ink until an origin is picked.',
       component: SelectPlaceholder,
+    },
+    {
+      title: 'Options with icons',
+      note: 'The chosen option keeps its icon on the trigger; an option without one lines up with the rest.',
+      component: SelectPriority,
     },
   ],
 };

@@ -5,7 +5,7 @@ Choose one value from a known list. Use it when the options are enumerable and t
 ## The contract
 
 ```
-@options: { value, label, meta?, glyph? }[]   (required; meta is a muted second part after the label, such as an address that tells two same-named options apart; glyph is a decorative character before the label, such as a flag; search and typeahead match the label alone)
+@options: { value, label, meta?, glyph?, icon? }[]   (required; meta is a muted second part after the label, such as an address that tells two same-named options apart; glyph is a decorative character before the label, such as a flag; icon is a decorative icon component before the label; search and typeahead match the label alone)
 @value?, @defaultValue?, @placeholder? (default 'Select…'), @disabled?, @controlId?
 @searchEnabled?   (a search box above the list, focused on open, that password managers leave alone)
 @label?, @labelledBy?   (the trigger's accessible name)
@@ -22,6 +22,8 @@ Choose one value from a known list. Use it when the options are enumerable and t
 
 **A glyph leads the label without joining it.** An option's `glyph` (a flag, an emoji) is drawn before its label on the trigger and in the list, and hidden from assistive technology. It plays no part in matching: the search and the trigger's typeahead read the label, so typing "P" still finds "🇵🇹 Portugal". This is Radix's and React Aria's `textValue` split, between what a row shows and what typeahead reads, kept to the one case data can express.
 
+**An icon leads the label the same way.** An option's `icon` is a component, such as one from `@cardstack/boxel-icons`, the type `IconButton` and `SegmentedControl` options take. Select draws it at 1rem before the label, on the trigger and in the list, and hides it from assistive technology, so it adds nothing to the option's name. Pass the component and nothing else: Select sets its size and color. In a list where only some options have one, the others leave its room, so the labels line up. An option takes an `icon` or a `glyph`; use `glyph` for a character, such as a flag.
+
 ## Prior art
 
 **Radix `Select`** composes `Root/Trigger/Value/Portal/Content/Item/ItemText/ItemIndicator` and is famously strict about `value`/`onValueChange` being strings. **Web Awesome `wa-select`** takes `<wa-option>` children, supports `multiple`, `clearable`, `with-label`/`hint`, and participates in native form validation. **React Spectrum `Picker`** uses a collection API (`items` + render function) and `selectedKey`/`onSelectionChange`.
@@ -32,7 +34,7 @@ Pretui's most consequential departure is under the hood: **it rides boxel-ui's `
 
 **Inside a Dialog, Drawer, CommandPalette or EditInPlace editor the list renders in place.** A modal `<dialog>` makes everything outside it inert, the wormhole included, and an editor that commits on blur reads focus moving into the wormhole as leaving. Each of those provides the `pretui-popups-in-place` context, and Select reads it when it is created and passes `@renderInPlace`: ember-basic-dropdown reads that argument only once, at creation, so it cannot come from where the Select later finds itself in the DOM. In place the list takes the theme through the cascade and scrolls with its trigger; a long list scrolls its container instead of floating over its edge. Pressing inside the list keeps focus where it was, and choosing leaves focus on the trigger, so an editor around the Select never reads a pick as leaving.
 
-An option's glyph sits a word space before its label and takes the row's color and type.
+An option's glyph sits a word space before its label and takes the row's color and type. An option's icon takes the row's color too, so it turns with the label on the selected row, and centers on the label's first line when the text wraps or has a `meta` under it.
 
 The selected row is a `--primary` fill; its text and checkmark are `--primary-foreground`. The trigger's 1px `--input` border sits inside its 1.75rem box, as on Input, and focus lays a 2px `--ring` outline over it; on hover the border pulls toward `--foreground`, strengthening in both schemes like a Button's edge. Its corners are the theme radius less 0.125rem, the same as Button and Input.
 
@@ -64,7 +66,7 @@ On touch screens (`pointer: coarse`) the trigger, its placeholder, the options a
 
 The options and the search box take the trigger's font size and line height, so setting `--boxel-select-trigger-font-size` and `--boxel-select-trigger-line-height` (or `--pretui-field-font-size`) on your class resizes all three. Select copies them onto the list each time it opens. On touch screens the search box stays at 16px or more whatever the trigger's size.
 
-BoxelSelect has no knobs for the dropdown's type or row metrics, and the wormhole is outside Select's subtree, so a hidden marker Select renders inside the list gives the list its scope attribute, and Select restyles it with plain scoped rules (`:deep()` for boxel-ui's option rows). Those survive every compiler of the module, the realm's included, which refuses `:global()`, and no unscoped `<style>` is needed, which a policy that refuses inline style would block: the options and search box take the trigger's type, inline padding and height, the search box takes the trigger's hairline and focus ring and an icon inset, and on touch screens the option rows grow as Autocomplete's do. The trigger's height, hairline, placeholder color and caret color have no knob (BoxelSelect's `--boxel-select-placeholder-color` never reaches its placeholder), so `:deep()` rules set them. All of these sit in `@layer PretComponent`, which outranks BoxelSelect's layers.
+BoxelSelect has no knobs for the dropdown's type or row metrics, and the wormhole is outside Select's subtree, so a hidden marker Select renders inside the list gives the list its scope attribute, and Select restyles it with plain scoped rules (`:deep()` for boxel-ui's option rows). Those survive every compiler of the module, the realm's included, which refuses `:global()`, and no unscoped `<style>` is needed, which a policy that refuses inline style would block: the options and search box take the trigger's type, inline padding and height, the search box takes the trigger's hairline and focus ring and an icon inset, the selected row's check ends at the row's padding, and on touch screens the option rows grow as Autocomplete's do. The trigger's height, hairline, placeholder color and caret color have no knob (BoxelSelect's `--boxel-select-placeholder-color` never reaches its placeholder), so `:deep()` rules set them. All of these sit in `@layer PretComponent`, which outranks BoxelSelect's layers.
 
 ## React ecosystem
 
