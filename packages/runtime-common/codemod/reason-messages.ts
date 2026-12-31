@@ -49,9 +49,9 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
   'options-not-literal':
     "This field's options come from a variable or a spread. Write them out here as an object literal.",
   'unknown-option':
-    'This field has an option that does nothing. Remove it. Settings for how a field is edited or shown go in `configuration`.',
+    'This field has an option that does nothing, or `ownRealm` beside a `computeVia` or `query`. Remove it. Settings for how a field is edited or shown go in `configuration`.',
   'non-literal-option':
-    "This field's `searchable`, `query`, `description` or `eager` isn't written out as one literal, or its `searchable` is false. Write the whole value here, with no constant, call, spread or `+`, or leave the option out. In a query, a `'$this.<path>'` string reads one of the card's own fields.",
+    "This field's `searchable`, `query`, `description`, `eager` or `ownRealm` isn't written out as one literal, or its `searchable` or `ownRealm` is false. Write the whole value here, with no constant, call, spread or `+`, or leave the option out. In a query, a `'$this.<path>'` string reads one of the card's own fields.",
   'non-literal-display-name':
     'This displayName is computed. Write the whole name as one string literal. For an enumField, also write its second argument out as an object literal with no spread.',
   'non-literal-icon':
@@ -124,7 +124,7 @@ const TRANSLATOR_MESSAGES: Record<
   'has-parameters':
     "This computed field's function declares parameters, and it is called with none. Remove them, and read the card's fields in a BXL formula.",
   'this-escape':
-    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`, and for the name of its realm, `realmName`.",
+    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`. For the name of its realm, or another setting in `realm.json`, add a link to the realm's config, `@field realmConfig = linksTo(() => RealmConfig, { ownRealm: true })`, and read `.realmConfig.cardInfo.name`.",
   'computed-member':
     "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':

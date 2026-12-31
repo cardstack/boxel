@@ -456,7 +456,9 @@ export async function openCodemodRealm(
     import('../codemod/convert-realm.ts'),
     import('../node-definitions/node-definitions.ts'),
   ]);
-  let modules = new RealmModules(taskArgs, MAX_CACHED_IRS);
+  let modules = new RealmModules(taskArgs, {
+    maxCachedIRs: MAX_CACHED_IRS,
+  });
   let limit = limiter(MAX_CONCURRENT_READS);
   let paths = new RealmPaths(new URL(realmURL));
   // The URL of each realm a module was read from, by the realm's identifier.

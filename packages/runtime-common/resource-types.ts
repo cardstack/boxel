@@ -269,6 +269,11 @@ export interface IconResource {
     // `<module>/<name>` the `id` encodes, so consumers needn't re-parse it.
     codeRef: ResolvedCodeRef;
   };
+  // Present when the icon is the one stored for the definition rather than the
+  // row's own. `version` changes exactly when the markup does, and the
+  // card+html validator names it, because storing an icon moves neither of the
+  // entry's generations.
+  meta?: { version: string };
 }
 
 // The synthesized rendering-selection query bound on an `entry` (the
@@ -314,7 +319,7 @@ export interface EntryResource {
       };
     };
     // The result's card-type icon, deduped across entries of the same type.
-    // Present whenever the row carries an `icon_html`; reached here (not on
+    // Present whenever the type has an icon; reached here (not on
     // `html`) so item-only / no-HTML rows resolve it too.
     icon?: {
       data: { type: typeof IconResourceType; id: string };

@@ -87,6 +87,13 @@ describe('boxel realm publish CLI flags', () => {
     expect(parsePublishFlags(['--force']).capturedOpts!.force).toBe(true);
   });
 
+  it('--overwrite-edits sets opts.overwriteEdits; otherwise it is undefined', () => {
+    expect(parsePublishFlags([]).capturedOpts!.overwriteEdits).toBeUndefined();
+    expect(
+      parsePublishFlags(['--overwrite-edits']).capturedOpts!.overwriteEdits,
+    ).toBe(true);
+  });
+
   it('--json sets opts.json', () => {
     expect(parsePublishFlags([]).capturedOpts!.json).toBeUndefined();
     expect(parsePublishFlags(['--json']).capturedOpts!.json).toBe(true);
@@ -100,6 +107,7 @@ describe('publishCliOptsToOptions translation', () => {
       timeoutMs: undefined,
       republish: true,
       force: false,
+      overwriteEdits: false,
     });
   });
 

@@ -780,6 +780,11 @@ export class CheckpointManager {
         [...CheckpointManager.gitConfigArgs, ...args],
         {
           cwd: repoDir,
+          // A terminal sends Ctrl+C to its whole foreground process group. In
+          // a group of its own, git isn't interrupted along with the CLI, so a
+          // watch that is stopping can finish its checkpoint. On Windows
+          // `detached` would open a console window instead.
+          detached: process.platform !== 'win32',
         },
       );
 

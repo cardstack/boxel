@@ -1811,6 +1811,33 @@ export class Team extends CardDef {
     assert.deepEqual(ir.unread, []);
   },
 
+  "reads ownRealm on a linksTo, and not beside another option that decides the link's target":
+    async (assert) => {
+      let source = `import { CardDef, field, linksTo, linksToMany } from '@cardstack/base/card-api';
+import { RealmConfig } from '@cardstack/base/realm-config';
+
+export class Office extends CardDef {
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+  @field queried = linksTo(() => RealmConfig, { ownRealm: true, query: { page: { size: 1 } } });
+  @field many = linksToMany(() => RealmConfig, { ownRealm: true });
+  @field off = linksTo(() => RealmConfig, { ownRealm: false });
+}
+`;
+      let ir = await parseModuleIR('https://realm/office.gts', source);
+      let [realmConfig, queried, many, off] = ir.classes[0].fields;
+      assert.deepEqual(realmConfig.options, { ownRealm: true });
+      assert.deepEqual(realmConfig.unknownOptions, []);
+      assert.deepEqual(queried.options, { query: { page: { size: 1 } } });
+      assert.strictEqual(queried.unknownOptions.length, 1);
+      assert.deepEqual(many.options, {});
+      assert.strictEqual(many.unknownOptions.length, 1);
+      assert.deepEqual(off.options, {});
+      assert.deepEqual(
+        ir.unread.map(({ reason }) => reason),
+        ['unknown-option', 'unknown-option', 'non-literal-option'],
+      );
+    },
+
   'reads the formula forms by their import bindings': async (assert) => {
     let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
 import { bxl as b, fx as formula, jq } from '@cardstack/bxl';

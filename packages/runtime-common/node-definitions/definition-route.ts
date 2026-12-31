@@ -442,7 +442,7 @@ function edgesFrom(definition: ResolvedDefinition, reads: Reads): Edge[] {
         },
         reads: inside,
       });
-    } else if (!field.isComputed && !query) {
+    } else if ((!field.isComputed || field.ownRealm) && !query) {
       edges.push({
         step: { by: 'stored-link', field: name, definition: fieldOrCard },
         reads: { kind: 'kind' },

@@ -126,6 +126,8 @@ export interface FieldIR {
     query?: JsonLike;
     description?: string;
     eager?: boolean;
+    // On a `linksTo`: the link's target is the card's own realm's `realm.json`.
+    ownRealm?: true;
   };
   // Keys outside the supported options; `configuration` is not recorded.
   unknownOptions: Unread[];

@@ -485,7 +485,6 @@ value the path reached. Each one is deterministic and allowed in `derive`:
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------- |
 | `cardDisplayName()`                            | The display name of the card's type, or of a field value's field type                           | `this.constructor.displayName`              |
 | `cardMeta("lastModified")`, `cardMeta()`       | When the card last changed, in seconds, or `{ lastModified }`; any other key is an error        | `getCardMeta(this, 'lastModified')`         |
-| `realmName()`                                  | The name of the realm the card is in, as its `realm.json` gives it                              | `this[realmInfo]?.name`                     |
 | `resolveURL(ref)`, `resolveURL(ref, base)`     | `ref` resolved against the card's id, or a field value's location, or `base`                    | `new URL(ref, this[relativeTo])`            |
 | `formatNumber(n)`, `formatNumber(n, decimals)` | `n` as `toLocaleString('en-US')` writes it, whatever the host's locale                          | `n.toLocaleString()`                        |
 | `markdownText(s)`                              | The text a reader sees in a Markdown body, on one line, with links, escapes and markup resolved | Stripping Markdown with regular expressions |
@@ -495,26 +494,22 @@ IF(LEN(TRIM(Title)) > 0, Title, "Untitled " & cardDisplayName())
 resolveURL(LogoURL)
 words(markdownText(Body))
 Customer | cardDisplayName()
-realmName() & " contacts"
 ```
 
 Write them with parentheses: with them, any casing calls the builtin, but a
 bare PascalCase `CardDisplayName` in readable syntax is a field label and
 reads as `null`. `cardMeta` reads only `lastModified`: the realm fills in
 its other metadata after indexing or when it serves the card, so a computed
-field that stored it would disagree with the live card. `realmName()` is the
-one thing a formula can read of a realm's settings. A card whose computed
-field calls it, itself or through another computed field, depends on that
-`realm.json`, so renaming the realm indexes the card again, and leaves the
-realm's other cards alone. After a path it names the realm of the card the
-path reached, `Customer | realmName()`. When that is another realm, renaming
-it doesn't index this card again, as no change in another realm does. A
-prefix-form `ref`
+field that stored it would disagree with the live card. A formula
+reads its realm's settings, such as its name, through a link on the card,
+`@field realmConfig = linksTo(() => RealmConfig, { ownRealm: true })`: see
+[Card definition syntax](../../docs/card-definition-syntax.md#own-realm-links).
+A prefix-form `ref`
 (`@scope/name/…`) is already absolute, and against a prefix-form base a
 reference resolves inside that realm, `$REALM/…` from its root. A
 value that isn't a card or field value has no type, metadata or location,
 so these read as `null` there, as does a relative reference with nothing to
-resolve against, and `realmName()` of a field value.
+resolve against.
 
 ### Linked cards, cycles, and bounded references
 

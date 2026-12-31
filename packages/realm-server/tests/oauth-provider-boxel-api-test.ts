@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { randomBytes } from 'node:crypto';
 import { basename, join } from 'path';
+import { readFileSync, writeFileSync } from 'node:fs';
 import fsExtra from 'fs-extra';
 import { dirSync } from 'tmp';
 
@@ -69,8 +70,14 @@ import { oauthEvents } from './helpers/oauth-provider-events.ts';
 import {
   boxelApiResource,
   buildRegistry,
+  MCP_ROUTE_NAME,
+  OAUTH_SIGN_IN_TOKEN_ROUTE_NAME,
   type OAuthRoute,
 } from '../lib/oauth-provider/registry.ts';
+import { describeRoutes, routeNameOf } from '../lib/route-guards.ts';
+import type Router from '@koa/router';
+import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
+import { SCOPED_CSS_SERVING_PREFIX } from '@cardstack/runtime-common/scoped-css';
 import {
   registerListUser,
   setWorkspaceListOf,
@@ -512,6 +519,7 @@ module(basename(import.meta.filename), function (hooks) {
         ['get', '/_secure-window/realms'],
         // Minting a token.
         ['post', '/_realm-auth'],
+        ['post', '/_editable-published-realms'],
         // Connecting other services.
         ['get', '/_oauth/clients'],
         ['post', '/_oauth/connections'],
@@ -1592,35 +1600,67 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  // Every route the routers register, under the name it is declared by: a
+  // realm route's descriptor's, a server route's tag (`nameRoute`). The hashed
+  // stylesheet serve dispatches on its path and has no route a scope can name.
+  type RegisteredRoute = OAuthRoute & { path: string; at: string };
+
+  function registeredRoutes(): RegisteredRoute[] {
+    let routes: RegisteredRoute[] = [];
+    for (let middleware of started!.app.middleware) {
+      let router = (middleware as { router?: Router }).router;
+      for (let layer of router?.stack ?? []) {
+        for (let method of layer.methods) {
+          let name = routeNameOf({
+            method,
+            _matchedRoute: layer.path,
+            matched: [layer],
+          });
+          if (name) {
+            let path = String(layer.path);
+            routes.push({ on: 'server', name, path, at: `${method} ${path}` });
+          }
+        }
+      }
+    }
+    for (let {
+      method,
+      mimeType,
+      path,
+      descriptor,
+    } of started!.realm.routeDescriptions()) {
+      if (path !== `/${SCOPED_CSS_SERVING_PREFIX}*`) {
+        routes.push({
+          on: 'realm',
+          name: descriptor.name,
+          path,
+          at: `${method} ${mimeType} ${path}`,
+        });
+      }
+    }
+    return routes;
+  }
+
+  function registeredAs(routes: RegisteredRoute[], route: OAuthRoute) {
+    return routes.filter(
+      ({ on, name }) => on === route.on && name === route.name,
+    );
+  }
+
   module('the Boxel API’s route map', function () {
     test('names only routes the routers register, and none it must never map', async function (assert) {
       let resource = boxelApiResource(
         buildRegistry(OAUTH_TEST_ISSUER),
         OAUTH_TEST_ISSUER,
       );
-      let serverRoutes = new Set<string>();
-      for (let middleware of started!.app.middleware) {
-        let router = (middleware as { router?: { stack: unknown[] } }).router;
-        for (let layer of (router?.stack ?? []) as {
-          path: string;
-          methods: string[];
-        }[]) {
-          for (let method of layer.methods) {
-            serverRoutes.add(`${method} ${layer.path}`);
-          }
-        }
-      }
-      let realmRoutes = new Set(
-        started!.realm
-          .routeDescriptions()
-          .map(({ method, mimeType, path }) => `${method} ${mimeType} ${path}`),
-      );
+      let routes = registeredRoutes();
       let forbidden = [
         /^\/_session$/,
         /^\/_permissions$/,
         /^\/_sign-capture-urls$/,
         /^\/_server-session$/,
         /^\/_realm-auth$/,
+        /^\/_editable-published-realms$/,
         /^\/_delegate-session$/,
         /^\/_diagnostic-render-token$/,
         /^\/_(user-keys|key-|user-key-grants|system-keys|data-keys|platform-)/,
@@ -1632,26 +1672,24 @@ module(basename(import.meta.filename), function (hooks) {
         assert.strictEqual(
           scope.routes.some(
             (route) =>
-              route.on === 'server' && route.path === '/_oauth-sign-in-token',
+              route.on === 'server' &&
+              route.name === OAUTH_SIGN_IN_TOKEN_ROUTE_NAME,
           ),
           scope.name === 'boxel:sign-in-as-you',
           `${scope.name}: only boxel:sign-in-as-you maps the sign-in route`,
         );
         for (let route of scope.routes) {
-          let named =
-            route.on === 'server'
-              ? `${route.method} ${route.path}`
-              : `${route.method} ${route.mimeType} ${route.path}`;
+          let registered = registeredAs(routes, route);
           assert.true(
-            route.on === 'server'
-              ? serverRoutes.has(named)
-              : realmRoutes.has(named),
-            `${scope.name}: ${route.on} route ${named} is registered`,
+            registered.length > 0,
+            `${scope.name}: ${route.on} route ${route.name} is registered`,
           );
-          assert.false(
-            forbidden.some((pattern) => pattern.test(route.path)),
-            `${scope.name}: ${named} is not one a scope may map`,
-          );
+          for (let { at, path } of registered) {
+            assert.false(
+              forbidden.some((pattern) => pattern.test(path)),
+              `${scope.name}: ${route.name} (${at}) is not one a scope may map`,
+            );
+          }
         }
       }
     });
@@ -1665,43 +1703,116 @@ module(basename(import.meta.filename), function (hooks) {
         registry,
         OAUTH_TEST_ISSUER,
       ).scopes.find(({ name }) => name === 'boxel:read');
-      let named = (route: OAuthRoute) =>
-        route.on === 'server'
-          ? `${route.method} ${route.path}`
-          : `${route.method} ${route.mimeType} ${route.path}`;
+      let named = (route: OAuthRoute) => `${route.on} ${route.name}`;
       let reads = new Set(boxelApiRead!.routes.map(named));
-      let realmRoutes = new Set(
-        started!.realm
-          .routeDescriptions()
-          .map(({ method, mimeType, path }) => `${method} ${mimeType} ${path}`),
-      );
+      let routes = registeredRoutes();
       assert.ok(mcp, 'the registry declares /mcp');
       for (let scope of mcp!.scopes) {
         assert.true(
           scope.routes.some(
-            (route) =>
-              route.on === 'server' &&
-              route.method === 'POST' &&
-              route.path === '/mcp',
+            (route) => route.on === 'server' && route.name === MCP_ROUTE_NAME,
           ),
           `${scope.name}: maps POST /mcp`,
         );
         for (let route of scope.routes) {
-          if (route.on === 'server' && route.path === '/mcp') {
+          assert.true(
+            registeredAs(routes, route).length > 0,
+            `${scope.name}: ${named(route)} is registered`,
+          );
+          if (route.on === 'server' && route.name === MCP_ROUTE_NAME) {
             continue;
           }
           assert.true(
             reads.has(named(route)),
             `${scope.name}: ${named(route)} is one the Boxel API's boxel:read maps`,
           );
-          if (route.on === 'realm') {
-            assert.true(
-              realmRoutes.has(named(route)),
-              `${scope.name}: realm route ${named(route)} is registered`,
-            );
+        }
+      }
+    });
+  });
+
+  // What each scope admits a token to, as the registered routes it reaches:
+  // a change to a route map, or to the names routes are registered under,
+  // shows up here as the routes a scope gains or loses. Record the list with
+  // `OAUTH_ROUTE_REACH_RECORD=1` after a deliberate change, and review its
+  // diff.
+  module('the routes each scope reaches', function () {
+    // A guard reads a route's name from the first route registered for the
+    // request's method and the path the router matched (`routeNameOf`), so
+    // two routes registered for both would share the first one's name.
+    // A scope admits every route registered under a name it maps, so a route
+    // that takes a mapped name must be checked as the others under it are.
+    test('come by server routes that share a name only behind the same guards', async function (assert) {
+      let guardsByName = new Map<string, Set<string>>();
+      for (let middleware of started!.app.middleware) {
+        let router = (middleware as { router?: Router }).router;
+        if (!router) {
+          continue;
+        }
+        for (let route of describeRoutes(router)) {
+          if (!route.name) {
+            continue;
+          }
+          let guards = guardsByName.get(route.name.name) ?? new Set();
+          guards.add(JSON.stringify(route.guards));
+          guardsByName.set(route.name.name, guards);
+        }
+      }
+      for (let [name, guards] of guardsByName) {
+        assert.strictEqual(
+          guards.size,
+          1,
+          `${name}: one guard chain (${[...guards].join(' vs ')})`,
+        );
+      }
+    });
+
+    test('come by one server route for each method and path', async function (assert) {
+      let registered = new Map<string, unknown>();
+      let shared: string[] = [];
+      for (let middleware of started!.app.middleware) {
+        let router = (middleware as { router?: Router }).router;
+        for (let layer of router?.stack ?? []) {
+          for (let method of new Set(layer.methods)) {
+            let at = `${method} ${String(layer.path)}`;
+            if (registered.has(at) && registered.get(at) !== layer) {
+              shared.push(at);
+            }
+            registered.set(at, layer);
           }
         }
       }
+      assert.deepEqual(shared, []);
+    });
+
+    test('are the ones recorded', async function (assert) {
+      let routes = registeredRoutes();
+      let reach: Record<string, Record<string, string[]>> = {};
+      for (let resource of buildRegistry(OAUTH_TEST_ISSUER)) {
+        let scopes: Record<string, string[]> = {};
+        for (let scope of resource.scopes) {
+          scopes[scope.name] = [
+            ...new Set(
+              routes
+                .filter(
+                  (route) =>
+                    admitsRoute(
+                      resource.scopes,
+                      { scopes: [scope.name] },
+                      route,
+                    ).admitted,
+                )
+                .map(({ on, at, name }) => `${on} ${at} :: ${name}`),
+            ),
+          ].sort();
+        }
+        reach[new URL(resource.id).pathname] = scopes;
+      }
+      let file = join(import.meta.dirname, 'oauth-provider-route-reach.json');
+      if (process.env.OAUTH_ROUTE_REACH_RECORD === '1') {
+        writeFileSync(file, `${JSON.stringify(reach, null, 2)}\n`);
+      }
+      assert.deepEqual(reach, JSON.parse(readFileSync(file, 'utf8')));
     });
   });
 

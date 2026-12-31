@@ -361,6 +361,29 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a cached entry expires ttlMs after its query started, however long the query took', async function (assert) {
+      let now = 0;
+      let { adapter, queriedHosts, hold } = fakeAdapter();
+      let resolver = new HostURLResolver(adapter, {
+        ttlMs: 1000,
+        now: () => now,
+      });
+
+      let release = hold();
+      let inFlight = resolver.resolve(url('a.example.test'));
+      now = 900;
+      release();
+      await inFlight;
+
+      now = 1001;
+      await resolver.resolve(url('a.example.test'));
+      assert.deepEqual(
+        queriedHosts,
+        ['a.example.test', 'a.example.test'],
+        'the slow read is not trusted past ttlMs from its start',
+      );
+    });
+
     test('a host forgotten while its query runs is not cached', async function (assert) {
       let { adapter, queriedHosts, hold } = fakeAdapter();
       let resolver = new HostURLResolver(adapter);

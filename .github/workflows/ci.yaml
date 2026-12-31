@@ -167,12 +167,15 @@ jobs:
             # The package's modules import no workspace package. Its docs
             # suite reads the boxel-skills release the marketplace pins,
             # through boxel-cli's script, so moving the pin runs it. A change
-            # that adds an import updates this list (ADR 053 §1.5).
+            # that adds an import updates this list (ADR 053 §1.5). The docs
+            # suite also reads the runner's calls from the host's
+            # `METHOD_REACH`, so a new runner call runs it.
             mcp-server:
               - *shared
               - 'packages/mcp-server/**'
               - '.claude-plugin/marketplace.json'
               - 'packages/boxel-cli/scripts/boxel-skills.mts'
+              - 'packages/host/app/lib/realm-runner/surfaces.ts'
             eslint-plugin-boxel:
               - *shared
               - 'packages/eslint-plugin-boxel/**'
@@ -294,6 +297,9 @@ jobs:
               # is installable), so a pin-only change has to run that suite.
               - '.claude-plugin/marketplace.json'
               - '.agents/plugins/marketplace.json'
+              # The call map's suite reads the runner's calls from the host's
+              # `METHOD_REACH`, so a new runner call runs it.
+              - 'packages/host/app/lib/realm-runner/surfaces.ts'
               # boxel-cli bundles these packages' source for `boxel parse`.
               - 'packages/glimmer-motion/**'
               - 'packages/choreo/**'

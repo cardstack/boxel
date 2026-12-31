@@ -329,6 +329,7 @@ async function search(
         unshareableFormats,
         // One whom only the realm's policy admits is sent only the linked
         // cards they may read (ADR 062 §1.5).
+        ...(policyScope ? { withholdOwnRealmConfig: true as const } : {}),
         ...(policyScope && clearance.anonymousCaller
           ? { anonymousVisitor: clearance.anonymousCaller }
           : {}),

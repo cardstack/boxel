@@ -18,13 +18,6 @@ versions may change syntax behavior until `1.0.0`.
   JavaScript reads a value the pass doesn't have. Any other formula reads
   `null`, as before.
 
-- **`realmName()`.** A card-input builtin that gives the name of the realm the
-  card is in, or, after a path, of the card the path reached. It reads
-  card-api's `[realmInfo]`, which makes the card depend on its realm's
-  `realm.json`. `createLinkedEvaluationPass` answers it from the reader's
-  optional `readRealm(cardId)`, and lists the `source` it returns in
-  `cardsRead`.
-
 - **`analyzeBxlFormula`.** Takes a formula's source and mode (`tag`, `fx` or
   `jq`), its `with` helpers' sources and the labels it compiles with, and returns
   the dotted field paths it reads, directly or through its helpers'

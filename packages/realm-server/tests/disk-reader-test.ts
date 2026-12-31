@@ -248,7 +248,9 @@ module(basename(import.meta.filename), function (hooks) {
     let stalledCalls = Array.from({ length: fileOperationLimit }, () =>
       limitFileOperation(() => stall.promise),
     );
-    let clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let clock = sinon.useFakeTimers({
+      toFake: ['setInterval', 'clearInterval'],
+    });
     try {
       let refused = assert.rejects(
         disk.readFile(note),

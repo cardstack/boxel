@@ -163,6 +163,8 @@ async function readDocument(
     ...(opts.onCrossRealmLinkWithheld
       ? { onCrossRealmLinkWithheld: opts.onCrossRealmLinkWithheld }
       : {}),
+    // A caller only the realm's policy admits may not read its config.
+    ...(scope.coarseDeclined === 'all' ? { withholdOwnRealmConfig: true } : {}),
   });
   if (result === undefined) {
     // A path with no instance row may still hold bytes: a file asked for as

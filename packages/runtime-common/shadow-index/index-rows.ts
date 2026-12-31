@@ -26,6 +26,7 @@ import {
   type IndexVisitRenderResult,
 } from '../index-runner/visit-file.ts';
 import type { DefinitionCacheEntries } from '../definition-lookup.ts';
+import type { IndexedModule } from '../node-definitions/node-definitions.ts';
 import { isScopedCSSRequest } from '../scoped-css.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 
@@ -158,30 +159,39 @@ export async function readGenerations(
   );
 }
 
-// The content hashes that modules were last indexed with, by the URL given, which
-// has no extension. One that no realm here has indexed is left out.
-export async function readModuleHashes(
+// The files that modules were last indexed from, by the URL given, which has no
+// extension. One that no realm here has indexed is left out.
+export async function readIndexedModules(
   querier: Querier,
   modules: readonly string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, IndexedModule[]>> {
   if (modules.length === 0) {
     return new Map();
   }
+  // An error row keeps the hash of an older version.
   let rows = (await querier([
-    `SELECT url, file_alias, search_doc->>'contentHash' AS hash FROM boxel_index
-     WHERE is_deleted IS NOT TRUE AND type = 'file' AND`,
+    `SELECT url, file_alias,
+            CASE WHEN has_error THEN NULL
+                 ELSE search_doc->>'contentHash' END AS hash
+       FROM boxel_index
+      WHERE is_deleted IS NOT TRUE AND type = 'file' AND`,
     ...isAnyOf('file_alias', modules),
   ] as Expression)) as {
     url: string;
     file_alias: string;
     hash: string | null;
   }[];
-  return new Map(
+  let found = new Map<string, IndexedModule[]>();
+  for (let { url, file_alias, hash } of rows) {
     // `person.json` has the alias `person.gts` has.
-    rows.flatMap(({ url, file_alias, hash }) =>
-      hash && hasExecutableExtension(url) ? [[file_alias, hash]] : [],
-    ),
-  );
+    if (hasExecutableExtension(url)) {
+      found.set(file_alias, [
+        ...(found.get(file_alias) ?? []),
+        { url, contentHash: hash },
+      ]);
+    }
+  }
+  return found;
 }
 
 // Reads what the worker's bookkeeping looks up while it makes an entry from the

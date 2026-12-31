@@ -134,6 +134,7 @@ export class Alert extends Component<AlertSignature> {
           color: var(--foreground);
           box-shadow: 0 0 0 1px color-mix(in oklch, var(--pretui-alert-hue) 25%, var(--border));
           font-size: var(--boxel-font-size-xs);
+          overflow-wrap: break-word;
         }
         /* one line tall, so the glyph centers on the first line of a wrapped
            title */

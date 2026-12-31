@@ -516,6 +516,7 @@ function postureOf(description: DispatchDescription): string {
         : ['PUT', 'PATCH', 'POST', 'DELETE'].includes(description.method)
           ? 'write'
           : 'read';
+  let { posture } = description.descriptor;
   let flags: string[] = (
     [
       'consumesCoarseOutcome',
@@ -529,18 +530,18 @@ function postureOf(description: DispatchDescription): string {
       'admitsOnlyOwnWriteReports',
       'vouchesSession',
     ] as const
-  ).filter((flag) => description[flag]);
+  ).filter((flag) => posture[flag]);
   // Which runs a route only a run may call admits.
-  if (description.admitsOnlyRuns) {
-    flags.push(`admitsOnlyRuns ${description.admitsOnlyRuns.from}`);
+  if (posture.admitsOnlyRuns) {
+    flags.push(`admitsOnlyRuns ${posture.admitsOnlyRuns.from}`);
   }
   // What a route admits a caller who isn't signed in for, in full: routes that
   // differ only in that are different postures.
-  if (description.anonymous) {
-    flags.push(`anonymous ${JSON.stringify(description.anonymous)}`);
+  if (posture.anonymous) {
+    flags.push(`anonymous ${JSON.stringify(posture.anonymous)}`);
   }
-  if (description.headAsksRead) {
-    flags.push(`headAsksRead ${JSON.stringify(description.headAsksRead)}`);
+  if (posture.headAsksRead) {
+    flags.push(`headAsksRead ${JSON.stringify(posture.headAsksRead)}`);
   }
   return `${level}: ${flags.join(', ') || 'no options'}`;
 }

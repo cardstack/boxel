@@ -113,13 +113,21 @@ its scopes, what consent says for each, the kinds of client it accepts
 MUST be the issuer followed by the resource's path, with no trailing slash.
 
 A controller MUST refuse an OAuth token on a route its entry doesn't map to
-one of the token's scopes, so a route added later refuses OAuth tokens until
-an entry maps it. An entry MUST name a route as its router registers it: by
-method and path pattern, and in the realm by MIME type too. A controller MUST
-match the route its router selected for the request, after any method
-override, and never the request's URL against an entry. An entry MUST NOT
-name a method or path pattern that no route is registered with. The realm
-server MUST hand each realm the part of the map that names realm routes,
+one of the token's scopes, so a route added later under a name of its own
+refuses OAuth tokens until an entry maps it. A route registered under a name
+an entry already maps is admitted with it, so a test MUST list every
+registered route each scope reaches, and a change to that list MUST be
+reviewed with the change that causes it. An entry MUST name a route by the name its router
+registers it under, and say whether the realm or the realm server registers
+it: a route that serves a procedure by its descriptor's name (ADR 055 §1.2),
+and any other route by the name it is declared with. A controller MUST match
+the name of the route its router selected for the request, after any method
+override, and never the request's URL against an entry. A variant of a route
+that answers some of its paths MUST answer under the name of the route that
+carries it. A route registered for every method MAY carry its name for only
+the methods its call answers; on any other method it has no name, and no
+entry admits it. An entry MUST NOT name a route that no router registers. The
+realm server MUST hand each realm the part of the map that names realm routes,
 since the realm can't read the registry. The check against the map MUST be
 one shared function, which each controller calls right after the lookup, and
 besides the map it MUST take only the verified caller and the route its
@@ -465,10 +473,15 @@ method would fail both ways: `_capabilities` is a `POST` that only reads, a
 a signed URL. An entry names the route its router selected, not a pattern
 over URLs, because realm routes share paths: every card document is read
 through one pattern, and a URL pattern broad enough for card paths would also
-match `_sign-capture-urls`. The check reads only who is calling and which
-route was selected, never how the credential arrived, so how a token reached
-the server can't change what it admits, and one shared function keeps the
-check in one place.
+match `_sign-capture-urls`. It names the route by its descriptor's name rather
+than its method, MIME type and path, because the name says what the call does
+whichever registration reached it: one name covers the operations read in both
+media types it is served in, a search by `GET` and by `QUERY`, and a capture at
+each of its paths, so a scope can't admit one registration and miss another,
+and a route's path can change without its scopes changing. The check reads
+only who is calling and which route was selected, never how the credential
+arrived, so how a token reached the server can't change what it admits, and
+one shared function keeps the check in one place.
 
 A refusal's challenge names the token's scopes beside the ones that would
 admit the route because a client steps up by signing in again for exactly the
@@ -695,6 +708,11 @@ it, and the provider warns before it does.
 - **Judging every tab token by the Boxel API's route map.** An `/mcp` grant's
   tab would reach whatever the Boxel API's scope of the same name maps, by a
   coincidence of scope names, not by what `/mcp`'s consent describes.
+- **Entries naming each route by its method, path pattern and, in the realm,
+  MIME type.** A call registered for several media types, methods or paths
+  needed one entry for each, and the map had to change whenever a route's
+  path did. The descriptor's name is already what the route's level and
+  posture are read from (ADR 055).
 - **Only `/mcp` accepts OAuth tokens.** boxel-cli could not sign in with
   OAuth, since it calls realm and realm-server routes directly.
 - **One resource derived from the server's URL.** A second resource would need

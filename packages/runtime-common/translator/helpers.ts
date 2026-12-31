@@ -3,10 +3,6 @@ import type * as t from '@babel/types';
 import { isEqual, uniqWith } from 'lodash-es';
 
 import { parseProgram } from '../module-ir/parse.ts';
-import {
-  baseRealmModuleURL,
-  PlatformNames,
-} from '../module-ir/platform-names.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
 import type { ModuleIR, Ref } from '../module-ir/types.ts';
 import {
@@ -273,7 +269,6 @@ export class HelperTranslator {
         // A helper that calls itself is a reason of its own.
         translating.has(helper) ? {} : translationOf(helper, missing).returned,
       refOf: (callee) => refOf(callee, module.ir),
-      platformName: (node) => platformNamesOf(module.ir).of(node),
       binds: (name) => module.bindings.has(name),
       enclosing: (helper) =>
         findIn(this.#modules.get(helper.module)!, missing, constants),
@@ -788,10 +783,6 @@ function refOf(node: t.Node, { imports, classes }: ModuleIR): Ref | undefined {
       : undefined;
   }
   return undefined;
-}
-
-function platformNamesOf({ imports, moduleURL }: ModuleIR): PlatformNames {
-  return new PlatformNames(imports, baseRealmModuleURL(moduleURL));
 }
 
 // What an import in `importer` may name, under the name `local` there.

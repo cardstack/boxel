@@ -15,7 +15,9 @@ import { module, test } from 'qunit';
 
 import {
   localId,
+  rri,
   type Loader,
+  type LooseSingleCardDocument,
   type CardErrorJSONAPI as CardError,
 } from '@cardstack/runtime-common';
 
@@ -173,6 +175,70 @@ module('Unit | identity-context garbage collection', function (hooks) {
       hassan,
       'store contains "hassan"',
     );
+  });
+
+  test('keeps the realm config an ownRealm link leads to while its consumer is referenced', async function (assert) {
+    class Office extends CardDef {
+      @field realmConfig = linksTo(() => CardDef, { ownRealm: true });
+    }
+    tagTestModuleExports(`${testRealmURL}test-cards`, { Office });
+    let referenceCount: ReferenceCount = new Map();
+    let network = getService('network');
+    let store = new CardStore(
+      referenceCount,
+      network.fetch,
+      network.virtualNetwork,
+    );
+    let office = new Office();
+    let officeId = `${testRealmURL}office`;
+    let configId = `${testRealmURL}realm`;
+    await saveCard(office, officeId, loader, store);
+    await api.updateFromSerialized(
+      office,
+      {
+        data: {
+          type: 'card',
+          id: rri(officeId),
+          attributes: {},
+          relationships: {
+            realmConfig: {
+              links: { self: './realm' },
+              data: { type: 'card', id: configId },
+            },
+          },
+          meta: {
+            adoptsFrom: {
+              module: rri(`${testRealmURL}test-cards`),
+              name: 'Office',
+            },
+            realmURL: testRealmURL,
+          },
+        },
+        included: [
+          {
+            type: 'card',
+            id: rri(configId),
+            attributes: { cardInfo: { name: 'Harbor' } },
+            links: { self: configId },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/base/card-api'),
+                name: 'CardDef',
+              },
+            },
+          },
+        ],
+      } as LooseSingleCardDocument,
+      store,
+    );
+    let config = office.realmConfig;
+    assert.strictEqual(config.cardInfo.name, 'Harbor', 'the link is loaded');
+
+    referenceCount.set(officeId, 1);
+    store.sweep(api);
+    store.sweep(api);
+
+    assert.strictEqual(store.getCard(configId), config);
   });
 
   test('can mark unsaved instances without that have a 0 reference count for GC', async function (assert) {

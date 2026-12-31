@@ -9,16 +9,18 @@ import type Koa from 'koa';
 import {
   ensureTrailingSlash,
   logger,
+  PUBLISHED_COPY_EDITED,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
 import { fetchSessionRoom } from '@cardstack/runtime-common/db-queries/session-room-queries';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
-import { guardOf, tagGuard } from '../lib/route-guards.ts';
+import { standsInFor } from '../lib/route-guards.ts';
 import {
   fetchRequestFromContext,
   requesterOfRequest,
   sendResponseForError,
   sendResponseForSystemError,
+  sendResponseForUnprocessableEntity,
   setContextResponse,
 } from '../middleware/index.ts';
 import {
@@ -32,6 +34,8 @@ import {
   maybeApplyPublishedRealmOverride,
   publishRealm,
   publishRealmOverride,
+  PublishedRealmAtHostURLError,
+  PublishedRealmEditedError,
   PublishedRealmURLTakenError,
   type PublishedRealm,
   type PublishRealmInput,
@@ -82,12 +86,18 @@ async function readPublishRequest(
 
   let sourceRealmURL = ensureTrailingSlash(json.sourceRealmURL);
   let publishedRealmURL = ensureTrailingSlash(json.publishedRealmURL);
+  let refuseIfEdited = json.refuseIfEdited === true;
 
   let requester = requesterOfRequest(ctxt);
   if (requester.kind !== 'user') {
     // Clear refuses a caller who isn't a user; nothing more is read for it.
     return {
-      input: { sourceRealmURL, publishedRealmURL, sessionRoom: undefined },
+      input: {
+        sourceRealmURL,
+        publishedRealmURL,
+        sessionRoom: undefined,
+        refuseIfEdited,
+      },
       override: false,
     };
   }
@@ -115,6 +125,7 @@ async function readPublishRequest(
         sourceRealmURL,
         publishedRealmURL: overrideResult.publishedRealmURL,
         sessionRoom,
+        refuseIfEdited,
       },
       override: true,
     };
@@ -141,7 +152,7 @@ async function readPublishRequest(
     return { invalid: 'publishedRealmURL is not a valid URL' };
   }
   return {
-    input: { sourceRealmURL, publishedRealmURL, sessionRoom },
+    input: { sourceRealmURL, publishedRealmURL, sessionRoom, refuseIfEdited },
     override: false,
   };
 }
@@ -226,29 +237,59 @@ function publishRealmCodec(
 }
 
 // The route as an ordinary caller meets it carries the usual mode's guard
-// tag. A URL another realm already publishes is answered 409, and any other
-// failure 500 with its message, or 503 when the realm's write lock timed out.
+// tag. A URL another realm already publishes is answered 409, and so is a copy
+// edited since its last publish when the body asks `refuseIfEdited`, with a
+// `code` that tells it apart. Any other failure is answered 500 with its
+// message, or 503 when the realm's write lock timed out.
 export default function handlePublishRealm(
   server: RealmServerDeps,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let codec = publishRealmCodec(server);
   let usual = serve(publishRealm, server, codec);
   let override = serve(publishRealmOverride, server, codec);
-  let guard = guardOf(usual);
-  if (!guard) {
-    throw new Error('serve() returned a handler without its guard tag');
-  }
-  let dispatch = tagGuard(async function (ctxt: Koa.Context, next: Koa.Next) {
-    let read = await publishRequestOf(ctxt, server);
-    if ('override' in read && read.override) {
-      await override(ctxt, next);
-    } else {
-      await usual(ctxt, next);
-    }
-  }, guard);
+  let dispatch = standsInFor(
+    usual,
+    async function (ctxt: Koa.Context, next: Koa.Next) {
+      let read = await publishRequestOf(ctxt, server);
+      if ('override' in read && read.override) {
+        await override(ctxt, next);
+      } else {
+        await usual(ctxt, next);
+      }
+    },
+  );
   return answeringFailures(dispatch, async (ctxt, error: any) => {
     if (error instanceof PublishedRealmURLTakenError) {
       await sendResponseForError(ctxt, 409, 'Conflict', error.message);
+      return;
+    }
+    // Not a 409, which a client may answer by removing the copy and
+    // publishing again.
+    if (error instanceof PublishedRealmAtHostURLError) {
+      await sendResponseForUnprocessableEntity(ctxt, error.message);
+      return;
+    }
+    if (error instanceof PublishedRealmEditedError) {
+      await setContextResponse(
+        ctxt,
+        new Response(
+          JSON.stringify({
+            errors: [
+              {
+                status: 409,
+                title: 'Conflict',
+                code: PUBLISHED_COPY_EDITED,
+                message: error.message,
+              },
+            ],
+          }),
+          {
+            status: 409,
+            statusText: 'Conflict',
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          },
+        ),
+      );
       return;
     }
     log.error('Error publishing realm:', error);

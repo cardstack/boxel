@@ -60,11 +60,7 @@ import {
   materializeCardInput,
   type GetFieldsFn,
 } from './card-input.ts';
-import {
-  CARD_DISPLAY_NAME,
-  CARD_META,
-  CARD_REALM_INFO,
-} from './card-input-native.ts';
+import { CARD_DISPLAY_NAME, CARD_META } from './card-input-native.ts';
 import { resolveLazyBuiltinLibrariesForExpressions } from './lazy-formulas.ts';
 import {
   parseNativeJqForRuntime,
@@ -236,20 +232,6 @@ export type LinkedCardRead =
  */
 export interface LinkedCardReader {
   read(id: string): Promise<LinkedCardRead>;
-  /**
-   * What `realmName()` answers for a card. Called only for a card that a
-   * formula asks it of. Without it, every card's is `null`.
-   */
-  readRealm?(cardId: string): Promise<LinkedRealmRead>;
-}
-
-export interface LinkedRealmRead {
-  name: string | null;
-  /**
-   * What the name was read from, which joins the evaluation's `cardsRead`:
-   * a change to it can change the value.
-   */
-  source?: string;
 }
 
 export interface LinkedEvaluationPassOptions {
@@ -461,8 +443,6 @@ class Pass implements LinkedEvaluationPass {
   // the reader then finds is used for the link, so its computed values are
   // shared.
   #roots = new Map<string, RecordNode>();
-  // The realm of each card that a formula asked the realm name of.
-  #realms = new Map<string, LinkedRealmRead>();
   #compounds = new WeakMap<object, RecordNode>();
   #nodesByView = new WeakMap<object, RecordNode>();
   #programs = new Map<string, ProgramSlot>();
@@ -672,18 +652,13 @@ class Pass implements LinkedEvaluationPass {
       memo: new Map(),
     };
     // What the card-input builtins read: the type's display name, the card's
-    // metadata and realm, and, for a compound value, the card it sits on, under
+    // metadata, and, for a compound value, the card it sits on, under
     // the symbol card-api keeps a field value's location under.
     if (displayName !== undefined) {
       Object.defineProperty(view, CARD_DISPLAY_NAME, { value: displayName });
     }
     if (about.meta !== undefined) {
       Object.defineProperty(view, CARD_META, { value: about.meta });
-    }
-    if (id !== undefined) {
-      Object.defineProperty(view, CARD_REALM_INFO, {
-        get: () => this.#realmOf(id),
-      });
     }
     if (id === undefined && base !== undefined) {
       Object.defineProperty(view, Symbol.for('cardstack-relative-to'), {
@@ -935,24 +910,6 @@ class Pass implements LinkedEvaluationPass {
     }
     // JavaScript reads a link it couldn't load as `undefined`.
     return slot.state === 'found' ? slot.node.view : undefined;
-  }
-
-  #realmOf(cardId: string): LinkedRealmRead | null {
-    let readRealm = this.#reader.readRealm?.bind(this.#reader);
-    if (!readRealm) {
-      return null;
-    }
-    let realm = this.#realms.get(cardId);
-    if (!realm) {
-      this.#queue(`realm:${cardId}`, async () => {
-        this.#realms.set(cardId, await readRealm(cardId));
-      });
-      return null;
-    }
-    if (realm.source !== undefined) {
-      this.#recordRead(realm.source);
-    }
-    return realm;
   }
 
   #readCard(id: string): Promise<void> {

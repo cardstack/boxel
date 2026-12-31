@@ -17,6 +17,7 @@ import { logCallerRefused, refusedRoute } from './events.ts';
 import { resolveOAuthAccessToken } from './lookup.ts';
 import type { OAuthResource } from './registry.ts';
 import { OAUTH_PROTECTED_RESOURCE_PATH } from '../request-telemetry.ts';
+import { routeNameOf } from '../route-guards.ts';
 import {
   admitsRoute,
   stepUpScopes,
@@ -24,10 +25,7 @@ import {
 
 // The route-map check is shared with the realm, so it lives in runtime-common
 // (ADR 021 §1.3).
-export {
-  admitsRoute,
-  type SelectedServerRoute,
-} from '@cardstack/runtime-common/oauth-route-admission';
+export { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
 
 const log = logger('boxel:oauth-provider');
 
@@ -214,8 +212,8 @@ export function oauthResourceController({
     }
     let { caller } = result;
     let admitted = admitsRoute(resource.scopes, caller, {
-      method: ctxt.method,
-      path: String(ctxt._matchedRoute ?? ''),
+      on: 'server',
+      name: routeNameOf(ctxt) ?? '',
     });
     if (!admitted.admitted) {
       let route = refusedRoute({

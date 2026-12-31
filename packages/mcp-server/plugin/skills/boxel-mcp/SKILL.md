@@ -56,8 +56,9 @@ Writing takes a tool that writes. When the connector's tool list has none, this 
 - `realm.fs.copy`: for a text file, `fetch` it, then write it with `boxel_create_files`, unless the read was `truncated`.
 - `realm.operations.invokeBatchOperation`: nothing runs several operations all or nothing. `boxel_invoke_operation` runs one at a time; plain field changes to many cards can go in one `boxel_update_cards` call.
 - `realm.index.*`: no tool reindexes. Tell the user when a card needs indexing again.
-- `realm.ui.*`, `room.*` and `realm.ask`: these act on the Boxel app. Skip them, or ask the user in the chat.
-- Any other runner call, such as `realm.workspaces.delete`, `realm.images.generate` or `realm.automations.*`: no tool does it. Tell the user it has to be done in the Boxel app.
+- `realm.transform`, `realm.resolve`, `realm.web.*` and `realm.images.generate`: run in the app's script runtime. Do the work yourself, or ask the user to run it in the Boxel app.
+- `realm.ui.*`, `room.*`, `realm.ask`, `realm.plan`, `realm.activity`, `realm.progress.*` and `console.*`: these act on the Boxel app or its chat. Skip them, or ask the user in the chat.
+- `realm.workspaces.delete`, `realm.hostURLs.*` and `realm.automations.*`: no tool does it. Tell the user it has to be done in the Boxel app.
 
 ## Writing
 
@@ -79,6 +80,6 @@ Writing takes a tool that writes. When the connector's tool list has none, this 
 
 ## Reading the skills here
 
-- A skill's links are relative to its own folder: for a link to `references/design-playbook.md` in skill `boxel`, pass topic `boxel/references/design-playbook.md`.
+- A link is relative to the folder of the file that holds it. A link to another skill, such as `../catalog-reuse/SKILL.md`, works as written. A link within the same skill needs the skill's path: for `references/design-playbook.md` in skill `boxel`, pass topic `boxel/references/design-playbook.md`, and for `../SKILL.md` in `boxel-design/references/`, pass `boxel-design/SKILL.md`.
 - A long topic comes in pages: the result says `page` and `pages`, and `next` says how to read the rest.
 - Search with `query` when you don't know which skill covers something, then read the topic a passage names.
