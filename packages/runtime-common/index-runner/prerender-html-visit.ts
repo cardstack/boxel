@@ -1464,9 +1464,11 @@ async function visitForPrerenderedHtml({
       // The module at fault, when the error names one: a module that is
       // missing isn't among the deps, and an index row that the Node indexer
       // wrote doesn't name one that only a template uses.
-      let errorIdDep = error.id
-        ? [canonicalURL(error.id, fileURL, virtualNetwork)]
-        : undefined;
+      let errorIdDep =
+        error.id &&
+        error.id.replace(/\.json$/, '') !== url.href.replace(/\.json$/, '')
+          ? [canonicalURL(error.id, fileURL, virtualNetwork)]
+          : undefined;
       await batch.updatePrerenderedHtmlEntry(url, {
         type: 'instance-error',
         error: {
