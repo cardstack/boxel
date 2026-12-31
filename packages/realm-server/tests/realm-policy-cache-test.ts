@@ -126,10 +126,18 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a policy read within the last half minute is revalidated ahead of the bound with no read to start it, and stops once reads stop', async function (assert) {
+  test('a policy read twice within half a minute is revalidated ahead of the bound with no read to start it, a single read is not, and it stops once reads stop', async function (assert) {
     let { cache, state } = setup();
+    setNow(1_000_000);
     await cache.get();
     state.version = 'v2';
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.strictEqual(state.reads, 1, 'a single read keeps nothing warm');
+
+    setNow(1_001_000);
+    await cache.get();
+    assert.strictEqual(state.reads, 1, 'a second read is answered from memory');
+    setNow(1_002_600);
     await until(
       () => cache.stats.compiles === 2,
       'the revalidation kept ahead of the bound finds the edit',
@@ -143,12 +151,42 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.strictEqual(state.reads, 2, 'and is answered from memory');
 
-    setNow(Date.now() + 31_000);
+    setNow(1_040_000);
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     assert.strictEqual(
       state.reads,
       2,
       'half a minute after the last read, nothing more is revalidated',
+    );
+    cache.clear();
+  });
+
+  test('a read past the bound does not join a revalidation that began more than the bound before it', async function (assert) {
+    let { cache, state } = setup();
+    setNow(1_000_000);
+    await cache.get();
+
+    let release!: () => void;
+    state.readGate = new Promise((resolve) => (release = resolve));
+    setNow(1_003_000);
+    await cache.get();
+    assert.strictEqual(state.reads, 2, 'a revalidation starts and is held up');
+
+    state.readGate = undefined;
+    state.version = 'v2';
+    setNow(1_008_100);
+    let later = await cache.get();
+    assert.strictEqual(
+      state.reads,
+      3,
+      'the read starts its own revalidation rather than joining the held one',
+    );
+    assert.strictEqual(later?.version, 'v2', 'and is answered with the edit');
+
+    release();
+    await until(
+      () => cache.stats.revalidations + cache.stats.compiles === 3,
+      'the held revalidation settles',
     );
     cache.clear();
   });

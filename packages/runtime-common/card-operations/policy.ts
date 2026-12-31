@@ -455,6 +455,7 @@ export class RealmPolicyCache {
   // When a request last read the policy, and the revalidation scheduled to
   // run ahead of the staleness bound while requests keep reading it.
   #lastReadAt = 0;
+  #previousReadAt = 0;
   #keepWarmTimer: ReturnType<typeof setTimeout> | undefined;
   // The latest visit this cache asked for of a card whose visit was withheld.
   // `settledAt` is unset while the visit runs.
@@ -478,8 +479,22 @@ export class RealmPolicyCache {
 
   // The realm's compiled policy, or undefined for a realm that has no policy.
   async get(): Promise<CompiledRealmPolicy | undefined> {
+    this.#previousReadAt = this.#lastReadAt;
     this.#lastReadAt = now();
     return await this.#load();
+  }
+
+  // Whether the policy is in use: read at least twice, the latest read within
+  // `KEEP_WARM_MS` of now and of the one before. A single read keeps nothing
+  // warm, so a policy read only now and then pays one revalidation per read,
+  // as it always has, rather than one every `REFRESH_AHEAD_MS` for half a
+  // minute.
+  #inUse(): boolean {
+    return (
+      this.#previousReadAt > 0 &&
+      this.#lastReadAt - this.#previousReadAt < KEEP_WARM_MS &&
+      now() - this.#lastReadAt < KEEP_WARM_MS
+    );
   }
 
   async #load(): Promise<CompiledRealmPolicy | undefined> {
@@ -516,33 +531,31 @@ export class RealmPolicyCache {
   }
 
   // Schedules the next revalidation ahead of the staleness bound, while the
-  // policy has been read within `KEEP_WARM_MS`. Each refresh that keeps its
-  // result schedules the next, so the entry stays inside the bound for as
-  // long as reads keep coming, however far apart they land in this process.
-  // A refresh that fails schedules none, so the next read past the bound
-  // waits for one, and fails as it does.
+  // policy is in use (see `#inUse`). Each refresh that keeps its result
+  // schedules the next, so the entry stays inside the bound for as long as
+  // reads keep coming, however far apart they land in this process. A refresh
+  // that fails schedules none, so the next read past the bound waits for one,
+  // and fails as it does.
+  //
+  // The timer loads the policy as a read does, short of counting as one, so it
+  // reads the realm's pointer again and follows it to another card.
   #keepWarm(): void {
-    if (
-      this.#keepWarmTimer !== undefined ||
-      !this.#current ||
-      now() - this.#lastReadAt >= KEEP_WARM_MS
-    ) {
+    if (this.#keepWarmTimer !== undefined || !this.#current || !this.#inUse()) {
       return;
     }
     let timer = setTimeout(
       () => {
         this.#keepWarmTimer = undefined;
-        let current = this.#current;
         // A stale entry has a refresh in flight already, started by the move
         // that made it stale, and that refresh schedules the next.
-        if (!current || this.#stale) {
+        if (!this.#current || this.#stale || !this.#inUse()) {
           return;
         }
-        if (now() - this.#validatedAt < REFRESH_AHEAD_MS) {
-          this.#keepWarm();
-        } else if (now() - this.#lastReadAt < KEEP_WARM_MS) {
-          this.#refreshAhead(current.compiled.card);
-        }
+        this.#load().catch((e: unknown) => {
+          log.warn(
+            `revalidating the compiled policy ahead of its staleness bound failed: ${e}`,
+          );
+        });
       },
       Math.max(0, this.#validatedAt + REFRESH_AHEAD_MS - now()),
     );
@@ -658,6 +671,7 @@ export class RealmPolicyCache {
     this.#joinable = undefined;
     this.#revisit = undefined;
     this.#lastReadAt = 0;
+    this.#previousReadAt = 0;
     clearTimeout(this.#keepWarmTimer);
     this.#keepWarmTimer = undefined;
     this.stats.compiles = 0;
@@ -667,8 +681,14 @@ export class RealmPolicyCache {
   }
 
   #refresh(card: string): Promise<CompiledRealmPolicy> {
+    // Joined only while the refresh began within the staleness bound, so a
+    // read is never answered from a card read older than the bound allows.
     let joinable = this.#joinable;
-    if (joinable && joinable.refresh.card === card) {
+    if (
+      joinable &&
+      joinable.refresh.card === card &&
+      now() - joinable.refresh.startedAt < MAX_UNVALIDATED_MS
+    ) {
       return joinable.promise;
     }
     if (!this.#registered) {
@@ -678,6 +698,7 @@ export class RealmPolicyCache {
     let current = this.#current;
     let refresh: Refresh = {
       card,
+      startedAt: now(),
       inputs: current?.compiled.card === card ? [...current.inputs] : [card],
       moved: [],
     };
@@ -693,8 +714,7 @@ export class RealmPolicyCache {
   }
 
   async #run(refresh: Refresh): Promise<CompiledRealmPolicy> {
-    let { card } = refresh;
-    let startedAt = now();
+    let { card, startedAt } = refresh;
     let started = performance.now();
     let row = await this.#env.readCard(new URL(card));
     let current = this.#current;
@@ -735,10 +755,14 @@ export class RealmPolicyCache {
     // Kept only when no move landed under one of its inputs while this ran. A
     // kept entry is answered from memory until the next move, so keeping one
     // built from a read that a later move superseded would keep serving what
-    // that move replaced. Answered either way: it is the policy as this read
-    // found it.
+    // that move replaced. Nor is one kept over an entry a later refresh
+    // already validated, which a refresh too old to join can leave behind.
+    // Answered either way: it is the policy as this read found it.
     let inputs = compilation.inputs;
-    if (!refresh.moved.some((moved) => readsFrom(inputs, moved))) {
+    if (
+      !refresh.moved.some((moved) => readsFrom(inputs, moved)) &&
+      startedAt >= this.#validatedAt
+    ) {
       this.#current = compilation;
       this.#stale = false;
       this.#validatedAt = startedAt;
@@ -862,7 +886,8 @@ const REFRESH_AHEAD_MS = MAX_UNVALIDATED_MS / 2;
 // between those reads means none of them waits for a revalidation. Only a
 // read after a quieter spell than this, or after a background revalidation
 // failed, waits for one. Kept warm, an entry costs one revalidation every
-// `REFRESH_AHEAD_MS`, off the request path.
+// `REFRESH_AHEAD_MS`, off the request path. It takes two reads within this
+// long to start, so a policy read only now and then pays nothing extra.
 const KEEP_WARM_MS = 30_000;
 
 // Every realm's policy cache in this process. A move in one realm has to
@@ -948,6 +973,9 @@ const UNREADABLE = 'unreadable';
 
 interface Refresh {
   card: string;
+  // When it began, which is when the entry it keeps was last known to match
+  // the index.
+  startedAt: number;
   // The URLs this refresh is known to read so far. The modules its rules
   // name are learned as it compiles.
   inputs: string[];
