@@ -117,6 +117,64 @@ export function createPolicyWriteAuditor({
   };
 }
 
+// Records, once, the shared-key openings in force in each realm the deploy
+// that began holding them listed (`policy_shared_key_opening_seeds`), so a
+// call visitors could already make keeps working. Each row is claimed by
+// deleting it, so of several realm servers starting together one records it.
+// A realm whose policy can't be read yet is put back and tried again, up to
+// `attempts` passes `retryDelayMs` apart; one still unread after them waits
+// for the next start.
+export async function seedSharedKeyOpenings({
+  dbAdapter,
+  realmFor,
+  attempts = 5,
+  retryDelayMs = 60_000,
+}: {
+  dbAdapter: DBAdapter;
+  realmFor: (url: URL) => Promise<ServedRealm | undefined>;
+  attempts?: number;
+  retryDelayMs?: number;
+}): Promise<void> {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let kept = 0;
+    let rows = (await query(dbAdapter, [
+      `SELECT realm_url FROM policy_shared_key_opening_seeds`,
+    ])) as { realm_url: string }[];
+    for (let { realm_url: realmURL } of rows) {
+      let claimed = await query(dbAdapter, [
+        `DELETE FROM policy_shared_key_opening_seeds WHERE realm_url = `,
+        param(realmURL),
+        ` RETURNING realm_url`,
+      ] as Expression);
+      if (claimed.length === 0) {
+        continue;
+      }
+      let recorded = false;
+      try {
+        let served = await realmFor(new URL(realmURL));
+        let realm = served?.url === realmURL ? await served.mount() : undefined;
+        recorded = realm ? await realm.acceptHeldSharedKeyOpenings() : true;
+      } catch (err: unknown) {
+        log.warn(
+          `could not record the shared-key openings in force in ${realmURL}: ${String(err)}`,
+        );
+      }
+      if (!recorded) {
+        kept++;
+        await query(dbAdapter, [
+          `INSERT INTO policy_shared_key_opening_seeds (realm_url) VALUES (`,
+          param(realmURL),
+          `) ON CONFLICT DO NOTHING`,
+        ] as Expression);
+      }
+    }
+    if (kept === 0 || attempt === attempts) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+  }
+}
+
 // Records the notices a confirmed change owes the owners of the shares its
 // audit listed, and tells each owner one was recorded.
 async function notifyShareOwners(

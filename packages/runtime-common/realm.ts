@@ -28524,6 +28524,54 @@ export class Realm {
     }
   }
 
+  // Records what the realm's policy holds back from visitors as accepted by
+  // nobody: the one-time record of the openings in force when the realm
+  // server began holding them (`policy_shared_key_opening_seeds`), so the
+  // deploy doesn't stop calls visitors could already make. Answers false when
+  // the policy couldn't be read, so the record is tried again.
+  async acceptHeldSharedKeyOpenings(): Promise<boolean> {
+    let auditor = this.#policyWriteAuditor;
+    if (!auditor || this.#sourceRealmURL) {
+      return true;
+    }
+    let policy = await this.getCompiledPolicy();
+    if (!policy) {
+      return true;
+    }
+    if (policy.uncompilable) {
+      return false;
+    }
+    let withheld = policy.withheld ?? [];
+    if (withheld.length === 0) {
+      return true;
+    }
+    let held: SharedKeyOpening[] = [];
+    for (let { opening, targetType, operation } of withheld) {
+      held.push({
+        opening,
+        operation,
+        typeKeys: await this.#realmIndexQueryEngine.typeKeysFor(targetType),
+      });
+    }
+    let state = await auditor.sharedKeyOpenings(this.url);
+    let reached = await this.#bindingsReached(
+      held,
+      state.bound.map((binding) => ({
+        ...binding,
+        codeRef: binding.codeRef as ResolvedCodeRef,
+      })),
+      this.#sharedKeyReach(),
+    );
+    await auditor.acceptSharedKeyOpenings(this.url, {
+      policy: policy.card,
+      openings: withheld.map(({ opening }) => opening),
+      bindings: Object.fromEntries(reached),
+      acceptedBy: null,
+    });
+    this.#policyCache.rescreen();
+    return true;
+  }
+
   // The bindings in `bound` each of `openings` reaches, by opening's name.
   // A binding whose type can't be looked up is taken as reached unless
   // `ifUnknown` says otherwise.

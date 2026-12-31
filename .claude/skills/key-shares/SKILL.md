@@ -374,9 +374,16 @@ allows it. Narrowing the policy takes effect at once.
   grants, or any type with those operations when its type can't be located),
   so a type module that breaks and is fixed keeps what was allowed of it. It
   forgets the rest as usual.
-- **Nothing in force is taken as confirmed.** There is no baseline: a realm
-  whose openings were never recorded, as every realm was before this shipped,
-  holds those a bound share reaches until a direct writer allows them.
+- **What was in force at deploy is recorded once.** The migration that began
+  holding openings listed every realm with a share bound for interactive use
+  in `policy_shared_key_opening_seeds`. At startup a realm server claims each
+  row by deleting it, mounts the realm and records what its policy holds back
+  as accepted by nobody (`seedSharedKeyOpenings`,
+  `Realm.acceptHeldSharedKeyOpenings`), so visitors keep the calls they could
+  already make and nobody is told. A realm whose policy can't be read yet is
+  put back and retried. No realm is added later, so a restart never accepts
+  anything: any other realm whose openings were never recorded holds those a
+  bound share reaches until a direct writer allows them.
 - **A published realm reads its source.** It has no shares of its own, so it
   screens against the source's bindings and accepted rows, with its own types
   named as the source names them, and records nothing. Allowing the call in

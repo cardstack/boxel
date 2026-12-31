@@ -35,7 +35,10 @@ import {
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
-import { createPolicyWriteAuditor } from '../lib/policy-share-audit.ts';
+import {
+  createPolicyWriteAuditor,
+  seedSharedKeyOpenings,
+} from '../lib/policy-share-audit.ts';
 import { NodeAdapter } from '../node-realm.ts';
 import {
   APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE,
@@ -1859,5 +1862,58 @@ module(basename(import.meta.filename), function (hooks) {
       [],
       'opening it again asks again, despite the broken rule',
     );
+  });
+
+  test('the openings in force in a realm the deploy listed are recorded once, so its visitors keep them', async function (assert) {
+    await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Forecast key',
+      anonymous: true,
+    });
+    await governByComputedPolicy(assert);
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['forecast']),
+    );
+    assert.deepEqual(await openToVisitors(), [], 'unrecorded, it is held');
+
+    let seed = () =>
+      seedSharedKeyOpenings({
+        dbAdapter,
+        realmFor: async () => ({ url: team.url, mount: async () => team }),
+        attempts: 1,
+      });
+    await dbAdapter.execute(
+      `INSERT INTO policy_shared_key_opening_seeds (realm_url) VALUES ('${team.url}')`,
+    );
+    await seed();
+    assert.deepEqual(
+      await openToVisitors(),
+      ['forecast'],
+      'the realm the deploy listed keeps what visitors could already call',
+    );
+    assert.deepEqual(
+      await dbAdapter.execute(`SELECT * FROM policy_shared_key_opening_seeds`),
+      [],
+      'and is recorded only once',
+    );
+    assert.deepEqual(await notices(OWNER), [], 'nobody is told of it');
+
+    // A later start records nothing: a call a later change opens is held.
+    await sharedFor('alerts', {
+      owner: OTHER_OWNER,
+      label: 'Alerts key',
+      anonymous: true,
+    });
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['forecast', 'alerts']),
+    );
+    await seed();
+    assert.deepEqual(await openToVisitors(), ['forecast'], 'alerts is held');
   });
 });

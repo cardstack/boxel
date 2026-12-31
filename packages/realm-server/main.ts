@@ -85,7 +85,10 @@ import {
 } from './lib/outbound/client.ts';
 import { createCallApiSender } from './lib/outbound/call-api-sender.ts';
 import { publishedMountOf } from './lib/published-realm.ts';
-import { createPolicyWriteAuditor } from './lib/policy-share-audit.ts';
+import {
+  createPolicyWriteAuditor,
+  seedSharedKeyOpenings,
+} from './lib/policy-share-audit.ts';
 import { setKeyLimitNoticeSender } from './lib/key-limits.ts';
 import { setKeyApprovalNoticeSender } from './lib/automation-key-approval-notices.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
@@ -965,12 +968,13 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
 
   // One for every realm this process serves: a policy card in one realm can
   // govern another, so the audit of a write looks across all of them.
+  let policyRealmFor = (url: URL) =>
+    reconciler
+      ? findRealm(url, { realms, reconciler, dbAdapter })
+      : Promise.resolve(undefined);
   let policyWriteAuditor = createPolicyWriteAuditor({
     dbAdapter,
-    realmFor: (url: URL) =>
-      reconciler
-        ? findRealm(url, { realms, reconciler, dbAdapter })
-        : Promise.resolve(undefined),
+    realmFor: policyRealmFor,
     virtualNetwork,
     policyPointerOf: async (url: string) =>
       reconciler
@@ -1373,6 +1377,15 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // 30s safety poll). It picks up changes from peer instances (publish,
   // unpublish, delete) and reconciles them into local mounted state.
   await reconciler.start();
+
+  // Records, once, the shared-key openings already in force in the realms
+  // the deploy that began holding them listed, so calls visitors could make
+  // keep working. Not awaited: it mounts those realms and retries any whose
+  // policy can't be read yet, and never rejects.
+  void seedSharedKeyOpenings({ dbAdapter, realmFor: policyRealmFor }).catch(
+    (err: unknown) =>
+      log.warn(`could not record shared-key openings in force: ${String(err)}`),
+  );
 
   // Cross-instance cache invalidation. Realm.write() emits NOTIFY
   // realm_file_changes; this listener receives those and forwards to the
