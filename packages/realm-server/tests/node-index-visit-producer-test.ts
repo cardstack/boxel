@@ -798,7 +798,7 @@ module(basename(import.meta.filename), function (hooks) {
       // Ann, her city, Bob, his city and the receipt.
       assert.strictEqual(first.linkLoads, 5);
       let phases = [
-        first.fileReadMs,
+        first.readWaitMs,
         first.definitionsMs,
         first.evaluationMs,
         first.linksMs,
