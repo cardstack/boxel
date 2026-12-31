@@ -744,8 +744,9 @@ SELECT diff->>'code' AS code, regexp_replace(diff->>'path', '^fields\.[^.\[]+', 
 Some mismatches need no fix. Recognize them, and leave them out of the count of mismatches that need work:
 
 - **`browser-error`:** the browser can't load the module, and Node, which never runs it, builds the definition from its source. The cards are already broken in the browser: a helper used in a template without an import (`eq`, `or`, `gt`, `concat`, `format-date` and others), a class used before it is defined, a name that doesn't exist, old compiled code that no longer runs, or an error in a module it imports. The tab entry's `error_doc` (`indexing-diagnostics`, Mode T) has the browser's error. Those cards stay in the browser, with the error they already have.
+- **`node-error`, for a module with merge-conflict markers left in it:** the browser's compiler drops a `<<<<<<<`, `=======` or `>>>>>>>` line outside a template and builds what remains, so both sides of an unfinished merge are in the definition, one after the other. Node's parser refuses the file. That is deliberate: dropping the markers would hide the unfinished merge. The cards stay in the browser until someone finishes the merge in the source. The Node entry's error is `<module> does not parse: Unexpected token (<line>:<column>)`, and a definition that extends or holds a type from such a module has the same error, naming that module. Any other syntax Node can't parse gives the same message, so look for a marker at that line before you leave one out.
 
-The mismatches that need work, without those:
+The mismatches that need work, without `browser-error`. Its `node-error` count still includes modules with conflict markers, since only their source tells them apart; `indexing-diagnostics`, Mode T, has the query that lists each Node error ("Node entries that hold an error the tab entry doesn't"):
 
 ```sql
 SELECT reason, count(*) AS definitions, count(DISTINCT realm_url) AS realms

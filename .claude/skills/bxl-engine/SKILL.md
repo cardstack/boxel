@@ -605,8 +605,10 @@ evaluator can make it wrong with every existing test green:
   closure argument on something other than its input needs a case in `#native`.
   A core jq native is taken to read its input too, unless
   `CORE_IGNORES_INPUT` lists it.
-- **It must not invent a path.** The resolver marks a path it can't resolve as
-  tainted, so a made-up `title.x` stops the field being indexed. Builtins
+- **It must not invent a path.** The resolver follows each path through the
+  declared types. A made-up path that reaches a getter rejects a translated
+  definition, one that reaches a field Node can't compute stops the field being
+  indexed, and so does a name it can't rule out as a field. Builtins
   written in jq run through their own definitions. One that indexes a value in
   ways that name no field needs describing instead: a text search such as
   `index("x")` goes in `TEXT_SEARCHES`, and others get a case in `#call`, as
