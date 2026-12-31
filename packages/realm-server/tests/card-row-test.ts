@@ -185,6 +185,7 @@ import DateTimeField from '@cardstack/base/datetime';
 import { bxl, fx } from '@cardstack/bxl';
 import { Line, Money, TaxedMoney } from './fields';
 import { Person } from './person';
+import { CodeRefField } from './refs';
 
 export class Item extends FieldDef {
   static displayName = 'Item';
@@ -410,6 +411,11 @@ export class Built extends CardDef {
   @field orNulls = containsMany(Money, {
     computeVia: function (this: Built) {
       return this.on ? [new Money({ amount: 1 })] : null;
+    },
+  });
+  @field ref = contains(CodeRefField, {
+    computeVia: function (this: Built) {
+      return { module: './spinner', name: this.on ? 'Slider' : 'Spinner' };
     },
   });
 }
@@ -850,6 +856,10 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     colors: [{ hasAlpha: true }, {}, { hasAlpha: null }],
     pages: [{ isInteractive: true }, {}, { isInteractive: null }],
     files: [{ path: 'src/a.ts' }, { path: 'src/' }, { path: '/' }, {}],
+  }),
+  'computeds/component-spec.json': card('@cardstack/base/spec', 'Spec', {
+    ref: { module: '@cardstack/boxel-ui/components', name: 'CardContainer' },
+    specType: 'component',
   }),
   'computeds/spec.json': card('@cardstack/base/spec', 'Spec', {
     ref: { module: '../computeds', name: 'Item' },
@@ -1995,6 +2005,18 @@ export class Reader extends Slide {
     assert.false('orNull' in attributes);
     assert.deepEqual(attributes.orNothing, { amount: null, currency: null });
     assert.strictEqual(attributes.orNulls, null);
+    assert.deepEqual(attributes.ref, {
+      module: `${REALM}computeds/spinner`,
+      name: 'Spinner',
+    });
+  });
+
+  test('gives the address of a package component a spec names as a tab does', async function (assert) {
+    let { attributes } = await cellsOf('computeds/component-spec.json');
+    assert.strictEqual(
+      attributes.moduleHref,
+      'https://packages/@cardstack/boxel-ui/components',
+    );
   });
 
   test('tells an undefined from a null of the JavaScript through loops', async function (assert) {
