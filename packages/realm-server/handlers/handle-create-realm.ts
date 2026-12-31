@@ -37,7 +37,7 @@ import {
   type CreateWorkspaceInput,
 } from '../realm-procedures/procedures/create-workspace.ts';
 import type { RealmServerDeps } from '../realm-procedures/server.ts';
-import { guardOf, tagGuard } from '../lib/route-guards.ts';
+import { standsInFor } from '../lib/route-guards.ts';
 import { assertIsRealmCreationJSON } from './create-realm.ts';
 
 export default function handleCreateRealmRequest(
@@ -86,11 +86,7 @@ export default function handleCreateRealmRequest(
       await sendResponseForSystemError(ctxt, `${e.message}: at ${e.stack}`, e);
     }
   };
-  let guard = guardOf(served);
-  if (!guard) {
-    throw new Error('serve() returned a handler without its guard tag');
-  }
-  return tagGuard(handler, guard);
+  return standsInFor(served, handler);
 }
 
 // The body's attributes, or why the body is no realm's JSON:API document,

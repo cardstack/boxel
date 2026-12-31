@@ -197,7 +197,7 @@ export async function clearRealmCall(
     // or one that answers why it can't (a card or file removal). Any other
     // route that would change the realm refuses the run here.
     let run = context.automationRun;
-    if (run && level === 'write' && !dispatch.takesRunWrites) {
+    if (run && level === 'write' && !dispatch.posture.takesRunWrites) {
       host.warn(
         `run-token call ${label.call} refused: run ${run.runId} wrote through a route that doesn't stage its writes`,
       );
@@ -291,7 +291,7 @@ export async function clearRealmCall(
     // lands on: administration is the ACL's alone to grant.
     if (context.coarseAllowed === false) {
       if (
-        !dispatch.consumesCoarseOutcome ||
+        !dispatch.posture.consumesCoarseOutcome ||
         level === 'administer' ||
         !(await host.admitsDespiteCoarseRefusal(context, dispatch))
       ) {
@@ -323,13 +323,20 @@ export async function clearRealmCall(
       // who can learn it is archived from any read.
       if (await host.isSealed(dispatch)) {
         let message = `Realm ${host.realmURL} is archived`;
-        if (!dispatch.appliesArchivedSeal || context.coarseReadAllowed) {
+        if (
+          !dispatch.posture.appliesArchivedSeal ||
+          context.coarseReadAllowed
+        ) {
           return refusalOf(context, level, declined('archived', message));
         }
         host.record(context, { archivedSeal: new ArchivedRealmError(message) });
       }
     }
-    if (!isLocal && label.method === 'HEAD' && dispatch.coarseReadOnly) {
+    if (
+      !isLocal &&
+      label.method === 'HEAD' &&
+      dispatch.posture.coarseReadOnly
+    ) {
       let answer = await host.headForNonReader(context);
       if (answer) {
         return answer;
@@ -344,12 +351,12 @@ export async function clearRealmCall(
     // of a caller its anonymous admission admits is checked.
     if (
       label.method === 'HEAD' &&
-      dispatch.headAsksRead &&
-      !(isLocal && dispatch.headAsksRead.skipsRealmInternal)
+      dispatch.posture.headAsksRead &&
+      !(isLocal && dispatch.posture.headAsksRead.skipsRealmInternal)
     ) {
       let answer = await host.headAsksRead(
         context,
-        dispatch.headAsksRead.anonymous,
+        dispatch.posture.headAsksRead.anonymous,
       );
       if (answer) {
         return answer;
@@ -365,7 +372,7 @@ export async function clearRealmCall(
     // anything, in the words its commit would refuse it in; a policy grant
     // never reaches a run's writes. A removal by a run that may only read the
     // realm has no overlay to be staged in.
-    let staging = dispatch.stagesRunWrites;
+    let staging = dispatch.posture.stagesRunWrites;
     if (staging && run) {
       if (run.readOnly) {
         if (staging === 'removal') {
@@ -392,7 +399,7 @@ export async function clearRealmCall(
     // A route only an automation run may call refuses anyone else once
     // every other step has admitted them, so a caller another step refuses
     // hears that step's refusal.
-    let onlyRuns = dispatch.admitsOnlyRuns;
+    let onlyRuns = dispatch.posture.admitsOnlyRuns;
     if (
       onlyRuns &&
       !(run && (onlyRuns.from === 'own-realm' ? run.ownRealm : !run.readOnly))
@@ -406,12 +413,12 @@ export async function clearRealmCall(
     // A route that answers about writes under a call judged as a read has
     // the write lane settled last, for a caller every step has admitted. It
     // refuses nothing: what it declines is the answer.
-    let writeLane = dispatch.settlesWriteLane
+    let writeLane = dispatch.posture.settlesWriteLane
       ? await host.settleWriteLane(context)
       : undefined;
     // So does the session a route reads who is looking from, which a public
     // read let through unchecked. It refuses nothing either.
-    if (dispatch.vouchesSession) {
+    if (dispatch.posture.vouchesSession) {
       await host.vouchSession(context);
     }
     let clearance = clearanceFrom(host.draft(context), {

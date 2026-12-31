@@ -6,34 +6,21 @@
 // scopes and the selected route, never the request, so how a token reached the
 // server can't change what it admits.
 //
-// A leaf module: it imports only the MIME type list, so the realm server can
-// use it without the runtime-common barrel.
+// A leaf module: it imports nothing, so the realm server can use it without
+// the runtime-common barrel.
 
-import type { SupportedMimeType } from './supported-mime-type.ts';
-
-export type OAuthRouteMethod =
-  | 'GET'
-  | 'HEAD'
-  | 'QUERY'
-  | 'POST'
-  | 'PUT'
-  | 'PATCH'
-  | 'DELETE';
-
-// A route a scope admits, named as its router registers it: the path is the
-// registered pattern, never a pattern over URLs, and a controller matches the
-// route its router selected, after any method override (ADR 021 §1.3). A realm
-// route is named by its MIME type too, since realm routes share paths. The
-// realm's fallback file and module serve, which answers whatever path and MIME
-// type no router route claimed, is named with `path: '*'` and `mimeType: '*'`.
-export type OAuthRoute =
-  | { on: 'server'; method: OAuthRouteMethod; path: string }
-  | {
-      on: 'realm';
-      method: OAuthRouteMethod;
-      mimeType: SupportedMimeType | '*';
-      path: string;
-    };
+// A route a scope admits, named by the descriptor its router registered it
+// under (ADR 021 §1.3, ADR 055 §1.2): the name of the procedure the route
+// serves, or the name a route that serves no procedure is declared under. A
+// controller matches the route its router selected, never the request's URL,
+// and a request reaches a route under one name whatever method override or
+// media type took it there. The realm's fallback file and module serve,
+// which answers whatever path and media type no router route claimed, is a
+// route under the name of its own descriptor for the request's method.
+export interface OAuthRoute {
+  on: 'server' | 'realm';
+  name: string;
+}
 
 export interface OAuthScope {
   name: string;
@@ -90,17 +77,11 @@ export function includedScopes(
   );
 }
 
-// The route a request reached, as its router registered it, after any method
-// override (§1.3). On the realm server a HEAD request reaches the GET route
-// registered for its path. In a realm, `mimeType` names the route's MIME type,
-// and a request that reached no router route (a capture or a hashed
-// stylesheet, which dispatch on their path) has no selected route at all.
-export type SelectedRoute =
-  | { on?: 'server'; method: string; path: string }
-  | { on: 'realm'; method: string; mimeType: string; path: string };
-
-// Kept for the realm server's existing callers.
-export type SelectedServerRoute = { method: string; path: string };
+// The route a request reached, by the name its router registered it under
+// (§1.3). A request that reached no named route (in a realm, a capture or a
+// hashed stylesheet, which dispatch on their path) has no selected route, and
+// no scope admits it.
+export type SelectedRoute = OAuthRoute;
 
 // Whether a scope the caller holds admits the route its router selected.
 // When the caller is refused, `scopes` names the scopes that would admit the
@@ -138,21 +119,7 @@ export function exceedsCeiling(
 }
 
 function matches(mapped: OAuthRoute, route: SelectedRoute): boolean {
-  let method = route.method.toUpperCase() as OAuthRouteMethod;
-  if (route.on === 'realm') {
-    return (
-      mapped.on === 'realm' &&
-      mapped.path === route.path &&
-      mapped.mimeType === route.mimeType &&
-      mapped.method === method
-    );
-  }
-  if (mapped.on !== 'server' || mapped.path !== route.path) {
-    return false;
-  }
-  return (
-    mapped.method === method || (method === 'HEAD' && mapped.method === 'GET')
-  );
+  return mapped.on === route.on && mapped.name === route.name;
 }
 
 // What a `403 insufficient_scope` challenge names (§1.3): the scopes the

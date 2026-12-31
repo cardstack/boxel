@@ -38,6 +38,7 @@ import {
 } from '../lib/oauth-provider/grants.ts';
 import { resolveOAuthAccessToken } from '../lib/oauth-provider/lookup.ts';
 import { sha256Hex } from '../lib/oauth-provider/objects.ts';
+import { nameRoute } from '../lib/route-guards.ts';
 import {
   buildRegistry,
   type OAuthResourceDefinition,
@@ -62,14 +63,14 @@ function testResource(path: string): OAuthResourceDefinition {
         description: 'Read.',
         label: 'Read',
         caution: false,
-        routes: [{ on: 'server', method: 'GET', path: `${path}/read` }],
+        routes: [{ on: 'server', name: `GET ${path}/read` }],
       },
       {
         name: 'boxel:write',
         description: 'Write.',
         label: 'Change',
         caution: true,
-        routes: [{ on: 'server', method: 'POST', path: `${path}/write` }],
+        routes: [{ on: 'server', name: `POST ${path}/write` }],
       },
     ],
     clients: 'open',
@@ -429,9 +430,12 @@ module(basename(import.meta.filename), function (hooks) {
           issuer: OAUTH_TEST_ISSUER,
           resource,
         }),
-        async (ctxt) => {
-          ctxt.body = { reached: 'read' };
-        },
+        nameRoute(
+          async (ctxt: Koa.Context) => {
+            ctxt.body = { reached: 'read' };
+          },
+          { name: 'GET /test-a/read' },
+        ),
       );
       // Registered after it, so the router names it as the most specific
       // match for `/test-a/read` too.
@@ -650,7 +654,7 @@ module(basename(import.meta.filename), function (hooks) {
   module('the route check', function () {
     test('admits a route only through a scope that maps it', function (assert) {
       let [{ scopes }] = TEST_RESOURCES;
-      let route = { method: 'GET', path: '/test-a/read' };
+      let route = { on: 'server' as const, name: 'GET /test-a/read' };
       assert.deepEqual(admitsRoute(scopes, { scopes: ['boxel:read'] }, route), {
         admitted: true,
       });
@@ -658,33 +662,24 @@ module(basename(import.meta.filename), function (hooks) {
         admitsRoute(
           scopes,
           { scopes: ['boxel:read'] },
-          {
-            method: 'HEAD',
-            path: '/test-a/read',
-          },
-        ),
-        { admitted: true },
-        'HEAD reaches the GET route',
-      );
-      assert.deepEqual(
-        admitsRoute(
-          scopes,
-          { scopes: ['boxel:read'] },
-          {
-            method: 'POST',
-            path: '/test-a/write',
-          },
+          { on: 'server', name: 'POST /test-a/write' },
         ),
         { admitted: false, scopes: ['boxel:write'] },
       );
       assert.deepEqual(
         admitsRoute(
           scopes,
+          { scopes: ['boxel:read'] },
+          { on: 'realm', name: 'GET /test-a/read' },
+        ),
+        { admitted: false, scopes: [] },
+        'a name maps a route only on the side it is declared on',
+      );
+      assert.deepEqual(
+        admitsRoute(
+          scopes,
           { scopes: ['boxel:read', 'boxel:write'] },
-          {
-            method: 'GET',
-            path: '/test-a/unmapped',
-          },
+          { on: 'server', name: 'GET /test-a/unmapped' },
         ),
         { admitted: false, scopes: [] },
         'a route no scope maps is refused',

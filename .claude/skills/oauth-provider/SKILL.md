@@ -203,6 +203,13 @@ The resources an access token may be used at are listed in `registry.ts`:
 the MCP endpoint, `<issuer>/mcp`, and the Boxel API, identified by the issuer
 itself. A resource's routes check the token through its controller, which
 calls the one lookup (`lookup.ts`) and the one route-map check (`admitsRoute`).
+A scope maps routes by name, never by method and path: a route that serves a
+procedure by its descriptor's name, any other by the name `nameRoute` tags it
+with (`lib/route-guards.ts`), each as a realm or a server route. The
+controller matches the name of the route the router selected.
+`tests/oauth-provider-route-reach.json` lists every registered route each
+scope reaches; re-record it with `OAUTH_ROUTE_REACH_RECORD=1` after a
+deliberate change and review its diff.
 Both MCP scopes map `POST /mcp`, so a token with either reaches it. There the
 MCP server (`@cardstack/mcp-server`, mounted by `handlers/handle-mcp.ts`)
 checks each tool against the token's scopes (ADR 021 §1.3): it is told only
