@@ -1408,6 +1408,33 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("a visitor's search of a realm with a host URL that only its policy opens to them is served the markup rendered for visitors", async function (assert) {
+    let response = await request
+      .post('/_federated-search')
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Content-Type', 'application/json')
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('X-Forwarded-For', '203.0.113.9')
+      .send({
+        filter: {
+          'item.on': { module: `${GOVERNED}front`, name: 'Front' },
+          eq: { htmlQuery: { eq: { format: 'isolated' } } },
+        },
+        fields: { entry: ['html'] },
+        realms: [GOVERNED],
+      });
+    assert.strictEqual(response.status, 200, response.text);
+    let markup = ((response.body as SearchBody).included ?? [])
+      .filter((resource) => resource.type === 'html')
+      .map((resource) => resource.attributes?.html ?? '')
+      .join('');
+    assert.true(markup.includes('Front page'), 'the markup is served');
+    assert.false(
+      markup.includes('Vault content'),
+      "it is the copy rendered for visitors, not the realm's own",
+    );
+  });
+
   test("a visitor's search of a realm with no host URL that everyone may read is served the realm's own markup", async function (assert) {
     await query(db, [
       `DELETE FROM realm_host_urls WHERE realm_id =`,
