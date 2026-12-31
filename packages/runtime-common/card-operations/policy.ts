@@ -123,6 +123,18 @@ export interface CompiledRealmPolicy {
   // expressions read through `policy()`. Absent for a card that couldn't be
   // read.
   fields?: Record<string, unknown>;
+  // The shared-key openings the realm holds back from visitors until a person
+  // confirms them: grants of the compiled policy that open a `callApi` sending
+  // a shared key to callers who aren't signed in, which the policy in force
+  // keeps for signed-in callers alone. Absent when none is held.
+  withheld?: WithheldSharedKeyOpening[];
+}
+
+export interface WithheldSharedKeyOpening {
+  // As `sharedKeyOpeningName` names it.
+  opening: string;
+  targetType: ResolvedCodeRef;
+  operation: string;
 }
 
 export interface CompiledPolicyRule {
@@ -345,6 +357,17 @@ export interface RealmPolicyCacheEnvironment extends PolicyCompileEnvironment {
   // whether or not it succeeded. Asked only of a card whose latest visit was
   // withheld.
   revisitCard(file: string, realmURL: string): Promise<void>;
+  // The policy as the realm puts it in force, from the policy as compiled:
+  // with the shared-key openings the realm hasn't accepted held back from
+  // visitors (`withholdSharedKeyOpenings`). Asked on every refresh, since what
+  // the realm accepted can change while the policy doesn't. Absent for a realm
+  // that holds nothing back. `current` answers whether this refresh still
+  // stands: once a later move or rescreen supersedes it, the screen records
+  // nothing, so it can't undo what a newer screen recorded.
+  screen?(
+    compiled: CompiledRealmPolicy,
+    current: () => boolean,
+  ): Promise<CompiledRealmPolicy>;
 }
 
 // The per-realm compiled-policy cache.
@@ -437,6 +460,8 @@ function opensAnythingToAnonymous(attributes: unknown): boolean {
 export class RealmPolicyCache {
   #env: RealmPolicyCacheEnvironment;
   #current: Compilation | undefined;
+  // `#current`'s policy as the realm puts it in force (`screen`).
+  #screened: CompiledRealmPolicy | undefined;
   // Set when an index under one of `#current`'s inputs has moved since it was
   // last validated.
   #stale = false;
@@ -501,13 +526,16 @@ export class RealmPolicyCache {
     let card = await this.#env.policyCard();
     if (!card) {
       this.#current = undefined;
+      this.#screened = undefined;
       this.#stale = false;
       return undefined;
     }
     let current = this.#current;
+    let screened = this.#screened;
     let age = now() - this.#validatedAt;
     if (
       current &&
+      screened &&
       current.compiled.card === card &&
       !this.#stale &&
       age < MAX_UNVALIDATED_MS
@@ -517,7 +545,7 @@ export class RealmPolicyCache {
       } else {
         this.#keepWarm();
       }
-      return current.compiled;
+      return screened;
     }
     return await this.#refresh(card);
   }
@@ -661,12 +689,23 @@ export class RealmPolicyCache {
     });
   }
 
+  // What the realm accepted of its policy's openings has changed, so the next
+  // read screens the policy again.
+  rescreen(): void {
+    this.#stale = true;
+    this.#joinable = undefined;
+    for (let refresh of this.#inFlight) {
+      refresh.rescreened = true;
+    }
+  }
+
   // Drops the cached compilation and zeroes the counts, so a test starts from
   // a cold cache.
   clear(): void {
     this.#anonymousPeek = undefined;
     this.#peekGeneration++;
     this.#current = undefined;
+    this.#screened = undefined;
     this.#stale = false;
     this.#joinable = undefined;
     this.#revisit = undefined;
@@ -759,16 +798,21 @@ export class RealmPolicyCache {
     // already validated, which a refresh too old to join can leave behind.
     // Answered either way: it is the policy as this read found it.
     let inputs = compilation.inputs;
-    if (
+    let stands = () =>
+      !refresh.rescreened &&
       !refresh.moved.some((moved) => readsFrom(inputs, moved)) &&
-      startedAt >= this.#validatedAt
-    ) {
+      startedAt >= this.#validatedAt;
+    let screened = this.#env.screen
+      ? await this.#env.screen(compiled, stands)
+      : compiled;
+    if (stands()) {
       this.#current = compilation;
+      this.#screened = screened;
       this.#stale = false;
       this.#validatedAt = startedAt;
       this.#keepWarm();
     }
-    return compilation.compiled;
+    return screened;
   }
 
   // Asks for a visit of `card`, whose latest index visit was withheld. Not
@@ -981,6 +1025,9 @@ interface Refresh {
   inputs: string[];
   // Every realm whose index moved while this ran.
   moved: string[];
+  // Set when what the realm accepted of its policy's openings changed while
+  // this ran, so its screen may be out of date.
+  rescreened?: true;
 }
 
 // Where a declared create stores a card for a caller who can't read the
@@ -2720,6 +2767,61 @@ export function opensToAnonymous(grant: CompiledOperationGrant): boolean {
       grant.anonymousSettledFilter !== undefined) &&
     (!anonymous.writes || anonymous.actingUser !== undefined)
   );
+}
+
+// The grants of a policy that open a `callApi` sending a key shared with the
+// realm to callers who aren't signed in, each with its rule.
+export function sharedKeyOpeningGrants(
+  policy: CompiledRealmPolicy,
+): { policyRule: CompiledPolicyRule; grant: CompiledOperationGrant }[] {
+  return policy.rules.flatMap((policyRule) =>
+    policyRule.grants
+      .filter(
+        (grant) => grant.anonymous?.sendsSharedKey && opensToAnonymous(grant),
+      )
+      .map((grant) => ({ policyRule, grant })),
+  );
+}
+
+// The policy with the given openings held back from callers who aren't signed
+// in: each grant `held` picks out keeps admitting signed-in callers as it
+// was compiled to, and admits no caller who isn't signed in. The policy
+// records what it holds back in `withheld`.
+export function withholdSharedKeyOpenings(
+  policy: CompiledRealmPolicy,
+  held: (
+    policyRule: CompiledPolicyRule,
+    grant: CompiledOperationGrant,
+  ) => WithheldSharedKeyOpening | undefined,
+): CompiledRealmPolicy {
+  let withheld = new Map<string, WithheldSharedKeyOpening>();
+  let rules = policy.rules.map((policyRule) => ({
+    ...policyRule,
+    grants: policyRule.grants.map((grant) => {
+      let opening =
+        grant.anonymous?.sendsSharedKey && opensToAnonymous(grant)
+          ? held(policyRule, grant)
+          : undefined;
+      if (!opening) {
+        return grant;
+      }
+      withheld.set(opening.opening, opening);
+      let { anonymous: _anonymous, ...signedIn } = grant;
+      return signedIn;
+    }),
+  }));
+  if (withheld.size === 0) {
+    return policy;
+  }
+  let { anonymous: _anonymous, withheld: _withheld, ...rest } = policy;
+  return {
+    ...rest,
+    rules,
+    ...anonymousSummary(rules),
+    withheld: [...withheld.values()].sort((a, b) =>
+      a.opening.localeCompare(b.opening),
+    ),
+  };
 }
 
 // The operations the policy's live grants open to callers who aren't signed
