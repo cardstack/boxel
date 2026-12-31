@@ -47,7 +47,6 @@ import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { Dialog } from '@cardstack/pretui/components/dialog';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input } from '@cardstack/pretui/components/input';
-import { InputGroup } from '@cardstack/pretui/components/input-group';
 import { LoadingState } from '@cardstack/pretui/components/loading-state';
 import { Menu } from '@cardstack/pretui/components/menu';
 import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
@@ -378,9 +377,9 @@ export class ComponentSpecimens extends GlimmerComponent {
     </ComponentSpecimen>
 
     <ComponentSpecimen
-      @label='Input group'
+      @label='Input with prefix and suffix'
       @from='BoxelInputGroup'
-      @to='Pret UI InputGroup'
+      @to='Pret UI Input'
     >
       <:before>
         <BoxelInputGroup as |Controls Accessories|>
@@ -402,23 +401,20 @@ export class ComponentSpecimens extends GlimmerComponent {
         </BoxelInputGroup>
       </:before>
       <:after>
-        <InputGroup as |Controls Accessories|>
-          <Accessories.Text>$</Accessories.Text>
-          <Controls.Input
-            @value={{this.price}}
-            @onInput={{this.setPrice}}
-            aria-label='Price per kilogram'
-          />
-          <Accessories.Text>per kg</Accessories.Text>
-        </InputGroup>
-        <InputGroup
-          @state='invalid'
+        <Input
+          @prefix='$'
+          @suffix='per kg'
+          @value={{this.price}}
+          @onInput={{this.setPrice}}
+          aria-label='Price per kilogram'
+        />
+        <Input
+          @prefix='$'
+          @value='-4'
+          @invalid={{true}}
           @errorMessage='Enter a price above 0.'
-          as |Controls Accessories|
-        >
-          <Accessories.Text>$</Accessories.Text>
-          <Controls.Input @value='-4' aria-label='Invalid price' />
-        </InputGroup>
+          aria-label='Invalid price'
+        />
       </:after>
     </ComponentSpecimen>
 

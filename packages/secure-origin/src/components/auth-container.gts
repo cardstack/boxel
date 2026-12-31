@@ -35,8 +35,7 @@ const AuthContainer: TemplateOnlyComponent<Signature> = <template>
       --auth-foreground: var(--boxel-light);
       /* The sign-in screens' fields are full-size controls, as tall as the
          app's and set in its body type, beside AuthButton's large buttons:
-         Pret UI's field knobs, which its Input, Textarea and InputGroup
-         read. */
+         Pret UI's field knobs, which its Input and Textarea read. */
       --pretui-field-h: var(--boxel-form-control-height);
       --pretui-field-font-size: var(--boxel-font-size-sm);
       --auth-logo-inset: var(--boxel-sp-lg);

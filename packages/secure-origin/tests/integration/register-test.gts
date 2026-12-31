@@ -45,7 +45,7 @@ const CLI = {
 
 const field = (name: string) => `[data-test-secure-field="${name}"]`;
 const error = (name: string) =>
-  `${field(name)} :is([data-test-pretui-text-control-error], [data-test-boxel-input-group-error-message])`;
+  `${field(name)} [data-test-pretui-text-control-error]`;
 
 // A Matrix server that lets anyone register once their email is validated,
 // which it is once `validated()` is called.
@@ -81,11 +81,8 @@ function openServer(servers: MockServers) {
 async function fillRegistration(password = PASSWORD) {
   await fillIn('[data-test-name-field]', 'New User');
   await fillIn('[data-test-email-field]', 'new-user@example.com');
-  await fillIn('[data-test-username-field] input', 'new-user');
-  await leaveField(
-    '[data-test-username-field] input',
-    '[data-test-password-field]',
-  );
+  await fillIn('[data-test-username-field]', 'new-user');
+  await leaveField('[data-test-username-field]', '[data-test-password-field]');
   await waitFor('[data-test-username-available]');
   await fillIn('[data-test-password-field]', password);
   await fillIn('[data-test-confirm-password-field]', password);
@@ -131,7 +128,7 @@ module('Integration | register', function (hooks) {
 
     assert.dom('[data-test-name-field]').isFocused();
     assert
-      .dom(`${field('username')} [data-test-input-group-suffix]`)
+      .dom(`${field('username')} [data-test-pretui-input-suffix]`)
       .hasText('localhost');
     assert.dom('[data-test-register-btn]').isEnabled();
     await fillRegistration();
@@ -265,7 +262,7 @@ module('Integration | register', function (hooks) {
     for (let field of [
       '[data-test-name-field]',
       '[data-test-email-field]',
-      '[data-test-username-field] input',
+      '[data-test-username-field]',
       '[data-test-password-field]',
       '[data-test-confirm-password-field]',
     ]) {
@@ -292,10 +289,7 @@ module('Integration | register', function (hooks) {
 
     await leaveField('[data-test-name-field]', '[data-test-email-field]');
     assert.dom(error('name')).hasText('Your name is missing');
-    await leaveField(
-      '[data-test-email-field]',
-      '[data-test-username-field] input',
-    );
+    await leaveField('[data-test-email-field]', '[data-test-username-field]');
     assert.dom(error('email')).hasText('Email address is missing');
 
     for (let [value, message] of [
@@ -304,22 +298,24 @@ module('Integration | register', function (hooks) {
       ['realm/name', 'Username cannot start with "realm/"'],
       ['taken', 'Username is already taken'],
     ] as const) {
-      await fillIn('[data-test-username-field] input', value);
+      await fillIn('[data-test-username-field]', value);
       await leaveField(
-        '[data-test-username-field] input',
+        '[data-test-username-field]',
         '[data-test-password-field]',
       );
       assert.dom(error('username')).hasText(message, value || 'empty');
       // An error the availability check shows on its own is announced, and
       // read with its field.
-      let input = document.querySelector('[data-test-username-field] input')!;
-      let described = input.getAttribute('aria-describedby');
-      assert.ok(
-        described,
-        `${value || 'empty'}: the input names a description`,
+      let input = document.querySelector('[data-test-username-field]')!;
+      let described = (input.getAttribute('aria-describedby') ?? '')
+        .split(' ')
+        .map((id) => document.getElementById(id));
+      assert.deepEqual(
+        described.map((el) => el?.textContent?.trim()),
+        ['@', 'localhost', message],
+        `${value || 'empty'}: the input is described by its prefix, its suffix and its error`,
       );
-      let errorRow = document.getElementById(described!);
-      assert.dom(errorRow).hasText(message);
+      let errorRow = described.at(-1);
       assert
         .dom(errorRow?.closest('[aria-live]') ?? null)
         .hasAttribute(
@@ -427,7 +423,7 @@ module('Integration | register', function (hooks) {
       await fillIn(`[data-test-${name}-field]`, value!);
     }
     await click('[data-test-register-btn]');
-    assert.dom('[data-test-username-field] input').isFocused();
+    assert.dom('[data-test-username-field]').isFocused();
     assert.strictEqual(servers.requests('matrix').length, 0, 'nothing sent');
   });
 
@@ -437,7 +433,7 @@ module('Integration | register', function (hooks) {
     for (let [selector, value] of [
       ['[data-test-name-field]', 'New User'],
       ['[data-test-email-field]', 'new-user@example.com'],
-      ['[data-test-username-field] input', 'new-user'],
+      ['[data-test-username-field]', 'new-user'],
       ['[data-test-password-field]', PASSWORD],
       ['[data-test-confirm-password-field]', PASSWORD],
     ] as const) {
@@ -467,7 +463,7 @@ module('Integration | register', function (hooks) {
     for (let [selector, value] of [
       ['[data-test-name-field]', 'New User'],
       ['[data-test-email-field]', 'new-user@example.com'],
-      ['[data-test-username-field] input', 'new-user'],
+      ['[data-test-username-field]', 'new-user'],
     ] as const) {
       (find(selector) as HTMLInputElement).value = value;
       await leaveField(selector, '[data-test-password-field]');
@@ -484,7 +480,7 @@ module('Integration | register', function (hooks) {
     let fields = [
       '[data-test-name-field]',
       '[data-test-email-field]',
-      '[data-test-username-field] input',
+      '[data-test-username-field]',
       '[data-test-password-field]',
       '[data-test-confirm-password-field]',
     ];
@@ -542,13 +538,12 @@ module('Integration | register', function (hooks) {
     await render(<template><Register @signInURL='sign-in' /></template>);
     await fillIn('[data-test-name-field]', 'New User');
     await fillIn('[data-test-email-field]', 'new-user@example.com');
-    (find('[data-test-username-field] input') as HTMLInputElement).value =
-      'taken';
+    (find('[data-test-username-field]') as HTMLInputElement).value = 'taken';
     await fillIn('[data-test-password-field]', PASSWORD);
     await fillIn('[data-test-confirm-password-field]', PASSWORD);
     await click('[data-test-register-btn]');
     assert.dom(error('username')).hasText('Username is already taken');
-    assert.dom('[data-test-username-field] input').isFocused();
+    assert.dom('[data-test-username-field]').isFocused();
     assert.dom('[data-test-register-btn]').isEnabled();
     assert.strictEqual(
       servers.requests('matrix', 'POST register/email/requestToken').length,
@@ -564,10 +559,7 @@ module('Integration | register', function (hooks) {
     for (let email of ['abc', 'abc@', 'a b@example.com']) {
       await fillIn('[data-test-email-field]', email);
       assert.dom(error('email')).doesNotExist('typing clears the error');
-      await leaveField(
-        '[data-test-email-field]',
-        '[data-test-username-field] input',
-      );
+      await leaveField('[data-test-email-field]', '[data-test-username-field]');
       assert.dom(error('email')).hasText(INVALID_EMAIL, email);
       await click('[data-test-register-btn]');
       assert.dom(error('email')).hasText(INVALID_EMAIL, email);
@@ -579,10 +571,7 @@ module('Integration | register', function (hooks) {
       '  ada@example.com  ',
     ]) {
       await fillIn('[data-test-email-field]', email);
-      await leaveField(
-        '[data-test-email-field]',
-        '[data-test-username-field] input',
-      );
+      await leaveField('[data-test-email-field]', '[data-test-username-field]');
       assert.dom(error('email')).doesNotExist(email);
     }
     assert.strictEqual(
@@ -603,10 +592,10 @@ module('Integration | register', function (hooks) {
     await fillIn('[data-test-email-field]', 'new-user@example.com');
     await fillIn('[data-test-password-field]', PASSWORD);
     await fillIn('[data-test-confirm-password-field]', PASSWORD);
-    await fillIn('[data-test-username-field] input', 'too-long');
+    await fillIn('[data-test-username-field]', 'too-long');
     await click('[data-test-register-btn]');
     assert.dom(error('username')).hasText(USERNAME_REFUSED);
-    assert.dom('[data-test-username-field] input').isFocused();
+    assert.dom('[data-test-username-field]').isFocused();
     assert.dom('[data-test-register-btn]').isEnabled();
     assert.strictEqual(
       servers.requests('matrix', 'POST register/email/requestToken').length,
@@ -623,7 +612,7 @@ module('Integration | register', function (hooks) {
     await fillIn('[data-test-email-field]', 'new-user@example.com');
     await fillIn('[data-test-password-field]', PASSWORD);
     await fillIn('[data-test-confirm-password-field]', PASSWORD);
-    await fillIn('[data-test-username-field] input', 'NewUser');
+    await fillIn('[data-test-username-field]', 'NewUser');
     await click('[data-test-register-btn]');
     await waitFor('[data-test-email-validation]');
     assert.strictEqual(
@@ -652,7 +641,7 @@ module('Integration | register', function (hooks) {
       await fillIn('[data-test-email-field]', 'new-user@example.com');
       await fillIn('[data-test-password-field]', PASSWORD);
       await fillIn('[data-test-confirm-password-field]', PASSWORD);
-      username = find('[data-test-username-field] input') as HTMLInputElement;
+      username = find('[data-test-username-field]') as HTMLInputElement;
       username.value = 'taken';
       (find('[data-test-register-form]') as HTMLFormElement).requestSubmit();
       await waitUntil(() => checks() === 1);
@@ -779,7 +768,7 @@ module('Integration | register', function (hooks) {
     assert.dom(error('username')).hasText('Username is already taken');
     assert.dom('[data-test-register-form]').exists();
     await settled();
-    assert.dom('[data-test-username-field] input').isFocused();
+    assert.dom('[data-test-username-field]').isFocused();
 
     // The server's answer stands: the next submit checks the username again.
     servers.matrix('GET register/available', () => ({
@@ -812,7 +801,7 @@ module('Integration | register', function (hooks) {
     await waitFor(error('username'));
     await settled();
     assert.notStrictEqual(find('[data-test-register-form]'), first);
-    assert.dom('[data-test-username-field] input').isFocused();
+    assert.dom('[data-test-username-field]').isFocused();
   });
 
   test('an email address another account holds is refused on its field', async function (assert) {
@@ -830,10 +819,7 @@ module('Integration | register', function (hooks) {
       .hasText('Email address is already attached to a Boxel account');
     await settled();
     assert.dom('[data-test-email-field]').isFocused();
-    await leaveField(
-      '[data-test-email-field]',
-      '[data-test-username-field] input',
-    );
+    await leaveField('[data-test-email-field]', '[data-test-username-field]');
     assert
       .dom(error('email'))
       .exists('leaving the field unchanged keeps the error');
@@ -924,12 +910,12 @@ module('Integration | register', function (hooks) {
       </template>,
     );
     assert
-      .dom('[data-test-username-field] input')
+      .dom('[data-test-username-field]')
       .hasValue('new-user', "the CLI's suggested username is filled in");
     await fillIn('[data-test-name-field]', 'New User');
     await fillIn('[data-test-email-field]', 'new-user@example.com');
     await leaveField(
-      '[data-test-username-field] input',
+      '[data-test-username-field]',
       '[data-test-password-field]',
     );
     await waitFor('[data-test-username-available]');

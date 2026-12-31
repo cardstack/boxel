@@ -1,13 +1,13 @@
 // Pretui — TextControl: the native text-entry control under Input, Textarea
 // and the typed inputs. It renders inside FieldDress, which defines the
-// field's tokens and its message rows; TextControl draws the field and wires
-// the control to those rows.
+// field's tokens and its message rows; TextControl wires the control to those
+// rows and draws the field, except beside a prefix or suffix, when FieldDress
+// draws its edge.
 import Component from '@glimmer/component';
 import { on } from '@ember/modifier';
-import { guidFor } from '@ember/object/internals';
-import { iconsByControl } from './field-dress';
+import { iconFor } from './field-dress';
 import type { FieldState } from './field-dress';
-import { StatusIcon, type StatusIconTone } from '../components/status-icon';
+import { StatusIcon } from '../components/status-icon';
 
 // The text-entry types. Choice, file and color inputs are other controls.
 export const INPUT_TYPES = [
@@ -42,7 +42,8 @@ interface TextControlSignature {
     min?: number;
     max?: number;
     step?: number;
-    /** the caller's description ids, read before the error and helper rows */
+    /** the caller's description ids, read after the field's prefix and
+     * suffix and before its error and helper rows */
     describedBy?: string;
     /** a glyph sits at the start, or a button at the end, of the field */
     hasStart?: boolean;
@@ -58,36 +59,12 @@ export class TextControl extends Component<TextControlSignature> {
   get type() {
     return this.args.type ?? 'text';
   }
-  // Focus swaps the error edge for the focus ring, so an invalid field that
-  // nothing describes keeps an icon. An error row, or any @describedBy id
-  // (taken to be the caller's message), stands in for it.
-  get showInvalidIcon() {
-    let { field, describedBy } = this.args;
-    return Boolean(field?.invalid && !field.errorId && !describedBy);
+  get fieldIcon() {
+    return iconFor(this.args.id, this.args.field, this.args.describedBy);
   }
-  get labelingField() {
-    return this.args.id ? iconsByControl.get(this.args.id) : undefined;
-  }
-  // A disabled field can't be fixed, so it shows no error icon. An entry the
-  // control itself finds invalid shows no other tone.
-  get iconFromField(): StatusIconTone | undefined {
-    let { field } = this.args;
-    let tone = this.labelingField?.insideIcon;
-    let hidden = tone === 'danger' ? field?.disabled : field?.invalid;
-    return hidden ? undefined : tone;
-  }
-  get icon(): StatusIconTone | undefined {
-    return this.iconFromField ?? (this.showInvalidIcon ? 'danger' : undefined);
-  }
-  // aria-invalid already says an error.
-  get iconLabel() {
-    return !this.iconFromField ||
-      (this.icon === 'danger' && this.args.field?.invalid)
-      ? undefined
-      : this.labelingField?.insideIconLabel;
-  }
-  get iconId() {
-    return this.iconLabel ? `${guidFor(this)}-icon` : undefined;
+  // beside a text suffix, FieldDress draws it, after the suffix
+  get icon() {
+    return this.args.field?.suffixId ? undefined : this.fieldIcon;
   }
   get end() {
     if (this.args.hasEnd) {
@@ -98,10 +75,12 @@ export class TextControl extends Component<TextControlSignature> {
   // A caller's own aria-describedby, splatted later, replaces this list.
   get describedBy() {
     let ids = [
+      this.args.field?.prefixId,
+      this.args.field?.suffixId,
       this.args.describedBy,
       this.args.field?.errorId,
       this.args.field?.helperId,
-      this.iconId,
+      this.fieldIcon?.id,
     ]
       .filter(Boolean)
       .join(' ');
@@ -156,6 +135,8 @@ export class TextControl extends Component<TextControlSignature> {
         aria-invalid={{if @field.invalid 'true'}}
         aria-errormessage={{@field.errorId}}
         aria-describedby={{this.describedBy}}
+        data-prefixed={{if @field.prefixed 'true'}}
+        data-suffixed={{if @field.suffixed 'true'}}
         data-has-start={{if @hasStart 'true'}}
         data-has-end={{this.end}}
         {{on 'input' this.handleInput}}
@@ -167,14 +148,14 @@ export class TextControl extends Component<TextControlSignature> {
     {{/if}}
     {{#if this.icon}}
       <StatusIcon
-        @tone={{this.icon}}
-        @style={{this.labelingField.iconStyle}}
-        @label={{this.iconLabel}}
-        id={{this.iconId}}
+        @tone={{this.icon.tone}}
+        @style={{this.icon.style}}
+        @label={{this.icon.label}}
+        id={{this.icon.id}}
         class='pretui-textcontrol-icon'
-        data-automatic={{unless this.iconFromField 'true'}}
+        data-automatic={{if this.icon.automatic 'true'}}
         data-beside-button={{if @hasEnd 'true'}}
-        data-test-pretui-text-control-icon={{this.icon}}
+        data-test-pretui-text-control-icon={{this.icon.tone}}
       />
     {{/if}}
     <style scoped>
@@ -208,6 +189,18 @@ export class TextControl extends Component<TextControlSignature> {
           transition:
             border-color var(--boxel-transition),
             outline-color var(--boxel-transition);
+        }
+        /* beside a prefix or suffix, FieldDress draws the edge, face and ring
+           around all the parts */
+        .pretui-textcontrol:is([data-prefixed], [data-suffixed]) {
+          background-color: transparent;
+          border: 0;
+        }
+        .pretui-textcontrol[data-prefixed] {
+          padding-inline-start: var(--_pretui-prefix-gap, var(--boxel-sp-4xs));
+        }
+        .pretui-textcontrol[data-suffixed] {
+          padding-inline-end: var(--_pretui-suffix-gap, var(--boxel-sp-4xs));
         }
         .pretui-textcontrol[data-has-start] {
           padding-inline-start: 1.875rem;
@@ -290,6 +283,9 @@ export class TextControl extends Component<TextControlSignature> {
         .pretui-textcontrol:focus {
           outline: 2px solid var(--ring);
           border-color: var(--ring);
+        }
+        .pretui-textcontrol:is([data-prefixed], [data-suffixed]):focus {
+          outline: none;
         }
         .pretui-textcontrol:disabled {
           opacity: var(--boxel-disabled-opacity);

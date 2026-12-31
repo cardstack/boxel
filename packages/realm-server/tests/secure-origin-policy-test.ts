@@ -583,9 +583,7 @@ module(basename(import.meta.filename), function (hooks) {
         return;
       }
       if (req.method === 'GET' && pathname.endsWith('/register/available')) {
-        // Long enough for the page to show that it is checking.
-        setTimeout(() => answer(200, { available: true }), 3000);
-        return;
+        return answer(200, { available: true });
       }
       answer(404, {});
     });
@@ -1288,10 +1286,10 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a workspace picker opened and a username being checked run under the policy', async function (assert) {
+  test('a workspace picker opened and a username found available run under the policy', async function (assert) {
     // The workspace list renders in the dropdown's wormhole, and the
-    // username's spinner only while the check is out: neither is on a page
-    // as it loads.
+    // username's note once its check answers: neither is on a page as it
+    // loads.
     await page.goto(`${secureOrigin}/secure?mode=none`, {
       waitUntil: 'networkidle0',
     });
@@ -1334,16 +1332,15 @@ module(basename(import.meta.filename), function (hooks) {
     await page.goto(`${secureOrigin}/secure/register`, {
       waitUntil: 'networkidle0',
     });
-    await page.type('[data-test-username-field] input', 'someone-new');
+    await page.type('[data-test-username-field]', 'someone-new');
     await page.focus('[data-test-name-field]');
-    await page.waitForSelector(
-      '[data-test-username-field] [data-test-loading-indicator]',
-      { timeout: 10000 },
-    );
+    await page.waitForSelector('[data-test-username-available]', {
+      timeout: 10000,
+    });
     assert.deepEqual(
       await violationsIn(page),
       [],
-      'a username being checked: no violation',
+      'a username found available: no violation',
     );
   });
 
