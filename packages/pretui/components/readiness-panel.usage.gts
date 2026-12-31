@@ -332,7 +332,7 @@ class ReadinessPanelUsage extends Component {
         <Css.Basic
           @name='pretui-verdict-tone'
           @type='color'
-          @description='The verdict banner tone. Written from the same TypeScript record the glyph and the wording come from, so the token appears once.'
+          @description='The verdict banner tone. Written from the same TypeScript record the icon and the wording come from, so the token appears once.'
         />
         <Css.Basic
           @name='pretui-gate-tone'

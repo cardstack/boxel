@@ -118,8 +118,9 @@ export class Chip extends Component<ChipSignature> {
             );
         }
         /* a toned chip is outlined on --card: its -ink draws the text and the
-           ring (the fill hue misses 3:1 as a ring), the dot takes the tone.
-           Warning is the one exception: its ring takes the tone */
+           ring (the fill hue misses 3:1 as a ring), the dot takes the tone
+           (--destructive-mark for danger). Warning's ring is the one
+           exception: it takes the tone */
         .pretui-chip:not([data-tone='neutral']) {
           background-color: var(--card);
           box-shadow: inset 0 0 0 1px currentColor;
@@ -152,7 +153,7 @@ export class Chip extends Component<ChipSignature> {
           box-shadow: inset 0 0 0 1px var(--pretui-chip-tone);
         }
         .pretui-chip[data-tone='danger'] {
-          --pretui-chip-hue: var(--destructive);
+          --pretui-chip-hue: var(--destructive-mark);
           --pretui-chip-tone: var(--destructive);
 
           color: var(--destructive-ink);

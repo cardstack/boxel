@@ -151,8 +151,6 @@ export class Cue extends Component<CueSignature> {
            line-height is the row Field reserves for it */
         .pretui-cue {
           --pretui-cue-glyph-size: 1rem;
-          --pretui-cue-glyph-font-size: 1em;
-          --pretui-cue-glyph-font-weight: 700;
           --pretui-cue-emphasis-font-weight: 500;
           display: inline-flex;
           align-items: center;
@@ -195,8 +193,6 @@ export class Cue extends Component<CueSignature> {
            centers on the first line of a wrapped message */
         .pretui-cue-mark {
           --pretui-status-icon-size: var(--pretui-cue-glyph-size);
-          --pretui-status-icon-font-size: var(--pretui-cue-glyph-font-size);
-          --pretui-status-icon-font-weight: var(--pretui-cue-glyph-font-weight);
           display: flex;
           align-items: center;
           align-self: flex-start;

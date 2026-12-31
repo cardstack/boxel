@@ -386,10 +386,6 @@ export class ToolLine extends Component<ToolLineSignature> {
         .pretui-toolline[data-tone='attention'] .pretui-toolline-glyph {
           color: var(--attention-ink);
         }
-        .pretui-toolline[data-tone='attention']
-          .pretui-toolline-glyph:is([data-glyph='warning'], [data-glyph='!']) {
-          color: var(--warning);
-        }
         .pretui-toolline[data-tone='muted'] .pretui-toolline-text {
           color: var(--muted-foreground);
         }

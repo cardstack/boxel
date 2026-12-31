@@ -73,6 +73,7 @@ module('Pretui | components/tool-row', function (hooks) {
     assert.dom('[data-test-line="failed"] [data-test-pretui-tool-line-tone]').hasText('Failed:');
     assert.dom('[data-test-line="attention"] [data-test-pretui-tool-line-tone]').hasText('Needs attention:');
     assert.dom('[data-test-line="done"] [data-test-pretui-tool-line-tone]').doesNotExist();
+    assert.dom('[data-test-line="attention"] [data-test-pretui-status-icon]').hasAttribute('data-tone', 'warning');
   });
 
   test('a refused receipt action announces in a region that was already there, and keeps focus', async function (assert) {

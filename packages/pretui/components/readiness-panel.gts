@@ -6,6 +6,8 @@ import { Token } from './token';
 import { EmptyState } from './empty-state';
 import { Panel } from './panel';
 import { Skeleton } from './skeleton';
+import { StatusIcon } from './status-icon';
+import type { StatusIconState, StatusIconTone } from './status-icon';
 import { cssStyle } from '../pretui-css';
 import { ariaLevelFor } from '../internal/blocks';
 import type { BlockHeadingLevel } from '../internal/blocks';
@@ -30,7 +32,7 @@ import type { BlockHeadingLevel } from '../internal/blocks';
 //      of the panel disappears and the gate list moves up. That is a
 //      structural difference, legible in a still greyscale frame (Law 8),
 //      not a hue swap.
-//   2. State is carried on three channels at once — glyph, tone and
+//   2. State is carried on three channels at once — icon, tone and
 //      distinct words — so there is no colour-only failure anywhere.
 //   3. Loading and empty are visually unmistakable from each other:
 //      loading reserves the exact gate-row geometry with Skeletons, empty
@@ -52,10 +54,10 @@ import type { BlockHeadingLevel } from '../internal/blocks';
 //     element that has a role to carry it.
 //   · Pending dot spinning `infinite` with no reduced-motion → there is no
 //     animation in this block at all. `running` is distinguished by a
-//     distinct glyph, a distinct tone and distinct words.
+//     distinct icon, a distinct tone and distinct words.
 //   · Success/failure glyphs CSS-drawn from hardcoded #fff gradients,
-//     invisible on a dark surface → glyphs are text, inked from the same
-//     tone token as the row, so they follow the theme and dark mode.
+//     invisible on a dark surface → the icons take the theme's status
+//     tokens, so they follow the theme and dark mode.
 //   · Empty and loading states near-identical → see (3) above.
 //   · `key='name'` assuming names are unique → `ReadinessGate.id` is the
 //     key, falling back to name+index, so two gates called "lint" coexist.
@@ -113,42 +115,42 @@ export interface ReadinessGate {
 export type ReadinessVerdict = 'ready' | 'blocked' | 'pending' | 'unknown';
 
 interface GateTreatment {
-  glyph: string;
+  tone: StatusIconTone | StatusIconState;
   hue: string;
   text: string;
 }
 
-// One record, read by BOTH the template (glyph, words, the Chip hue) and
+// One record, read by BOTH the template (mark, words, the Chip hue) and
 // the CSS (through --pretui-gate-tone). The tone token never appears twice.
 const GATE_TREATMENT: Readonly<Record<ReadinessGateState, GateTreatment>> = {
   pass: {
-    glyph: '✓',
+    tone: 'success',
     hue: 'var(--success, var(--boxel-success))',
     text: 'Passed',
   },
-  fail: { glyph: '✕', hue: 'var(--destructive)', text: 'Failed' },
+  fail: { tone: 'danger', hue: 'var(--destructive)', text: 'Failed' },
   blocked: {
-    glyph: '⊘',
+    tone: 'warning',
     hue: 'var(--warning, var(--boxel-warning))',
     text: 'Blocked',
   },
   running: {
-    glyph: '◐',
+    tone: 'running',
     hue: 'var(--pretui-info, var(--boxel-blue))',
     text: 'Running',
   },
   pending: {
-    glyph: '○',
+    tone: 'pending',
     hue: 'var(--muted-foreground)',
     text: 'Pending',
   },
   skipped: {
-    glyph: '–',
+    tone: 'skipped',
     hue: 'var(--muted-foreground)',
     text: 'Skipped',
   },
   unknown: {
-    glyph: '?',
+    tone: 'unknown',
     hue: 'var(--muted-foreground)',
     text: 'Unknown',
   },
@@ -156,18 +158,18 @@ const GATE_TREATMENT: Readonly<Record<ReadinessGateState, GateTreatment>> = {
 
 const VERDICT_TREATMENT: Readonly<Record<ReadinessVerdict, GateTreatment>> = {
   ready: {
-    glyph: '✓',
+    tone: 'success',
     hue: 'var(--success, var(--boxel-success))',
     text: 'Ready',
   },
-  blocked: { glyph: '✕', hue: 'var(--destructive)', text: 'Blocked' },
+  blocked: { tone: 'danger', hue: 'var(--destructive)', text: 'Blocked' },
   pending: {
-    glyph: '◐',
+    tone: 'running',
     hue: 'var(--pretui-info, var(--boxel-blue))',
     text: 'In progress',
   },
   unknown: {
-    glyph: '?',
+    tone: 'unknown',
     hue: 'var(--muted-foreground)',
     text: 'Not known',
   },
@@ -184,7 +186,7 @@ interface GateView {
   name: string;
   state: ReadinessGateState;
   stateText: string;
-  glyph: string;
+  tone: StatusIconTone | StatusIconState;
   hue: string;
   caption?: string;
   value?: string;
@@ -282,7 +284,7 @@ class GateList extends Component<GateListSignature> {
       >
         {{#each @skeletonRows key='@identity' as |line|}}
           <li class='pretui-gate' data-state='pending' data-row={{line}}>
-            <span class='pretui-gate-glyph' aria-hidden='true'>○</span>
+            <StatusIcon @tone='pending' />
             <span class='pretui-gate-body'>
               <Skeleton @width='42%' @height='13px' />
               <Skeleton @width='68%' @height='11px' />
@@ -308,9 +310,7 @@ class GateList extends Component<GateListSignature> {
             style={{row.style}}
             data-test-pretui-readiness-gate
           >
-            <span class='pretui-gate-glyph' aria-hidden='true'>
-              {{row.glyph}}
-            </span>
+            <StatusIcon @tone={{row.tone}} />
             <span class='pretui-gate-body'>
               {{#if row.href}}
                 <a
@@ -359,14 +359,6 @@ class GateList extends Component<GateListSignature> {
             var(--pretui-gate-tone, var(--muted-foreground)) 10%,
             var(--card)
           );
-        }
-        .pretui-gate-glyph {
-          flex: none;
-          width: 16px;
-          text-align: center;
-          font-size: 12px;
-          line-height: 1;
-          color: var(--pretui-gate-tone, var(--muted-foreground));
         }
         .pretui-gate-body {
           display: grid;
@@ -526,7 +518,7 @@ export class ReadinessPanel extends Component<ReadinessPanelSignature> {
         name: gate.name,
         state: this.normState(gate.state),
         stateText: this.wordFor(gate.state),
-        glyph: treatment.glyph,
+        tone: treatment.tone,
         hue: treatment.hue,
         caption: gate.caption,
         value: gate.value,
@@ -621,9 +613,10 @@ export class ReadinessPanel extends Component<ReadinessPanelSignature> {
               style={{this.verdictStyle}}
               data-test-pretui-readiness-verdict
             >
-              <span class='pretui-verdict-glyph' aria-hidden='true'>
-                {{this.verdictTreatment.glyph}}
-              </span>
+              <StatusIcon
+                @tone={{this.verdictTreatment.tone}}
+                class='pretui-verdict-icon'
+              />
               <div class='pretui-verdict-head'>
                 <h2
                   id={{this.titleId}}
@@ -703,7 +696,7 @@ export class ReadinessPanel extends Component<ReadinessPanelSignature> {
       @layer PretComposite {
         /* Layout and the Law-2 tint. Every colour below is derived from
            --pretui-verdict-tone / --pretui-gate-tone, which are written from
-           one TypeScript record — the same record the glyphs and the Chip
+           one TypeScript record — the same record the marks and the Chip
            hues come from. */
         .pretui-verdict {
           display: flex;
@@ -723,23 +716,10 @@ export class ReadinessPanel extends Component<ReadinessPanelSignature> {
               var(--border)
             );
         }
-        .pretui-verdict-glyph {
-          flex: none;
-          width: 20px;
-          height: 20px;
-          margin-top: 1px;
-          border-radius: 50%;
-          display: grid;
-          place-items: center;
-          font-size: 11px;
-          font-weight: 700;
-          line-height: 1;
-          background: color-mix(
-            in oklch,
-            var(--pretui-verdict-tone, var(--muted-foreground)) 22%,
-            var(--card)
-          );
-          color: var(--pretui-verdict-tone, var(--muted-foreground));
+        .pretui-verdict-icon {
+          --pretui-status-icon-size: 1.25rem;
+
+          margin-block-start: 1px;
         }
         .pretui-verdict-head {
           display: grid;

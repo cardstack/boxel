@@ -485,7 +485,7 @@ class RecordField extends Component<RecordFieldSignature> {
           );
         }
         .pretui-rd-field[data-invalid='true'] {
-          box-shadow: inset 2px 0 0 var(--destructive),
+          box-shadow: inset 2px 0 0 var(--destructive-ink),
             0 1px 0 var(--pretui-record-rule, var(--border));
           padding-inline-start: var(--space-3, 8px);
         }

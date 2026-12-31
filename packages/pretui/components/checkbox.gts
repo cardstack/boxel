@@ -186,17 +186,6 @@ export class Checkbox extends Component<CheckboxSignature> {
             0 0 0 1px var(--pretui-control-border),
             inset 0 0 0 1px var(--pretui-control-border);
         }
-        /* the dark scheme's --destructive-ink is pale, so --destructive
-           reddens it */
-        @container style(--boxel-color-scheme: dark) {
-          .pretui-checkbox[aria-invalid='true']:not(:disabled) {
-            --pretui-control-border: color-mix(
-              in oklch,
-              var(--destructive),
-              var(--destructive-ink)
-            );
-          }
-        }
         .pretui-checkbox:disabled {
           opacity: var(--boxel-disabled-opacity);
           cursor: default;

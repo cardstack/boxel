@@ -4,7 +4,7 @@ import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
 import { modifier } from 'ember-modifier';
-import { ErrorCircle } from '../internal/error-circle';
+import { StatusIcon } from './status-icon';
 import { FormContext, isBlocking, normalizeSeverity, sortIssues } from '../internal/forms-core';
 import type { FormIssue, FormSeverity } from '../internal/forms-core';
 
@@ -153,12 +153,7 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
         ...attributes
       >
         <div class='pretui-error-summary-head'>
-          <ErrorCircle
-            class='pretui-error-summary-glyph'
-            width='15'
-            height='15'
-            role='presentation'
-          />
+          <StatusIcon @tone='danger' />
           <div
             class='pretui-error-summary-title'
             role='heading'
@@ -227,9 +222,6 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
           gap: 7px;
           min-width: 0;
           color: var(--destructive-ink);
-        }
-        .pretui-error-summary-glyph {
-          flex: none;
         }
         .pretui-error-summary-title {
           font-size: var(--text-ui-md, 12.5px);

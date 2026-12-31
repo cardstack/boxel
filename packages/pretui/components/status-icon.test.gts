@@ -13,6 +13,7 @@ module('Pretui | components/status-icon', function (hooks) {
       <template>
         <StatusIcon @tone='success' data-bare />
         <StatusIcon @tone='error' @style='outline' @label='Failed' data-named />
+        <StatusIcon @tone='pending' @style='filled' data-state />
       </template>,
     );
     assert.dom('[data-bare]').hasAttribute('aria-hidden', 'true');
@@ -22,5 +23,6 @@ module('Pretui | components/status-icon', function (hooks) {
     assert.dom('[data-named]').hasAttribute('role', 'img');
     assert.dom('[data-named]').hasAttribute('aria-label', 'Failed');
     assert.dom('[data-named]').hasAttribute('data-tone', 'danger');
+    assert.dom('[data-state]').hasAttribute('data-style', 'outline');
   });
 });

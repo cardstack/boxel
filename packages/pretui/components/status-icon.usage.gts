@@ -3,15 +3,15 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
 import { StatusIcon, STATUS_ICON_TONES } from './status-icon';
-import type { StatusIconStyle, StatusIconTone } from './status-icon';
+import type { StatusIconState, StatusIconStyle, StatusIconTone } from './status-icon';
 
 const STYLES: StatusIconStyle[] = ['filled', 'outline'];
 
 export class StatusIconUsage extends Component {
-  @tracked tone: StatusIconTone = 'success';
+  @tracked tone: StatusIconTone | StatusIconState = 'success';
   @tracked style: StatusIconStyle = 'filled';
   @tracked label = '';
-  setTone = (v: string) => (this.tone = v as StatusIconTone);
+  setTone = (v: string) => (this.tone = v as StatusIconTone | StatusIconState);
   setStyle = (v: string) => (this.style = v as StatusIconStyle);
   setLabel = (v: string) => (this.label = v);
   get usage() {
@@ -23,7 +23,7 @@ export class StatusIconUsage extends Component {
   <template>
     <FreestyleUsage
       @name='StatusIcon'
-      @description='The icon for a status, in a filled or an outline set.'
+      @description='The icon for a status. An outcome comes in a filled and an outline set; running, pending, skipped and unknown are always outlined.'
       @source={{this.usage}}
     >
       <:example>

@@ -1,7 +1,8 @@
 // Pretui — FieldError: the message line under a field, one per issue.
 import Component from '@glimmer/component';
 import { Token } from './token';
-import { WarningTriangle } from '../internal/warning-triangle';
+import { StatusIcon } from './status-icon';
+import type { StatusIconTone } from './status-icon';
 import { normalizeSeverity } from '../internal/forms-core';
 import type { FormIssue, FormSeverity } from '../internal/forms-core';
 
@@ -24,15 +25,12 @@ import type { FormIssue, FormSeverity } from '../internal/forms-core';
 // message is still read whenever the field itself is focused because
 // FormField put its id in the control's aria-describedby.
 
-// Cue's glyphs. An error has none, so it stays apart from a warning or info
+// Cue's icons. An error has none, so it stays apart from a warning or info
 // without relying on color.
-const SEVERITY_GLYPHS: Record<
-  FormSeverity,
-  string | typeof WarningTriangle | undefined
-> = {
+const SEVERITY_ICONS: Record<FormSeverity, StatusIconTone | undefined> = {
   error: undefined,
-  warning: WarningTriangle,
-  info: 'i',
+  warning: 'warning',
+  info: 'info',
 };
 
 export interface FieldErrorSignature {
@@ -55,14 +53,8 @@ export class FieldError extends Component<FieldErrorSignature> {
   get severity(): FormSeverity {
     return normalizeSeverity(this.args.issue?.severity);
   }
-  get glyph() {
-    return SEVERITY_GLYPHS[this.severity];
-  }
-  get glyphText() {
-    return typeof this.glyph === 'string' ? this.glyph : undefined;
-  }
-  get glyphIcon() {
-    return typeof this.glyph === 'string' ? undefined : this.glyph;
+  get iconTone() {
+    return SEVERITY_ICONS[this.severity];
   }
   get role(): string | undefined {
     return this.args.announce ? 'alert' : undefined;
@@ -78,12 +70,11 @@ export class FieldError extends Component<FieldErrorSignature> {
       data-test-pretui-field-error
       ...attributes
     >
-      {{#if this.glyph}}
-        <span
-          class='pretui-field-error-glyph'
-          aria-hidden='true'
+      {{#if this.iconTone}}
+        <StatusIcon
+          @tone={{this.iconTone}}
           data-test-pretui-field-error-glyph={{this.severity}}
-        >{{#if this.glyphIcon}}<this.glyphIcon width='16' height='16' />{{else}}{{this.glyphText}}{{/if}}</span>
+        />
       {{/if}}
       <span class='pretui-field-error-msg'>{{@issue.message}}</span>
       {{#if this.ruleId}}
@@ -94,8 +85,6 @@ export class FieldError extends Component<FieldErrorSignature> {
       /* above Token's layer, so these win by layer order, not file order */
       @layer PretComponent, PretComposite;
       @layer PretComposite {
-        /* The severity picks the text's ink and, where it has a glyph, the
-           hue that fills it. */
         .pretui-field-error {
           /* the text is the severity's -ink, as on Input's error row */
           --_issue-ink: var(--destructive-ink);
@@ -109,30 +98,10 @@ export class FieldError extends Component<FieldErrorSignature> {
           min-width: 0;
         }
         .pretui-field-error[data-severity='warning'] {
-          --pretui-issue-hue: var(--warning, var(--boxel-warning));
           --_issue-ink: var(--warning-ink);
         }
         .pretui-field-error[data-severity='info'] {
-          --pretui-issue-hue: var(--pretui-info, var(--boxel-blue));
           --_issue-ink: var(--info-ink);
-        }
-        .pretui-field-error-glyph {
-          flex: none;
-          width: 1rem;
-          height: 1rem;
-          border-radius: 50%;
-          display: grid;
-          place-items: center;
-          font-size: var(--boxel-font-size-2xs);
-          font-weight: 700;
-          line-height: 1;
-          background: var(--pretui-issue-hue);
-          color: var(--pretui-on-neutral, var(--boxel-light));
-        }
-        /* the triangle is its own shape, so no disc behind it */
-        .pretui-field-error[data-severity='warning'] .pretui-field-error-glyph {
-          background: none;
-          color: var(--pretui-issue-hue);
         }
         .pretui-field-error-msg {
           min-width: 0;

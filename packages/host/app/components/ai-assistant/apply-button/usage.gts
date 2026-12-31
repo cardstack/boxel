@@ -46,6 +46,7 @@ export default class AiAssistantApplyButtonUsage extends Component {
       <:example>
         <div
           class='example-container'
+          data-theme='dark'
           style='--ai-bot-message-background-color: #3b394b;'
           {{on 'click' this.cycleState}}
         >
