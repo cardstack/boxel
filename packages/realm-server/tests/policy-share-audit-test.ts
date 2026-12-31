@@ -159,6 +159,29 @@ function policy(anonymousOperations: string[] = []) {
   );
 }
 
+// A storm card with a forecast of its own, a weather card once `weather` says
+// so.
+const STORM = { module: rri(`${TEAM}storm`), name: 'Storm' };
+
+function stormModule({ weather = false }: { weather?: boolean } = {}) {
+  return `import { CardDef } from '@cardstack/base/card-api';
+import { operation } from '@cardstack/base/operations';
+import { Weather } from './weather';
+
+export class Storm extends ${weather ? 'Weather' : 'CardDef'} {
+  static displayName = 'Storm';
+
+  @operation static forecast = {
+    base: 'callApi',
+    label: 'Read the storm forecast',
+    url: '${VENDOR}/graphql',
+    headers: { authorization: 'Bearer {{apiKey}}' },
+    graphql: { document: 'query { viewer { login } }' },
+  };
+}
+`;
+}
+
 // A policy type whose rules its code computes, so what the policy grants
 // changes with the module and not with any write of the card. It grants the
 // weather card's operations to signed-in callers, and those in
@@ -348,11 +371,13 @@ module(basename(import.meta.filename), function (hooks) {
       label,
       anonymous,
       interactive = true,
+      type = WEATHER,
     }: {
       owner: string;
       label: string;
       anonymous: boolean;
       interactive?: boolean;
+      type?: { module: string; name: string };
     },
   ) {
     let key = await addUserKey(dbAdapter, keyring, {
@@ -384,8 +409,8 @@ module(basename(import.meta.filename), function (hooks) {
       .get('/_key-bindings/preview')
       .query({
         realm: TEAM,
-        module: WEATHER.module,
-        name: WEATHER.name,
+        module: type.module,
+        name: type.name,
         operation,
       })
       .set('Authorization', await secureSessionAuth(dbAdapter, owner));
@@ -411,7 +436,7 @@ module(basename(import.meta.filename), function (hooks) {
             ...(interactive ? { dailyBudgets: { [shareId]: 500 } } : {}),
             operations: [
               {
-                codeRef: WEATHER,
+                codeRef: type,
                 operation,
                 expectedDestination: DESTINATION,
                 slots: Object.fromEntries(
@@ -1488,6 +1513,105 @@ module(basename(import.meta.filename), function (hooks) {
       )?.entries.map(({ label }) => label),
       ['Forecast key'],
       'and a direct writer is asked about it',
+    );
+  });
+
+  test("an opening is held when the type a share is bound to can't be looked up", async function (assert) {
+    await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Forecast key',
+      anonymous: true,
+    });
+    await governByComputedPolicy(assert);
+    // The share's type can't be looked up, as when the lookup fails or times
+    // out, so whether the opening reaches it can't be told.
+    await dbAdapter.execute(
+      `UPDATE key_bindings SET definition_url = '${TEAM}weather-missing'`,
+    );
+
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['forecast']),
+    );
+    await openToVisitors();
+    let accepted = await dbAdapter.execute(
+      `SELECT opening FROM policy_shared_key_openings`,
+    );
+    assert.deepEqual(accepted, [], 'the opening is not accepted unseen');
+    assert.deepEqual(
+      (
+        (await heldOpenings(OWNER)).body.data?.attributes?.audit as
+          | PolicyShareAudit
+          | undefined
+      )?.entries.map(({ label }) => label),
+      ['Forecast key'],
+      'a direct writer is asked about it',
+    );
+  });
+
+  test('an accepted opening is held again once it reaches a share it was never confirmed for', async function (assert) {
+    await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Forecast key',
+      anonymous: true,
+    });
+    await governByComputedPolicy(assert);
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['forecast']),
+    );
+    assert.deepEqual(await openToVisitors(), [], 'the opening is held');
+    let audit = (await heldOpenings(OWNER)).body.data.attributes
+      .audit as PolicyShareAudit;
+    let confirmed = await confirmHeld(sessionAuth(OWNER), audit.confirmation);
+    assert.strictEqual(confirmed.status, 200, confirmed.text);
+    assert.deepEqual(await openToVisitors(), ['forecast']);
+
+    // A storm card that isn't a weather card yet, with a key bound to its own
+    // forecast: the opening doesn't reach it.
+    let written = await writeSource(team, OWNER, 'storm.gts', stormModule());
+    assert.strictEqual(written.status, 204, written.text);
+    await sharedFor('forecast', {
+      owner: OTHER_OWNER,
+      label: 'Storm key',
+      anonymous: true,
+      type: STORM,
+    });
+    team.__testOnlyClearCaches();
+    assert.deepEqual(
+      await openToVisitors(),
+      ['forecast'],
+      'what was confirmed stays open',
+    );
+
+    // Making it a weather card puts the storm key in front of visitors
+    // through the opening, which nobody confirmed for it.
+    written = await writeSource(
+      team,
+      OWNER,
+      'storm.gts',
+      stormModule({ weather: true }),
+    );
+    assert.strictEqual(written.status, 204, written.text);
+    team.__testOnlyClearCaches();
+    assert.deepEqual(await openToVisitors(), [], 'the opening is held again');
+    let listed = (await heldOpenings(OWNER)).body.data?.attributes?.audit as
+      | PolicyShareAudit
+      | undefined;
+    assert.true(
+      listed?.entries.some(({ label }) => label === 'Storm key'),
+      `a direct writer is asked about the storm key: ${JSON.stringify(listed?.entries)}`,
+    );
+    confirmed = await confirmHeld(sessionAuth(OWNER), listed!.confirmation);
+    assert.strictEqual(confirmed.status, 200, confirmed.text);
+    assert.deepEqual(
+      await openToVisitors(),
+      ['forecast'],
+      'and once confirmed it opens',
     );
   });
 

@@ -340,15 +340,22 @@ compiled policy instead, every time it compiles or revalidates one. Each call
 the policy opens to visitors with a shared key is an opening, named
 `<type key>#<operation>`. An accepted opening has a row in
 `policy_shared_key_openings`: `accepted_by` is the person who allowed it, null
-for one the realm accepted because no binding reached it. An opening with no
-row that an active, interactive binding on an active share reaches is held:
-the realm takes `anonymous` off its grants, so visitors are refused it as
-before, until a direct writer allows it. Narrowing the policy takes effect at
-once.
+for one the realm accepted because no binding reached it, and `bindings` the
+bound operations it was accepted as reaching. An opening that an active,
+interactive binding on an active share reaches is held when it has no row, or
+when that binding isn't in its row's `bindings` (as when a bound type's module
+comes to descend from the type the opening names): the realm takes `anonymous`
+off its grants, so visitors are refused it as before, until a direct writer
+allows it. Narrowing the policy takes effect at once.
 
 - **Binding to a call already open keeps it open.** Approving a binding
   screens the realm's policy first (`handleApproveKeyBindings`), so what the
-  policy opens with no binding yet is accepted before the binding lands.
+  policy opens with no binding yet is accepted before the binding lands, and
+  each accepted opening that reaches the new binding then records it
+  (`Realm.sharedKeyBindingsApproved`): approving the binding is what audits it.
+- **A late screen records nothing.** A screen whose refresh a later index move
+  or rescreen superseded writes no row, and screens write one at a time, so
+  one that finishes late can't forget what a newer one accepted.
 - **A closed opening is forgotten.** Each screen deletes the rows of openings
   the policy no longer holds, so opening one again asks again.
 - **A confirmed save is never held.** The write accepts the openings it
@@ -362,7 +369,8 @@ once.
   screens against the source's bindings and accepted rows, with its own types
   named as the source names them, and records nothing. Allowing the call in
   the source allows it on the published site, without publishing again.
-- A screen that can't read the record holds every opening, and logs it.
+- A screen that can't read the record, or can't look up a bound type, holds
+  every opening it can't clear, and logs it.
 
 A direct writer reads what is held at
 `GET /_policy-held-openings?realm=<url>`, the same audit a policy save is
@@ -380,7 +388,7 @@ confirmation dialog (`list-held-policy-openings` and
 
 ```sql
 -- What a realm's policy has been allowed to open to visitors, and by whom.
-SELECT opening, policy_card, accepted_by, accepted_at, seen_at
+SELECT opening, policy_card, bindings, accepted_by, accepted_at, seen_at
 FROM policy_shared_key_openings
 WHERE realm_url = 'https://app.boxel.ai/someone/realm/' ORDER BY accepted_at;
 ```

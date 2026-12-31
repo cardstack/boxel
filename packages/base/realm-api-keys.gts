@@ -752,7 +752,13 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
       let held = result.visible
         ? await new ListHeldPolicyOpeningsTool(toolContext)
             .execute({ realm })
-            .catch(() => undefined)
+            .catch((err: unknown) => {
+              console.warn(
+                `could not read the calls the policy of ${realm} holds back`,
+                err,
+              );
+              return undefined;
+            })
         : undefined;
       this.visible = Boolean(result.visible);
       this.shares = [...(result.shares ?? [])];
@@ -902,14 +908,20 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
       let result = await new ConfirmHeldPolicyOpeningsTool(toolContext).execute(
         { realm },
       );
-      if (result.confirmed) {
+      // The entry may show another workspace by now, which this review says
+      // nothing about.
+      if (result.confirmed && this.args.realm === realm) {
         this.status =
           'Allowed people who aren’t signed in to use the shared keys.';
       }
     } catch (err) {
-      this.reviewError = errorText(err);
+      if (this.args.realm === realm) {
+        this.reviewError = errorText(err);
+      }
     }
-    await this.load.perform(realm);
+    if (this.args.realm === realm) {
+      await this.load.perform(realm);
+    }
   });
 
   private startReviewHeld = () => {

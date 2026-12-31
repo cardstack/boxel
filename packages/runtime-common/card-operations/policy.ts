@@ -361,8 +361,13 @@ export interface RealmPolicyCacheEnvironment extends PolicyCompileEnvironment {
   // with the shared-key openings the realm hasn't accepted held back from
   // visitors (`withholdSharedKeyOpenings`). Asked on every refresh, since what
   // the realm accepted can change while the policy doesn't. Absent for a realm
-  // that holds nothing back.
-  screen?(compiled: CompiledRealmPolicy): Promise<CompiledRealmPolicy>;
+  // that holds nothing back. `current` answers whether this refresh still
+  // stands: once a later move or rescreen supersedes it, the screen records
+  // nothing, so it can't undo what a newer screen recorded.
+  screen?(
+    compiled: CompiledRealmPolicy,
+    current: () => boolean,
+  ): Promise<CompiledRealmPolicy>;
 }
 
 // The per-realm compiled-policy cache.
@@ -701,19 +706,19 @@ export class RealmPolicyCache {
     if (row?.failureWithheld) {
       this.#revisitWithheld(card, row);
     }
-    let screened = this.#env.screen
-      ? await this.#env.screen(compiled)
-      : compiled;
     // Kept only when no move landed under one of its inputs while this ran. A
     // kept entry is answered from memory until the next move, so keeping one
     // built from a read that a later move superseded would keep serving what
     // that move replaced. Answered either way: it is the policy as this read
     // found it.
     let inputs = compilation.inputs;
-    if (
+    let stands = () =>
       !refresh.rescreened &&
-      !refresh.moved.some((moved) => readsFrom(inputs, moved))
-    ) {
+      !refresh.moved.some((moved) => readsFrom(inputs, moved));
+    let screened = this.#env.screen
+      ? await this.#env.screen(compiled, stands)
+      : compiled;
+    if (stands()) {
       this.#current = compilation;
       this.#screened = screened;
       this.#stale = false;

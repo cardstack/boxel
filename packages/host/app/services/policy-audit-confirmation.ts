@@ -85,7 +85,9 @@ export default class PolicyAuditConfirmationService extends Service {
     if (!audit) {
       return;
     }
-    if (confirmed) {
+    // Only a save's answer is reused: allowing what the policy holds back
+    // confirms no save, so a later save is still asked about.
+    if (confirmed && !this.pendingHeld) {
       this.#confirmed.set(audit.confirmation, Date.now());
     }
     let resolve = this.#resolve;

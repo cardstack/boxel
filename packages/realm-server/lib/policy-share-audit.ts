@@ -14,6 +14,8 @@ import {
   type PolicyShareAudit,
   type PolicyShareAuditEntry,
   type PolicyWriteAudit,
+  type SharedKeyBinding,
+  type SharedKeyBindingAsked,
   type SharedKeyOpenings,
   type SharedKeyOpeningsState,
   type PolicyWriteAuditor,
@@ -279,11 +281,12 @@ async function auditPolicyWrite(
     let policy = next.card;
     entries.push(
       ...(await openedShares(dbAdapter, realm.url, policy, async (asked) => {
-        let { added, openings: held } = await realm.sharedKeyOpeningsAdded(
-          next,
-          asked,
-        );
-        openings.push({ realm: realm.url, policy, openings: held });
+        let {
+          added,
+          openings: held,
+          bindings,
+        } = await realm.sharedKeyOpeningsAdded(next, asked);
+        openings.push({ realm: realm.url, policy, openings: held, bindings });
         return added;
       })),
     );
@@ -345,9 +348,7 @@ async function openedShares(
   dbAdapter: DBAdapter,
   realmURL: string,
   policy: string,
-  opened: (
-    asked: { codeRef: ResolvedCodeRef; operation: string }[],
-  ) => Promise<boolean[]>,
+  opened: (asked: SharedKeyBindingAsked[]) => Promise<boolean[]>,
 ): Promise<PolicyShareAuditEntry[]> {
   let rows = await visitorBindings(dbAdapter, realmURL);
   if (rows.length === 0) {
@@ -364,7 +365,9 @@ async function openedShares(
     });
   }
   let questions = [...asked.entries()];
-  let answers = await opened(questions.map(([, question]) => question));
+  let answers = await opened(
+    questions.map(([name, question]) => ({ name, ...question })),
+  );
   let openedNames = new Set(
     questions.filter((_, i) => answers[i]).map(([name]) => name),
   );
@@ -435,22 +438,26 @@ async function sharedKeyOpeningsOf(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<SharedKeyOpeningsState> {
+  // A pending opening past its time came from a write that didn't land, and
+  // is not read as accepted.
   let accepted = (await query(dbAdapter, [
-    `SELECT opening FROM policy_shared_key_openings WHERE realm_url = `,
+    `SELECT opening, bindings FROM policy_shared_key_openings WHERE realm_url = `,
     param(realmURL),
-  ])) as { opening: string }[];
-  let bound = new Map<
-    string,
-    { codeRef: ResolvedCodeRef; operation: string }
-  >();
+    ` AND (seen_at IS NOT NULL OR accepted_at >= NOW() - ${PENDING_OPENING_TTL})`,
+  ] as Expression)) as { opening: string; bindings: string[] }[];
+  let bound = new Map<string, SharedKeyBinding>();
   for (let row of await visitorBindings(dbAdapter, realmURL)) {
-    bound.set(operationName(row), {
+    let name = operationName(row);
+    bound.set(name, {
+      name,
       codeRef: { module: rri(row.definition_url), name: row.export_name },
       operation: row.operation_name,
     });
   }
   return {
-    accepted: new Set(accepted.map(({ opening }) => opening)),
+    accepted: new Map(
+      accepted.map(({ opening, bindings }) => [opening, new Set(bindings)]),
+    ),
     bound: [...bound.values()],
   };
 }
@@ -461,11 +468,13 @@ async function acceptSharedKeyOpenings(
   {
     policy,
     openings,
+    bindings = {},
     acceptedBy,
     pending,
   }: {
     policy: string;
     openings: string[];
+    bindings?: Record<string, string[]>;
     acceptedBy: string | null;
     pending?: true;
   },
@@ -474,7 +483,7 @@ async function acceptSharedKeyOpenings(
     return;
   }
   await query(dbAdapter, [
-    `INSERT INTO policy_shared_key_openings (realm_url, opening, policy_card, accepted_by, seen_at) VALUES `,
+    `INSERT INTO policy_shared_key_openings AS o (realm_url, opening, policy_card, accepted_by, bindings, seen_at) VALUES `,
     ...separatedByCommas(
       openings.map((opening) => [
         '(',
@@ -485,10 +494,21 @@ async function acceptSharedKeyOpenings(
         param(policy),
         ',',
         param(acceptedBy),
-        pending ? ', NULL)' : ', NOW())',
+        ',',
+        param(JSON.stringify(bindings[opening] ?? [])),
+        pending ? `::jsonb, NULL)` : `::jsonb, NOW())`,
       ]),
     ),
-    ` ON CONFLICT (realm_url, opening) DO NOTHING`,
+    // An opening a write accepts before landing leaves one already accepted
+    // as it is, so a write that fails reaches nothing more. One accepted
+    // otherwise reaches the bindings of both, and is in force.
+    pending
+      ? ` ON CONFLICT (realm_url, opening) DO NOTHING`
+      : ` ON CONFLICT (realm_url, opening) DO UPDATE SET
+            bindings = (SELECT COALESCE(jsonb_agg(DISTINCT b), '[]'::jsonb)
+                          FROM jsonb_array_elements_text(o.bindings || EXCLUDED.bindings) b),
+            accepted_by = COALESCE(EXCLUDED.accepted_by, o.accepted_by),
+            seen_at = COALESCE(o.seen_at, EXCLUDED.seen_at)`,
   ] as Expression);
 }
 
@@ -512,19 +532,22 @@ async function forgetSharedKeyOpenings(
       : [`FALSE`]
   ) as Expression;
   if (inForce.length > 0) {
+    // Only a pending opening still in its time is taken as the write that
+    // accepted it having landed; an older one is dropped below, even when a
+    // later change put the same opening in force.
     await query(dbAdapter, [
       `UPDATE policy_shared_key_openings SET seen_at = NOW() WHERE realm_url = `,
       param(realmURL),
-      ` AND seen_at IS NULL AND `,
+      ` AND seen_at IS NULL AND accepted_at >= NOW() - ${PENDING_OPENING_TTL} AND `,
       ...inForceSQL,
     ] as Expression);
   }
   await query(dbAdapter, [
     `DELETE FROM policy_shared_key_openings WHERE realm_url = `,
     param(realmURL),
-    ` AND NOT (`,
+    ` AND ((NOT (`,
     ...inForceSQL,
-    `) AND (seen_at IS NOT NULL OR accepted_at < NOW() - ${PENDING_OPENING_TTL})`,
+    `) AND seen_at IS NOT NULL) OR (seen_at IS NULL AND accepted_at < NOW() - ${PENDING_OPENING_TTL}))`,
   ] as Expression);
 }
 
@@ -544,16 +567,23 @@ export async function heldSharedKeyOpeningsAudit(
     }
   | undefined
 > {
-  let { policy, openings } = await realm.heldSharedKeyOpenings();
+  let held = await realm.heldSharedKeyOpenings();
+  let { policy, openings } = held;
   if (!policy || openings.length === 0) {
     return undefined;
   }
-  let entries = await openedShares(dbAdapter, realm.url, policy, (asked) =>
-    realm.heldSharedKeyOpeningsReach(asked),
-  );
+  let entries = await openedShares(dbAdapter, realm.url, policy, held.reaches);
   let audited = await auditOf(dbAdapter, entries, actor);
   return audited
-    ? { ...audited, openings: { realm: realm.url, policy, openings } }
+    ? {
+        ...audited,
+        openings: {
+          realm: realm.url,
+          policy,
+          openings,
+          bindings: held.bindings,
+        },
+      }
     : undefined;
 }
 
@@ -583,6 +613,7 @@ export async function confirmHeldSharedKeyOpenings(
   await acceptSharedKeyOpenings(dbAdapter, realm.url, {
     policy: held.openings.policy,
     openings: held.openings.openings,
+    bindings: held.openings.bindings,
     acceptedBy: actor,
   });
   realm.sharedKeyOpeningsAccepted();

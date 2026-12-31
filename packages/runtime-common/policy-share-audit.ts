@@ -122,11 +122,22 @@ export interface PolicyWriteAudit {
   openings: SharedKeyOpenings[];
 }
 
-// The shared-key openings a policy puts in force in one realm.
+// The shared-key openings a policy puts in force in one realm, each with the
+// bindings it reaches there, by name (`definition#Export.operation`).
 export interface SharedKeyOpenings {
   realm: string;
   policy: string;
   openings: string[];
+  bindings: Record<string, string[]>;
+}
+
+// A binding a screen or an audit asks about: the operation a share is bound
+// to, by name and as the type and operation the policy's grants are matched
+// against.
+export interface SharedKeyBinding {
+  name: string;
+  codeRef: TypeRef;
+  operation: string;
 }
 
 // A grant's opening of a shared-key call to visitors, as a realm records it:
@@ -137,11 +148,14 @@ export function sharedKeyOpeningName(typeKey: string, operation: string) {
 
 // What screening a realm's policy reads about the realm.
 export interface SharedKeyOpeningsState {
-  accepted: Set<string>;
+  // Each accepted opening, with the bindings it was accepted as reaching. An
+  // accepted opening that comes to reach another, as when a type's module
+  // changes what it descends from, is held again until it is confirmed.
+  accepted: Map<string, Set<string>>;
   // The operations a share bound in the realm sends its key for, through a
   // binding that can serve a visitor: active, interactive, on an active share
   // whose key can serve visitors at all.
-  bound: { codeRef: TypeRef; operation: string }[];
+  bound: SharedKeyBinding[];
 }
 
 // Supplied by the server a realm runs in, which knows the realms it serves and
@@ -158,15 +172,18 @@ export interface PolicyWriteAuditor {
   notify(audit: PolicyShareAudit, savedBy: string | null): Promise<void>;
   // What screening the realm's policy reads.
   sharedKeyOpenings(realmURL: string): Promise<SharedKeyOpeningsState>;
-  // Records openings as accepted in a realm. `acceptedBy` is the person who
-  // confirmed them, null where the realm accepts them on its own. `pending`
-  // marks openings a write accepts before it lands, which no screen has seen
-  // in force yet.
+  // Records openings as accepted in a realm, each as reaching the bindings
+  // `bindings` names for it (none where it names none). `acceptedBy` is the
+  // person who confirmed them, null where the realm accepts them on its own.
+  // `pending` marks openings a write accepts before it lands, which no screen
+  // has seen in force yet. An opening accepted again reaches the bindings of
+  // both.
   acceptSharedKeyOpenings(
     realmURL: string,
     accepted: {
       policy: string;
       openings: string[];
+      bindings?: Record<string, string[]>;
       acceptedBy: string | null;
       pending?: true;
     },

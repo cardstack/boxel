@@ -317,6 +317,14 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
         automations,
       },
     );
+    // Each opening the realm already accepted now covers the bindings just
+    // approved for the calls it opens, so they aren't held as unseen.
+    await target.sharedKeyBindingsApproved(
+      approved.map(
+        ({ binding }) =>
+          `${binding.type.module}#${binding.type.name}.${binding.operation}`,
+      ),
+    );
     // A slot approved again with another key or share ended the automation
     // approvals of its binding; their automations' realm's direct writers are
     // told, and each waiting automation of the realm is checked again.
