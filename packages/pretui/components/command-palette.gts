@@ -13,10 +13,6 @@ import {
   POPUPS_IN_PLACE,
 } from '../internal/overlay';
 import {
-  detectShortcutPlatform,
-  parseShortcut,
-  formatShortcut,
-  ariaKeyShortcuts,
   ELLIPSIS,
   checkStateOf,
   checkedAttr,
@@ -27,9 +23,15 @@ import type {
   SubmenuNode,
   MenuEntry,
   LeafNode,
-  ShortcutPlatform,
   CheckState,
 } from '../internal/menu';
+import {
+  detectShortcutPlatform,
+  parseShortcut,
+  formatShortcut,
+  ariaKeyShortcuts,
+} from '../internal/shortcut';
+import type { ShortcutPlatform } from '../internal/shortcut';
 import SearchIcon from '@cardstack/boxel-icons/search';
 import { Kbd } from './kbd';
 

@@ -17,15 +17,16 @@ import {
 import { holdsFocus, whenOutOfView } from '../internal/top-layer';
 import type { PopupPlacement } from '../internal/overlay';
 import type { SafeEdge } from '../focus';
-import { detectShortcutPlatform, buildMenuLevel } from '../internal/menu';
+import { buildMenuLevel } from '../internal/menu';
 import type {
   SubmenuNode,
   MenuEntry,
   LeafNode,
-  ShortcutPlatform,
   MenuRow,
   MenuLevel,
 } from '../internal/menu';
+import { detectShortcutPlatform } from '../internal/shortcut';
+import type { ShortcutPlatform } from '../internal/shortcut';
 import { MenuPanel } from './menu-panel';
 
 export interface MenuSignature {

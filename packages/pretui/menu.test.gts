@@ -30,8 +30,8 @@ import {
 import { CommandPalette, fuzzyMatch, matchSegments, matchText } from './components/command-palette';
 import { Menu } from './components/menu';
 import { eq } from './helpers';
-import { ariaKeyShortcuts, formatShortcut, parseShortcut } from './internal/menu';
 import type { MenuEntry } from './internal/menu';
+import { ariaKeyShortcuts, formatShortcut, parseShortcut } from './internal/shortcut';
 import CopyIcon from '@cardstack/boxel-icons/copy';
 import { visibilityReported } from './test-support/visibility-reported';
 

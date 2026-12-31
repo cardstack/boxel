@@ -63,8 +63,10 @@ import { modifier } from 'ember-modifier';
 import { holdsFocus, whenOutOfView } from '../internal/top-layer';
 import type { PopupPlacement } from '../internal/overlay';
 import { MenuPanel } from './menu-panel';
-import { buildMenuLevel, detectShortcutPlatform } from '../internal/menu';
-import type { LeafNode, MenuEntry, MenuLevel, MenuRow, ShortcutPlatform, SubmenuNode } from '../internal/menu';
+import { buildMenuLevel } from '../internal/menu';
+import type { LeafNode, MenuEntry, MenuLevel, MenuRow, SubmenuNode } from '../internal/menu';
+import { detectShortcutPlatform } from '../internal/shortcut';
+import type { ShortcutPlatform } from '../internal/shortcut';
 import {
   OwnedTimers,
   PointerTrack,

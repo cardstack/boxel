@@ -3,7 +3,8 @@ import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import CopyIcon from '@cardstack/boxel-icons/copy';
 import LayoutTemplateIcon from '@cardstack/boxel-icons/layout-template';
-import type { MenuEntry, ShortcutPlatform } from './internal/menu';
+import type { MenuEntry } from './internal/menu';
+import type { ShortcutPlatform } from './internal/shortcut';
 
 export const PLATFORM_OPTIONS = ['apple', 'other'];
 

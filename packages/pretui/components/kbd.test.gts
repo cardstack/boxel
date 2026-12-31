@@ -7,7 +7,7 @@ import { module, test } from 'qunit';
 import { render } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Kbd } from './kbd';
-import { ariaKeyShortcuts, formatShortcut } from '../internal/menu';
+import { ariaKeyShortcuts, formatShortcut } from '../internal/shortcut';
 
 function kbd(): HTMLElement {
   return document.querySelector('[data-test-pretui-kbd]') as HTMLElement;

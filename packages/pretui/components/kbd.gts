@@ -1,7 +1,7 @@
 // Pretui — Kbd: the shortcut token, one spec rendered per platform.
 import Component from '@glimmer/component';
-import { formatShortcut, ariaKeyShortcuts } from '../internal/menu';
-import type { ShortcutPlatform } from '../internal/menu';
+import { formatShortcut, ariaKeyShortcuts } from '../internal/shortcut';
+import type { ShortcutPlatform } from '../internal/shortcut';
 
 export interface KbdSignature {
   Args: {
