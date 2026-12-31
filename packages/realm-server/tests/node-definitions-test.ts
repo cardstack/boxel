@@ -1507,6 +1507,13 @@ ${'f(1);'.repeat(150_000)}`,
       )) as unknown as VerdictRow[];
     }
 
+    async function ageVerdicts(minutes: number) {
+      await dbAdapter.execute(
+        `UPDATE shadow_definitions SET checked_at = checked_at - $1::bigint`,
+        { bind: [minutes * 60 * 1000] },
+      );
+    }
+
     async function tabRow(url: string) {
       return (await rows('tab')).find((row) => row.url === url);
     }
@@ -1771,7 +1778,7 @@ ${'f(1);'.repeat(150_000)}`,
       );
     });
 
-    test('a `searchable` that differs is a mismatch', async function (assert) {
+    test('a `searchable` that differs is a mismatch until the tab agrees', async function (assert) {
       onRendered = (_url, response) => withoutSearchable(response);
       await deleteTabRow(`${clinic}visit.gts`);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
@@ -1795,14 +1802,28 @@ ${'f(1);'.repeat(150_000)}`,
         'it names the Node entry it is about',
       );
 
+      onRendered = undefined;
       let count = rendered.length;
+      await ageVerdicts(9);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.strictEqual(
         rendered.length,
         count,
-        'a later job passes over the module',
+        'a job soon after passes over the module',
       );
-      assert.deepEqual(await verdicts(clinic), [visit]);
+      assert.strictEqual((await verdicts(clinic))[0].verdict, 'mismatch');
+
+      await ageVerdicts(2);
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      assert.strictEqual(
+        (await verdicts(clinic))[0].verdict,
+        'match',
+        'a job after ten minutes checks it again, though neither the module nor Node’s definition changed',
+      );
+      assert.deepEqual(await trust(`${clinic}visit.gts`, 'Visit'), {
+        trusted: true,
+        due: false,
+      });
     });
 
     test('a definition that no longer matches after an edit loses its trust', async function (assert) {

@@ -1758,7 +1758,9 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.ok(
       indicators.some(({ label }) =>
-        /^\.pretui-radio(\[[^\]]+\])*:focus/.test(label),
+        /^\.pretui-choice\S*:has\(\.pretui-radio(\[[^\]]+\])*:focus/.test(
+          label,
+        ),
       ),
       "the radio's focus ring is among them",
     );

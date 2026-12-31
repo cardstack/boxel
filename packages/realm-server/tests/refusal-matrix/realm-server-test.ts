@@ -13,6 +13,7 @@ import {
   OPENROUTER_PASSTHROUGH_PATH,
   PLATFORM_OAUTH_CLIENTS_PATH,
   PLATFORM_SECRETS_PATH,
+  POLICY_HELD_OPENINGS_PATH,
   REQUEST_FORWARD_PATH,
   SECURE_SESSION_PATH,
   SECURE_SESSIONS_PATH,
@@ -662,6 +663,32 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSON,
     body: (realmURL) => JSON.stringify({ realm: realmURL, version: 'any' }),
+  },
+  {
+    // The realm's direct writers, in their own session only: Clear admits an
+    // administrator at read, and refuses an OAuth token whatever it holds.
+    label: `GET ${POLICY_HELD_OPENINGS_PATH} (administrators, own session, read)`,
+    lands: `GET ${POLICY_HELD_OPENINGS_PATH}`,
+    method: 'GET',
+    path: `${POLICY_HELD_OPENINGS_PATH}?realm=<realm-encoded>`,
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The same, at write. No realm holds anything back, so a caller it
+    // admits is answered 409 and nothing is allowed.
+    label: `POST ${POLICY_HELD_OPENINGS_PATH} (administrators, own session, write)`,
+    lands: `POST ${POLICY_HELD_OPENINGS_PATH}`,
+    method: 'POST',
+    path: POLICY_HELD_OPENINGS_PATH,
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: {
+          type: 'policy-held-openings',
+          attributes: { realm: realmURL, confirmation: 'none' },
+        },
+      }),
   },
   {
     label: 'QUERY /_federated-info',

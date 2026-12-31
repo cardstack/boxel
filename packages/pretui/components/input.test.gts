@@ -185,14 +185,14 @@ module('Pretui | components/input', function (hooks) {
       <p id='name-note'>Start with a letter.</p>
       <PretInput @invalid={{true}} @describedBy='name-note' />
     </template>);
-    let marker = '[data-test-pretui-text-control-invalid]';
+    let marker = '[data-test-pretui-text-control-icon]';
     assert.strictEqual(
       document.querySelectorAll(marker).length,
       2,
       'an error row or a @describedBy note replaces the icon',
     );
     assert.strictEqual(q(marker).getAttribute('aria-hidden'), 'true');
-    assert.strictEqual(q('[data-test-bare]').dataset['hasEnd'], 'true', 'the text keeps clear of it');
+    assert.strictEqual(q('[data-test-bare]').dataset['hasEnd'], 'icon', 'the text keeps clear of it');
     state.invalid = false;
     await settled();
     assert.notOk(q(marker), 'a valid field shows no icon');

@@ -243,6 +243,7 @@ import { DEMOS_STACKING_CARDS } from './components/stacking-cards.usage';
 import { DEMOS_STAT } from './components/stat.usage';
 import { DEMOS_STATEMENT_TABLE } from './components/statement-table.usage';
 import { DEMOS_STATUS_CHIP } from './components/status-chip.usage';
+import { DEMOS_STATUS_ICON } from './components/status-icon.usage';
 import { DEMOS_STEP_LIST } from './components/step-list.usage';
 import { DEMOS_STEPPER } from './components/stepper.usage';
 import { DEMOS_STEPS_WITH_MEDIA } from './components/steps-with-media.usage';
@@ -541,6 +542,7 @@ const REGISTRIES: Record<string, Record<string, unknown>> = {
   DEMOS_STAT,
   DEMOS_STATEMENT_TABLE,
   DEMOS_STATUS_CHIP,
+  DEMOS_STATUS_ICON,
   DEMOS_STEP_LIST,
   DEMOS_STEPPER,
   DEMOS_STEPS_WITH_MEDIA,

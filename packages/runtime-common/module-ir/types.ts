@@ -99,6 +99,11 @@ export interface ClassIR {
   // class nearer a definition that declares the same name puts the marker
   // out of its reach. Absent when there are none.
   unreadMembers?: { name: string; span: Span }[];
+  // The other names the class body gives its instances: getters, methods and
+  // plain properties, once each. JavaScript reads one off a card, where a
+  // formula, which sees only fields, reads `null`. A setter alone reads as
+  // `undefined`, so it isn't one. Absent when there are none.
+  otherMembers?: string[];
   // static [primitive] declared on this class.
   primitive?: true;
   // The static [fieldSerializer] literal; the resolver checks it against the

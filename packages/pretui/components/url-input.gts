@@ -6,11 +6,10 @@ import type { ControlAliasArgs } from '../pretui-primitives';
 import { FieldDress } from '../internal/field-dress';
 import { TextControl } from '../internal/text-control';
 
-// A TextControl @type='url' with an EmailInput-shaped validation surface:
-// blur-gated first error (URL parse + http/https protocol check), and live
-// revalidation once touched so recovery is instant. data-state on the
-// wrapper reflects initial, invalid or valid. @onInput(value) +
-// @onValidation(error | null), exactly the EmailInput split.
+// A TextControl @type='url' with a blur-gated first error (URL parse +
+// http/https protocol check), and live revalidation once touched so recovery
+// is instant. data-state on the wrapper reflects initial, invalid or valid.
+// url-input.md says how this differs from EmailInput and PhoneInput.
 
 export interface UrlInputSignature {
   Args: ControlAliasArgs & {

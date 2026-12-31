@@ -25,6 +25,35 @@ import type { LocalPath } from './paths.ts';
 // Once a confirmed write lands, each listed share's owner gets a notice:
 // visitors now use their key in that realm, or the realm wants visitors to
 // use it and they can allow it on the key.
+//
+// A write is audited from the policy as written, but a policy card's rules
+// can be computed by its type's code, from modules, linked cards or search
+// results that no write of the card changes. So the realm also screens the
+// policy it compiles before putting it in force. Each grant that opens a
+// shared-key call to visitors is an opening, named by its rule's type and its
+// operation (`sharedKeyOpeningName`). An opening is put in force only once
+// the realm has accepted it: a confirmed write that puts it in force accepts
+// it, as does a person confirming it once it is held, and the realm accepts
+// one on its own where no share bound in the realm is reached by it. Any
+// other opening is held: its grant serves signed-in callers as written, and
+// visitors not at all, until a person confirms it. A realm that comes to its
+// first screen already opening a shared key to visitors holds that opening
+// too: nothing records who confirmed it, and whoever times the first screen
+// could otherwise slip an opening in. An accepted opening the policy stops
+// holding is forgotten, so opening it again asks again, as the same change
+// written to the card would. A published realm holds no share of its own:
+// it reads what the realm it was published from accepted and binds.
+//
+// `/mcp` confirms nothing, a write or a held opening alike.
+
+import type { RealmResourceIdentifier } from './realm-identifiers.ts';
+
+// A type as a code ref names it. Spelled out rather than imported, so this
+// module stays free of the card API for its non-realm readers (boxel-cli).
+interface TypeRef {
+  module: RealmResourceIdentifier;
+  name: string;
+}
 
 export const POLICY_AUDIT_CONFIRMATION_HEADER =
   'x-boxel-policy-audit-confirmation';
@@ -84,17 +113,58 @@ export interface PolicyWriteAuditRequest {
   writesPolicyCard(path: LocalPath): Promise<boolean>;
 }
 
-// An audit with entries: the list in full, for the notices, and as the saver
-// is shown it.
+// The audit of a write that puts shared-key openings in force: every opening
+// the policy it puts in force holds in each realm it governs, which the write
+// accepts once it lands, and, where it opens shares to visitors that weren't
+// open to them, the list of them in full, for the notices, and as the saver is
+// shown it.
 export interface PolicyWriteAudit {
-  audit: PolicyShareAudit;
-  shown: PolicyShareAudit;
+  audit?: PolicyShareAudit;
+  shown?: PolicyShareAudit;
+  openings: SharedKeyOpenings[];
+}
+
+// The shared-key openings a policy puts in force in one realm, each with the
+// bindings it reaches there, by name (`definition#Export.operation`).
+export interface SharedKeyOpenings {
+  realm: string;
+  policy: string;
+  openings: string[];
+  bindings: Record<string, string[]>;
+}
+
+// A binding a screen or an audit asks about: the operation a share is bound
+// to, by name and as the type and operation the policy's grants are matched
+// against.
+export interface SharedKeyBinding {
+  name: string;
+  codeRef: TypeRef;
+  operation: string;
+}
+
+// A grant's opening of a shared-key call to visitors, as a realm records it:
+// its rule's type, as an adoption chain keys it, and the operation it grants.
+export function sharedKeyOpeningName(typeKey: string, operation: string) {
+  return `${typeKey}#${operation}`;
+}
+
+// What screening a realm's policy reads about the realm.
+export interface SharedKeyOpeningsState {
+  // Each accepted opening, with the bindings it was accepted as reaching. An
+  // accepted opening that comes to reach another, as when a type's module
+  // changes what it descends from, is held again until it is confirmed.
+  accepted: Map<string, Set<string>>;
+  // The operations a share bound in the realm sends its key for, through a
+  // binding that can serve a visitor: active, interactive, on an active share
+  // whose key can serve visitors at all.
+  bound: SharedKeyBinding[];
 }
 
 // Supplied by the server a realm runs in, which knows the realms it serves and
 // the shares in them. A realm without one audits nothing.
 export interface PolicyWriteAuditor {
-  // The audit of a write, or undefined where it opens no share to visitors.
+  // The audit of a write, or undefined where it puts no shared-key opening
+  // in force.
   // Rejects when a realm the write would change the policy of can't be
   // audited, so the write is refused rather than let through unaudited.
   audit(
@@ -103,6 +173,29 @@ export interface PolicyWriteAuditor {
   // Records the notices a confirmed write owes the owners of the shares it
   // listed. Called once the write has landed.
   notify(audit: PolicyShareAudit, savedBy: string | null): Promise<void>;
+  // What screening the realm's policy reads.
+  sharedKeyOpenings(realmURL: string): Promise<SharedKeyOpeningsState>;
+  // Records openings as accepted in a realm, each as reaching the bindings
+  // `bindings` names for it (none where it names none). `acceptedBy` is the
+  // person who confirmed them, null where the realm accepts them on its own.
+  // `pending` marks openings a write accepted as it landed, which no screen
+  // has seen in force yet. An opening accepted again reaches the bindings of
+  // both.
+  acceptSharedKeyOpenings(
+    realmURL: string,
+    accepted: {
+      policy: string;
+      openings: string[];
+      bindings?: Record<string, string[]>;
+      acceptedBy: string | null;
+      pending?: true;
+    },
+  ): Promise<void>;
+  // Forgets the accepted openings of a realm its policy no longer holds,
+  // `inForce` being the ones it holds. An opening a write accepted as it
+  // landed is kept until a screen sees it in force, or for a while if none
+  // does, so a screen of the policy the write replaces doesn't forget it.
+  forgetSharedKeyOpenings(realmURL: string, inForce: string[]): Promise<void>;
 }
 
 // What a write that may change a policy carries from its request.

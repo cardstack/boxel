@@ -29,6 +29,7 @@ import {
   getStore,
   queryableValue,
   resolveRef,
+  trackRuntimeRelationshipModuleDependencies,
   type BaseDef,
   type BaseDefConstructor,
   type CardDef,
@@ -499,7 +500,9 @@ async function searchableLink(
     target = result.card;
   }
   // The expanded target's data is now in the doc, so it is a dependency of the
-  // indexed card.
+  // indexed card, and so are its type's modules. Loading a target records those,
+  // but one the store already holds isn't loaded.
+  trackRuntimeRelationshipModuleDependencies(target);
   if (target.id != null) {
     addLinkDependency(dependencies, field, makeAbsoluteURL(target.id));
   }
@@ -585,7 +588,9 @@ async function searchableLinksToMany(
           target = result.card;
         }
         // The expanded target's data is now in the doc, so it is a dependency
-        // of the indexed card.
+        // of the indexed card, and so are its type's modules (see
+        // `searchableLink`).
+        trackRuntimeRelationshipModuleDependencies(target);
         if (target.id != null) {
           addLinkDependency(dependencies, field, makeAbsoluteURL(target.id));
         }

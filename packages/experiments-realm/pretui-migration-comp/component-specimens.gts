@@ -30,12 +30,16 @@ import {
   Modal,
   ProgressBar as BoxelProgressBar,
   ProgressRadial as BoxelProgressRadial,
-  RadioInput,
   SkeletonPlaceholder,
   Switch as BoxelSwitch,
 } from '@cardstack/boxel-ui/components';
-// eslint-disable-next-line no-restricted-imports -- the old side of the comparison
-import { TabbedHeader, ViewSelector } from '@cardstack/boxel-ui/components';
+/* eslint-disable no-restricted-imports -- the old side of the comparison */
+import {
+  RadioInput,
+  TabbedHeader,
+  ViewSelector,
+} from '@cardstack/boxel-ui/components';
+/* eslint-enable no-restricted-imports */
 import { MenuDivider, MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { Button } from '@cardstack/pretui/components/button';

@@ -1748,7 +1748,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Each definition's latest verdict, from `shadow_definitions`, whenever it was checked: the time range doesn't apply. A definition with several reasons counts under each. `rejected` means Node can't build it, so its cards stay on the browser. `current` is how many verdicts hold for a Node entry now in `modules`: one with the hashes the verdict was checked against. A restart or a deploy drops the entries until they are built again, which changes no verdict; an edit leaves a verdict due a check until a shadow job reaches the module.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Each definition's latest verdict, from `shadow_definitions`, whenever it was checked: the time range doesn't apply. A definition with several reasons counts under each. `rejected` means Node can't build it, so its cards stay on the browser. `current` is how many verdicts hold for a Node entry now in `modules`: one with the hashes the verdict was checked against. It compares hashes only, so it also counts a `mismatch` old enough for the next job to check again. A restart or a deploy drops the entries until they are built again, which changes no verdict; an edit leaves a verdict due a check until a shadow job reaches the module.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {

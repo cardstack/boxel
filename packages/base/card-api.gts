@@ -5332,7 +5332,9 @@ function trackRuntimeRelationshipDependencies(
   }
 }
 
-function trackRuntimeRelationshipModuleDependencies(
+// Records the modules of a link target's type, for a target the reader may not
+// have had to load.
+export function trackRuntimeRelationshipModuleDependencies(
   value: unknown,
   dependencyTrackingContext?: RuntimeDependencyTrackingContext,
 ): void {
