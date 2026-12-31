@@ -427,7 +427,7 @@ The realm-server's persistent storage lives on EFS, mounted into the realm-serve
 ├── openrouter/               ← @cardstack/openrouter realm
 ├── software-factory/         ← software-factory realm
 ├── submissions/              ← submission realm
-├── realm-history/            ← realm-historian's repos (staging), one bare git repo per recorded realm
+├── realm-history/            ← realm-historian's repos, one bare git repo per recorded realm
 │   └── <realm id>.git/
 └── realms/                   ← user realms root (--realmsRootPath)
     └── <username>/
