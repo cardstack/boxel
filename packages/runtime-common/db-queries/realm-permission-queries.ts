@@ -581,6 +581,92 @@ export async function fetchUserPermissions(
   );
 }
 
+// The permissions each of `realmURLs` enforces for the user
+// (`effectiveRealmPermissions`: their own row, `*` and `users`), which is what
+// a session for that realm has to claim, since the realm refuses a session
+// whose claim differs. A realm with no row that grants the user anything, or
+// a published snapshot, gets an empty list.
+export async function fetchEffectiveUserPermissions(
+  dbAdapter: DBAdapter,
+  {
+    userId,
+    realmURLs,
+    matrixServerName,
+  }: { userId: string; realmURLs: string[]; matrixServerName: string },
+): Promise<{ [realm: string]: RealmAction[] }> {
+  let byRealm = await fetchRowsThatCanGrantUser(dbAdapter, userId, realmURLs);
+  let hasAccount = accountCheckOnce(dbAdapter, userId);
+  let permissions: { [realm: string]: RealmAction[] } = {};
+  for (let url of realmURLs) {
+    permissions[url] = await effectiveRealmPermissions(
+      byRealm.get(url)?.permissions ?? {},
+      userId,
+      matrixServerName,
+      hasAccount,
+    );
+  }
+  return permissions;
+}
+
+// The rows of `realmURLs` that can grant the user anything (their own, `*`
+// and `users`), by realm, each realm marked archived or not. Published
+// snapshots are left out.
+async function fetchRowsThatCanGrantUser(
+  dbAdapter: DBAdapter,
+  userId: string,
+  realmURLs: string[],
+): Promise<Map<string, { permissions: RealmPermissions; archived: boolean }>> {
+  let byRealm = new Map<
+    string,
+    { permissions: RealmPermissions; archived: boolean }
+  >();
+  if (realmURLs.length === 0) {
+    return byRealm;
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT rup.realm_url, rup.username, rup.read, rup.write, rup.realm_owner, rm.archived_at
+     FROM realm_user_permissions rup
+     LEFT JOIN realm_metadata rm ON rm.url = rup.realm_url
+     WHERE rup.realm_url IN (`,
+    ...separatedByCommas(realmURLs.map((url) => [param(url)])),
+    `) AND rup.username IN (`,
+    param(userId),
+    `, '*', 'users')
+     AND rup.realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')`,
+  ] as Expression)) as {
+    realm_url: string;
+    username: string;
+    read: boolean;
+    write: boolean;
+    realm_owner: boolean;
+    archived_at: string | null;
+  }[];
+  for (let row of rows) {
+    let realm = byRealm.get(row.realm_url);
+    if (!realm) {
+      realm = { permissions: {}, archived: row.archived_at != null };
+      byRealm.set(row.realm_url, realm);
+    }
+    let actions: RealmAction[] = [];
+    if (row.read) actions.push('read');
+    if (row.write) actions.push('write');
+    if (row.realm_owner) actions.push('realm-owner');
+    realm.permissions[row.username] = actions;
+  }
+  return byRealm;
+}
+
+// The account check, asked at most once however many realms carry a `users`
+// row.
+function accountCheckOnce(
+  dbAdapter: DBAdapter,
+  userId: string,
+): () => Promise<boolean> {
+  let checkAccount = accountCheck(dbAdapter, userId);
+  let account: Promise<boolean> | undefined;
+  return () => (account ??= checkAccount());
+}
+
 export interface ReachableRealm {
   url: string;
   archived: boolean;
@@ -608,49 +694,8 @@ export async function fetchReachableRealms(
     matrixServerName,
   }: { userId: string; realmURLs: string[]; matrixServerName: string },
 ): Promise<ReachableRealm[]> {
-  if (realmURLs.length === 0) {
-    return [];
-  }
-  let rows = (await query(dbAdapter, [
-    `SELECT rup.realm_url, rup.username, rup.read, rup.write, rup.realm_owner, rm.archived_at
-     FROM realm_user_permissions rup
-     LEFT JOIN realm_metadata rm ON rm.url = rup.realm_url
-     WHERE rup.realm_url IN (`,
-    ...separatedByCommas(realmURLs.map((url) => [param(url)])),
-    `) AND rup.username IN (`,
-    param(userId),
-    `, '*', 'users')
-     AND rup.realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')`,
-  ] as Expression)) as {
-    realm_url: string;
-    username: string;
-    read: boolean;
-    write: boolean;
-    realm_owner: boolean;
-    archived_at: string | null;
-  }[];
-
-  let byRealm = new Map<
-    string,
-    { permissions: RealmPermissions; archived: boolean }
-  >();
-  for (let row of rows) {
-    let realm = byRealm.get(row.realm_url);
-    if (!realm) {
-      realm = { permissions: {}, archived: row.archived_at != null };
-      byRealm.set(row.realm_url, realm);
-    }
-    let actions: RealmAction[] = [];
-    if (row.read) actions.push('read');
-    if (row.write) actions.push('write');
-    if (row.realm_owner) actions.push('realm-owner');
-    realm.permissions[row.username] = actions;
-  }
-
-  // Asked at most once, however many realms on the list carry a `users` row.
-  let checkAccount = accountCheck(dbAdapter, userId);
-  let account: Promise<boolean> | undefined;
-  let hasAccount = () => (account ??= checkAccount());
+  let byRealm = await fetchRowsThatCanGrantUser(dbAdapter, userId, realmURLs);
+  let hasAccount = accountCheckOnce(dbAdapter, userId);
   let reachable: ReachableRealm[] = [];
   for (let url of realmURLs) {
     let realm = byRealm.get(url);
