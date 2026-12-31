@@ -38,7 +38,8 @@ description: >-
   browser-built one, or was rejected, and where; since when a definition's
   cards have matched, and which card failed last; which definitions have no
   verdict yet; why a definition routes to the browser, and which definition
-  holds it back; which builder served a definition to a reader, and why not
+  holds it back; which cards hold a subtype that sends them to the browser
+  by themselves; which builder served a definition to a reader, and why not
   Node; where a type's icon comes from (`definition_icons` or the row's
   `icon_html`); where a realm
   stands with the codemod, why the codemod left a definition unconverted, how
@@ -655,7 +656,7 @@ A definition stays due until a shadow job reaches its module, which happens when
 
 ### Why does this definition route to the browser?
 
-A definition's route says which indexer handles its cards. ADR 076 has the rule: it is `node` when the definition is trusted and so is every definition its cards reach, which are its ancestors, the types of its fields and of their fields, and the types of linked cards that a formula or a searchable route reads. A link that nothing reads doesn't count, unless its type's parents can't be followed far enough to tell a card from a file. A read past a computed field counts what the field's formula returned. No table holds a route: `DefinitionRoutes.routeOf` in `runtime-common/node-definitions/definition-route.ts` works it out from the verdicts when it is asked, and the `route` in a `modules` entry always says `browser`.
+A definition's route says which indexer handles its cards. ADR 076 has the rule: it is `node` when the definition is trusted and so is every definition its cards reach, which are its ancestors, the types of its fields and of their fields, and the types of linked cards that a formula or a searchable route reads. A link that nothing reads doesn't count, unless its type's parents can't be followed far enough to tell a card from a file. A read past a computed field counts what the field's formula returned. The subtypes that cards hold don't count: each card is checked for its own ("Why did one card go to the browser when its definition routes to Node?"). No table holds a route: `DefinitionRoutes.routeOf` in `runtime-common/node-definitions/definition-route.ts` works it out from the verdicts when it is asked, and the `route` in a `modules` entry always says `browser`.
 
 For a `browser` route it answers a `blocker`: the nearest `definition` that isn't ready, the `path` of steps to it, and the `cause`:
 
@@ -711,6 +712,44 @@ SELECT DISTINCT ON (r.key) r.key, r.path, r.through_link, r.depth,
 ```
 
 A key with a null `verdict` row can also be one with no Node entry in `modules`. A type its module doesn't export has no key of its own, and is left out: its reasons are on the definition that names it. A `match` can be untrusted too; the queries under "When is a definition trusted?" find those.
+
+### Why did one card go to the browser when its definition routes to Node?
+
+A route counts the types a definition declares. A card can hold a value or a linked card of a subtype instead, and ADR 076 §1.8 checks that for the card alone. `DefinitionRoutes.blockerOfCard`, in the same file, takes the `definitions` that the card's Node visit names, which are those of its values and of the linked cards it read. It answers the first one that isn't ready, with the causes in the table above, and the card is then for the browser. The definition's other cards stay on Node. A subtype behind a link that nothing reads isn't counted. Nothing calls the check yet, so no card is held back by it until stage 2's routing is on.
+
+This lists the cards of one definition that hold a subtype whose last verdict isn't a `match`. `deps` names the cards a visit read, and `meta.fields` in `pristine_doc` the types of contained values:
+
+```sql
+WITH cards AS (
+  SELECT url, pristine_doc->'meta'->'fields' AS fields,
+         ARRAY(SELECT regexp_replace(d, '^@cardstack/', '<realm server URL>/')
+                 FROM jsonb_array_elements_text(deps) d) AS deps
+    FROM boxel_index
+   WHERE type = 'instance' AND is_deleted IS NOT TRUE
+     AND COALESCE(types, '[]'::jsonb) @> '["<module>/<export>"]'
+     AND types->>0 = '<module>/<export>'
+), unready AS (
+  SELECT regexp_replace(module_url, '\.g?[jt]s$', '') AS module, name, verdict, reasons
+    FROM shadow_definitions
+   WHERE verdict <> 'match' OR builder_changed_version IS NOT NULL
+), held AS (
+  SELECT c.url, u.*, 'a value' AS held_as
+    FROM cards c, jsonb_path_query(c.fields, '$.**.adoptsFrom') r
+    JOIN unready u ON u.name = r->>'name'
+   WHERE u.module = ANY (c.deps)
+  UNION
+  SELECT c.url, u.*, 'linked card ' || l.url
+    FROM cards c CROSS JOIN unnest(c.deps) d
+    JOIN boxel_index l ON l.url = d AND l.url <> c.url AND l.type = 'instance'
+     AND l.is_deleted IS NOT TRUE AND l.has_error IS NOT TRUE
+    JOIN unready u
+      ON u.module || '/' || u.name
+       = regexp_replace(l.types->>0, '^@cardstack/', '<realm server URL>/')
+)
+SELECT * FROM held ORDER BY module, name, url;
+```
+
+Replace every `<realm server URL>`, such as `https://app.boxel.ai`: rows spell the modules of some realms with an `@cardstack/` prefix, and verdicts never do. `<module>/<export>` is spelled as in `types`. It doesn't find a subtype that has no verdict, or one that extends the definition at fault. A card whose module is in `deps` under the same export name for another reason can be listed too. So is a card that links to one of the type its field declares, when that type isn't ready: that one holds the whole definition back, and `routeOf` names it.
 
 ### Which builder served this definition, and why not Node?
 

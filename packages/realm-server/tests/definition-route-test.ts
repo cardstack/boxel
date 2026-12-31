@@ -258,6 +258,11 @@ const FILES: Record<string, string> = {
       static displayName = "Employee";
       @field badge = contains(StringField);
     }
+    class Secret extends Address {}
+    export class NamesSecret extends CardDef {
+      static displayName = "Names secret";
+      @field secret = contains(Secret);
+    }
   `,
   'unexported.gts': `${IMPORTS}
     import { TargetField } from "./target";
@@ -933,6 +938,24 @@ module(basename(import.meta.filename), function (hooks) {
         path: [{ by: 'ancestor', definition: canadian }],
       },
     );
+  });
+
+  test('a card is held back by the definition that names an unexported subtype', async function (assert) {
+    await matchAll('declared', 'subtypes');
+    let namesSecret = ref('subtypes', 'NamesSecret');
+    let card = {
+      attributes: { address: { name: 'A' } },
+      meta: {
+        fields: {
+          address: {
+            adoptsFrom: { type: 'fieldOf', field: 'secret', card: namesSecret },
+          },
+        },
+      } as any,
+    };
+    assert.strictEqual(await blockerOfHolds(card), undefined);
+    await onVerdicts(['NamesSecret'], `verdict = 'mismatch'`);
+    assert.deepEqual((await blockerOfHolds(card))?.definition, namesSecret);
   });
 
   test('a definition that is not there routes to the browser', async function (assert) {

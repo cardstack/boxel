@@ -24,10 +24,13 @@ import type { NodeDefinitions } from './node-definitions.ts';
 // definition its cards reach: ancestors, field types, and the types of the
 // linked cards that a formula or a searchable route reads. A link that nothing
 // reads counts only when Node can't tell whether its type is a card's or a
-// file's, which it needs to store the link. Only trust is asked of a definition reached, not its own
-// route, so definitions that reach each other route to Node together, and a
-// linked card that the browser indexes for a reason of its own holds nothing
-// back. ADR 076 records the rule.
+// file's, which it needs to store the link. Only trust is asked of a definition
+// reached, not its own route, so definitions that reach each other route to
+// Node together, and a linked card that the browser indexes for a reason of its
+// own holds nothing back.
+//
+// A route counts declared types. A card can hold a value of a subtype, which
+// `blockerOfCard` checks for that card alone. ADR 076 records both rules.
 
 export type RouteCause =
   | UntrustedReason
@@ -421,8 +424,8 @@ function ownRoutes({ fields, fieldDefs }: ResolvedDefinition): string[] {
 // read. This follows `buildSearchDoc` and `ComputedFieldsPass`, which read a
 // card by the same rules.
 //
-// Types are the declared ones: a field or link can hold a value of a subtype,
-// which only the card that holds it says.
+// Types are the declared ones. `blockerOfCard` checks the subtypes a card holds
+// in their place.
 function edgesFrom(definition: ResolvedDefinition, reads: Reads): Edge[] {
   if (reads.kind === 'nothing' || reads.kind === 'kind') {
     return [];
