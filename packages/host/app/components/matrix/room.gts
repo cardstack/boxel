@@ -17,7 +17,7 @@ import { Alert as PretuiAlert } from '@cardstack/pretui/components/alert';
 import { ContextRing } from '@cardstack/pretui/components/context-ring';
 import { JumpChip } from '@cardstack/pretui/components/jump-chip';
 import { SessionPrep } from '@cardstack/pretui/components/session-prep';
-import { and, eq, not } from '@cardstack/pretui/helpers';
+import { and, eq, not, or } from '@cardstack/pretui/helpers';
 
 import {
   enqueueTask,
@@ -174,6 +174,8 @@ interface RoomScrollState {
   isScrolledToBottom: boolean;
   userHasScrolled: boolean;
   isConversationScrollable: boolean;
+  // messages that have been in view and have no read receipt yet, by event id
+  seenMessages: Set<string>;
 }
 
 // How many of a room's messages render when it opens, and how many more each
@@ -182,7 +184,8 @@ interface RoomScrollState {
 // rendered at once can freeze a slower device.
 const MESSAGES_SHOWN = 20;
 // How far back a room opens to reach its first unread message. With more than
-// this unread it opens on its recent messages, like any long session.
+// this unread it opens on its recent messages, like any long session, and
+// stays unread until the reader has scrolled back to the first unread one.
 const UNREAD_MESSAGES_SHOWN = 40;
 // how close to the top of the view the first message comes before older ones
 // render above it
@@ -250,6 +253,7 @@ export default class Room extends Component<Signature> {
         data-test-room={{@roomId}}
         data-room-id={{@roomId}}
         {{this.watchOpenGates}}
+        {{this.whenOpened @roomId @roomResource.isProcessing}}
         ...attributes
       >
         <AiAssistantConversation
@@ -292,7 +296,7 @@ export default class Room extends Component<Signature> {
               ></div>
             {{/if}}
             {{#each this.messages key='eventId' as |message i|}}
-              {{#if (this.isShownMessage i)}}
+              {{#if (or (this.isShownMessage i) (this.isHeldForRun i))}}
                 <RoomMessage
                   @roomId={{@roomId}}
                   @roomResource={{@roomResource}}
@@ -313,6 +317,7 @@ export default class Room extends Component<Signature> {
                   @answerFooter={{this.answerFooterFor i}}
                   @turnHead={{this.turnHeadFor i}}
                   @reasoningMode={{this.reasoningModeFor i}}
+                  @isHidden={{this.isHeldForRun i}}
                   data-test-message-idx={{i}}
                 />
               {{/if}}
@@ -917,6 +922,7 @@ export default class Room extends Component<Signature> {
         isConversationScrollable: false,
         messageElements: new Map(),
         messageScrollers: new Map(),
+        seenMessages: new Set<string>(),
         messageVisibilityObserver: new IntersectionObserver((entries) => {
           entries.forEach((entry) => {
             let index = nextState.messageElements.get(
@@ -925,12 +931,14 @@ export default class Room extends Component<Signature> {
             if (index != null) {
               if (
                 (!nextState.isConversationScrollable || entry.isIntersecting) &&
-                index > this.lastReadMessageIndex
+                index > this.lastReadMessageIndex &&
+                this.isShownMessage(index)
               ) {
-                this.sendReadReceipt(this.messages[index]);
+                nextState.seenMessages.add(this.messages[index]!.eventId);
               }
             }
           });
+          this.acknowledgeSeen();
         }),
       });
       state = nextState;
@@ -953,6 +961,7 @@ export default class Room extends Component<Signature> {
     scrollState.messageVisibilityObserver.disconnect();
     scrollState.messageElements.clear();
     scrollState.messageScrollers.clear();
+    scrollState.seenMessages.clear();
     scrollState.isScrolledToBottom = false;
     scrollState.userHasScrolled = false;
     scrollState.isConversationScrollable = false;
@@ -1440,6 +1449,53 @@ export default class Room extends Component<Signature> {
     )}`;
   }
 
+  // Sends the receipts for what the reader has seen. A receipt covers every
+  // message before it, so a room that opened past its first unread message
+  // sends none until the reader has scrolled back to that one: then the last
+  // message they saw covers everything between.
+  private acknowledgeSeen() {
+    let { messages, openedAt } = this;
+    let seen = this.existingScrollState?.seenMessages;
+    if (!seen || openedAt?.roomId !== this.args.roomId) {
+      return;
+    }
+    let firstUnread = this.firstUnreadShownIndex;
+    let openedIndex = messages.findIndex(
+      (message) => message.eventId === openedAt.eventId,
+    );
+    let unacknowledged = messages.filter(
+      (message, index) =>
+        index > this.lastReadMessageIndex && seen.has(message.eventId),
+    );
+    if (firstUnread < openedIndex) {
+      let latest = unacknowledged
+        .filter(
+          ({ author }) => author.userId !== this.matrixService.profile.userId,
+        )
+        .at(-1);
+      if (latest && seen.has(messages[firstUnread]!.eventId)) {
+        this.sendReadReceipt(latest);
+      }
+      return;
+    }
+    for (let message of unacknowledged) {
+      seen.delete(message.eventId);
+      this.sendReadReceipt(message);
+    }
+  }
+
+  // Messages can come into view before the room's history is in, and where
+  // the room opened is known only then.
+  private whenOpened = modifier(
+    (_element: HTMLElement, _changes: [string, boolean]) => {
+      next(() => {
+        if (!this.isDestroying && !this.isDestroyed) {
+          this.acknowledgeSeen();
+        }
+      });
+    },
+  );
+
   private sendReadReceipt(message: Message) {
     if (this.matrixService.profile.userId === message.author.userId) {
       if (isTesting()) {
@@ -1520,9 +1576,7 @@ export default class Room extends Component<Signature> {
     | undefined;
 
   // The first message that renders. A room opens on its recent messages, back
-  // to the first unread one when that is near enough, and always back to the
-  // oldest call this tab ran: the row of a background run is what posts its
-  // result.
+  // to the first unread one when that is near enough.
   @cached
   private get firstShownIndex(): number {
     let { messages, olderStart, openedAt } = this;
@@ -1546,19 +1600,6 @@ export default class Room extends Component<Signature> {
     ) {
       first = Math.min(first, firstUnread);
     }
-    let { executedToolRequestIds, currentlyExecutingToolRequestIds } =
-      this.toolService;
-    let ranHere = messages.findIndex((message) =>
-      message.tools?.some(
-        ({ id }) =>
-          id &&
-          (executedToolRequestIds.has(id) ||
-            currentlyExecutingToolRequestIds.has(id)),
-      ),
-    );
-    if (ranHere >= 0) {
-      first = Math.min(first, ranHere);
-    }
     if (
       messages.length > 0 &&
       !this.matrixService.isLoadingTimeline &&
@@ -1573,6 +1614,17 @@ export default class Room extends Component<Signature> {
 
   private isShownMessage = (index: number) =>
     index >= this.firstShownIndex && !this.isFoldedMessage(index);
+
+  // A message above the ones shown whose call started a background run that
+  // has not been delivered: it renders hidden, because its row follows the
+  // run and posts its result.
+  private isHeldForRun = (index: number) =>
+    index < this.firstShownIndex &&
+    Boolean(
+      this.messages[index]?.tools?.some(
+        ({ id }) => id && this.toolService.undeliveredRunToolIds.has(id),
+      ),
+    );
 
   private showOlderMessages() {
     if (this.isDestroying || this.isDestroyed) {

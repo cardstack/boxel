@@ -9,15 +9,20 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
+import type { LooseSingleCardDocument } from '@cardstack/runtime-common';
 import type { Loader } from '@cardstack/runtime-common/loader';
 
 import {
   APP_BOXEL_MESSAGE_MSGTYPE,
   APP_BOXEL_TOOL_REQUESTS_KEY,
+  APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
+  APP_BOXEL_TOOL_RESULT_REL_TYPE,
+  APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
 } from '@cardstack/runtime-common/matrix-constants';
 
 import { BOTTOM_THRESHOLD } from '@cardstack/host/components/ai-assistant/message';
 import OperatorMode from '@cardstack/host/components/operator-mode/container';
+import { runDeliveryId } from '@cardstack/host/lib/run-delivery';
 
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 
@@ -97,11 +102,18 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
       };
     }
 
+    class BackgroundRun extends CardDef {
+      static displayName = 'Assistant Realm Run';
+      @field status = contains(StringField);
+    }
+
     await withCachedRealmSetup(async () => {
       await setupIntegrationTestRealm({
         mockMatrixUtils,
         contents: {
           'person.gts': { Person },
+          'background-run.gts': { BackgroundRun },
+          'BackgroundRun/1.json': new BackgroundRun({ status: 'completed' }),
           'Person/fadhlan.json': new Person({
             firstName: 'Fadhlan',
           }),
@@ -594,9 +606,9 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
   });
 
   async function openLongSession({
-    read = true,
+    unreadTurns = 0,
     prepare,
-  }: { read?: boolean; prepare?: (roomId: string) => void } = {}) {
+  }: { unreadTurns?: number; prepare?: (roomId: string) => void } = {}) {
     setCardInOperatorModeState(`${testRealmURL}Person/fadhlan`);
     await renderComponent(
       class TestDriver extends GlimmerComponent {
@@ -609,9 +621,11 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
       name: 'long session',
     });
     prepare?.(roomId);
-    fillRoomWithReadMessages(roomId, read, 60);
+    fillRoomWithReadMessages(roomId, true, 60 - unreadTurns);
+    fillRoomWithReadMessages(roomId, false, unreadTurns);
     await settled();
     await click('[data-test-open-ai-assistant]');
+    return roomId;
   }
 
   test('a long session opens on its recent messages and shows older ones as the reader scrolls up', async function (assert) {
@@ -668,7 +682,7 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
   });
 
   test('a long session that is all unread opens on its recent messages', async function (assert) {
-    await openLongSession({ read: false });
+    await openLongSession({ unreadTurns: 60 });
     await waitFor('[data-test-message-idx="119"]');
     await assertScrolledToBottom(assert);
     let opened = firstRenderedIndex();
@@ -678,40 +692,152 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
     );
   });
 
-  test('a long session opens back to the oldest call this tab ran', async function (assert) {
-    await openLongSession({
+  function lastReadIndex(roomId: string) {
+    let matrixService = getService('matrix-service');
+    let messages = matrixService.roomResources.get(roomId)!.messages;
+    return Math.max(
+      ...[...matrixService.currentUserEventReadReceipts.keys()].map((id) =>
+        messages.findIndex((message) => message.eventId === id),
+      ),
+    );
+  }
+
+  test('a session opened past its unread messages stays unread until the reader reaches the first of them', async function (assert) {
+    let roomId = await openLongSession({ unreadTurns: 25 });
+    await waitFor('[data-test-message-idx="119"]');
+    await assertScrolledToBottom(assert);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.strictEqual(
+      lastReadIndex(roomId),
+      69,
+      'opening at the end marks nothing read',
+    );
+
+    await scrollUpOnce();
+    await new Promise((r) => setTimeout(r, 500));
+    assert.strictEqual(
+      lastReadIndex(roomId),
+      69,
+      'neither does scrolling part of the way back',
+    );
+
+    await scrollAiAssistantToTop();
+    document
+      .querySelector('[data-test-message-idx="70"]')!
+      .scrollIntoView({ block: 'center' });
+    await waitUntil(() => lastReadIndex(roomId) === 119, {
+      timeoutMessage: 'seeing the first unread message marks the session read',
+    });
+    assert.strictEqual(lastReadIndex(roomId), 119);
+  });
+
+  for (let unreadTurns of [11, 15, 19]) {
+    test(`a long session opens with the first of its ${unreadTurns * 2} unread messages in view`, async function (assert) {
+      await openLongSession({ unreadTurns });
+      await waitFor('[data-test-message-idx="119"]');
+      // what appears around the transcript as it opens has settled by then
+      await new Promise((r) => setTimeout(r, 1000));
+      let row = document
+        .querySelector(`[data-test-message-idx="${120 - unreadTurns * 2}"]`)!
+        .getBoundingClientRect();
+      let view = document
+        .querySelector(
+          '[data-test-ai-assistant-conversation] [data-test-pretui-stick-to-bottom-viewport]',
+        )!
+        .getBoundingClientRect();
+      let inView = row.top >= view.top - 1 && row.bottom <= view.bottom + 1;
+      assert.true(
+        inView,
+        `the message (${row.top} to ${row.bottom}) is inside the view (${view.top} to ${view.bottom}) — ${describeScrollPosition()}`,
+      );
+    });
+  }
+
+  test('a background run started before a reload is delivered from a message that is not shown', async function (assert) {
+    let runId = `${testRealmURL}BackgroundRun/1`;
+    let matrixService = getService('matrix-service');
+    matrixService.downloadCardFileDef = async () =>
+      ({
+        data: {
+          id: runId,
+          type: 'card',
+          attributes: { status: 'running' },
+          meta: {
+            adoptsFrom: {
+              module: `${testRealmURL}background-run`,
+              name: 'BackgroundRun',
+            },
+          },
+        },
+      }) as unknown as LooseSingleCardDocument;
+    // before the tool service starts, as after a reload
+    getService('local-persistence-service').addUndeliveredRun(
+      'started-the-run',
+    );
+
+    let roomId = await openLongSession({
       prepare: (roomId) => {
-        simulateRemoteMessage(roomId, '@testuser:localhost', {
-          body: 'start a background run',
-          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
-          format: 'org.matrix.custom.html',
-          isStreamingFinished: true,
-        });
-        simulateRemoteMessage(roomId, '@aibot:localhost', {
+        let eventId = simulateRemoteMessage(roomId, '@aibot:localhost', {
           body: 'started',
           msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
           format: 'org.matrix.custom.html',
           isStreamingFinished: true,
           [APP_BOXEL_TOOL_REQUESTS_KEY]: [
             {
-              id: 'ran-in-this-tab',
-              name: 'run-realm-code',
-              arguments: JSON.stringify({
-                description: 'Research',
-                attributes: {},
-              }),
+              id: 'started-the-run',
+              name: 'research',
+              arguments: JSON.stringify({ attributes: {} }),
             },
           ],
         });
-        getService('tool-service').executedToolRequestIds.add(
-          'ran-in-this-tab',
+        simulateRemoteMessage(
+          roomId,
+          '@testuser:localhost',
+          {
+            msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+            commandRequestId: 'started-the-run',
+            'm.relates_to': {
+              rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+              key: 'applied',
+              event_id: eventId,
+            },
+            data: {
+              card: {
+                url: 'mxc://mock-server/run',
+                sourceUrl: runId,
+                name: 'run',
+                contentType: 'application/vnd.card+json',
+              },
+            },
+          },
+          { type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE },
         );
       },
     });
-    await waitFor('[data-test-message-idx="121"]');
+    await waitFor('[data-test-message-idx="120"]');
+    assert
+      .dom('[data-test-message-idx="0"]')
+      .isNotVisible('the message that started the run is not shown');
     assert
       .dom('[data-test-message-idx="1"]')
-      .exists('the row that posts a background run’s result is rendered');
+      .doesNotExist('the messages after it are not rendered');
+
+    let isDelivered = () =>
+      matrixService.roomResources
+        .get(roomId)!
+        .messages.some(
+          (message) => message.clientGeneratedId === runDeliveryId(runId),
+        );
+    await waitUntil(isDelivered, {
+      timeout: 10_000,
+      timeoutMessage: 'the result of the finished run is posted',
+    });
+    assert.true(isDelivered());
+    await waitUntil(
+      () => !document.querySelector('[data-test-message-idx="0"]'),
+      { timeoutMessage: 'the row goes once its run is delivered' },
+    );
+    assert.dom('[data-test-message-idx="0"]').doesNotExist();
   });
 
   test('scrolling stays at the bottom if a message is streaming in', async function (assert) {

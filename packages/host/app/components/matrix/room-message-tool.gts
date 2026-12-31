@@ -83,7 +83,7 @@ import {
 } from '@cardstack/host/lib/realm-runner/run-realm';
 import { STOPPED_BY_USER } from '@cardstack/host/lib/realm-runner/types';
 
-import { runDeliveryId } from '@cardstack/host/lib/run-delivery';
+import { isRunCard, runDeliveryId } from '@cardstack/host/lib/run-delivery';
 import { skillNameFromId } from '@cardstack/host/lib/skill-tools';
 import { isAutoExecutableTool } from '@cardstack/host/lib/tool-auto-execute';
 import { plainTitle, settledTitle } from '@cardstack/host/lib/tool-title';
@@ -435,7 +435,7 @@ const LINK_FILE_EXTENSION = /\/[^/]+\.[a-z0-9]+$/i;
 // A tab that only watched the run waits this long before it delivers, so
 // the tab that ran it delivers first and its message has synced in by then;
 // the watcher delivers only when that tab closed before it could.
-const WATCHER_DELIVERY_MS = 30 * 1000;
+const WATCHER_DELIVERY_MS = isTesting() ? 100 : 30 * 1000;
 const DIGITS = new RegExp('^\\d+$');
 const READ_NAME = new RegExp('read', 'i');
 // finished step lines shown before the rest fold behind "N more"
@@ -2030,9 +2030,7 @@ export default class RoomMessageTool extends Component<Signature> {
     if (!card) {
       return undefined;
     }
-    return cardTypeDisplayName(card) === 'Assistant Realm Run'
-      ? card
-      : undefined;
+    return isRunCard(card) ? card : undefined;
   }
 
   // A Realm Runner tool's receipt of what it did: shown unwrapped, as a
@@ -2809,16 +2807,35 @@ export default class RoomMessageTool extends Component<Signature> {
     }
   };
 
-  // A tab that started the run, or watched it finish, posts its result once
-  // the run is done and the assistant is not mid-turn, so the result arrives
-  // as its own turn.
+  // Nothing is left to post: the result is in the room, or the run ended
+  // without one.
+  private get isRunSettled() {
+    let status = this.run?.status;
+    return this.isRunDelivered || status === 'failed' || status === 'canceled';
+  }
+
+  // After render: the room reads the set while it renders this row.
+  private settleRun = (settled: unknown) => {
+    let id = this.toolCallId;
+    if (settled && id && this.toolService.undeliveredRunToolIds.has(id)) {
+      schedule('afterRender', () => this.toolService.settleRun(id));
+    }
+  };
+
+  // A browser that started the run, or a tab that watched it finish, posts
+  // its result once the run is done and the assistant is not mid-turn, so the
+  // result arrives as its own turn.
   private get deliveryReady() {
     let run = this.run;
     let card = this.runCard;
     if (
       !card ||
       run?.status !== 'completed' ||
-      !(this.launchedHere || this.watchedRunning) ||
+      !(
+        this.launchedHere ||
+        this.watchedRunning ||
+        this.toolService.undeliveredRunToolIds.has(this.toolCallId ?? '')
+      ) ||
       this.isRunDelivered
     ) {
       return false;
@@ -3208,6 +3225,7 @@ export default class RoomMessageTool extends Component<Signature> {
       {{whenChanged this.watchPause this.pausedAt}}
       {{whenChanged this.noteRunStatus this.run.status}}
       {{whenChanged this.deliver this.deliveryReady}}
+      {{whenChanged this.settleRun this.isRunSettled}}
       {{whenChanged this.reportLiveRun this.isLiveRun}}
       {{whenChanged this.reportDiffStats this.diffStatsKey}}
       ...attributes

@@ -9,7 +9,7 @@ import { CollapsedTurn } from '@cardstack/pretui/components/collapsed-turn';
 import { ToolGroup } from '@cardstack/pretui/components/tool-group';
 
 import { humanizeToolName } from '@cardstack/pretui/components/tool-row';
-import { bool } from '@cardstack/pretui/helpers';
+import { bool, or } from '@cardstack/pretui/helpers';
 import { task } from 'ember-concurrency';
 
 import { consume } from 'ember-provide-consume-context';
@@ -98,6 +98,8 @@ interface Signature {
     turnFold?: TurnFold;
     turnHead?: TurnHead;
     reasoningMode?: ReasoningMode;
+    // mounted out of sight, for a background run its row still follows
+    isHidden?: boolean;
     // this message is its turn's final reply: the quiet actions under it
     answerFooter?: AnswerFooterData;
     registerScroller: (args: {
@@ -571,7 +573,7 @@ export default class RoomMessage extends Component<Signature> {
         @reasoningFolded={{this.rowsFolded}}
         @turnHead={{@turnHead}}
         @reasoningMode={{@reasoningMode}}
-        hidden={{this.foldedAway}}
+        hidden={{or this.foldedAway @isHidden}}
         @answerFooter={{@answerFooter}}
         data-test-boxel-message-from={{this.message.author.name}}
         class={{cn
