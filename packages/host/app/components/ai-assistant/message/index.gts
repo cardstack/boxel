@@ -1020,7 +1020,8 @@ interface AiAssistantConversationSignature {
     /** the room's history is in: what renders before then is a load, not a
      * change, and is not animated (ADR 013 §1.19) */
     ready?: boolean;
-    roomId?: string;
+    /** changes when the history shown does: another room, or older messages */
+    historyKey?: string;
   };
   Blocks: {
     default: [];
@@ -1108,7 +1109,7 @@ class AiAssistantConversation extends Component<AiAssistantConversationSignature
         <TranscriptMotion
           class='ai-assistant-conversation-messages'
           @ready={{@ready}}
-          @roomId={{@roomId}}
+          @historyKey={{@historyKey}}
           {{registerConversation scroll @registerConversationScroller}}
           {{on 'click' this.openLinkOut}}
         >

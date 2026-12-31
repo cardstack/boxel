@@ -3,12 +3,11 @@ import {
   isDestroying,
   registerDestructor,
 } from '@ember/destroyable';
-import { fn } from '@ember/helper';
-import { array } from '@ember/helper';
+import { array, concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
-import { schedule, scheduleOnce } from '@ember/runloop';
+import { next, schedule, scheduleOnce } from '@ember/runloop';
 import { service } from '@ember/service';
 import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
@@ -159,6 +158,15 @@ interface Signature {
   };
 }
 
+// Where a room's transcript starts on screen, by message: messages can still
+// arrive above it, so an index would not hold. Without one it starts at the
+// beginning, and shows whatever arrives there too: a confirmed message sorts
+// before one still sending.
+interface TranscriptStart {
+  roomId: string;
+  eventId: string | undefined;
+}
+
 interface RoomScrollState {
   messageElements: Map<HTMLElement, number>;
   messageScrollers: Map<number, Element['scrollIntoView']>;
@@ -168,6 +176,17 @@ interface RoomScrollState {
   isConversationScrollable: boolean;
 }
 
+// How many of a room's messages render when it opens, and how many more each
+// time the reader nears the first one. Rendering a message also loads its tool
+// results, and each of those updates the whole transcript, so a long session
+// rendered at once can freeze a slower device.
+const MESSAGES_SHOWN = 20;
+// How far back a room opens to reach its first unread message. With more than
+// this unread it opens on its recent messages, like any long session.
+const UNREAD_MESSAGES_SHOWN = 40;
+// how close to the top of the view the first message comes before older ones
+// render above it
+const OLDER_MESSAGES_MARGIN = '400px';
 // how long the action bar stays after the loop looks idle
 // how long the cap holds through a gap between two phases: between one
 // call's result and the next answer the loop reads as idle for a few hundred
@@ -237,8 +256,8 @@ export default class Room extends Component<Signature> {
           @registerConversationScroller={{this.registerConversationScroller}}
           @setScrollPosition={{this.setScrollPosition}}
           @isStreaming={{this.generatingResults}}
-          @revision={{this.transcriptRevision}}
-          @roomId={{@roomId}}
+          @revision={{concat this.transcriptRevision '|' this.firstShownIndex}}
+          @historyKey={{concat @roomId '|' this.firstShownIndex}}
           @ready={{and
             (not this.matrixService.isLoadingTimeline)
             (not this.aiAssistantPanelService.isPreparingSession)
@@ -261,8 +280,19 @@ export default class Room extends Component<Signature> {
               data-test-session-preparation
             />
           {{else}}
+            {{#if this.firstShownIndex}}
+              <div
+                class='older-messages'
+                aria-hidden='true'
+                data-test-older-messages
+                {{this.showOlderWhenNear
+                  this.firstShownIndex
+                  @roomResource.isProcessing
+                }}
+              ></div>
+            {{/if}}
             {{#each this.messages key='eventId' as |message i|}}
-              {{#unless (this.isFoldedMessage i)}}
+              {{#if (this.isShownMessage i)}}
                 <RoomMessage
                   @roomId={{@roomId}}
                   @roomResource={{@roomResource}}
@@ -285,7 +315,7 @@ export default class Room extends Component<Signature> {
                   @reasoningMode={{this.reasoningModeFor i}}
                   data-test-message-idx={{i}}
                 />
-              {{/unless}}
+              {{/if}}
             {{else}}
               <NewSession @sendPrompt={{this.sendMessage}} />
             {{/each}}
@@ -556,6 +586,13 @@ export default class Room extends Component<Signature> {
         );
 
         z-index: 0;
+      }
+
+      /* marks where older messages will render; it has to take a place in
+         the scrolled content to be observed */
+      .older-messages {
+        flex: none;
+        height: 1px;
       }
 
       /* the cap's slot: a one-row grid whose row closes from the cap's
@@ -1124,14 +1161,23 @@ export default class Room extends Component<Signature> {
     scrollState.isConversationScrollable = Boolean(
       this.getConversationScrollability?.(),
     );
-    // The room lands once, when its history first registers; a message
-    // registered after that is a live one.
+    // The room lands once each time it is shown, when its history first
+    // registers; a message registered after that is a live one.
     if (
       index === this.messages.length - 1 &&
-      !this.landedRoomIds.has(this.args.roomId)
+      this.landedRoomId !== this.args.roomId
     ) {
-      this.landedRoomIds.add(this.args.roomId);
-      this.landOnFirstUnread(scrollState);
+      this.landedRoomId = this.args.roomId;
+      if (
+        this.hasUnreadMessages &&
+        this.firstUnreadShownIndex >= this.firstShownIndex
+      ) {
+        this.landOnFirstUnread(scrollState);
+      } else if (this.isAllowedToAutoScroll) {
+        // The transcript's scroll owner outlives the room: a reader who left
+        // the end of the last one is still away from it here.
+        schedule('render', this, this.followAfterSend);
+      }
     }
     // The reader's own new message, however this tab sent it (the composer,
     // "Fix with AI", a card's command): follow the reply from here. One the
@@ -1248,9 +1294,9 @@ export default class Room extends Component<Signature> {
 
   // the reader's own message the transcript last followed for
   private followedOwnMessageId: string | undefined;
-  // Rooms whose history has registered once. Not tracked: nothing renders
-  // from it, and it is written while a message renders.
-  private landedRoomIds = new Set<string>();
+  // The room shown, once its history has registered. Not tracked: nothing
+  // renders from it, and it is written while a message renders.
+  private landedRoomId: string | undefined;
 
   private setScrollPosition = ({ isBottom }: { isBottom: boolean }) => {
     let scrollState = this.ensureScrollState();
@@ -1306,7 +1352,10 @@ export default class Room extends Component<Signature> {
       return;
     }
 
-    let firstUnreadIndex = this.firstUnreadShownIndex;
+    let firstUnreadIndex = Math.max(
+      this.firstUnreadShownIndex,
+      this.firstShownIndex,
+    );
     let scrollTo =
       this.existingScrollState?.messageScrollers.get(firstUnreadIndex);
     if (!scrollTo) {
@@ -1456,6 +1505,115 @@ export default class Room extends Component<Signature> {
   private get messages() {
     return this.args.roomResource.messages;
   }
+
+  // ── the part of the transcript that renders ───────────────────────────
+
+  // Where the open room's transcript started, set once its history is in: new
+  // messages then add to what is shown and take nothing away. Not tracked: it
+  // is written while the room renders.
+  private openedAt: TranscriptStart | undefined;
+  // Where it starts once the reader has scrolled up to older messages. It
+  // counts only for the opening it was reached from, so a room opened again
+  // starts from its recent messages.
+  @tracked private olderStart:
+    | { openedAt: TranscriptStart; eventId: string | undefined }
+    | undefined;
+
+  // The first message that renders. A room opens on its recent messages, back
+  // to the first unread one when that is near enough, and always back to the
+  // oldest call this tab ran: the row of a background run is what posts its
+  // result.
+  @cached
+  private get firstShownIndex(): number {
+    let { messages, olderStart, openedAt } = this;
+    let { roomId, roomResource } = this.args;
+    if (openedAt?.roomId === roomId) {
+      let { eventId } =
+        olderStart?.openedAt === openedAt ? olderStart : openedAt;
+      if (!eventId) {
+        return 0;
+      }
+      let index = messages.findIndex((message) => message.eventId === eventId);
+      if (index >= 0) {
+        return index;
+      }
+    }
+    let first = Math.max(0, messages.length - MESSAGES_SHOWN);
+    let firstUnread = this.firstUnreadShownIndex;
+    if (
+      this.hasUnreadMessages &&
+      messages.length - firstUnread <= UNREAD_MESSAGES_SHOWN
+    ) {
+      first = Math.min(first, firstUnread);
+    }
+    let { executedToolRequestIds, currentlyExecutingToolRequestIds } =
+      this.toolService;
+    let ranHere = messages.findIndex((message) =>
+      message.tools?.some(
+        ({ id }) =>
+          id &&
+          (executedToolRequestIds.has(id) ||
+            currentlyExecutingToolRequestIds.has(id)),
+      ),
+    );
+    if (ranHere >= 0) {
+      first = Math.min(first, ranHere);
+    }
+    if (
+      messages.length > 0 &&
+      !this.matrixService.isLoadingTimeline &&
+      !roomResource.isProcessing
+    ) {
+      // untracked, and only ever set to what this getter returns
+      // eslint-disable-next-line ember/no-side-effects
+      this.openedAt = { roomId, eventId: this.startAt(first) };
+    }
+    return first;
+  }
+
+  private isShownMessage = (index: number) =>
+    index >= this.firstShownIndex && !this.isFoldedMessage(index);
+
+  private showOlderMessages() {
+    if (this.isDestroying || this.isDestroyed) {
+      return;
+    }
+    let { openedAt, firstShownIndex } = this;
+    if (openedAt?.roomId !== this.args.roomId || firstShownIndex === 0) {
+      return;
+    }
+    let first = Math.max(0, firstShownIndex - MESSAGES_SHOWN);
+    this.olderStart = { openedAt, eventId: this.startAt(first) };
+  }
+
+  private startAt(index: number): string | undefined {
+    return index > 0 ? this.messages[index]!.eventId : undefined;
+  }
+
+  // Renders older messages when the start of the transcript comes near the
+  // view. It takes the start (and whether the room is still taking events in)
+  // to observe again after each change: an observer reports only changes, and
+  // a start that is still near the view needs more messages.
+  private showOlderWhenNear = modifier(
+    (element: HTMLElement, _changes: [number, boolean]) => {
+      let observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            // In a task of its own: this callback runs between a frame's
+            // resize observers and its paint, so messages rendered here would
+            // paint once before the scroll owner holds the reader's place.
+            next(this, this.showOlderMessages);
+          }
+        },
+        {
+          root: element.closest('[data-following]'),
+          rootMargin: `${OLDER_MESSAGES_MARGIN} 0px 0px 0px`,
+        },
+      );
+      observer.observe(element);
+      return () => observer.disconnect();
+    },
+  );
 
   // The session's cost in Boxel credits; the token totals are its title.
   // The session's total, once there is more than one turn to add up: with
@@ -3125,6 +3283,10 @@ export default class Room extends Component<Signature> {
             ),
         ) &&
         !(end === messages.length && this.awaitsContinuation(turn.at(-1)!));
+      // rows count their own changes, so a turn with rows that aren't
+      // rendered yet can't say what it changed
+      let diff =
+        start >= this.firstShownIndex ? this.turnDiff(tools) : undefined;
       let key = turn[0]!.eventId;
       let thinking = turn.some((message) => !!message.reasoningContent);
       // a message folded into a later one never renders, so the turn's head
@@ -3163,7 +3325,7 @@ export default class Room extends Component<Signature> {
           seconds,
           at: asked.created,
           calls: tools.length,
-          files: this.turnDiff(tools)?.files,
+          files: diff?.files,
           thinking,
         });
       }
@@ -3229,7 +3391,6 @@ export default class Room extends Component<Signature> {
           turn.map((message) => message.usage),
         );
         let reply = messages[replyIndex]!;
-        let diff = this.turnDiff(tools);
         footers.set(replyIndex, {
           diff,
           markdown: reply.body,
