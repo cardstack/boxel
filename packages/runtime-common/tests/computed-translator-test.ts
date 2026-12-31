@@ -3444,6 +3444,19 @@ const rejectsHelpers: Record<
       ['free-variable', 'Date'],
     ],
   },
+  'an enum or a namespace named as a JavaScript global': {
+    modules: {
+      card: 'export enum Date { Due } namespace Math { export const zero = 0; }',
+    },
+    source:
+      'function () { return [this.a instanceof Date, new Date(this.a), Math.round(this.b)]; }',
+    reasons: [
+      ['unsupported-operator', 'this.a instanceof Date'],
+      ['free-variable', 'Date'],
+      ['new-expression', 'new Date(this.a)'],
+      ['helper-call', 'Math.round(this.b)'],
+    ],
+  },
   "anything else of the realm's info, or a name that isn't card-api's": {
     modules: {
       card: `import { realmInfo, realmURL } from '@cardstack/base/card-api';
