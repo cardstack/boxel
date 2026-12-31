@@ -178,7 +178,7 @@ const TRANSLATOR_MESSAGES: Record<
   'strict-nullish-equality':
     "This code tells null from undefined, and a formula has only null. If the code doesn't need to tell a stored null from an unset field, compare with `== null`. If it does, store what tells them apart in a field of its own, and read that.",
   'unsupported-operator':
-    "This code uses a JavaScript operator the codemod can't translate. If it uses `typeof` to ask whether a field is set, compare the field with `!= null` instead. Otherwise write the value as a BXL formula.",
+    "This code uses a JavaScript operator the codemod can't translate. If it uses `typeof` to ask whether a field is set, and doesn't need to tell a stored null from an unset field, compare the field with `!= null` instead. Otherwise write the value as a BXL formula.",
   'new-expression':
     "This code uses `new` in a way the codemod can't translate, such as for a class other than the field's own, or for an object the code goes on to read. If the field holds a compound value, build it in a formula, as in ``bxl(jq`{ amount: .price }`, { as: MoneyField })``, where `as` names the field's class. Otherwise work the value out from the card's fields.",
   callback:
