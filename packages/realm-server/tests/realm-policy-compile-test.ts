@@ -273,17 +273,21 @@ module(basename(import.meta.filename), function (hooks) {
     return education.__testOnlyPolicyCacheStats().revalidations;
   }
 
-  // Waits, without reading the policy, for the cache to reach a state. A read
-  // would revalidate on its own once the entry is old enough, so a test that
-  // means to show an index move reaching the cache has to see the move's
-  // background refresh land before it reads anything.
+  // Waits, without reading the policy, for a background refresh to bring the
+  // cache to a state. A read would revalidate on its own once the entry is old
+  // enough, so a test that means to show a background refresh has to see it
+  // land before it reads anything.
   //
-  // A wait for a compile takes any count from the expected one up, since one
-  // edit can compile the policy twice. The renders an index pass makes read the
-  // policy too, to answer requests that carry no credentials, and that can
-  // start the cache's keep-warm refresh. If such a refresh is still running
-  // when the edit's index move lands, its result is not kept, and the refresh
-  // the move starts compiles again.
+  // The refresh can be the one an index move starts or the cache's keep-warm
+  // one, so this doesn't show which ran. The renders an index pass makes read
+  // the policy too, to answer requests that carry no credentials, and that can
+  // start the keep-warm refresh. `realm-policy-cache-test.ts` shows that a move
+  // starts a refresh of its own.
+  //
+  // One edit can also compile the policy twice, so a wait for a compile takes
+  // any count from the expected one up. When a keep-warm refresh is still
+  // running as the edit's index move lands, its result is not kept, and the
+  // refresh the move starts compiles again.
   async function refreshed(done: () => boolean, what: string) {
     let started = Date.now();
     while (!done()) {
