@@ -452,6 +452,10 @@ export class RealmPolicyCache {
   // When `#current` was last known to match the index: the moment the read
   // that built or revalidated it began.
   #validatedAt = 0;
+  // When a request last read the policy, and the revalidation scheduled to
+  // run ahead of the staleness bound while requests keep reading it.
+  #lastReadAt = 0;
+  #keepWarmTimer: ReturnType<typeof setTimeout> | undefined;
   // The latest visit this cache asked for of a card whose visit was withheld.
   // `settledAt` is unset while the visit runs.
   #revisit: { card: string; settledAt?: number } | undefined;
@@ -474,6 +478,11 @@ export class RealmPolicyCache {
 
   // The realm's compiled policy, or undefined for a realm that has no policy.
   async get(): Promise<CompiledRealmPolicy | undefined> {
+    this.#lastReadAt = now();
+    return await this.#load();
+  }
+
+  async #load(): Promise<CompiledRealmPolicy | undefined> {
     let card = await this.#env.policyCard();
     if (!card) {
       this.#current = undefined;
@@ -489,15 +498,57 @@ export class RealmPolicyCache {
       age < MAX_UNVALIDATED_MS
     ) {
       if (age >= REFRESH_AHEAD_MS) {
-        this.#refresh(card).catch((e: unknown) => {
-          log.warn(
-            `revalidating the compiled policy ${card} ahead of its staleness bound failed: ${e}`,
-          );
-        });
+        this.#refreshAhead(card);
+      } else {
+        this.#keepWarm();
       }
       return current.compiled;
     }
     return await this.#refresh(card);
+  }
+
+  #refreshAhead(card: string): void {
+    this.#refresh(card).catch((e: unknown) => {
+      log.warn(
+        `revalidating the compiled policy ${card} ahead of its staleness bound failed: ${e}`,
+      );
+    });
+  }
+
+  // Schedules the next revalidation ahead of the staleness bound, while the
+  // policy has been read within `KEEP_WARM_MS`. Each refresh that keeps its
+  // result schedules the next, so the entry stays inside the bound for as
+  // long as reads keep coming, however far apart they land in this process.
+  // A refresh that fails schedules none, so the next read past the bound
+  // waits for one, and fails as it does.
+  #keepWarm(): void {
+    if (
+      this.#keepWarmTimer !== undefined ||
+      !this.#current ||
+      now() - this.#lastReadAt >= KEEP_WARM_MS
+    ) {
+      return;
+    }
+    let timer = setTimeout(
+      () => {
+        this.#keepWarmTimer = undefined;
+        let current = this.#current;
+        // A stale entry has a refresh in flight already, started by the move
+        // that made it stale, and that refresh schedules the next.
+        if (!current || this.#stale) {
+          return;
+        }
+        if (now() - this.#validatedAt < REFRESH_AHEAD_MS) {
+          this.#keepWarm();
+        } else if (now() - this.#lastReadAt < KEEP_WARM_MS) {
+          this.#refreshAhead(current.compiled.card);
+        }
+      },
+      Math.max(0, this.#validatedAt + REFRESH_AHEAD_MS - now()),
+    );
+    // Never what keeps a Node process alive.
+    (timer as { unref?(): void }).unref?.();
+    this.#keepWarmTimer = timer;
   }
 
   // Which operations this realm's policy lets unauthenticated callers run.
@@ -590,7 +641,7 @@ export class RealmPolicyCache {
       return;
     }
     this.#stale = true;
-    this.get().catch((e: unknown) => {
+    this.#load().catch((e: unknown) => {
       log.warn(
         `refreshing the compiled policy ${current.compiled.card} after ${realmURL} was indexed failed: ${e}`,
       );
@@ -606,6 +657,9 @@ export class RealmPolicyCache {
     this.#stale = false;
     this.#joinable = undefined;
     this.#revisit = undefined;
+    this.#lastReadAt = 0;
+    clearTimeout(this.#keepWarmTimer);
+    this.#keepWarmTimer = undefined;
     this.stats.compiles = 0;
     this.stats.revalidations = 0;
     this.stats.revisits = 0;
@@ -688,6 +742,7 @@ export class RealmPolicyCache {
       this.#current = compilation;
       this.#stale = false;
       this.#validatedAt = startedAt;
+      this.#keepWarm();
     }
     return compilation.compiled;
   }
@@ -795,13 +850,20 @@ function logIssues(card: string, issues: PolicyIssue[]): void {
 // of the type.
 const MAX_UNVALIDATED_MS = 5_000;
 
-// How old an entry is when a read starts its revalidation in the background,
-// while still answering it from memory. A steady stream of reads, such as a
-// page polling every couple of seconds, so keeps the entry inside the bound
-// and none of them waits for a revalidation. Only a read that finds the entry
-// past `MAX_UNVALIDATED_MS`, after a quiet spell or a background revalidation
-// that failed, waits for one.
+// How old an entry is when it is revalidated in the background, while reads
+// are still answered from memory. A read that finds it this old starts the
+// revalidation, and so does the timer `#keepWarm` sets.
 const REFRESH_AHEAD_MS = MAX_UNVALIDATED_MS / 2;
+
+// How long after the last read the entry is kept revalidated ahead of the
+// bound. A realm server runs several tasks behind one load balancer, so a
+// client polling every couple of seconds reaches each task only every few
+// polls, often more than `MAX_UNVALIDATED_MS` apart. Keeping the entry warm
+// between those reads means none of them waits for a revalidation. Only a
+// read after a quieter spell than this, or after a background revalidation
+// failed, waits for one. Kept warm, an entry costs one revalidation every
+// `REFRESH_AHEAD_MS`, off the request path.
+const KEEP_WARM_MS = 30_000;
 
 // Every realm's policy cache in this process. A move in one realm has to
 // reach a cache held by another realm, and a realm server mounts realms

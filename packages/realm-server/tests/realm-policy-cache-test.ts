@@ -20,10 +20,10 @@ const ORG = 'http://policy-cache.test/org/';
 const EDUCATION = 'http://policy-cache.test/education/';
 const ELSEWHERE = 'http://policy-cache.test/elsewhere/';
 
-async function until(done: () => boolean, what: string) {
+async function until(done: () => boolean, what: string, timeoutMs = 3_000) {
   let started = Date.now();
   while (!done()) {
-    if (Date.now() - started > 3_000) {
+    if (Date.now() - started > timeoutMs) {
       throw new Error(`timed out waiting until ${what}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -124,6 +124,33 @@ module(basename(import.meta.filename), function (hooks) {
       2,
       'and restarted the bound, so a read past the old one waits for nothing',
     );
+  });
+
+  test('a policy read within the last half minute is revalidated ahead of the bound with no read to start it, and stops once reads stop', async function (assert) {
+    let { cache, state } = setup();
+    await cache.get();
+    state.version = 'v2';
+    await until(
+      () => cache.stats.compiles === 2,
+      'the revalidation kept ahead of the bound finds the edit',
+      4_000,
+    );
+    assert.strictEqual(state.reads, 2, 'with no read to start it');
+    assert.strictEqual(
+      (await cache.get())?.version,
+      'v2',
+      'so a read lands on a warm entry holding the edit',
+    );
+    assert.strictEqual(state.reads, 2, 'and is answered from memory');
+
+    setNow(Date.now() + 31_000);
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    assert.strictEqual(
+      state.reads,
+      2,
+      'half a minute after the last read, nothing more is revalidated',
+    );
+    cache.clear();
   });
 
   test('a definition lookup that fails is thrown and not kept, so the next read tries again', async function (assert) {
