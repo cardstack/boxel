@@ -71,7 +71,7 @@ module(basename(import.meta.filename), function (hooks) {
     let { cache, state } = setup();
     setNow(1_000_000);
     let first = await cache.get();
-    setNow(1_004_000);
+    setNow(1_002_000);
     assert.strictEqual(await cache.get(), first);
     assert.strictEqual(state.reads, 1, 'answered from memory within the bound');
 
@@ -83,6 +83,46 @@ module(basename(import.meta.filename), function (hooks) {
       later?.version,
       'v2',
       'and finds the edit that no move announced',
+    );
+  });
+
+  test('a read nearing the bound is answered from memory and revalidates in the background, so a steady stream of reads never waits', async function (assert) {
+    let { cache, state } = setup();
+    setNow(1_000_000);
+    let first = await cache.get();
+
+    let release!: () => void;
+    state.readGate = new Promise((resolve) => (release = resolve));
+    state.version = 'v2';
+    setNow(1_003_000);
+    assert.strictEqual(
+      await cache.get(),
+      first,
+      'answered from memory while the revalidation is held up',
+    );
+    assert.strictEqual(state.reads, 2, 'the read started a revalidation');
+    setNow(1_003_500);
+    assert.strictEqual(await cache.get(), first);
+    assert.strictEqual(
+      state.reads,
+      2,
+      'a read while it runs joins it rather than starting another',
+    );
+
+    state.readGate = undefined;
+    release();
+    await until(() => cache.stats.compiles === 2, 'the revalidation lands');
+    setNow(1_005_200);
+    let later = await cache.get();
+    assert.strictEqual(
+      later?.version,
+      'v2',
+      'the background revalidation found the edit no move announced',
+    );
+    assert.strictEqual(
+      state.reads,
+      2,
+      'and restarted the bound, so a read past the old one waits for nothing',
     );
   });
 

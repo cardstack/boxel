@@ -362,11 +362,14 @@ export interface RealmPolicyCacheEnvironment extends PolicyCompileEnvironment {
 // rather than on the request that follows it. A read that finds the cache cold
 // compiles on demand.
 //
-// An entry is also revalidated once it has gone `MAX_UNVALIDATED_MS` without
-// one. The signals below are best-effort, and a move that never reaches this
-// process would otherwise leave the entry answered as it is for good,
-// including a grant that has since been removed. The bound makes a lost
-// signal cost one revalidation rather than an unending stale policy.
+// An entry is never answered once it has gone `MAX_UNVALIDATED_MS` without a
+// revalidation. The signals below are best-effort, and a move that never
+// reaches this process would otherwise leave the entry answered as it is for
+// good, including a grant that has since been removed. The bound makes a lost
+// signal cost one revalidation rather than an unending stale policy. A read
+// that finds the entry past `REFRESH_AHEAD_MS` starts that revalidation in the
+// background and is answered from memory, so reads that keep coming never wait
+// for it.
 //
 // Moves reach the cache from `noteRealmIndexMoved`. The realm calls it for its
 // own index swaps. The realm server calls it for the swaps of realms it has not
@@ -478,12 +481,20 @@ export class RealmPolicyCache {
       return undefined;
     }
     let current = this.#current;
+    let age = now() - this.#validatedAt;
     if (
       current &&
       current.compiled.card === card &&
       !this.#stale &&
-      now() - this.#validatedAt < MAX_UNVALIDATED_MS
+      age < MAX_UNVALIDATED_MS
     ) {
+      if (age >= REFRESH_AHEAD_MS) {
+        this.#refresh(card).catch((e: unknown) => {
+          log.warn(
+            `revalidating the compiled policy ${card} ahead of its staleness bound failed: ${e}`,
+          );
+        });
+      }
       return current.compiled;
     }
     return await this.#refresh(card);
@@ -781,9 +792,16 @@ function logIssues(card: string, issues: PolicyIssue[]): void {
 // grants' filters read a field, a read of the governed realm's summary of the
 // types it holds cards of. Only when that has changed does it also read the
 // types the realm holds under each such rule's type, which reads every card
-// of the type. A steady stream of reads pays a revalidation once per interval
-// rather than once per read.
+// of the type.
 const MAX_UNVALIDATED_MS = 5_000;
+
+// How old an entry is when a read starts its revalidation in the background,
+// while still answering it from memory. A steady stream of reads, such as a
+// page polling every couple of seconds, so keeps the entry inside the bound
+// and none of them waits for a revalidation. Only a read that finds the entry
+// past `MAX_UNVALIDATED_MS`, after a quiet spell or a background revalidation
+// that failed, waits for one.
+const REFRESH_AHEAD_MS = MAX_UNVALIDATED_MS / 2;
 
 // Every realm's policy cache in this process. A move in one realm has to
 // reach a cache held by another realm, and a realm server mounts realms
