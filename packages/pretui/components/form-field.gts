@@ -583,9 +583,10 @@ export class FormField
         }
         /* The invalid and readonly dresses travel through the INHERITED token
            channel — --field is the control face, --input the control hairline,
-           both read by Pretui's Input / Textarea / Select. No selector reaches
-           into the caller's control, so any control that speaks the Pretui
-           tokens re-dresses itself for free. */
+           both read by Pretui's Input / Textarea / Select, and
+           --pretui-control-border the edge of a checkbox, radio or card mark.
+           No selector reaches into the caller's control, so any control that
+           speaks the Pretui tokens re-dresses itself for free. */
         /* Input's invalid dress: a --destructive-ink edge (the fill hue
            misses a field boundary's 3:1) and the usual face. A disabled
            field can't be fixed, so it drops the error edge; :where keeps the
@@ -602,6 +603,14 @@ export class FormField
         .pretui-formfield[data-readonly='true'] {
           --field: transparent;
           --input: transparent;
+        }
+        /* An unchosen checkbox or radio is only its edge, so a readonly field
+           leaves that edge alone, along with any a theme sets. */
+        .pretui-formfield[data-invalid='true']:where(:not([data-disabled='true'], [data-readonly='true'])) {
+          --pretui-control-border: var(--destructive-ink);
+        }
+        .pretui-formfield[data-severity='warning']:where(:not([data-readonly='true'])) {
+          --pretui-control-border: var(--warning-ink);
         }
         .pretui-formfield[data-disabled='true'] {
           opacity: var(--pretui-field-disabled-opacity, var(--boxel-disabled-opacity));

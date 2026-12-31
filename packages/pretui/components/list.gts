@@ -613,7 +613,7 @@ export class List<T> extends Component<ListSignature<T>> {
             --pretui-control-rest,
             var(--field, var(--boxel-light))
           );
-          box-shadow: 0 0 0 1px var(--pretui-control-border, var(--input));
+          box-shadow: 0 0 0 1px var(--pretui-control-border, var(--muted-foreground));
           cursor: pointer;
           display: inline-grid;
           place-content: center;

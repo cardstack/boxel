@@ -19,7 +19,7 @@ One field in a form: label, control, description, help, required marking, and th
 
 **`@value` is a plain scalar, not a FieldDef.** A form field here is a value and a path — which is the whole point of building this in a component library first. Anything richer goes in `<:static>`.
 
-**`@readonly` and `@disabled` render differently on purpose.** Readonly flattens the chrome (`--field` and `--input` go transparent) while the value stays selectable and the control stays focusable; disabled dims. "You may not change this" and "this is not available right now" are different sentences.
+**`@readonly` and `@disabled` render differently on purpose.** Readonly flattens the chrome (`--field` and `--input` go transparent; an unchosen checkbox or radio keeps its resting edge, so it stays visible) while the value stays selectable and the control stays focusable; disabled dims. "You may not change this" and "this is not available right now" are different sentences.
 
 The field registers itself with the form from its constructor and unregisters in `willDestroy`, publishing `{ rootId, controlId, path }` so focus routing can find it.
 
@@ -58,7 +58,7 @@ Gaps and cautions:
 
 ## Theming
 
-`--field` and `--input` (repointed to `transparent` in readonly, and `--input` to `--destructive-ink` when invalid or `--warning-ink` on a warning — the token channel is how the dress reaches caller-supplied controls without `:deep()`), `--foreground`, `--muted-foreground`, `--destructive`, `--pretui-field-disabled-opacity` (default `--boxel-disabled-opacity`, 0.45), `--inset`, `--border`, `--pretui-shadow-hairline`, plus the **Label** component's mono eyebrow tokens and **Token**'s tokens when `@showRuleId` is on.
+`--field` and `--input` (repointed to `transparent` in readonly, and `--input` to `--destructive-ink` when invalid or `--warning-ink` on a warning; `--pretui-control-border`, the edge of a checkbox, radio or choice-card mark, is repointed with `--input` when invalid or on a warning, and left alone in readonly — the token channel is how the dress reaches caller-supplied controls without `:deep()`), `--foreground`, `--muted-foreground`, `--destructive`, `--pretui-field-disabled-opacity` (default `--boxel-disabled-opacity`, 0.45), `--inset`, `--border`, `--pretui-shadow-hairline`, plus the **Label** component's mono eyebrow tokens and **Token**'s tokens when `@showRuleId` is on.
 
 `data-readonly`, `data-disabled`, `data-static` and the layout/span attributes are all reflected on the root, so a stylesheet can hook any of them. Because the invalid dress travels by token, a custom control that reads `--field`/`--input` gets error styling for free — and one that hard-codes its colors will silently opt out.
 

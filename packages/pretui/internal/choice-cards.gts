@@ -195,7 +195,7 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
         place-content: center;
         border-radius: 50%;
         background-color: var(--pretui-control-rest, var(--field));
-        box-shadow: 0 0 0 1px var(--pretui-control-border, var(--input));
+        box-shadow: 0 0 0 1px var(--pretui-control-border, var(--muted-foreground));
         transition:
           background-color var(--oc-snap),
           box-shadow var(--oc-snap);

@@ -64,7 +64,7 @@ Gaps:
 
 The `<form>` element itself carries `data-mode`, `data-dirty`, `data-submitted` and `data-busy` for styling hooks, and consumes the shared layout tokens (`--space-*`). Nearly all visual tokens belong to the child components — **FormField**, **FormLayout**, **FormSection**, **ErrorSummary**, **FormFooter** — which is the intended shape: the host is behavior, the children are dress.
 
-Note the invalid and readonly dresses reach caller-supplied controls **through the inherited token channel** (`--field`, `--input`), not through `:deep()` or `:global()`. That is why they work on Input, Textarea, Select and anything else that reads the Pretui control tokens, and it is why a custom control that reads those tokens gets validation styling for free.
+Note the invalid and readonly dresses reach caller-supplied controls **through the inherited token channel** (`--field`, `--input`, `--pretui-control-border`), not through `:deep()` or `:global()`. That is why they work on Input, Textarea, Select and anything else that reads the Pretui control tokens, and it is why a custom control that reads those tokens gets validation styling for free.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

@@ -8,15 +8,22 @@ import GlimmerComponent from '@glimmer/component';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 
 import { Button } from '@cardstack/pretui/components/button';
+import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { Collapsible } from '@cardstack/pretui/components/collapsible';
 import { CommandPalette } from '@cardstack/pretui/components/command-palette';
+import { DataGrid } from '@cardstack/pretui/components/data-grid';
+import { DataTable } from '@cardstack/pretui/components/data-table';
 import { EmailInput } from '@cardstack/pretui/components/email-input';
 import { Field } from '@cardstack/pretui/components/field';
+import { FormField } from '@cardstack/pretui/components/form-field';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input as PretuiInput } from '@cardstack/pretui/components/input';
 import { LayoutControl } from '@cardstack/pretui/components/layout-control';
+import { List } from '@cardstack/pretui/components/list';
 import { Menu } from '@cardstack/pretui/components/menu';
 import { NativeSelect } from '@cardstack/pretui/components/native-select';
+import { RadioCard } from '@cardstack/pretui/components/radio-card';
+import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { Select } from '@cardstack/pretui/components/select';
 import { Switch } from '@cardstack/pretui/components/switch';
 import { Textarea as PretuiTextarea } from '@cardstack/pretui/components/textarea';
@@ -482,6 +489,104 @@ module('Integration | pretui components', function (hooks) {
         style.getPropertyValue('--destructive-ink').trim(),
         field,
       );
+    }
+  });
+
+  test('an unchosen Checkbox, RadioCard, or DataGrid, DataTable or List checkbox is edged in --muted-foreground, and an invalid or warning field recolors the edge unless it is read-only', async function (assert) {
+    let cards = [{ value: 'a', title: 'Apples' }];
+    let options = [{ value: 'a', label: 'Apples' }];
+    let themed = htmlSafe('--pretui-control-border: var(--primary)');
+    let columns = [{ key: 'name', label: 'Name' }];
+    let rows = [{ id: 'a', name: 'Apples' }];
+    let warning = [
+      { targetPath: 'Fruit', severity: 'warning', message: 'Check this' },
+    ];
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div data-test-edge='--muted-foreground' data-test-marks='7'>
+            <Checkbox @label='Apples' />
+            <RadioCard @label='Fruit' @options={{cards}} />
+            <DataGrid
+              @columns={{columns}}
+              @rows={{rows}}
+              @rowKey='id'
+              @selectable={{true}}
+            />
+            <DataTable
+              @label='Fruit'
+              @columns={{columns}}
+              @rows={{rows}}
+              @selectionMode='multi'
+            />
+            <List @label='Fruit' @items={{rows}} @selectionMode='multi'><:item
+                as |row|
+              >{{row.name}}</:item></List>
+          </div>
+          <Field
+            @error='Required'
+            data-test-edge='--destructive-ink'
+            data-test-marks='3'
+          >
+            <Checkbox @label='Apples' />
+            <RadioGroup @label='Fruit' @options={{options}} />
+            <RadioCard @label='Fruit' @options={{cards}} />
+          </Field>
+          <FormField
+            @invalid={{true}}
+            data-test-edge='--destructive-ink'
+            data-test-marks='1'
+          >
+            <:control><Checkbox @label='Apples' /></:control>
+          </FormField>
+          <FormField
+            @issues={{warning}}
+            data-test-edge='--warning-ink'
+            data-test-marks='1'
+          >
+            <:control><Checkbox @label='Apples' /></:control>
+          </FormField>
+          <FormField
+            @invalid={{true}}
+            @readonly={{true}}
+            data-test-edge='--muted-foreground'
+            data-test-marks='1'
+          >
+            <:control><Checkbox @label='Apples' /></:control>
+          </FormField>
+          <FormField
+            @issues={{warning}}
+            @readonly={{true}}
+            data-test-edge='--muted-foreground'
+            data-test-marks='1'
+          >
+            <:control><Checkbox @label='Apples' /></:control>
+          </FormField>
+          <div style={{themed}} data-test-edge='--primary' data-test-marks='1'>
+            <FormField @invalid={{true}} @readonly={{true}}>
+              <:control><Checkbox @label='Apples' /></:control>
+            </FormField>
+          </div>
+        </template>
+      },
+    );
+
+    let scopes = document.querySelectorAll<HTMLElement>('[data-test-edge]');
+    assert.strictEqual(scopes.length, 7);
+    for (let scope of scopes) {
+      let edge = scope.dataset.testEdge!;
+      let probe = document.createElement('span');
+      probe.style.boxShadow = `0 0 0 1px var(${edge})`;
+      scope.append(probe);
+      let expected = getComputedStyle(probe).boxShadow;
+      assert.notStrictEqual(expected, 'none', `${edge} resolves`);
+      let marks = scope.querySelectorAll(
+        'input[type="checkbox"], [data-test-pretui-radio-option] input, [data-test-pretui-choice-card] > [aria-hidden]',
+      );
+      assert.strictEqual(marks.length, Number(scope.dataset.testMarks));
+      for (let mark of marks) {
+        assert.strictEqual(getComputedStyle(mark).boxShadow, expected, edge);
+      }
     }
   });
 
