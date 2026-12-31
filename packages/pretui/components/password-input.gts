@@ -245,18 +245,17 @@ export class PasswordInput extends Component<PasswordInputSignature> {
            corner less that inset, so the button and its ring sit concentric
            in the field */
         .pretui-reveal {
-          --_inset: calc((var(--_pretui-field-h) - 1.25rem) / 2);
           /* the button sits inside the field, so it doesn't take the height
              of a LayoutControl row the field is in */
           --pretui-row-h: initial;
-          --pretui-button-h: 1.25rem;
+          --pretui-button-h: var(--_pretui-field-end-h);
           --pretui-button-radius: max(
             0rem,
-            calc(var(--_pretui-field-radius) - var(--_inset))
+            calc(var(--_pretui-field-radius) - var(--_pretui-field-end-inset))
           );
           position: absolute;
-          top: var(--_inset);
-          inset-inline-end: var(--_inset);
+          top: var(--_pretui-field-end-inset);
+          inset-inline-end: var(--_pretui-field-end-inset);
         }
         /* a 24px target around the 20px button (WCAG 2.5.8) */
         .pretui-reveal::before {

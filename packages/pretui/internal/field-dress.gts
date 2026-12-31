@@ -7,7 +7,10 @@ import Component from '@glimmer/component';
 import { guidFor } from '@ember/object/internals';
 import { tracked } from '@glimmer/tracking';
 import { modifier } from 'ember-modifier';
-import type { StatusIconStyle, StatusIconTone } from '../components/status-icon';
+import type {
+  StatusIconStyle,
+  StatusIconTone,
+} from '../components/status-icon';
 
 export interface FieldState {
   disabled: boolean;
@@ -177,6 +180,13 @@ export class FieldDress extends Component<FieldDressSignature> {
           }
         }
         .pretui-inputwrap-field {
+          /* a button at the field's end (Search's clear, Password's reveal):
+             its height, and its inset from the field's edges. TextControl
+             reserves its room, and places the icon beside it, from these. */
+          --_pretui-field-end-h: 1.25rem;
+          --_pretui-field-end-inset: calc(
+            (var(--_pretui-field-h) - var(--_pretui-field-end-h)) / 2
+          );
           position: relative;
           /* a phone field aligns to this box, not to a centered ancestor */
           text-align: start;

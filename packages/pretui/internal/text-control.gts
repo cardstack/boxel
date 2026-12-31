@@ -216,14 +216,20 @@ export class TextControl extends Component<TextControlSignature> {
           padding-inline-end: 1.875rem;
         }
         /* the button's inset grows with the field's height, so the icon beside
-           it and the room for them do too */
+           it and the room for them do too. A 0.375rem gap follows the button, and
+           the 1rem icon when there is one; the field's 1px border adds to the
+           gap before the text. */
         .pretui-textcontrol[data-has-end='button'] {
           padding-inline-end: calc(
-            (var(--_pretui-field-h) - 1.25rem) / 2 + 1.625rem
+            var(--_pretui-field-end-inset) + var(--_pretui-field-end-h) +
+              0.375rem
           );
         }
         .pretui-textcontrol[data-has-end='button-and-icon'] {
-          padding-inline-end: calc((var(--_pretui-field-h) - 1.25rem) / 2 + 3rem);
+          padding-inline-end: calc(
+            var(--_pretui-field-end-inset) + var(--_pretui-field-end-h) +
+              1.75rem
+          );
         }
         /* browsers lay a phone field out left to right on a right-to-left
            page too, which would leave the icon's room on the wrong side; this
@@ -244,7 +250,8 @@ export class TextControl extends Component<TextControlSignature> {
         }
         .pretui-textcontrol-icon[data-beside-button] {
           inset-inline-end: calc(
-            (var(--_pretui-field-h) - 1.25rem) / 2 + 1.625rem
+            var(--_pretui-field-end-inset) + var(--_pretui-field-end-h) +
+              0.375rem
           );
         }
         /* --pretui-invalid-icon-display: none hides an icon nobody asked for,
