@@ -657,6 +657,14 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // One canary per run of three idle timeouts: seven files, two canaries.
       assert.strictEqual(canaryRenders(), 2, 'rendered the canary per streak');
       assert.strictEqual(job.status, 'resolved', 'the job completed');
+      let [generation] = (await dbAdapter.execute(
+        `SELECT full_index_built FROM realm_generations WHERE realm_url = $1`,
+        { bind: [realmURL] },
+      )) as { full_index_built: boolean }[];
+      assert.true(
+        generation?.full_index_built,
+        'the completed pass recorded a full index, so a later failed one leaves the realm ready',
+      );
       assert.strictEqual(
         readiness.status,
         200,

@@ -113,14 +113,16 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('keeps only the newest from-scratch job of a live realm that has never built an index', async function (assert) {
+  test('keeps only the newest from-scratch job of a live realm that has never built a full index', async function (assert) {
     let built = 'http://test-realm/built/';
     let unbuilt = 'http://test-realm/unbuilt/';
     let neverStarted = 'http://test-realm/never-started/';
     let deleted = 'http://test-realm/deleted/';
+    // `unbuilt` has a committed generation from a write's incremental pass,
+    // but no full pass ever completed for it.
     await dbAdapter.execute(
-      `INSERT INTO realm_generations (realm_url, current_generation)
-         VALUES ($1, 3), ($2, 0)`,
+      `INSERT INTO realm_generations (realm_url, current_generation, full_index_built)
+         VALUES ($1, 3, true), ($2, 2, false)`,
       { bind: [built, unbuilt] },
     );
     for (let url of [built, unbuilt, neverStarted]) {

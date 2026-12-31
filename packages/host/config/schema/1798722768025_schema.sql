@@ -254,6 +254,7 @@
    realm_url TEXT NOT NULL,
    current_generation INTEGER NOT NULL,
    loader_epoch TEXT DEFAULT '0' NOT NULL,
+   full_index_built BOOLEAN DEFAULT false NOT NULL,
    PRIMARY KEY ( realm_url ) 
 );
 

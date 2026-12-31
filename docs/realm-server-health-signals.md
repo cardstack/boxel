@@ -221,9 +221,14 @@ index. Readiness answers 503 with `X-Boxel-Not-Ready: index-failed`, the failure
 in the body, and no `Retry-After`: a false ready would hand the caller a realm that
 serves nothing, and `index` would keep it polling for work that is not coming.
 The publish flow's poll, the CI realm wait and `boxel realm wait-for-ready` all
-stop on it. The state is read from the same rows every replica reads — the realm
-has no index, and the newest from-scratch job for it was rejected — so a reindex
-from any path clears it the moment it lands.
+stop on it. The state is read from the same rows every replica reads — no
+from-scratch index of the realm has ever completed, and the newest from-scratch job
+for it was rejected — so a reindex from any path clears it the moment it lands. A
+write does not: its incremental pass indexes only the files it names, so the rest of
+the realm stays unindexed and the realm stays `index-failed`. While a reindex is
+queued or running, readiness answers `index` with `Retry-After` instead, so a poller
+waits through it however long it takes. A realm whose full index once completed
+stays ready when a later one fails, since it still serves what that pass indexed.
 
 The gating has to read shared state, because in a multi-replica deployment the poll
 need not reach the replica that did the work. In-process indexing state is

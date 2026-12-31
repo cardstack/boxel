@@ -158,6 +158,8 @@ async function check(
     return { ready: false, stage: 'index' };
   }
 
+  // Reached only once the lane is clear, so a reindex that is queued or
+  // running answers `index` above and its poller keeps waiting.
   let unbuilt = await host.unbuiltIndexFailure();
   if (unbuilt) {
     return {
