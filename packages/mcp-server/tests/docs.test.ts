@@ -544,9 +544,7 @@ function runnerCalls(): string[] {
   );
   let start = source.indexOf('export const METHOD_REACH');
   let body = source.slice(start, source.indexOf('\n};', start));
-  let calls = [...body.matchAll(/^\s+'?([a-zA-Z.]+)'?:\s*'/gm)].map(
-    (m) => m[1]!,
-  );
+  let calls = [...body.matchAll(/^\s+'?([\w.$]+)'?:\s*'/gm)].map((m) => m[1]!);
   assert.ok(calls.length > 40, 'METHOD_REACH lists the runner calls');
   return calls;
 }
@@ -564,7 +562,7 @@ test('the boxel-mcp skill maps every runner call or names it as having no tool',
     )?.[1];
   assert.ok(section, 'the skill has a "Runner calls with no tool" section');
   // As `realm.x.y`, `room.y`, `console.*` or a family such as `realm.web.*`.
-  let named = [...section.matchAll(/`((?:realm\.)?[a-zA-Z.]+\*?)`/g)].map((m) =>
+  let named = [...section.matchAll(/`((?:realm\.)?[\w.$]+\*?)`/g)].map((m) =>
     m[1]!.replace(/^realm\./, ''),
   );
   let missing = calls.filter(
