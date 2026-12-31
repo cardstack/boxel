@@ -1093,6 +1093,9 @@ await check(
             'if $rate == null then 0 else $rate end',
         ),
         truthy: translated('if js_truthy(.tax) then "taxed" else "free" end'),
+        isText: translated('(js_typeof(.tax) == "string")'),
+        isDate: translated('js_is_date(.tax)'),
+        isList: translated('(js_typeof([.tax]) != "string")'),
         label: translated('js_add("Total "; .total)'),
         whenTotal: translated('if js_truthy(.plain) then 1 else 2 end'),
         authored: {
@@ -1286,6 +1289,50 @@ await check(
     // The title doesn't get to the count.
     deepStrictEqual(await tainted({ name: 'A' }), ['fails']);
     strictEqual(ran, false);
+  },
+);
+
+await check(
+  'a translated formula that reads a member of the type is tainted, and an authored one reads null',
+  async () => {
+    const { reader } = memoryReader({
+      'c/member': found(
+        { fields: { name: { type: 'contains' } }, members: ['label'] },
+        { name: 'A' },
+      ),
+      'c/plain': found({ fields: { name: { type: 'contains' } } }, {}),
+    });
+    const source = '.next.label // "none"';
+    const type: LinkedCardType = {
+      fields: {
+        next: { type: 'linksTo' },
+        translated: {
+          type: 'contains',
+          computed: { mode: 'jq', source, translated: true },
+        },
+        authored: { type: 'contains', computed: { mode: 'jq', source } },
+        whole: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: '.next | tostring | contains("label")',
+            translated: true,
+          },
+        },
+      },
+    };
+    const p = createLinkedEvaluationPass(reader);
+    const read = async (next: string, name: string) => {
+      const { value, tainted } = await p.evaluateField(
+        { id: `o/${next}`, type, fields: { next } },
+        name,
+      );
+      return tainted ? 'tainted' : value;
+    };
+    strictEqual(await read('c/member', 'translated'), 'tainted');
+    strictEqual(await read('c/plain', 'translated'), 'none');
+    strictEqual(await read('c/member', 'authored'), 'none');
+    strictEqual(await read('c/member', 'whole'), false);
   },
 );
 

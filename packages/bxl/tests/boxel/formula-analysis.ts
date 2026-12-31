@@ -253,6 +253,15 @@ check('the length of a list, or a search of it, reads no element', () => {
   }
 });
 
+check('a test of a type reads nothing inside the value', () => {
+  for (const source of ['js_is_date(.items)', 'js_typeof(.items)']) {
+    const { reads, wholeReads, elementReads } = jqMode(source);
+    deepStrictEqual(reads, ['items'], source);
+    deepStrictEqual(wholeReads, [], source);
+    deepStrictEqual(elementReads, [], source);
+  }
+});
+
 check("an object's own length field leads to what it holds", () => {
   for (const source of [
     'js_length({length: .account}).balance',
@@ -279,6 +288,12 @@ check('a translated index leads to the element it picks', () => {
       'js_index(js_sort(js_spread(.items); [.items[] | [.rank]]; "a - b"); 0) | .price',
     ).reads,
     ['items', 'items.price', 'items.rank'],
+  );
+  deepStrictEqual(
+    jqMode(
+      '(js_spread(.items)) as $list | js_index($list; 0) as $first | $first.price',
+    ),
+    jqMode('js_index(js_spread(.items); 0) | .price'),
   );
   // A key that isn't known still names one element, which isn't read whole.
   const atKey = jqMode('js_index(.items; .at) | .price');

@@ -105,8 +105,26 @@ async function update(
     );
   }
 
-  let current = await host.realmPermissions();
-  for (let [user, permissions] of Object.entries(patch)) {
+  // The change is judged against the rows as the write finds them, so two
+  // changes made at once can't each pass a check the other undoes.
+  let refusal = await host.writePermissions((current) =>
+    judge(patch, current, clearance, host),
+  );
+  if (refusal) {
+    return refusal;
+  }
+  return await read({}, clearance, host);
+}
+
+// The rows `patch` writes over `current`, or why the realm may not take it.
+function judge(
+  patch: RealmPermissions,
+  current: RealmPermissions,
+  clearance: Clearance,
+  host: Pick<UpdateHost, 'hasAdministrator'>,
+): RealmPermissions | Refusal {
+  let toWrite: RealmPermissions = { ...patch };
+  for (let [user, permissions] of Object.entries(toWrite)) {
     // The `realm-owner` flag marks the user the realm is indexed as and
     // grants nothing (ADR 006 §1.2), so that user's row keeps `read` and the
     // flag. Their `write`, like anyone's, is the administrators' to change.
@@ -118,7 +136,7 @@ async function update(
         );
       }
       if (!permissions.includes('realm-owner')) {
-        patch[user] = [...permissions, 'realm-owner'];
+        toWrite[user] = [...permissions, 'realm-owner'];
       }
     } else if (permissions?.includes('realm-owner')) {
       return invalidInput(
@@ -137,7 +155,7 @@ async function update(
   // Only an administrator can change permissions here, so a change that
   // leaves the realm with none would leave no one able to change them back.
   let patched: RealmPermissions = { ...current };
-  for (let [user, permissions] of Object.entries(patch)) {
+  for (let [user, permissions] of Object.entries(toWrite)) {
     if (permissions && permissions.length > 0) {
       patched[user] = permissions;
     } else {
@@ -150,9 +168,7 @@ async function update(
       `the realm must keep at least one administrator: a person whose own permissions include write, or a service account with write on a realm it created under its own name`,
     );
   }
-
-  await host.writePermissions(patch, current);
-  return await read({}, clearance, host);
+  return toWrite;
 }
 
 function assertRealmPermissions(

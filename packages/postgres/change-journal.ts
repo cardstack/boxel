@@ -21,6 +21,12 @@
 // the realm's id, which Postgres delivers when the transaction commits, so
 // realm-historian wakes for an event it can already see, and only the task
 // whose shard holds the realm.
+//
+// Which realms record by default is a rollout setting. A journal made with
+// `recordNewRealms` turns recording on for each realm create-realm registers,
+// on the registering transaction, so the realm's `scan` event is written and
+// its first revision is its creator's `Initial snapshot`. The realm server
+// makes its journal with it when `REALM_HISTORY_RECORD_NEW_REALMS` is `true`.
 
 import {
   param,
@@ -32,6 +38,27 @@ import {
 } from '@cardstack/runtime-common';
 
 export class PostgresChangeJournal implements ChangeJournal {
+  #recordNewRealms: boolean;
+
+  constructor(options: { recordNewRealms?: boolean } = {}) {
+    this.#recordNewRealms = options.recordNewRealms ?? false;
+  }
+
+  async recordNewRealm(querier: Querier, realmURL: string): Promise<boolean> {
+    if (!this.#recordNewRealms) {
+      return false;
+    }
+    let rows = await querier([
+      'INSERT INTO realm_history_state (realm_id, enabled)',
+      'SELECT id, true FROM realm_registry WHERE url =',
+      param(realmURL),
+      "AND kind <> 'published'",
+      'ON CONFLICT (realm_id) DO UPDATE SET enabled = true',
+      'RETURNING realm_id',
+    ]);
+    return rows.length > 0;
+  }
+
   async append(querier: Querier, event: ChangeEventInput): Promise<boolean> {
     let paths = event.changes.map((change) => change.path);
     let expression: Expression = [

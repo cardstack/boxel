@@ -303,8 +303,9 @@ is the standing bug in this area: on a realm with a shared grant it yields a
 token that can never match, and the failure is a flat `PermissionMismatch` 401
 with nothing pointing at the minter. `fetchUserPermissions` is _not_ a
 substitute — its wildcard arm drops the `*` grant for any realm the user has a
-row in, and it ignores `users` rows entirely — so the realms it enumerates for a
-multi-realm bundle still carry row-only claims.
+row in, and it ignores `users` rows entirely — so a minter that lists realms
+with it takes their claims from `fetchEffectivePermissionsByRealm`, as
+`mintRealmSessions` does.
 
 **Direct writers** are the opposite question: not "may this request write?" but
 "is this person a writer of the realm in their own name?", asked before a realm

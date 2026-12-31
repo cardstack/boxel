@@ -903,6 +903,7 @@ export class ComputedFieldsPass {
       fields,
       keys,
       displayName: definition.typeName ?? undefined,
+      members: definition.otherMembers,
     };
     this.#types.set(keys[0], type);
     this.#definitions.set(fields, definition);

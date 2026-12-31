@@ -188,12 +188,11 @@ jobs:
   # waits only for the migrations that create its tables. During the rollout
   # the old and new tasks overlap, and the shard lease keeps one of them
   # recording; the new task takes over once the old one releases the lease
-  # on SIGTERM, or it expires. Staging only until the production service
-  # exists, but the image is built for both, so a production deploy needs the
-  # boxel-realm-historian-production ECR repository.
+  # on SIGTERM, or it expires. The service, boxel-realm-historian-<env>, comes
+  # from cardstack/infra's boxel-realm-historian config, which must have
+  # created it in an environment before this deploys there.
   deploy-realm-historian:
     name: Deploy realm-historian
-    if: inputs.environment == 'staging'
     needs: [migrate-db]
     uses: cardstack/gh-actions/.github/workflows/ecs-deploy.yml@main
     secrets: inherit

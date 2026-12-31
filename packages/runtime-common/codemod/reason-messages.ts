@@ -126,7 +126,7 @@ const TRANSLATOR_MESSAGES: Record<
   'this-escape':
     "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`. For the name of its realm, or another setting in `realm.json`, add a link to the realm's config, `@field realmConfig = linksTo(() => RealmConfig, { ownRealm: true })`, and read `.realmConfig.cardInfo.name`.",
   'computed-member':
-    "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
+    "This code looks a property up by a name it works out, or uses an item a list may not have, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. If it takes a list apart, as in `const [first, last] = names`, give each name a fallback where it is used, as in `last ?? ''`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':
     'This code reads a property that every JavaScript value has, such as `constructor`. A formula reads only fields. Store what you need in a field, and read that.',
   'method-call':
@@ -178,7 +178,7 @@ const TRANSLATOR_MESSAGES: Record<
   'strict-nullish-equality':
     "This code tells null from undefined, and a formula has only null. If the code doesn't need to tell a stored null from an unset field, compare with `== null`. If it does, store what tells them apart in a field of its own, and read that.",
   'unsupported-operator':
-    "This code uses a JavaScript operator the codemod can't translate. Write the value as a BXL formula.",
+    "This code uses a JavaScript operator the codemod can't translate. If it uses `typeof` to ask whether a field is set, and doesn't need to tell a stored null from an unset field, compare the field with `!= null` instead. Otherwise write the value as a BXL formula.",
   'new-expression':
     "This code uses `new` in a way the codemod can't translate, such as for a class other than the field's own, or for an object the code goes on to read. If the field holds a compound value, build it in a formula, as in ``bxl(jq`{ amount: .price }`, { as: MoneyField })``, where `as` names the field's class. Otherwise work the value out from the card's fields.",
   callback:

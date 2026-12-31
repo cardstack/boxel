@@ -46,7 +46,7 @@ registerQueueJobDefinition({
 // run.
 //
 // Keeps the newest `from-scratch-index` job of a realm that still exists
-// (it has a `realm_registry` row) and has never built an index:
+// (it has a `realm_registry` row) and has never built a full index:
 // `unbuiltIndexFailure` reads it to say why. A deleted realm's jobs go like
 // any other. No index serves finding those jobs, so it reads them once per
 // run, before the walk, rather than once per batch or per job.
@@ -70,7 +70,7 @@ export async function deleteFinishedJobs(
         AND NOT EXISTS (
           SELECT 1 FROM realm_generations g
            WHERE g.realm_url = j.args->>'realmURL'
-             AND g.current_generation > 0)
+             AND g.full_index_built)
       GROUP BY j.args->>'realmURL'`,
   ])) as { id: number | string }[];
   // A Postgres array literal; job ids are integers, so they need no quoting.

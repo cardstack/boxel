@@ -79,6 +79,9 @@ export const KEY_BINDINGS_PATH = '/_key-bindings';
 export const KEY_SHARES_PATH = '/_key-shares';
 export const KEY_SHARE_NOTICES_PATH = '/_key-share-notices';
 export const KEY_POLICY_NOTICES_PATH = '/_key-policy-notices';
+// The shared-key openings a realm's policy holds back until a person confirms
+// them.
+export const POLICY_HELD_OPENINGS_PATH = '/_policy-held-openings';
 export const KEY_LIMIT_NOTICES_PATH = '/_key-limit-notices';
 export const KEY_APPROVAL_NOTICES_PATH = '/_key-approval-notices';
 export const SECURE_SESSION_PATH = '/_secure-session';
@@ -122,6 +125,7 @@ const keyRoutePaths = [
   KEY_SHARES_PATH,
   KEY_SHARE_NOTICES_PATH,
   KEY_POLICY_NOTICES_PATH,
+  POLICY_HELD_OPENINGS_PATH,
   KEY_LIMIT_NOTICES_PATH,
   KEY_APPROVAL_NOTICES_PATH,
   SECURE_SESSION_PATH,

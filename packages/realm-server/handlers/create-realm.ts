@@ -183,10 +183,10 @@ export async function registerRealm(
   //
   // The journal writes the event only for a realm whose `realm_history_state`
   // row is already enabled. The realm's registry row is inserted on this same
-  // transaction, so recording for a new realm has to be turned on there too,
-  // before the append. A realm whose recording is turned on any later, such
-  // as from the registry's NOTIFY, gets no scan, and its first revision isn't
-  // its creator's.
+  // transaction, so the journal turns recording on for it there too, before
+  // the append, when it records new realms. A realm whose recording is turned
+  // on any later, such as from the registry's NOTIFY, gets no scan, and its
+  // first revision isn't its creator's.
   let seedScan: ChangeEventInput = {
     realmURL: url,
     author: ownerUserId,
@@ -290,6 +290,23 @@ export async function registerRealm(
         },
         txQuerier,
       );
+      // Like the append, turning recording on runs under a savepoint, so a
+      // journal failure costs the realm only its history, never its creation.
+      // It has a savepoint of its own: a failed append must not undo it, or
+      // the realm would never be backfilled either.
+      if (changeJournal) {
+        await txQuerier(['SAVEPOINT record_new_realm']);
+        try {
+          await changeJournal.recordNewRealm(txQuerier, url);
+          await txQuerier(['RELEASE SAVEPOINT record_new_realm']);
+        } catch (err) {
+          await txQuerier(['ROLLBACK TO SAVEPOINT record_new_realm']);
+          log.error(
+            `could not turn realm-history recording on for the new realm ${url}, so it records nothing until it is turned on with realm-historian's scripts/enable.ts: ${err}`,
+          );
+          Sentry.captureException(err);
+        }
+      }
       await appendChangeEvent(txQuerier);
     }),
   );

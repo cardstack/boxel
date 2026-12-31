@@ -327,7 +327,7 @@ module('Pretui | known date | render', function (hooks) {
       assert.deepEqual(described, ['As on the label', verdict()]);
     }
     assert.notOk(
-      root().querySelector('[data-test-pretui-text-control-invalid]'),
+      root().querySelector('[data-test-pretui-text-control-icon]'),
       'the verdict line describes the error, so the boxes need no icon',
     );
   });

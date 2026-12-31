@@ -383,6 +383,7 @@ import {
   SESSION_TOKEN_TTL,
   maybeURL,
   insertPermissions,
+  withRealmPermissionsLock,
   maybeHandleScopedCSSRequest,
   SCOPED_CSS_SERVING_PREFIX,
   authorizationMiddleware,
@@ -565,6 +566,8 @@ import {
   predicateReach,
   RealmPolicyCache,
   realmPolicyRef,
+  sharedKeyOpeningGrants,
+  withholdSharedKeyOpenings,
   type AnonymousOpenings,
   type CompiledRealmPolicy,
   type PolicyCompileEnvironment,
@@ -1094,8 +1097,10 @@ import {
   POLICY_OPENS_SHARES_TITLE,
   policyAuditConfirmation,
   policyAuditOptions,
+  sharedKeyOpeningName,
   type PolicyAuditOptions,
   type PolicyShareAudit,
+  type PolicyWriteAudit,
   type PolicyWriteAuditor,
 } from './policy-share-audit.ts';
 import type { JsonValue } from './json-validation.ts';
@@ -5811,6 +5816,30 @@ class CodecRedirect extends Error {
   }
 }
 
+// A grant's opening of a shared-key call to visitors, with every key its
+// rule's type is recorded under, for matching against the operations shares
+// are bound to.
+interface SharedKeyOpening {
+  opening: string;
+  operation: string;
+  typeKeys: string[];
+}
+
+// An operation a share is bound to, by name and as a type and operation.
+export interface SharedKeyBindingAsked {
+  name: string;
+  codeRef: ResolvedCodeRef;
+  operation: string;
+}
+
+// Whether some opening in `found` reaches an operation on a type.
+type SharedKeyReach = (
+  found: SharedKeyOpening[],
+  codeRef: ResolvedCodeRef,
+  operation: string,
+  ifUnknown?: boolean,
+) => Promise<boolean>;
+
 export class Realm {
   #startedUp = new Deferred<void>();
   #connectEnabled: () => boolean;
@@ -8574,12 +8603,13 @@ export class Realm {
 
   // The audit of a write that may change a policy in force, refusing it when
   // the policy it puts in force opens shares to people who aren't signed in
-  // and the write doesn't carry the confirmation of that list. Undefined where
-  // the write isn't audited or opens nothing.
+  // and the write doesn't carry the confirmation of that list. Answers what
+  // the write records once it lands (`#landPolicyWrite`), undefined where it
+  // isn't audited or puts no shared-key opening in force.
   async #auditPolicyWrite(
     files: Map<LocalPath, WriteContent>,
     options: WriteOptions | undefined,
-  ): Promise<PolicyShareAudit | undefined> {
+  ): Promise<PolicyWriteAudit | undefined> {
     let auditor = this.#policyWriteAuditor;
     let requested = options?.policyAudit;
     if (!auditor || !requested || files.size === 0) {
@@ -8593,13 +8623,53 @@ export class Realm {
       writesPolicyCard: async (path) =>
         this.#writesPolicyCard(path, await this.#auditedContentOf(files, path)),
     });
-    if (!audited || audited.audit.entries.length === 0) {
-      return undefined;
-    }
-    if (requested.confirmation !== audited.audit.confirmation) {
+    if (
+      audited?.audit &&
+      audited.shown &&
+      requested.confirmation !== audited.audit.confirmation
+    ) {
       throw policyShareAuditRefusal(audited.shown);
     }
-    return audited.audit;
+    return audited;
+  }
+
+  // What an audited write records once its bytes are durable, and not before,
+  // so a write that fails accepts nothing. Every opening the policy it puts in
+  // force holds is accepted as reaching the bindings it reaches: those it
+  // opens anew the saver confirmed, and the others were open to visitors
+  // already, as when a rule moves to a subtype. Then the owners of the shares
+  // it listed are told. Neither failing costs the write anything: an opening
+  // left unrecorded is only held until a direct writer allows it.
+  async #landPolicyWrite(
+    audited: PolicyWriteAudit,
+    savedBy: string | null,
+  ): Promise<void> {
+    let auditor = this.#policyWriteAuditor;
+    if (!auditor) {
+      return;
+    }
+    try {
+      for (let { realm, policy, openings, bindings } of audited.openings) {
+        if (openings.length > 0) {
+          // Not seen in force until a screen finds them there, since the
+          // index still holds the policy this write replaces.
+          await auditor.acceptSharedKeyOpenings(realm, {
+            policy,
+            openings,
+            bindings,
+            acceptedBy: savedBy,
+            pending: true,
+          });
+        }
+      }
+    } catch (err: unknown) {
+      this.#log.warn(
+        `could not record the shared-key openings a policy write confirmed, so they are held until a direct writer allows them: ${stringifyErrorForLog(err)}`,
+      );
+    }
+    if (audited.audit) {
+      await this.#notifyPolicyShareAudit(audited.audit, savedBy);
+    }
   }
 
   async #auditedContentOf(
@@ -8827,7 +8897,7 @@ export class Realm {
     }
     // Audited once the drain has settled what the realm resolves against and
     // before any byte is written, so a refusal leaves the realm as it was.
-    let policyShareAudit = await this.#auditPolicyWrite(files, options);
+    let policyWrite = await this.#auditPolicyWrite(files, options);
     let urls: URL[] = [];
     // Collect write results for all files we wrote
     let results: {
@@ -9447,9 +9517,9 @@ export class Realm {
     // its card, whichever pass runs first and whether or not the queue merged
     // the two.
     options?.onDurable?.();
-    if (policyShareAudit) {
-      await this.#notifyPolicyShareAudit(
-        policyShareAudit,
+    if (policyWrite) {
+      await this.#landPolicyWrite(
+        policyWrite,
         options?.policyAudit?.actor ?? null,
       );
     }
@@ -26956,8 +27026,7 @@ export class Realm {
             new URL(this.#realmServerURL),
           ),
         ),
-      writePermissions: (patch, current) =>
-        this.#writePermissions(patch, current),
+      writePermissions: (judge) => this.#writePermissions(judge),
       unshareableFormatsOf: async (url) =>
         (
           await readPlan(
@@ -27687,13 +27756,35 @@ export class Realm {
     return mtimes;
   }
 
-  // Writes a change to the realm's permission rows, judged against
-  // `currentPermissions` by `updatePermissions`, and tells whom it concerns.
+  // Writes the change `judge` makes to the realm's permission rows, and tells
+  // whom it concerns. The read `judge` is given, its judgment and the write
+  // run under the realm's permissions lock, so `judge` sees the rows any
+  // earlier change wrote.
   async #writePermissions(
-    patch: RealmPermissions,
-    currentPermissions: RealmPermissions,
-  ): Promise<void> {
-    await insertPermissions(this.#dbAdapter, new URL(this.url), patch);
+    judge: (current: RealmPermissions) => RealmPermissions | Refusal,
+  ): Promise<Refusal | undefined> {
+    let realmURL = new URL(this.url);
+    let judged = await withRealmPermissionsLock(
+      this.#dbAdapter,
+      realmURL,
+      async (txQuery) => {
+        let current = await fetchRealmPermissions(
+          this.#dbAdapter,
+          realmURL,
+          txQuery,
+        );
+        let patch = judge(current);
+        if (isRefusal(patch)) {
+          return patch;
+        }
+        await insertPermissions(this.#dbAdapter, realmURL, patch, txQuery);
+        return { patch, current };
+      },
+    );
+    if (isRefusal(judged)) {
+      return judged;
+    }
+    let { patch, current: currentPermissions } = judged;
     // CS-11178: `RealmInfo.visibility` is derived from `realm_permissions`
     // and memoized into `#cachedRealmInfo` by `parseRealmInfo`. Without
     // this invalidation a PATCH on this replica leaves the *local*
@@ -27745,6 +27836,7 @@ export class Realm {
     }
     affected.delete('*');
     await this.notifyRealmsListUpdated([...affected]);
+    return undefined;
   }
 
   // Notify each affected user that their set of accessible realms changed, so
@@ -28302,83 +28394,495 @@ export class Realm {
   // realm would be governed by: a card it would name, with the attributes it
   // would hold where those are being written (otherwise the card as stored),
   // or null for none. Compiled as this realm compiles its own policy, and
-  // kept by nothing.
+  // kept by nothing. Answered with the shared-key openings `next` holds,
+  // which a confirmation of what it opens accepts.
   //
   // An operation counts as opened where some live grant names `"anonymous"` on
   // it with a shared-key slot, in a rule for its type or one the type descends
   // from, as `sharedKeyOperationsOpenToAnonymous` reads the policy in force.
   async sharedKeyOpeningsAdded(
     next: { card: string; attributes?: Record<string, any> } | null,
-    asked: { codeRef: ResolvedCodeRef; operation: string }[],
-  ): Promise<boolean[]> {
-    if (!next || asked.length === 0) {
-      return asked.map(() => false);
+    asked: SharedKeyBindingAsked[],
+  ): Promise<{
+    added: boolean[];
+    openings: string[];
+    bindings: Record<string, string[]>;
+  }> {
+    if (!next) {
+      return { added: asked.map(() => false), openings: [], bindings: {} };
     }
     let env = this.#policyCompileEnvironment();
     let nextPolicy = next.attributes
       ? (await compileDraftPolicy(next.card, next.attributes, env)).compiled
       : (await compilePolicyCard(next.card, env)).compiled;
     let currentPolicy = await this.getCompiledPolicy();
-    let openings = async (policy: CompiledRealmPolicy | undefined) => {
-      let found: { operation: string; typeKeys: string[] }[] = [];
-      for (let policyRule of policy?.anonymous ? policy.rules : []) {
-        let operations = policyRule.grants
-          .filter((grant) => grant.anonymous?.sendsSharedKey)
-          .map((grant) => grant.operation);
-        if (operations.length === 0) {
-          continue;
-        }
-        let typeKeys = await this.#realmIndexQueryEngine.typeKeysFor(
-          policyRule.targetType,
+    let [opened, alreadyOpen] = await Promise.all([
+      this.#sharedKeyOpenings(nextPolicy),
+      this.#sharedKeyOpenings(currentPolicy),
+    ]);
+    let openings = [...new Set(opened.map(({ opening }) => opening))].sort();
+    if (opened.length === 0) {
+      return { added: asked.map(() => false), openings, bindings: {} };
+    }
+    let reaches = this.#sharedKeyReach();
+    let bindings = Object.fromEntries(
+      await this.#bindingsReached(opened, asked, reaches),
+    );
+    let added: boolean[] = [];
+    for (let { codeRef, operation } of asked) {
+      added.push(
+        (await reaches(opened, codeRef, operation)) &&
+          // A type that can't be looked up isn't taken as already open, so
+          // the save is still asked about.
+          !(await reaches(alreadyOpen, codeRef, operation, false)),
+      );
+    }
+    return { added, openings, bindings };
+  }
+
+  // The shared-key openings the realm's policy holds back from visitors until
+  // a person confirms them, by name, which of `asked` confirming them would
+  // open, and, once that is asked, the bindings each of them reaches. All are
+  // read from one compiled policy, so a person allows the openings they were
+  // shown the reach of, as reaching what they were shown.
+  async heldSharedKeyOpenings(): Promise<{
+    policy: string | undefined;
+    openings: string[];
+    reaches: (asked: SharedKeyBindingAsked[]) => Promise<boolean[]>;
+    bindings: Record<string, string[]>;
+  }> {
+    let policy = await this.getCompiledPolicy();
+    let withheld = policy?.withheld ?? [];
+    let held: SharedKeyOpening[] = [];
+    for (let { opening, targetType, operation } of withheld) {
+      held.push({
+        opening,
+        operation,
+        typeKeys: await this.#realmIndexQueryEngine.typeKeysFor(targetType),
+      });
+    }
+    let reach = this.#sharedKeyReach();
+    let snapshot = {
+      policy: policy?.card,
+      openings: withheld.map(({ opening }) => opening),
+      bindings: {} as Record<string, string[]>,
+      reaches: async (asked: SharedKeyBindingAsked[]) => {
+        snapshot.bindings = Object.fromEntries(
+          await this.#bindingsReached(held, asked, reach),
         );
-        for (let operation of operations) {
-          found.push({ operation, typeKeys });
+        let answers: boolean[] = [];
+        for (let { codeRef, operation } of asked) {
+          answers.push(await reach(held, codeRef, operation));
+        }
+        return answers;
+      },
+    };
+    return snapshot;
+  }
+
+  // A key's owner approved bindings, named in `approved`, to calls the
+  // realm's policy may already open to visitors. Each opening in force that
+  // reaches one is recorded as reaching it, since approving a binding to a
+  // call already open is what audits that call. Nothing else is recorded, so
+  // a binding an opening came to reach some other way is still held.
+  async sharedKeyBindingsApproved(approved: string[]): Promise<void> {
+    let auditor = this.#policyWriteAuditor;
+    if (!auditor || this.#sourceRealmURL || approved.length === 0) {
+      return;
+    }
+    let policy = await this.getCompiledPolicy();
+    if (!policy) {
+      return;
+    }
+    let state = await auditor.sharedKeyOpenings(this.url);
+    let names = new Set(approved);
+    let bound = state.bound.filter(({ name }) => names.has(name));
+    let openings = (await this.#sharedKeyOpenings(policy)).filter(
+      ({ opening }) => state.accepted.has(opening),
+    );
+    let reached = await this.#bindingsReached(
+      openings,
+      bound.map((binding) => ({
+        ...binding,
+        codeRef: binding.codeRef as ResolvedCodeRef,
+      })),
+      this.#sharedKeyReach(),
+      false,
+    );
+    let bindings = Object.fromEntries(
+      [...reached].filter(([, reachedNames]) => reachedNames.length > 0),
+    );
+    let extended = Object.keys(bindings);
+    if (extended.length > 0) {
+      await auditor.acceptSharedKeyOpenings(this.url, {
+        policy: policy.card,
+        openings: extended,
+        bindings,
+        acceptedBy: null,
+      });
+      this.#policyCache.rescreen();
+    }
+  }
+
+  // Records what the realm's policy holds back from visitors as accepted by
+  // nobody: the one-time record of the openings in force when the realm
+  // server began holding them (`policy_shared_key_opening_seeds`), so the
+  // deploy doesn't stop calls visitors could already make. Answers false when
+  // the policy couldn't be read, so the record is tried again.
+  async acceptHeldSharedKeyOpenings(): Promise<boolean> {
+    let auditor = this.#policyWriteAuditor;
+    if (!auditor || this.#sourceRealmURL) {
+      return true;
+    }
+    let policy = await this.getCompiledPolicy();
+    if (!policy) {
+      return true;
+    }
+    if (policy.uncompilable) {
+      return false;
+    }
+    let withheld = policy.withheld ?? [];
+    if (withheld.length === 0) {
+      return true;
+    }
+    let held: SharedKeyOpening[] = [];
+    for (let { opening, targetType, operation } of withheld) {
+      held.push({
+        opening,
+        operation,
+        typeKeys: await this.#realmIndexQueryEngine.typeKeysFor(targetType),
+      });
+    }
+    let state = await auditor.sharedKeyOpenings(this.url);
+    let reached = await this.#bindingsReached(
+      held,
+      state.bound.map((binding) => ({
+        ...binding,
+        codeRef: binding.codeRef as ResolvedCodeRef,
+      })),
+      this.#sharedKeyReach(),
+    );
+    await auditor.acceptSharedKeyOpenings(this.url, {
+      policy: policy.card,
+      openings: withheld.map(({ opening }) => opening),
+      bindings: Object.fromEntries(reached),
+      acceptedBy: null,
+    });
+    this.#policyCache.rescreen();
+    return true;
+  }
+
+  // The bindings in `bound` each of `openings` reaches, by opening's name.
+  // A binding whose type can't be looked up is taken as reached unless
+  // `ifUnknown` says otherwise.
+  async #bindingsReached(
+    openings: SharedKeyOpening[],
+    bound: SharedKeyBindingAsked[],
+    reaches: SharedKeyReach,
+    ifUnknown = true,
+  ): Promise<Map<string, string[]>> {
+    let reached = new Map<string, string[]>();
+    for (let opening of openings) {
+      let names = reached.get(opening.opening) ?? [];
+      reached.set(opening.opening, names);
+      for (let { name, codeRef, operation } of bound) {
+        if (
+          !names.includes(name) &&
+          (await reaches([opening], codeRef, operation, ifUnknown))
+        ) {
+          names.push(name);
         }
       }
-      return found;
-    };
-    let [opened, alreadyOpen] = await Promise.all([
-      openings(nextPolicy),
-      openings(currentPolicy),
-    ]);
-    if (opened.length === 0) {
-      return asked.map(() => false);
     }
-    let chains = new Map<string, string[]>();
-    let chainOf = async (codeRef: ResolvedCodeRef) => {
+    return reached;
+  }
+
+  // The realm accepted openings its policy held back, so the policy is
+  // screened again before it next answers.
+  sharedKeyOpeningsAccepted(): void {
+    this.#policyCache.rescreen();
+  }
+
+  // The shared-key openings a policy's live grants hold, each with every key
+  // its rule's type is recorded under.
+  async #sharedKeyOpenings(
+    policy: CompiledRealmPolicy | undefined,
+  ): Promise<SharedKeyOpening[]> {
+    let found: SharedKeyOpening[] = [];
+    for (let { policyRule, grant } of policy && !policy.uncompilable
+      ? sharedKeyOpeningGrants(policy)
+      : []) {
+      found.push({
+        opening: this.#sharedKeyOpeningName(policyRule.targetType, grant),
+        operation: grant.operation,
+        typeKeys: await this.#realmIndexQueryEngine.typeKeysFor(
+          policyRule.targetType,
+        ),
+      });
+    }
+    return found;
+  }
+
+  // An opening's name, in the terms of the realm that records it: a
+  // published realm names a type in its own copy of its source as the
+  // source names it, since the source records what it accepted.
+  #sharedKeyOpeningName(
+    targetType: ResolvedCodeRef,
+    grant: { operation: string },
+  ): string {
+    return sharedKeyOpeningName(
+      internalKeyFor(
+        this.#sourceCopyOf(targetType),
+        undefined,
+        this.#virtualNetwork,
+      ),
+      grant.operation,
+    );
+  }
+
+  // `#ownCopyOf` the other way round: a type in a published realm's copy of
+  // its source, as the source names it. Any other type is named as it is.
+  #sourceCopyOf(codeRef: ResolvedCodeRef): ResolvedCodeRef {
+    let source = this.#sourceRealmURL;
+    if (!source) {
+      return codeRef;
+    }
+    let original = sameResourceIn(
+      new RealmPaths(new URL(this.url)),
+      new RealmPaths(new URL(source)),
+      this.#virtualNetwork.toURL(codeRef.module),
+    );
+    return original ? { ...codeRef, module: original } : codeRef;
+  }
+
+  // Whether some opening in `found` reaches an operation on a type: it grants
+  // that operation, in a rule for the type or one the type descends from. Each
+  // type's adoption chain is looked up once per reach. Where the chain can't
+  // be looked up, an opening that grants the operation is answered as
+  // `ifUnknown`, which is `true` unless the caller asks otherwise: an opening
+  // whose reach can't be told is held and asked about, never accepted unseen.
+  #sharedKeyReach(): SharedKeyReach {
+    let chains = new Map<string, Promise<string[] | undefined>>();
+    let chainOf = (codeRef: ResolvedCodeRef) => {
       let key = `${codeRef.module}#${codeRef.name}`;
       let chain = chains.get(key);
       if (!chain) {
-        try {
-          chain = (
-            await this.#requestDefinitionLookup.lookupDefinitionEntry(codeRef)
-          ).types;
-        } catch {
-          chain = [];
-        }
+        chain = this.#requestDefinitionLookup
+          .lookupDefinitionEntry(codeRef)
+          .then(
+            (entry) => entry.types,
+            () => undefined,
+          );
         chains.set(key, chain);
       }
       return chain;
     };
-    let reaches = (
-      found: { operation: string; typeKeys: string[] }[],
-      operation: string,
-      chain: string[],
-    ) =>
-      found.some(
-        (opening) =>
-          opening.operation === operation &&
-          opening.typeKeys.some((key) => chain.includes(key)),
+    return async (found, codeRef, operation, ifUnknown = true) => {
+      let candidates = found.filter(
+        (opening) => opening.operation === operation,
       );
-    let answers: boolean[] = [];
-    for (let { codeRef, operation } of asked) {
+      if (candidates.length === 0) {
+        return false;
+      }
       let chain = await chainOf(codeRef);
-      answers.push(
-        reaches(opened, operation, chain) &&
-          !reaches(alreadyOpen, operation, chain),
+      if (!chain) {
+        return ifUnknown;
+      }
+      return candidates.some((opening) =>
+        opening.typeKeys.some((key) => chain.includes(key)),
+      );
+    };
+  }
+
+  // Runs `record` after any record a screen began earlier has settled, and
+  // only when `current` says the screen's refresh still stands.
+  #screenRecords: Promise<void> = Promise.resolve();
+  async #screenRecord(
+    current: () => boolean,
+    record: () => Promise<void>,
+  ): Promise<void> {
+    let run = this.#screenRecords.then(async () => {
+      if (current()) {
+        await record();
+      }
+    });
+    this.#screenRecords = run.catch(() => undefined);
+    await run;
+  }
+
+  // The accepted openings a rule or grant the policy left out for an
+  // unreadable type could be: its type with each operation it grants, or,
+  // where its type can't even be located, any type with those operations.
+  #unreadableRuleOpenings(
+    compiled: CompiledRealmPolicy,
+    accepted: Iterable<string>,
+  ): string[] {
+    let authored = compiled.fields?.rules;
+    let rules = (Array.isArray(authored) ? authored : []) as (
+      | {
+          targetType?: { module?: unknown; name?: unknown } | null;
+          grants?: unknown;
+        }
+      | null
+      | undefined
+    )[];
+    let exact = new Set<string>();
+    let anyType = new Set<string>();
+    for (let { code, path } of compiled.issues) {
+      let match =
+        code === 'unresolved-type'
+          ? /^rules\[(\d+)\](?:\.grants\[(\d+)\])?/.exec(path)
+          : null;
+      let policyRule = match ? rules[Number(match[1])] : undefined;
+      if (!match || !policyRule) {
+        continue;
+      }
+      let grants: unknown[] = Array.isArray(policyRule.grants)
+        ? policyRule.grants
+        : [];
+      if (match[2] !== undefined) {
+        grants = [grants[Number(match[2])]];
+      }
+      let operations = grants
+        .map((grant) => (grant as { operation?: unknown } | null)?.operation)
+        .filter(
+          (operation): operation is string => typeof operation === 'string',
+        );
+      let targetType = policyRule.targetType;
+      let resolved: ResolvedCodeRef | undefined;
+      try {
+        resolved =
+          targetType &&
+          typeof targetType.module === 'string' &&
+          typeof targetType.name === 'string'
+            ? this.#policyCompileEnvironment().resolveCodeRef(
+                { module: targetType.module, name: targetType.name },
+                new URL(compiled.card),
+              )
+            : undefined;
+      } catch {
+        resolved = undefined;
+      }
+      for (let operation of operations) {
+        if (resolved) {
+          exact.add(this.#sharedKeyOpeningName(resolved, { operation }));
+        } else {
+          anyType.add(operation);
+        }
+      }
+    }
+    return [...accepted].filter(
+      (opening) =>
+        exact.has(opening) ||
+        [...anyType].some((operation) => opening.endsWith(`#${operation}`)),
+    );
+  }
+
+  // The policy as the realm puts it in force: a shared-key opening that
+  // reaches a share bound in the realm it wasn't accepted as reaching is held
+  // back from visitors (`policy-share-audit.ts` has the reasons). One that
+  // reaches no bound share is accepted on the way, and an accepted one the
+  // policy no longer holds is forgotten. Where the openings, what the realm
+  // accepted, or what they reach can't be read, every opening is held, so a
+  // policy is never put in force unscreened. A published realm has no shares
+  // of its own: it reads what the realm it was published from accepted and
+  // binds, and records nothing.
+  async #screenSharedKeyOpenings(
+    compiled: CompiledRealmPolicy,
+    current: () => boolean,
+  ): Promise<CompiledRealmPolicy> {
+    let auditor = this.#policyWriteAuditor;
+    if (!auditor || compiled.uncompilable) {
+      return compiled;
+    }
+    let recordRealm = this.#sourceRealmURL ?? this.url;
+    let records = !this.#sourceRealmURL;
+    let held: Set<string>;
+    try {
+      let openings = await this.#sharedKeyOpenings(compiled);
+      let names = [...new Set(openings.map(({ opening }) => opening))].sort();
+      // A screen records under the realm's screen lock, and only while its
+      // refresh stands, so a superseded one finishing late can't forget what
+      // a newer one accepted.
+      // A rule or grant left out because a type it names can't be read keeps
+      // what was accepted of it: the type is often only broken for now.
+      if (records) {
+        let kept = names;
+        if (compiled.issues.some(({ code }) => code === 'unresolved-type')) {
+          let { accepted } = await auditor.sharedKeyOpenings(recordRealm);
+          kept = [
+            ...new Set([
+              ...names,
+              ...this.#unreadableRuleOpenings(compiled, accepted.keys()),
+            ]),
+          ].sort();
+        }
+        await this.#screenRecord(current, () =>
+          auditor.forgetSharedKeyOpenings(recordRealm, kept),
+        );
+      }
+      if (openings.length === 0) {
+        return compiled;
+      }
+      let state = await auditor.sharedKeyOpenings(recordRealm);
+      let reached = await this.#bindingsReached(
+        openings,
+        state.bound.map((binding) => ({
+          ...binding,
+          codeRef: this.#ownCopyOf(binding.codeRef as ResolvedCodeRef),
+        })),
+        this.#sharedKeyReach(),
+      );
+      // An opening is held where it reaches a binding it wasn't accepted as
+      // reaching: one never accepted that reaches any, or one accepted that
+      // came to reach another. One never accepted that reaches none is
+      // accepted on the way.
+      held = new Set();
+      let accepted: string[] = [];
+      for (let [opening, names] of reached) {
+        let covered = state.accepted.get(opening);
+        if (covered) {
+          if (names.some((name) => !covered.has(name))) {
+            held.add(opening);
+          }
+        } else if (names.length > 0) {
+          held.add(opening);
+        } else {
+          accepted.push(opening);
+        }
+      }
+      if (records && accepted.length > 0) {
+        await this.#screenRecord(current, () =>
+          auditor.acceptSharedKeyOpenings(recordRealm, {
+            policy: compiled.card,
+            openings: accepted,
+            acceptedBy: null,
+          }),
+        );
+      }
+    } catch (err: unknown) {
+      this.#log.warn(
+        `could not screen the shared-key openings of ${compiled.card}, so it holds them all back from people who aren't signed in: ${stringifyErrorForLog(err)}`,
+      );
+      held = new Set(
+        sharedKeyOpeningGrants(compiled).map(({ policyRule, grant }) =>
+          this.#sharedKeyOpeningName(policyRule.targetType, grant),
+        ),
       );
     }
-    return answers;
+    if (held.size === 0) {
+      return compiled;
+    }
+    return withholdSharedKeyOpenings(compiled, (policyRule, grant) => {
+      let opening = this.#sharedKeyOpeningName(policyRule.targetType, grant);
+      return held.has(opening)
+        ? {
+            opening,
+            targetType: policyRule.targetType,
+            operation: grant.operation,
+          }
+        : undefined;
+    });
   }
 
   __testOnlyPolicyCacheStats(): {
@@ -28425,6 +28929,8 @@ export class Realm {
       ...this.#policyCompileEnvironment(),
       policyCard: async () => (await this.getRealmPolicy())?.card,
       revisitCard: (file, realmURL) => this.#revisitPolicyCard(file, realmURL),
+      screen: (compiled, current) =>
+        this.#screenSharedKeyOpenings(compiled, current),
     });
   }
 
