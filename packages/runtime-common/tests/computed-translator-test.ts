@@ -465,6 +465,130 @@ const translates: Record<string, Translates> = {
       { prepTime: null, cookTime: 25 },
     ],
   },
+  'a list pattern, whose names past the end are NaN as numbers': {
+    source: `function(this: Trip) {
+      const [year, month, day] = this.day.split('-').map(Number);
+      return new Date(Date.UTC(year, month - 1, day));
+    }`,
+    bxl: '(js_spread(((js_split(.day; "-")) as $list | if $list == null then null else [$list[] as $item | js_number($item)] end))) as $list_2 | (js_index($list_2; 0)) as $year | (js_index($list_2; 1)) as $month | (js_index($list_2; 2)) as $day | js_date(js_date_utc([if $year == null then nan else $year end, js_sub(if $month == null then nan else $month end; 1), if $day == null then nan else $day end]))',
+    inputs: ['2026-05-12', '2026-05', '2026', '', '2026-05-12-07', 'a-b-c'].map(
+      (day) => ({ day }),
+    ),
+  },
+  'a list pattern whose names have fallbacks': {
+    source: `function(this: Trip) {
+      const [year, month, day] = (this.day ?? '').split('-').map(Number) as number[];
+      return Date.UTC(year, (month || 1) - 1, day || 1);
+    }`,
+    bxl: '[(js_split(if .day == null then "" else .day end; "-"))[] as $item | js_number($item)] as $list | (js_index($list; 0)) as $year | (js_index($list; 1)) as $month | (js_index($list; 2)) as $day | js_date_utc([if $year == null then nan else $year end, js_sub(if js_truthy($month) then $month else 1 end; 1), if js_truthy($day) then $day else 1 end])',
+    inputs: ['2026-05-12', '2026', '2026-05-12-07', '', null].map((day) => ({
+      day,
+    })),
+  },
+  'every conversion to a number of a name past the end': {
+    source: `function() {
+      const [h, m] = this.time.split(':').map(Number);
+      const [p, q] = this.time.split(':');
+      return [h * 60 + m, h + m, m - h, m / 2, m % 2, -m, m < 30, m >= 0, Number(m), Math.max(h, m), Math.round(m), new Date(m), isFinite(m), Number.isFinite(m), 60 + m, q * 1, p < q, q + h * 60, p === q, m === 30];
+    }`,
+    bxl: '(js_spread(((js_split(.time; ":")) as $list | if $list == null then null else [$list[] as $item | js_number($item)] end))) as $list_2 | (js_index($list_2; 0)) as $h | (js_index($list_2; 1)) as $m | (js_spread(js_split(.time; ":"))) as $list_3 | (js_index($list_3; 0)) as $p | (js_index($list_3; 1)) as $q | [js_add(js_mul(if $h == null then nan else $h end; 60); if $m == null then nan else $m end), js_add(if $h == null then nan else $h end; if $m == null then nan else $m end), js_sub(if $m == null then nan else $m end; if $h == null then nan else $h end), js_div(if $m == null then nan else $m end; 2), js_mod(if $m == null then nan else $m end; 2), js_neg(if $m == null then nan else $m end), js_lt(if $m == null then nan else $m end; 30), js_le(0; if $m == null then nan else $m end), js_number(if $m == null then nan else $m end), js_max(if $h == null then nan else $h end; if $m == null then nan else $m end), js_round(if $m == null then nan else $m end), js_date(if $m == null then nan else $m end), js_is_finite(if $m == null then nan else $m end), js_number_is_finite($m), js_add(60; if $m == null then nan else $m end), js_mul(if $q == null then nan else $q end; 1), js_lt(if $p == null then nan else $p end; if $q == null then nan else $q end), js_add(if $q == null then nan else $q end; js_mul(if $h == null then nan else $h end; 60)), js_eq($p; $q), ($m == 30)]',
+    inputs: ['7:30', '7', '', '7:30:15', 'x:y'].map((time) => ({ time })),
+  },
+  'text and a list the card holds taken apart, with a place skipped': {
+    source: `function() {
+      const [first, , third] = this.name, [, second] = this.xs;
+      return [first, third, second, (second ?? 0) + 1, \`\${third ?? ''}\`, second == null, first?.length];
+    }`,
+    bxl: '(js_spread(.name)) as $list | (js_index($list; 0)) as $first | (js_index($list; 2)) as $third | (js_spread(.xs)) as $list_2 | (js_index($list_2; 1)) as $second | [$first, $third, $second, js_add(if $second == null then 0 else $second end; 1), "\\(js_string(if $third == null then "" else $third end))", ($second == null), js_length($first)]',
+    inputs: [
+      { name: '😀bc', xs: [1, 2] },
+      { name: 'a', xs: [1] },
+      { name: '', xs: [] },
+      { name: ['x', 'y', null, 'z'], xs: [1, null, 3] },
+    ],
+  },
+  'a let list pattern whose names are assigned again': {
+    source: `function() {
+      let [hour, minute] = this.time.split(':');
+      if (this.late) hour = 23;
+      minute = minute ?? '00';
+      for (const x of this.xs) { minute += x; }
+      return (hour ?? '') + ':' + minute;
+    }`,
+    bxl: '(js_spread(js_split(.time; ":"))) as $list | (js_index($list; 0)) as $hour | (js_index($list; 1)) as $minute | (if js_truthy(.late) then 23 else $hour end) as $hour_2 | (if $minute == null then "00" else $minute end) as $minute_2 | (reduce js_spread(.xs)[] as $x ($minute_2; . as $minute_3 | js_add($minute_3; $x))) as $minute_5 | js_add(js_add(if $hour_2 == null then "" else $hour_2 end; ":"); $minute_5)',
+    inputs: [
+      { time: '7:30', late: false, xs: [] },
+      { time: '7', late: true, xs: ['a', 1] },
+      { time: '7:1:2', late: null, xs: [0] },
+    ],
+  },
+  'a list pattern in a loop': {
+    source: `function() {
+      let total = 0; let last = '';
+      for (const [label, amount] of this.rows ?? []) { total += amount ?? 0; last = label; }
+      this.rows.forEach(([, amount]) => { total += amount ?? 1; });
+      return [total, last];
+    }`,
+    bxl: '(reduce js_spread(if .rows == null then [] else .rows end)[] as $item ({total: 0, last: ""}; . as {total: $total, last: $last} | (js_spread($item)) as $list | (js_index($list; 0)) as $v_label | (js_index($list; 1)) as $amount | (js_add($total; if $amount == null then 0 else $amount end)) as $total_2 | $v_label as $last_2 | {total: $total_2, last: $last_2})) as {total: $total_3, last: $last_3} | (reduce .rows[] as $item_2 ($total_3; . as $total_4 | (js_spread($item_2)) as $list_2 | (js_index($list_2; 1)) as $amount_2 | js_add($total_4; if $amount_2 == null then 1 else $amount_2 end))) as $total_6 | [$total_6, $last_3]',
+    inputs: [
+      { rows: [['a', 1], ['b'], [null, 3, 4]] },
+      { rows: [[], 'xy'] },
+      { rows: [] },
+    ],
+  },
+  'list patterns in callbacks': {
+    source: `function() {
+      return [
+        this.rows.map(([label, amount], i) => (amount ?? i) * 2),
+        this.rows.filter(([, amount]) => amount).length,
+        this.rows.find(([label]) => label === 'b'),
+        this.rows.reduce((sum, [, amount]) => sum + (amount ?? 0), 0),
+        [...this.rows].sort(([, a], [, b]) => (b ?? 0) - (a ?? 0)),
+        [...this.none].sort(([a], [b]) => (a ?? 0) - (b ?? 0)),
+        this.days.map((day) => day.split('-').map(Number)).map(([y, m]) => y * 12 + m),
+      ];
+    }`,
+    bxl: '[if .rows == null then null else [(.rows | to_entries[]) as {key: $i, value: $item} | (js_spread($item)) as $list | (js_index($list; 0)) as $v_label | (js_index($list; 1)) as $amount | js_mul(if $amount == null then $i else $amount end; 2)] end, js_length(if .rows == null then null else [.rows[] as $item_2 | if js_truthy((js_spread($item_2)) as $list_2 | (js_index($list_2; 1)) as $amount_2 | $amount_2) then $item_2 else empty end] end), if .rows == null then null else first((.rows[] as $item_3 | if (js_spread($item_3)) as $list_3 | (js_index($list_3; 0)) as $v_label_2 | ($v_label_2 == "b") then $item_3 else empty end), null) end, if .rows == null then null else reduce .rows[] as $item_4 (0; . as $sum | (js_spread($item_4)) as $list_4 | (js_index($list_4; 1)) as $amount_3 | js_add($sum; if $amount_3 == null then 0 else $amount_3 end)) end, ((js_spread(.rows)) as $list_5 | if ($list_5 | length) < 2 then $list_5 else js_sort($list_5; [$list_5[] as $item_5 | [((js_index(js_spread($item_5); 1)) as $value | if $value == null then 0 else $value end)]]; "b - a") end), ((js_spread(.none)) as $list_6 | if ($list_6 | length) < 2 then $list_6 else js_sort($list_6; [$list_6[] as $item_6 | [((js_index(js_spread($item_6); 0)) as $value_2 | if $value_2 == null then 0 else $value_2 end)]]; "a - b") end), if .days == null then null else [[.days[] as $day | ((js_split($day; "-")) as $list_7 | if $list_7 == null then null else [$list_7[] as $item_7 | js_number($item_7)] end)][] as $item_8 | (js_spread($item_8)) as $list_8 | (js_index($list_8; 0)) as $y | (js_index($list_8; 1)) as $m | js_add(js_mul(if $y == null then nan else $y end; 12); if $m == null then nan else $m end)] end]',
+    inputs: [
+      {
+        rows: [['a', 1], ['b', 5, 9], ['c'], ['b', null]],
+        none: [null],
+        days: ['2026-05', '2026', ''],
+      },
+      { rows: [], none: [], days: [] },
+    ],
+  },
+  'list patterns in a comparator, which a list of one item never calls': {
+    source:
+      'function() { return [...this.rows].sort(([a], [b]) => (a ?? 0) - (b ?? 0)); }',
+    bxl: '((js_spread(.rows)) as $list | if ($list | length) < 2 then $list else js_sort($list; [$list[] as $item | [((js_index(js_spread($item); 0)) as $value | if $value == null then 0 else $value end)]]; "a - b") end)',
+    inputs: [[5], [{}], [true], [null], [[3]], [], [[2], [1]], ['b', []]].map(
+      (rows) => ({ rows }),
+    ),
+  },
+  'properties of a name in a list pattern': {
+    source: `function() {
+      const [first] = this.people;
+      return [\`Hi \${first.name}\`, first.pets[0] + '!', first.address.zip * 2];
+    }`,
+    bxl: '(js_spread(.people)) as $list | (js_index($list; 0)) as $first | ["Hi \\(js_string($first.name))", js_add(js_index($first.pets; 0); "!"), js_mul($first.address.zip; 2)]',
+    inputs: [
+      { people: [{ name: 'Mango', pets: ['Paper'], address: { zip: 5 } }] },
+    ],
+  },
+  'a list pattern of a list the body writes out': {
+    source: `function() {
+      const [a, b] = [this.n, this.s];
+      const [x, y] = this.n > 2 ? [a, 1] : [3, a, 5];
+      return [a * 2, \`\${b}\`, x - y];
+    }`,
+    bxl: '[.n, .s] as $list | (js_index($list; 0)) as $a | (js_index($list; 1)) as $b | (if js_lt(2; .n) then [$a, 1] else [3, $a, 5] end) as $list_2 | (js_index($list_2; 0)) as $x | (js_index($list_2; 1)) as $y | [js_mul($a; 2), "\\(js_string($b))", js_sub($x; $y)]',
+    inputs: [
+      { n: 3, s: 'x' },
+      { n: null, s: null },
+      { n: 1, s: 4 },
+    ],
+  },
   'a branch that falls through to the statements after it': {
     source: `function(this: Reading) {
       const unit = this.unit ?? 'C';
@@ -2955,6 +3079,30 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       { a: 1, b: null },
     ],
   },
+  'a list pattern in a helper and its parameter': {
+    modules: {
+      card: `const span = ([from, to], scale) => ((to ?? 0) - (from ?? 0)) * scale;
+        function monthOf(day) { const [, month] = day.split('-').map(Number); return month; }`,
+    },
+    source:
+      'function () { return [span(this.range, 2), monthOf(this.day) - 1, monthOf(this.day)]; }',
+    bxl: '[helper_span(.range; 2), js_sub(((helper_monthOf(.day)) as $value | if $value == null then nan else $value end); 1), helper_monthOf(.day)]',
+    helpers: {
+      helper_span: {
+        from: 'card span',
+        bxl: 'def helper_span($value; $scale): (js_spread($value)) as $list | (js_index($list; 0)) as $from | (js_index($list; 1)) as $to | js_mul(js_sub(if $to == null then 0 else $to end; if $from == null then 0 else $from end); $scale);',
+      },
+      helper_monthOf: {
+        from: 'card monthOf',
+        bxl: 'def helper_monthOf($day): (js_spread(((js_split($day; "-")) as $list | if $list == null then null else [$list[] as $item | js_number($item)] end))) as $list_2 | (js_index($list_2; 1)) as $month | $month;',
+      },
+    },
+    inputs: [
+      { range: [1, 5], day: '2026-05-12' },
+      { range: [1], day: '2026' },
+      { range: '37', day: '' },
+    ],
+  },
   'only the helpers whose results are used': {
     modules: {
       card: `const inner = (n) => n + 1;
@@ -3007,6 +3155,13 @@ const translatesConstants: Record<
       { status: null },
       { status: 0 },
     ],
+  },
+  'a constant list taken apart, whose length is known': {
+    modules: { card: "const RANGE = [2, 5]; const CODE = 'xy';" },
+    source:
+      'function () { const [low, high] = RANGE; const [x, , z] = CODE; return [this.n * high - low, `${x}`, z ?? 0]; }',
+    bxl: '[2, 5] as $RANGE | (js_index($RANGE; 0)) as $low | (js_index($RANGE; 1)) as $high | (js_spread("xy")) as $list | (js_index($list; 0)) as $x | (js_index($list; 2)) as $z | [js_sub(js_mul(.n; $high); $low), "\\(js_string($x))", if $z == null then 0 else $z end]',
+    inputs: [{ n: 3 }],
   },
   'number, boolean and list keys': {
     modules: {
@@ -3564,9 +3719,9 @@ const rejectsHelpers: Record<
       ['helper-call', 'this.up(this.a)'],
     ],
   },
-  "a helper's own this, rest and list parameters": {
+  "a helper's own this, and rest and nested parameters": {
     modules: {
-      card: 'function own() { return this.a; } const rest = (...xs) => xs; const first = ([x]) => x;',
+      card: 'function own() { return this.a; } const rest = (...xs) => xs; const first = ([[x]]) => x;',
     },
     source: 'function () { return [own(), rest(1), first(this.xs)]; }',
     reasons: [
@@ -3772,6 +3927,47 @@ const rejectsHelpers: Record<
       ['computed-member', '[T[this.k]][0]'],
       ['computed-member', 'T[this.k]'],
       ['computed-member', 'Math.min(1, ...this.ks.map((k) => T[k]))'],
+    ],
+  },
+  'a name past the end of a list pattern, where null converts differently': {
+    modules: {
+      card: 'const RANGE = [2]; const twice = (v) => v * 2; const twiceAll = ([v]) => v * 2;',
+    },
+    source: `function () {
+      const [low, high] = RANGE; const [a, b] = this.name.split(' '); const [x] = this.xs;
+      return [low * 2, high * 2, a + b, a + 1, \`\${b}\`, String(b), 'Dr ' + b, x * 2, x < 1, twice(b), twiceAll(this.xs),
+        [b].map(String), [...this.rows].sort(([p], [q]) => p - q)];
+    }`,
+    reasons: [
+      ['computed-member', 'high'],
+      ['computed-member', 'a'],
+      ['computed-member', 'b'],
+      ['computed-member', 'b'],
+      ['computed-member', 'b'],
+      ['computed-member', 'b'],
+      ['computed-member', 'x'],
+      ['computed-member', 'x'],
+      ['computed-member', 'b'],
+      ['computed-member', 'v', 'card twiceAll'],
+      ['computed-member', 'String'],
+      ['computed-member', 'p'],
+      ['computed-member', 'q'],
+    ],
+  },
+  'a name in a list pattern whose null may be a real one, or that joins text': {
+    modules: { card: '' },
+    source: `function () {
+      const [a] = [this.ok ? 1 : null].slice(); const [, b] = this.s.split('-'); const [m] = this.xs.map(Number);
+      const [p] = this.people; const [x, , z] = this.ok ? [this.n, 1] : [this.n, 1, 2];
+      return [a * 2, m + (b + 1), m + this.n, \`\${p?.name}\`, p?.address.zip * 2, z * 2];
+    }`,
+    reasons: [
+      ['computed-member', 'a'],
+      ['computed-member', 'm'],
+      ['computed-member', 'm'],
+      ['computed-member', 'p?.name'],
+      ['computed-member', 'p?.address.zip'],
+      ['computed-member', 'z'],
     ],
   },
   'a list whose items a lookup may not have found, given to a helper': {
@@ -4541,6 +4737,12 @@ const differsWhenEmpty: Record<
     input: { items: [{ open: true }, {}] },
     kinds: [],
   },
+  'a sum of a name past the end of a list pattern': {
+    source:
+      "function () { const [a, b] = this.range.split('-').map(Number); return a + b; }",
+    input: { range: '1' },
+    kinds: [],
+  },
   'a comparison with the text of a number': {
     source: "function () { return this.price < '5'; }",
     input: {},
@@ -4624,6 +4826,11 @@ const undefinedWhen: Record<
       'function () { if (!this.friend) { return []; } return this.friend?.pets; }',
     input: { friend: {} },
     when: ['friend.pets'],
+  },
+  'a name in a list pattern': {
+    source: 'function () { const [first] = this.pets; return first; }',
+    input: { pets: [] },
+    when: true,
   },
   'an if that nothing follows': {
     source: 'function () { if (this.friend) { return this.friend.pets; } }',
@@ -4971,6 +5178,30 @@ for (let [name, { caught, ...fixture }] of Object.entries(nullsFallback)) {
     }
   };
 }
+
+tests['a list pattern given null is an error, as in JavaScript'] = async (
+  assert,
+) => {
+  let source = 'function() { const [first] = this.names; return first ?? 1; }';
+  let result = translateComputeVia(source);
+  let fails = (run: () => unknown) => {
+    try {
+      run();
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  for (let names of [null, 5, ['a'], []]) {
+    let expected = fails(() => runJavaScript(source, { names }));
+    assert.strictEqual(
+      result.status === 'translated' &&
+        fails(() => runTranslation(result.formula.source, { names })),
+      expected,
+      describeInput({ names }),
+    );
+  }
+};
 
 tests['says what a catch returns where the formula gives null'] = async (
   assert,
@@ -6317,9 +6548,14 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ],
     ],
   },
-  'an async callback, a default and a list pattern': {
+  '=== between names of list patterns, whose nulls may differ': {
     source:
-      'function() { return this.a.map(async (x) => x).map((x = 1) => x).map(([x]) => x); }',
+      'function() { const [a] = this.xs, [b] = this.ys; return a === b; }',
+    reasons: [['equality-without-literal', 'a === b']],
+  },
+  'an async callback, a default and a nested list pattern': {
+    source:
+      'function() { return this.a.map(async (x) => x).map((x = 1) => x).map(([[x]]) => x); }',
     reasons: [
       ['async-or-generator', 'async (x) => x'],
       ['destructuring', 'x = 1'],
@@ -6627,14 +6863,30 @@ const reportsEveryReason: Record<
   },
   "with a loop's and a catch's destructured names bound": {
     source:
-      'function() { let t = 0; for (const [k, v] of this.m) { t += v; } try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; } }',
+      'function() { let t = 0; for (const [k, [v]] of this.m) { t += v; } try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; } }',
     reasons: [
-      ['destructuring', '[k, v]'],
+      ['destructuring', '[v]'],
       [
         'try-catch',
         'try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; }',
       ],
     ],
+  },
+  'in list patterns with a default, a rest and a nested pattern': {
+    source:
+      'function() { const [a, b = 2, ...c] = this.xs; let [[d], { e }] = this.ys; const [f] = this; return [a, b, c, d, e, f]; }',
+    reasons: [
+      ['destructuring', 'b = 2'],
+      ['destructuring', '...c'],
+      ['destructuring', '[d]'],
+      ['destructuring', '{ e }'],
+      ['this-escape', 'this'],
+    ],
+  },
+  "with a list pattern's name read before it is declared": {
+    source:
+      'function() { const y = this.a; { const z = y; const [y] = this.xs; return z; } }',
+    reasons: [['free-variable', 'y']],
   },
   'after a rejected destructuring, whose names stay bound': {
     source: 'function() { const { a = 1 } = this; return a; }',
