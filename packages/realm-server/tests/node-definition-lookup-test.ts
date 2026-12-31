@@ -664,6 +664,67 @@ module(basename(import.meta.filename), function (hooks) {
     assertErrors(assert, await errorsForwardedTo('target', lookup), [
       /of module ".*\/other\/part\.gts"/,
     ]);
+
+    // middle.gts's tab entry is from before part.gts was deleted.
+    delete otherFiles['part.gts'];
+    await dropNodeEntries(OTHER_REALM);
+    assertErrors(assert, await errorsForwardedTo('target', makeLookup()), [
+      /of module ".*\/other\/middle\.gts"/,
+    ]);
+  });
+
+  test('a module of the realm is reported until what it needs in another realm is fixed', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(OTHER_REALM), PUBLIC_OTHER);
+    files = {
+      'target.gts': LINKING['target.gts'],
+      'linked.gts': LINKING['linked.gts'].replace(
+        './part',
+        `${OTHER_REALM}part`,
+      ),
+    };
+    otherFiles = { 'part.gts': LINKING['part.gts'] };
+    await matchAll();
+    otherFiles['part.gts'] = UNPARSABLE;
+    await dbAdapter.execute(`DELETE FROM modules`);
+    await buildInNode();
+    let lookup = makeLookup();
+    assert.strictEqual((await errorsForwardedTo('target', lookup)).length, 2);
+
+    otherFiles['part.gts'] = LINKING['part.gts'];
+    await dbAdapter.execute(
+      `DELETE FROM modules WHERE url = '${OTHER_REALM}part.gts'`,
+    );
+    await dbAdapter.execute(
+      `UPDATE modules SET created_at = created_at - 60000
+       WHERE error_doc IS NOT NULL`,
+    );
+    assertErrors(assert, await errorsForwardedTo('target', lookup), []);
+  });
+
+  test('a slow module does not keep a broken one further away from being reported', async function (assert) {
+    await linkToOtherRealm(PUBLIC_OTHER);
+    otherFiles['slow.gts'] = LINKED_CHAIN['part.gts'];
+    files['target.gts'] = `${IMPORTS}
+      import { linksTo } from "@cardstack/base/card-api";
+      import { LinkedCard } from "${OTHER_REALM}linked";
+      import { PartCard } from "${OTHER_REALM}slow";
+      export class TargetCard extends CardDef {
+        static displayName = "Target";
+        @field linked = linksTo(() => LinkedCard);
+        @field slow = linksTo(() => PartCard);
+      }
+    `;
+    await matchAll();
+    otherFiles['part.gts'] = UNPARSABLE;
+    await dropNodeEntries(OTHER_REALM);
+    // Read from a cache without slow.gts's source.
+    nodeDefinitions = makeNodeDefinitions();
+    answerInstead = (url) =>
+      url.includes('/other/slow') ? new Promise(() => {}) : undefined;
+    assertErrors(assert, await errorsForwardedTo('target', makeLookup()), [
+      /of module ".*\/other\/middle\.gts"/,
+      /of module ".*\/other\/part\.gts"/,
+    ]);
   });
 
   test('a module that is slow, missing or refused is not asked for again for each card', async function (assert) {
@@ -693,6 +754,14 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await read(1500), [true]);
     assert.ok(Date.now() - startedAt < 1000, 'it does not wait again');
     assert.strictEqual(requests.length, asked, 'it asks for no file again');
+    // As an invalidation of a module does in every process.
+    nodeDefinitions.lookup.bumpModuleGeneration(REALM, `${REALM}target.gts`);
+    startedAt = Date.now();
+    assert.deepEqual(await read(1500), [true]);
+    assert.ok(
+      Date.now() - startedAt < 1000,
+      'nor after another module is invalidated',
+    );
 
     // The slow build's entry is used once it is there.
     answer(new Response(LINKED_CHAIN['part.gts']));
@@ -711,14 +780,24 @@ module(basename(import.meta.filename), function (hooks) {
       [OTHER_OWNER]: ['read'],
     });
     await insertPermissions(dbAdapter, new URL(OTHER_REALM), PUBLIC_OTHER);
+    let extending = (name: string, parent: string, from: string) => `
+      import { ${parent}Card } from "${from}";
+      export class ${name}Card extends ${parent}Card {
+        static displayName = "${name}";
+      }
+    `;
     otherFiles = {
-      'linked.gts': LINKED_CHAIN['linked.gts'].replace(
-        './middle',
-        `${REALM}middle`,
-      ),
+      'linked.gts': extending('Linked', 'Middle', './middle'),
+      'middle.gts': extending('Middle', 'Part', `${REALM}part`),
     };
-    files = { 'middle.gts': UNPARSABLE };
+    files = { 'part.gts': UNPARSABLE };
     let errorFor = async (userId: string) => {
+      // The error of linked.gts then has that of middle.gts beside it.
+      await makeLookup().nodeEntriesFor(
+        [`${OTHER_REALM}middle`],
+        userId,
+        soon(),
+      );
       let [entry] = await makeLookup().nodeEntriesFor(
         [`${OTHER_REALM}linked`],
         userId,
@@ -726,7 +805,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
       return JSON.stringify(entry.error);
     };
-    assert.true((await errorFor(OTHER_OWNER)).includes(`${REALM}middle`));
+    assert.true((await errorFor(OTHER_OWNER)).includes(`${REALM}part`));
     let withheld = await errorFor(READER);
     assert.false(withheld.includes(REALM));
     assert.true(withheld.includes(`${OTHER_REALM}linked`));

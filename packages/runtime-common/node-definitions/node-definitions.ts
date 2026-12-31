@@ -1043,7 +1043,11 @@ export class NodeDefinitions {
           let builtInTab = await this.#builtInTab(
             realm,
             entries
-              .filter(({ entry }) => entry.error)
+              // One that needs a module that isn't there fails in a tab too,
+              // whose entry then dates from before that module was deleted.
+              .filter(
+                ({ entry }) => entry.error && entry.error.error.status !== 404,
+              )
               .map(({ moduleURL }) => moduleURL),
           );
           return await Promise.all(
@@ -1064,23 +1068,29 @@ export class NodeDefinitions {
   }
 
   // A module's entry, unless `expired` settles first. One it can't give is not
-  // tried again for a while, or until an invalidation: every card that fails
-  // in a pass can reach the same module.
+  // tried again for a while, since every card that fails in a pass can reach
+  // the same module. One that wasn't there is tried again after an
+  // invalidation too, which may be of the write that added it.
   async #populateBy(
     expired: Promise<'expired'>,
     moduleURL: string,
     realm: OwningRealm,
   ): Promise<DefinitionCacheEntry | undefined> {
-    let key = `${this.lookup.definitionGeneration()}|${realm.realmURL}|${moduleURL}`;
-    if ((this.#unreadUntil.get(key) ?? 0) > Date.now()) {
-      return undefined;
+    let key = `${realm.realmURL}|${moduleURL}`;
+    let missingKey = `${key}|${this.lookup.definitionGeneration()}`;
+    for (let each of [key, missingKey]) {
+      if ((this.#unreadUntil.get(each) ?? 0) > Date.now()) {
+        return undefined;
+      }
+      this.#unreadUntil.delete(each);
     }
-    this.#unreadUntil.delete(key);
     let populating = this.#populate(moduleURL, realm, {});
     let entry: DefinitionCacheEntry | 'expired' | undefined;
+    let isMissing = true;
     try {
       entry = await Promise.race([populating, expired]);
     } catch (error) {
+      isMissing = false;
       log.warn(`could not build the definitions of ${moduleURL}`, error);
     }
     if (entry !== undefined && entry !== 'expired') {
@@ -1089,7 +1099,10 @@ export class NodeDefinitions {
     if (this.#unreadUntil.size >= MAX_UNREAD) {
       this.#unreadUntil.clear();
     }
-    this.#unreadUntil.set(key, Date.now() + UNREAD_TTL_MS);
+    this.#unreadUntil.set(
+      isMissing && entry !== 'expired' ? missingKey : key,
+      Date.now() + UNREAD_TTL_MS,
+    );
     if (entry === 'expired') {
       log.warn(`building the definitions of ${moduleURL} took too long`);
       // The build runs on, and a later read can use what it stores.
@@ -1153,6 +1166,7 @@ export class NodeDefinitions {
             ...error.error,
             message: `encountered error building definitions of module "${moduleURL}": it needs a module of a realm that can't be read from here, and it or that module is broken`,
             deps,
+            additionalErrors: null,
           },
         }
       : error;

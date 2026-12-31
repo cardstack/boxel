@@ -101,13 +101,16 @@ one. A Node entry it gets for a module that isn't promoted MUST come without
 its definitions. It MUST also look behind a Node entry, at the modules in its
 `deps`: the Node builder reads no further than the module's own definitions
 need, so a type it links to can be broken while the entry is good. A module
-found that way may have no entry yet, or be another realm's. Its Node entry
-MUST then be read, or built, in the realm that holds it, if the reader may read
-that realm. Its error MUST NOT be forwarded when that realm has a tab entry of
-the module without one, and MUST NOT quote a module of a realm the reader may
-not read. No error that only says a module is past a limit of Node's parser may
-be forwarded. The time one card's search waits for these entries MUST be
-bounded, and a module that can't be had MUST NOT be tried again for each card.
+found that way may have no entry yet, or be another realm's, and a Node entry
+with an error can predate the fix of a module in another realm. The Node entry
+of such a module MUST be read, or built again once its error is past its
+lifetime, in the realm that holds it, if the reader may read that realm. Its
+error MUST NOT be forwarded when that realm has a tab entry of the module
+without one, unless the error says that a module isn't there, and MUST NOT
+quote a module of a realm the reader may not read. No error that only says a
+module is past a limit of Node's parser may be forwarded. The time one card's
+search waits for these entries MUST be bounded, and a module that can't be had
+MUST NOT be tried again for each card.
 
 ## 2. Rationale
 
@@ -154,13 +157,15 @@ neither. An edit that adds an export the Node builder doesn't take for a
 definition goes unseen until the check, as a builder bug in any other edit does
 (§1.4).
 
-A Node entry's `deps` leave out the modules that only a template uses, so the
-error of such a module no longer reaches the index row of a card through a
-promoted module. The card's index row doesn't depend on it. The same goes for a
-module that parses but throws when it runs, wherever it is used: Node never runs
-one, so a definition that reaches it stays trusted until the shadow checks the
-edit. The card's HTML render loads the module in both cases, and records the
-error on its own row.
+A Node entry's `deps` leave out the modules its definitions don't need, such as
+those that only a template or a method uses, so the error of such a module no
+longer reaches the index row of a card through a promoted module. The card's
+index row doesn't depend on it. The same goes for a module that parses but
+throws when it runs, wherever it is used: Node never runs one, so a definition
+that reaches it stays trusted until the shadow checks the edit. The card's HTML
+render loads the module in both cases, and records the error on its own row. A
+realm whose workers are told to skip its HTML (`--skipPrerenderHtmlRealm`) may
+have no such row, and then nothing reports it.
 
 ## 3. Considered options
 

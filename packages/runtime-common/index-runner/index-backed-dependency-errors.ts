@@ -5,6 +5,7 @@ import type {
 } from '../definition-lookup.ts';
 import { isTransientRenderError, type SerializedError } from '../error.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
+import { baseRealm } from '../constants.ts';
 import { PAST_LIMIT_STATUS } from '../node-definitions/build-entry.ts';
 import { canonicalURL, type CanonicalURLMemo } from './dependency-url.ts';
 import {
@@ -13,8 +14,11 @@ import {
   normalizeStoredDependency,
 } from './dependency-normalization.ts';
 
-// How long one card's search for broken modules may wait for Node entries.
+// How long one card's search for broken modules may wait for Node entries, and
+// how much of that one step may take, so that a slow module leaves time for
+// those behind the others.
 const NODE_ENTRIES_WAIT_MS = 5_000;
+const NODE_ENTRIES_STEP_MS = 2_000;
 
 interface IndexBackedDependencyErrorOptions {
   realmURL: URL;
@@ -258,25 +262,33 @@ export class IndexBackedDependencyErrors {
   // so a module can have a good Node entry while the type it links to is
   // broken. `behindNode` has the modules a Node entry led to. Those with no
   // entry in this realm are read, or built, in Node: they can be another
-  // realm's, or have had no reader yet.
+  // realm's, or have had no reader yet. So is one with a Node error, which can
+  // be out of date: a fix in another realm leaves it in place.
   private async readModulesFromCache(
     deps: string[],
     behindNode: Set<string>,
     deadline: number,
   ): Promise<{ errors: SerializedError[]; reached: string[] }> {
-    let entries = await this.#readDefinitionCacheEntries(deps);
-    // Entries are there under URLs, and `deps` can be in prefix form.
-    let found = new Set(
-      Object.keys(entries).map((url) =>
-        normalizeDependencyForLookup(
-          url,
-          this.#realmURL,
-          this.#virtualNetwork,
-          this.#canonicalURLMemo,
-        ),
-      ),
+    let read = await this.#readDefinitionCacheEntries(deps);
+    let entries = Object.entries(read).filter(
+      ([, { builder, error, resolvedRealmURL }]) =>
+        !this.#readNodeEntries ||
+        builder !== 'node' ||
+        !error ||
+        // Only an edit of its own changes one, and `readNodeEntries` leaves
+        // them out.
+        resolvedRealmURL === baseRealm.url,
     );
-    let missing = deps.filter((dep) => behindNode.has(dep) && !found.has(dep));
+    // Entries are there under URLs, and `deps` can be in prefix form.
+    let found = new Set(entries.map(([url]) => this.#normalized(url)));
+    let outdated = new Set(
+      Object.keys(read)
+        .map((url) => this.#normalized(url))
+        .filter((dep) => !found.has(dep)),
+    );
+    let missing = deps.filter(
+      (dep) => !found.has(dep) && (behindNode.has(dep) || outdated.has(dep)),
+    );
     let nodeEntries =
       missing.length > 0
         ? ((await this.#readNodeEntries?.(missing, deadline)) ?? [])
@@ -284,7 +296,10 @@ export class IndexBackedDependencyErrors {
     let errors: SerializedError[] = [];
     let reached: string[] = [];
     // An entry is there under its URL and its alias.
-    for (let entry of new Set([...Object.values(entries), ...nodeEntries])) {
+    for (let entry of new Set([
+      ...entries.map(([, entry]) => entry),
+      ...nodeEntries,
+    ])) {
       if (entry.builder === 'node') {
         reached.push(...entry.deps);
       }
@@ -298,11 +313,25 @@ export class IndexBackedDependencyErrors {
       }
       let normalized = {
         ...entry.error.error,
-        additionalErrors: entry.error.error.additionalErrors ?? null,
+        // Those of a Node entry are of modules in its `deps`, which are looked
+        // at themselves.
+        additionalErrors:
+          entry.builder === 'node'
+            ? null
+            : (entry.error.error.additionalErrors ?? null),
       };
       errors.push(normalized);
     }
     return { errors, reached };
+  }
+
+  #normalized(url: string): string {
+    return normalizeDependencyForLookup(
+      url,
+      this.#realmURL,
+      this.#virtualNetwork,
+      this.#canonicalURLMemo,
+    );
   }
 
   private async collectModuleErrors(
@@ -348,7 +377,7 @@ export class IndexBackedDependencyErrors {
       let { errors, reached } = await this.readModulesFromCache(
         batchDeps,
         behindNode,
-        deadline,
+        Math.min(deadline, Date.now() + NODE_ENTRIES_STEP_MS),
       );
       for (let dep of reached) {
         enqueue(dep, relativeTo, true);
