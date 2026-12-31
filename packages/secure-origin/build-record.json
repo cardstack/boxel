@@ -734,7 +734,7 @@
       ]
     },
     "shared.css": {
-      "bytes": 31359,
+      "bytes": 31502,
       "sources": [
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -750,7 +750,7 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/bf532c01e5.css"
+          "module": "components/7ad4b347a2.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -874,7 +874,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/status-icon.gts",
-          "sha256": "f0202e74bcd2fc913bf0a59f3961e72323b3fb962175db4a1605dcca9e80d5fb",
+          "sha256": "97fedf059101949210eb396350f82819468e3cbdcb76fece01e7310c6b371537",
           "size": 5029
         },
         {

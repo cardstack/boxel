@@ -62,6 +62,16 @@ const WarningTriangle: TemplateOnlyComponent<{
       .dot {
         fill: var(--warning-foreground);
       }
+      /* the triangle takes the page's text color there, so its exclamation takes
+         the page's background */
+      @media (forced-colors: active) {
+        .bar {
+          stroke: Canvas;
+        }
+        .dot {
+          fill: Canvas;
+        }
+      }
     }
   </style>
 </template>;

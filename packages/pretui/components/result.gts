@@ -107,7 +107,7 @@ export class Result extends Component<ResultSignature> {
       data-test-pretui-result
       ...attributes
     >
-      <div class='pretui-result-mark' aria-hidden='true'>
+      <div class='pretui-result-mark' aria-hidden='true' data-test-pretui-result-mark>
         {{#if (has-block 'icon')}}
           {{yield to='icon'}}
         {{else if this.isCode}}

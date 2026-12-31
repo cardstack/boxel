@@ -36,7 +36,7 @@ module('Pretui | components/result', function (hooks) {
   test("a tone status draws that status's icon, hidden from assistive technology", async function (assert) {
     await render(<template><Result @status='danger' @title='Payment failed' /></template>);
     assert.dom('[data-test-pretui-status-icon]').hasAttribute('data-tone', 'danger');
-    assert.dom('[data-test-pretui-status-icon]').hasAttribute('aria-hidden', 'true');
+    assert.dom('[data-test-pretui-result-mark]').hasAttribute('aria-hidden', 'true');
   });
 
   test('@headingLevel sets the level', async function (assert) {
@@ -49,6 +49,7 @@ module('Pretui | components/result', function (hooks) {
     assert.strictEqual(root().dataset['status'], '404');
     assert.strictEqual(document.querySelector('.pretui-result-code')?.textContent?.trim(), '404');
     assert.dom('[data-test-pretui-status-icon]').doesNotExist('the numerals stand in for the icon');
+    assert.dom('[data-test-pretui-result-mark]').hasAttribute('aria-hidden', 'true', 'the title says it instead');
     assert.strictEqual(heading()?.textContent?.trim(), 'This page does not exist');
   });
 
