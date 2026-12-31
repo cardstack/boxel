@@ -1469,6 +1469,9 @@ async function visitForPrerenderedHtml({
         error.id.replace(/\.json$/, '') !== url.href.replace(/\.json$/, '')
           ? [canonicalURL(error.id, fileURL, virtualNetwork)]
           : undefined;
+      // The card's own file isn't a dep. Its id without `.json` stays, since a
+      // module of the same name is recorded that way.
+      let ownFile = canonicalURL(fileURL, undefined, virtualNetwork);
       await batch.updatePrerenderedHtmlEntry(url, {
         type: 'instance-error',
         error: {
@@ -1478,6 +1481,8 @@ async function visitForPrerenderedHtml({
             card?.deps ?? undefined,
             metaModuleDeps,
             errorIdDep,
+          ).filter(
+            (dep) => canonicalURL(dep, fileURL, virtualNetwork) !== ownFile,
           ),
         },
         ...(diagnostics || linkDiagnostics
