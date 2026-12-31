@@ -10,6 +10,7 @@ import puppeteer, {
   type Browser,
   type Frame,
   type HTTPRequest,
+  type HTTPResponse,
   type Page,
 } from 'puppeteer';
 import {
@@ -591,18 +592,21 @@ module(basename(import.meta.filename), function (hooks) {
     let apiURL = new URL(`http://localhost:${api.port}/`);
     apiOrigin = apiURL.origin;
 
-    // The app page that frames the credential fields, on an origin of its
-    // own, as the host app's is.
+    // The app page that frames the credential fields, or the account list, on
+    // an origin of its own, as the host app's is. It keeps every message the
+    // frame posts it.
     let app = await listen((req, res) => {
-      let form = new URL(req.url ?? '/', 'http://localhost').searchParams.get(
-        'form',
-      );
-      let src = `${secureOrigin}/secure/credentials#form=${encodeURIComponent(
-        form ?? '',
-      )}&origin=${encodeURIComponent(appOrigin)}`;
+      let params = new URL(req.url ?? '/', 'http://localhost').searchParams;
+      let origin = encodeURIComponent(appOrigin);
+      let src =
+        params.get('frame') === 'accounts'
+          ? `${secureOrigin}/secure/accounts#origin=${origin}`
+          : `${secureOrigin}/secure/credentials#form=${encodeURIComponent(
+              params.get('form') ?? '',
+            )}&origin=${origin}`;
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(
-        `<!doctype html><html><body><iframe id="fields" src="${src}"></iframe></body></html>`,
+        `<!doctype html><html><body><script>window.__frameMessages = []; window.addEventListener('message', (event) => window.__frameMessages.push(event.data));</script><iframe id="fields" src="${src}"></iframe></body></html>`,
       );
     });
     appServer = app.server;
@@ -633,7 +637,8 @@ module(basename(import.meta.filename), function (hooks) {
             realmServerURL: apiURL,
             appOrigins: [appOrigin],
           },
-          { realmServerURL: apiURL, matrixURL: apiURL },
+          // On, as production runs it, so the origin serves the account list.
+          { realmServerURL: apiURL, matrixURL: apiURL, accountSwitcher: true },
         ),
       ),
     );
@@ -1839,6 +1844,127 @@ module(basename(import.meta.filename), function (hooks) {
       });
       assert.ok(true, `${form}: the fields rendered`);
       assert.deepEqual(await violationsIn(frame!), [], `${form}: no violation`);
+    }
+  });
+
+  test("the account list runs under the policy, framed by the app, and paints no background over the menu's", async function (assert) {
+    let headers: Record<string, string> | undefined;
+    let recordHeaders = (response: HTTPResponse) => {
+      if (
+        new URL(response.url()).pathname === '/secure/accounts' &&
+        response.request().isNavigationRequest()
+      ) {
+        headers = response.headers();
+      }
+    };
+    let openList = async () => {
+      await page.goto(`${appOrigin}/?frame=accounts`, {
+        waitUntil: 'networkidle0',
+      });
+      let frame = await (await page.$('#fields'))!.contentFrame();
+      await page.waitForFunction(
+        () =>
+          (window as any).__frameMessages.some(
+            (message: any) => message?.type === 'ready',
+          ),
+        { timeout: 10000 },
+      );
+      return frame!;
+    };
+    let background = (frame: Frame) =>
+      frame.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    let kept = '@kept:example.test';
+    let ended = '@ended:example.test';
+
+    page.on('response', recordHeaders);
+    let frame: Frame | undefined;
+    try {
+      frame = await openList();
+      assert.ok(
+        headers?.['content-security-policy']?.includes(
+          `frame-ancestors ${appOrigin}`,
+        ),
+        `only the app may frame the list (${headers?.['content-security-policy']})`,
+      );
+      assert.ok(
+        headers?.['content-security-policy']?.includes(
+          `connect-src 'self' ${apiOrigin}`,
+        ),
+        'the list connects only to its own origin and the realm server',
+      );
+      await frame.waitForSelector('[data-test-account-list-empty]', {
+        timeout: 10000,
+      });
+      assert.deepEqual(await violationsIn(frame), [], 'empty: no violation');
+      assert.strictEqual(
+        await background(frame),
+        'rgba(0, 0, 0, 0)',
+        "empty: the menu's panel shows through",
+      );
+
+      // Two accounts in the frame's own storage, one whose session is kept
+      // and one whose session has ended, drawn as rows once the list loads
+      // again.
+      await frame.evaluate(
+        (kept, ended) => {
+          localStorage.setItem(
+            'boxel-secure-accounts',
+            JSON.stringify({
+              [kept]: {
+                user: kept,
+                token: 'policy-test',
+                expiresAt: '2099-01-01T00:00:00.000Z',
+              },
+              [ended]: { user: ended },
+            }),
+          );
+          localStorage.setItem(
+            'boxel-secure-account-names',
+            JSON.stringify({ [kept]: 'Kept Account' }),
+          );
+        },
+        kept,
+        ended,
+      );
+      frame = await openList();
+      await frame.waitForSelector(
+        `[data-test-secure-account-row="${ended}"] [data-test-secure-account-needs-sign-in]`,
+        { timeout: 10000 },
+      );
+      assert.ok(
+        await frame.$(`[data-test-secure-account-row="${kept}"]`),
+        'the kept account is listed',
+      );
+      assert.deepEqual(await violationsIn(frame), [], 'listed: no violation');
+      assert.strictEqual(
+        await background(frame),
+        'rgba(0, 0, 0, 0)',
+        "listed: the menu's panel shows through",
+      );
+
+      await frame.click(`[data-test-secure-account="${kept}"]`);
+      await frame.waitForSelector('[data-test-secure-account-switching]', {
+        timeout: 10000,
+      });
+      assert.deepEqual(
+        await violationsIn(frame),
+        [],
+        'switching: no violation',
+      );
+      assert.ok(
+        await page.evaluate(
+          (kept) =>
+            (window as any).__frameMessages.some(
+              (message: any) =>
+                message?.type === 'needs-navigation' && message.user === kept,
+            ),
+          kept,
+        ),
+        'the app hears which account was picked',
+      );
+    } finally {
+      page.off('response', recordHeaders);
+      await frame?.evaluate(() => localStorage.clear());
     }
   });
 });
