@@ -1464,13 +1464,11 @@ async function visitForPrerenderedHtml({
       // The module at fault, when the error names one: a module that is
       // missing isn't among the deps, and an index row that the Node indexer
       // wrote doesn't name one that only a template uses.
-      let errorIdDep =
-        error.id &&
-        error.id.replace(/\.json$/, '') !== url.href.replace(/\.json$/, '')
-          ? [canonicalURL(error.id, fileURL, virtualNetwork)]
-          : undefined;
-      // The card's own file isn't a dep. Its id without `.json` stays, since a
-      // module of the same name is recorded that way.
+      let errorIdDep = error.id
+        ? [canonicalURL(error.id, fileURL, virtualNetwork)]
+        : undefined;
+      // The card's own file isn't a dep. Its id without `.json` stays: it is
+      // also how a module of the same name is recorded.
       let ownFile = canonicalURL(fileURL, undefined, virtualNetwork);
       await batch.updatePrerenderedHtmlEntry(url, {
         type: 'instance-error',

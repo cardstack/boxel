@@ -6921,18 +6921,25 @@ module(basename(import.meta.filename), function () {
       test('the HTML render reports a broken module that only a template uses', async function (assert) {
         // A definition built from source doesn't reach such a module, so the
         // card's HTML row is where its error has to be.
-        let htmlError = async (name: string) => {
+        let htmlError = async (card: string) => {
           let [row] = (await testDbAdapter.execute(
             `SELECT error_doc FROM prerendered_html WHERE url = $1 AND type = 'instance'`,
             {
-              bind: [`${testRealm}uses-${name}.json`],
+              bind: [`${testRealm}${card}.json`],
               coerceTypes: { error_doc: 'JSON' },
             },
           )) as { error_doc: SerializedError | null }[];
           return row.error_doc?.message;
         };
-        for (let { name, badge, message } of [
-          { name: 'missing', badge: undefined, message: /badge-missing/ },
+        // This card has the name of the module its template lacks.
+        let missing = 'badge-missing';
+        for (let { name, badge, message, card = `uses-${name}` } of [
+          {
+            name: 'missing',
+            badge: undefined,
+            message: /badge-missing/,
+            card: missing,
+          },
           {
             name: 'unparsable',
             badge: `export const Badge = <template>{{</template>;`,
@@ -6961,7 +6968,7 @@ module(basename(import.meta.filename), function () {
               `,
               ],
               [
-                `uses-${name}.json`,
+                `${card}.json`,
                 JSON.stringify({
                   data: {
                     type: 'card',
@@ -6979,8 +6986,8 @@ module(basename(import.meta.filename), function () {
           );
           await settlePrerenderHtmlJobs(testDbAdapter, realm.url);
           assert.ok(
-            message.test((await htmlError(name)) ?? ''),
-            `${name}: ${await htmlError(name)}`,
+            message.test((await htmlError(card)) ?? ''),
+            `${name}: ${await htmlError(card)}`,
           );
         }
 
@@ -6991,7 +6998,7 @@ module(basename(import.meta.filename), function () {
           {
             bind: [
               JSON.stringify([`${testRealm}uses-missing`]),
-              `${testRealm}uses-missing.json`,
+              `${testRealm}${missing}.json`,
             ],
           },
         );
@@ -7001,7 +7008,7 @@ module(basename(import.meta.filename), function () {
         );
         await settlePrerenderHtmlJobs(testDbAdapter, realm.url);
         assert.strictEqual(
-          await htmlError('missing'),
+          await htmlError(missing),
           undefined,
           'the card renders again once the module it lacked is there',
         );
