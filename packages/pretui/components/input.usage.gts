@@ -6,6 +6,8 @@ import { Input as PretuiInput } from './input';
 import type { InputType } from './input';
 import { Field } from './field';
 import { Select } from './select';
+import { Button } from './button';
+import LinkIcon from '@cardstack/boxel-icons/link';
 
 const INPUT_TYPES: InputType[] = [
   'text',
@@ -41,6 +43,8 @@ export class InputUsage extends Component {
   @tracked label = 'Full name';
   @tracked helperText = '';
   @tracked errorMessage = 'This value is invalid.';
+  @tracked prefix = '';
+  @tracked suffix = '';
   @tracked announceErrors = false;
   @tracked required = false;
   @tracked optionalArg = false;
@@ -53,12 +57,16 @@ export class InputUsage extends Component {
   setLabel = (v: string) => (this.label = v);
   setHelperText = (v: string) => (this.helperText = v);
   setErrorMessage = (v: string) => (this.errorMessage = v);
+  setPrefix = (v: string) => (this.prefix = v);
+  setSuffix = (v: string) => (this.suffix = v);
   setAnnounceErrors = (v: boolean) => (this.announceErrors = v);
   setRequired = (v: boolean) => (this.required = v);
   setOptionalArg = (v: boolean) => (this.optionalArg = v);
   get usage() {
     let bits = [`@value='${this.value}'`];
     if (this.type !== 'text') bits.push(`@type='${this.type}'`);
+    if (this.prefix) bits.push(`@prefix='${this.prefix}'`);
+    if (this.suffix) bits.push(`@suffix='${this.suffix}'`);
     if (this.placeholder) bits.push(`@placeholder='${this.placeholder}'`);
     if (this.invalid) bits.push('@invalid={{true}}');
     if (this.disabled) bits.push('@disabled={{true}}');
@@ -82,6 +90,8 @@ export class InputUsage extends Component {
             @invalid={{this.invalid}}
             @disabled={{this.disabled}}
             @readonly={{this.readonly}}
+            @prefix={{this.prefix}}
+            @suffix={{this.suffix}}
             @helperText={{this.helperText}}
             @errorMessage={{this.errorMessage}}
             @announceErrors={{this.announceErrors}}
@@ -112,6 +122,27 @@ export class InputUsage extends Component {
             />
           </Field>
         </div>
+        {{! the blocks take an icon or a button where the arguments take text }}
+        <div class='pretui-demo-blocks' data-test-input-blocks>
+          <Field @label='Image URL' as |controlId|>
+            <PretuiInput
+              @controlId={{controlId}}
+              @placeholder='Paste image URL…'
+              @disabled={{this.disabled}}
+            >
+              <:prefix>
+                <LinkIcon width='14' height='14' aria-hidden='true' />
+              </:prefix>
+              <:suffix>
+                <Button
+                  @tone='primary'
+                  @appearance='plain'
+                  @disabled={{this.disabled}}
+                >Add</Button>
+              </:suffix>
+            </PretuiInput>
+          </Field>
+        </div>
       </:example>
       <:api as |Args|>
         <Args.Base
@@ -130,6 +161,26 @@ export class InputUsage extends Component {
           @name='value'
           @value={{this.value}}
           @onInput={{this.setValue}}
+        />
+        <Args.String
+          @name='prefix'
+          @value={{this.prefix}}
+          @description='Fixed text before the entry, inside the field, such as $ or https://. A long one is cut from its start.'
+          @onInput={{this.setPrefix}}
+        />
+        <Args.String
+          @name='suffix'
+          @value={{this.suffix}}
+          @description='Fixed text after the entry, inside the field, such as kg or .example.com. A long one is cut from its end.'
+          @onInput={{this.setSuffix}}
+        />
+        <Args.Yield
+          @name='prefix'
+          @description='An icon or a button before the entry, in place of @prefix.'
+        />
+        <Args.Yield
+          @name='suffix'
+          @description="An icon or a button after the entry, in place of @suffix, such as a form's submit."
         />
         <Args.Bool
           @name='invalid'
@@ -201,6 +252,9 @@ export class InputUsage extends Component {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
         gap: var(--boxel-sp-sm);
+        margin-block-start: var(--boxel-sp);
+      }
+      .pretui-demo-blocks {
         margin-block-start: var(--boxel-sp);
       }
       .pretui-demo-readout {

@@ -152,6 +152,9 @@ export async function assertRealmRowParity(
           if ('error' in read) {
             throw new Error(read.error.message);
           }
+          if ('unsupported' in read) {
+            throw new Error(read.unsupported);
+          }
           return read.definition;
         },
       });

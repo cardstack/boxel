@@ -224,6 +224,10 @@ export default class LoaderService extends Service {
     middlewareStack.push(async (req, next) => {
       return (await maybeHandleScopedCSSRequest(req)) || next(req);
     });
+    middlewareStack.push(authorizationMiddleware(this.realm));
+    middlewareStack.push(authErrorEventMiddleware());
+    // Innermost, because the icon server answers 403 for an icon that doesn't
+    // exist, which is no auth error.
     middlewareStack.push(async (req, next) => {
       let response = await next(req);
       if (
@@ -240,9 +244,6 @@ export default class LoaderService extends Service {
       }
       return response;
     });
-
-    middlewareStack.push(authorizationMiddleware(this.realm));
-    middlewareStack.push(authErrorEventMiddleware());
     let fetch = fetcher(
       this.network.countedFetch,
       middlewareStack,

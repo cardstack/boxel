@@ -3,7 +3,8 @@
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
  * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt`, `js_le` and
  * `js_eq`, `js_index` for a computed key, `js_length` for `.length`,
- * `js_spread` for a spread or a `for…of`, the list methods `js_join`,
+ * `js_spread` for a spread or a `for…of`, the type tests `js_typeof` and
+ * `js_is_date`, the list methods `js_join`,
  * `js_flat` and `js_sort`, `js_slice`, `js_includes`, `js_index_of` and the
  * string methods, the number tests and formats, and `js_date` with the date
  * methods.
@@ -56,6 +57,10 @@
  *   which convert `v` to a number first. `js_number_is_nan(v)` and
  *   `js_number_is_finite(v)`: `Number.isNaN` and `Number.isFinite`, which are
  *   false for anything that isn't a number.
+ * - `js_typeof(v)`: `typeof v`. It is "object" for `null`, which may stand for
+ *   an `undefined`, so the translator compares it only with the types neither
+ *   of them has.
+ * - `js_is_date(v)`: `v instanceof Date`, which is true for an invalid date.
  * - `js_neg(v)`, `js_sub(a; b)`, `js_mul(a; b)`, `js_div(a; b)`,
  *   `js_mod(a; b)`: `-v`, `a - b`, `a * b`, `a / b` and `a % b`.
  * - `js_index(v; key)`: `v[key]`, with the key converted as `js_string` does.
@@ -759,6 +764,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   },
   *'js_number_is_finite/1'(_input, value) {
     yield Number.isFinite(value);
+  },
+  *'js_typeof/1'(_input, value) {
+    yield typeof value;
+  },
+  *'js_is_date/1'(_input, value) {
+    yield isDate(value);
   },
   *'js_to_locale_string/1'(_input, value) {
     if (value == null || typeof value === 'string') {

@@ -53,6 +53,14 @@ export class ReasonList {
       span,
     });
   }
+
+  // The reasons another definition is rejected, which this one uses under the
+  // name `at`.
+  addThrough(at: CodeRef, { list }: ReasonList) {
+    for (let { code, at: within = at, module, span } of list) {
+      this.add({ moduleURL: module }, { code, at: within, span });
+    }
+  }
 }
 
 export function contains(outer: Span, inner: Span): boolean {
@@ -125,6 +133,23 @@ function hidesMembers({ reason, span }: Unread, { classes }: ModuleIR) {
   return (
     reason === 'platform-name-not-static' &&
     !classes.some((cls) => contains(cls.span, span))
+  );
+}
+
+// Markers in place of a member that may be a field.
+const FIELD_MARKERS = new Set<UnreadReason>([
+  'field-initializer',
+  'platform-name-not-imported',
+  'compiled-decorator',
+]);
+
+// Whether a class may have a field the parser couldn't read, so that a name it
+// doesn't declare can't be taken for one it lacks.
+export function mayHideField({ ir, cls }: ClassNode): boolean {
+  return ir.unread.some(
+    (marker) =>
+      (FIELD_MARKERS.has(marker.reason) && contains(cls.span, marker.span)) ||
+      (hidesMembers(marker, ir) && !inBaseRealm(ir)),
   );
 }
 

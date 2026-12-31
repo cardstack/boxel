@@ -54,7 +54,8 @@ import { searchPrincipal } from '../../card-operations/policy-query.ts';
 import type { SerializedError } from '../../error.ts';
 import { transientRenderRetriesExhausted } from '../../error.ts';
 import {
-  WRITE_ENQUEUE_GRACE_MS,
+  byDeadline,
+  isUnreadWrite,
   type WriteIndexOutcome,
 } from '../../jobs/indexing.ts';
 import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
@@ -94,6 +95,14 @@ export const MAX_WRITE_WAIT_MS = 50_000;
 // The wait a report on one write takes when the caller names none: the read
 // budget a report on the whole realm waits within.
 export const DEFAULT_WRITE_WAIT_MS = 10_000;
+
+// The part of a report's wait kept for reading the findings on what its
+// writes' indexing rewrote, once the wait on that indexing ends: up to
+// `FINDINGS_SHARE_MS`, and never more than half the wait.
+const FINDINGS_SHARE_MS = 1_000;
+function findingsShareOf(waitMs: number): number {
+  return Math.min(FINDINGS_SHARE_MS, Math.floor(waitMs / 2));
+}
 
 // The most writes one report is on: each one still pending is read again
 // whenever an index job finishes while the report waits.
@@ -355,6 +364,14 @@ function aclRefusal(
 // realm ACL refused (`declined`), every write must be theirs, and the reports
 // keep only what is on paths their policy lets them read, each write counting
 // the findings on what it rewrote that are left out.
+//
+// A wait longer than 0 is the most the report takes, however busy the
+// database is: a read the wait runs out on is given up, and a write whose
+// indexing finished but whose findings weren't read in time is reported
+// `pending`, as one still indexing is, since how it went isn't known yet. The
+// wait on the writes' indexing ends `findingsShareOf(waitMs)` early, so that
+// a write that indexed while another in the list kept indexing still has its
+// findings read.
 async function writeReports(
   touchedBy: string[],
   waitMs: number,
@@ -362,9 +379,18 @@ async function writeReports(
   host: Reads,
   declined: Exclude<CoarseVerdict, string> | undefined,
 ): Promise<{ data: IndexingFinding[]; writes: WriteReport[] } | Refusal> {
+  let deadline = waitMs > 0 ? Date.now() + waitMs : undefined;
+  let withinWait = <T>(work: Promise<T>): Promise<T | undefined> =>
+    deadline === undefined ? work : byDeadline(work, deadline);
+  let indexingWaitMs = waitMs - findingsShareOf(waitMs);
   let outcomes: WriteIndexOutcome[];
   if (declined) {
-    let verdict = await ownWriteOutcomes(touchedBy, waitMs, clearance, host);
+    let verdict = await ownWriteOutcomes(
+      touchedBy,
+      indexingWaitMs,
+      clearance,
+      host,
+    );
     if (verdict === 'not-theirs') {
       return aclRefusal(clearance, declined);
     }
@@ -373,7 +399,7 @@ async function writeReports(
     }
     outcomes = verdict;
   } else {
-    outcomes = await host.writeIndexOutcomes(touchedBy, waitMs);
+    outcomes = await host.writeIndexOutcomes(touchedBy, indexingWaitMs);
   }
   let indexedURLs = [
     ...new Set(
@@ -382,20 +408,38 @@ async function writeReports(
       ),
     ),
   ].sort();
-  let data = await findings(host, indexedURLs);
-  let readable = declined
-    ? await readablePaths(
-        [
-          ...indexedURLs,
-          ...data.map(findingURL),
-          ...data.flatMap(depsOf),
-          ...data.flatMap(errorIdOf),
-        ],
-        clearance,
-        declined,
-        host,
-      )
-    : undefined;
+  let findingsRead = await withinWait(findings(host, indexedURLs));
+  let readable =
+    declined && findingsRead
+      ? await withinWait(
+          readablePaths(
+            [
+              ...indexedURLs,
+              ...findingsRead.map(findingURL),
+              ...findingsRead.flatMap(depsOf),
+              ...findingsRead.flatMap(errorIdOf),
+            ],
+            clearance,
+            declined,
+            host,
+          ),
+        )
+      : undefined;
+  let data: IndexingFinding[] = findingsRead ?? [];
+  if (findingsRead === undefined || (declined && readable === undefined)) {
+    // The wait ran out before how the indexed writes went could be read.
+    outcomes = outcomes.map(
+      (outcome): WriteIndexOutcome =>
+        outcome.kind === 'indexed'
+          ? {
+              kind: 'pending',
+              jobIds: outcome.jobIds,
+              writers: outcome.writers,
+            }
+          : outcome,
+    );
+    data = [];
+  }
   let writes = touchedBy.map((id, index): WriteReport => {
     let outcome = outcomes[index];
     if (outcome.kind !== 'indexed') {
@@ -453,15 +497,22 @@ async function ownWriteOutcomes(
   host: Reads,
 ): Promise<WriteIndexOutcome[] | 'not-theirs' | Refusal> {
   let started = Date.now();
-  let outcomes = await host.writeIndexOutcomes(
-    touchedBy,
-    Math.min(WRITE_ENQUEUE_GRACE_MS, waitMs),
-    { untilQueued: true },
-  );
+  // The whole wait bounds the read, so a slow database read still learns
+  // whose the writes are while time is left; the time a job takes to be
+  // queued is looked for only within its own grace.
+  let outcomes = await host.writeIndexOutcomes(touchedBy, waitMs, {
+    untilQueued: true,
+  });
   let me = clearance.effectiveUser;
+  // A write not read before the wait ran out has no writer to check yet. It
+  // answers `pending` whoever made it, so it tells the caller nothing about
+  // another's write.
   let allTheirs = () =>
     outcomes.every(
-      (outcome) => outcome.kind === 'no-index-pass' || madeOnlyBy(outcome, me),
+      (outcome) =>
+        outcome.kind === 'no-index-pass' ||
+        isUnreadWrite(outcome) ||
+        madeOnlyBy(outcome, me),
     );
   if (!allTheirs()) {
     return 'not-theirs';
@@ -470,12 +521,20 @@ async function ownWriteOutcomes(
     return outcomes;
   }
   let { seal } = clearance;
-  if (seal) {
+  if (
+    seal &&
+    outcomes.some(
+      (outcome) => outcome.kind !== 'no-index-pass' && !isUnreadWrite(outcome),
+    )
+  ) {
     return workRefusal(clearance, { code: 'archived' }, seal.message);
   }
   let left = waitMs - (Date.now() - started);
+  // A write not read yet is left out: whose it is isn't known, and a caller
+  // can't make the realm wait on another's write.
   let pending = touchedBy.filter(
-    (_id, index) => outcomes[index].kind === 'pending',
+    (_id, index) =>
+      outcomes[index].kind === 'pending' && !isUnreadWrite(outcomes[index]),
   );
   if (pending.length > 0 && left > 0) {
     let again = await host.writeIndexOutcomes(pending, left);

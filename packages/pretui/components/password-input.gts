@@ -186,6 +186,7 @@ export class PasswordInput extends Component<PasswordInputSignature> {
         @value={{@value}}
         @placeholder={{@placeholder}}
         @disabled={{this.disabled}}
+        @field={{field}}
         @required={{this.required}}
         @autocomplete={{this.autocomplete}}
         @hasEnd={{this.revealable}}
@@ -244,24 +245,24 @@ export class PasswordInput extends Component<PasswordInputSignature> {
            corner less that inset, so the button and its ring sit concentric
            in the field */
         .pretui-reveal {
-          --_inset: calc((var(--_pretui-field-h) - 1.25rem) / 2);
           /* the button sits inside the field, so it doesn't take the height
              of a LayoutControl row the field is in */
           --pretui-row-h: initial;
-          --pretui-button-h: 1.25rem;
+          --pretui-button-h: var(--_pretui-field-end-h);
           --pretui-button-radius: max(
             0rem,
-            calc(var(--_pretui-field-radius) - var(--_inset))
+            calc(var(--_pretui-field-radius) - var(--_pretui-field-end-inset))
           );
           position: absolute;
-          top: var(--_inset);
-          inset-inline-end: var(--_inset);
+          top: var(--_pretui-field-end-inset);
+          inset-inline-end: var(--_pretui-field-end-inset);
         }
-        /* a 24px target around the 20px button (WCAG 2.5.8) */
+        /* a 24px target around the button (WCAG 2.5.8), measured from inside
+           its 1px border */
         .pretui-reveal::before {
           content: '';
           position: absolute;
-          inset: -0.125rem;
+          inset: calc((var(--_pretui-field-end-h) - 1.5rem) / 2 - 1px);
         }
         /* the kit's 2px --ring, drawn inside so it stays clear of the
            field's edge; host's and the secure origin's global button focus

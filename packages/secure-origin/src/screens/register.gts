@@ -18,10 +18,6 @@ import AuthButton from '../components/auth-button.gts';
 import AuthFormField from '../components/auth-form-field.gts';
 import AuthHeading from '../components/auth-heading.gts';
 import { Input } from '@cardstack/pretui/components/input';
-import {
-  InputGroup,
-  type InputGroupState,
-} from '@cardstack/pretui/components/input-group';
 import { focusWhen } from '@cardstack/pretui/focus';
 
 interface RegisterFormSignature {
@@ -37,7 +33,6 @@ interface RegisterFormSignature {
     nameError?: string;
     emailError?: string;
     usernameError?: string;
-    usernameState: InputGroupState;
     // Shows "name available" under the username.
     usernameAvailable?: boolean;
     formError?: string;
@@ -60,12 +55,11 @@ interface RegisterFormSignature {
   Blocks: { default: [] };
 }
 
+// A constant, since template-lint reads a literal '@' as a mistyped argument.
+const USERNAME_PREFIX = '@';
+
 function isInvalid(error: string | undefined): boolean {
   return Boolean(error);
-}
-
-function ariaInvalid(state: InputGroupState): 'true' | undefined {
-  return state === 'invalid' ? 'true' : undefined;
 }
 
 export const RegisterForm: TemplateOnlyComponent<RegisterFormSignature> =
@@ -123,45 +117,27 @@ export const RegisterForm: TemplateOnlyComponent<RegisterFormSignature> =
             {{on 'blur' @onEmailBlur}}
           />
         </AuthFormField>
-        {{! The group's input takes the field's control id, so the label is a
-            label for it, which a password manager reads to know the field
-            holds the username. }}
         <AuthFormField
           @label='Username'
           data-test-secure-field='username'
           as |labelId controlId|
         >
-          <InputGroup
-            data-test-username-field
+          <Input
             @controlId={{controlId}}
-            @state={{@usernameState}}
+            aria-labelledby={{labelId}}
+            data-test-username-field
+            name='username'
+            autocomplete='username'
+            @prefix={{USERNAME_PREFIX}}
+            @suffix={{@serverName}}
+            @invalid={{isInvalid @usernameError}}
+            @value={{@username}}
+            placeholder='Your username'
             @errorMessage={{@usernameError}}
-          >
-            <:before as |Accessories|>
-              <Accessories.Text class='username-prefix'>@</Accessories.Text>
-            </:before>
-            <:default as |Controls _accessories group|>
-              <Controls.Input
-                id={{group.elementId}}
-                name='username'
-                autocomplete='username'
-                aria-labelledby={{labelId}}
-                aria-invalid={{ariaInvalid @usernameState}}
-                aria-describedby={{group.errorMessageId}}
-                aria-errormessage={{group.errorMessageId}}
-                @placeholder='Your username'
-                @value={{@username}}
-                @onInput={{@onUsernameInput}}
-                @onBlur={{@onUsernameBlur}}
-              />
-            </:default>
-            <:after as |Accessories|>
-              <Accessories.Text
-                data-input-group-suffix
-                data-test-input-group-suffix
-              >{{@serverName}}</Accessories.Text>
-            </:after>
-          </InputGroup>
+            @announceErrors={{true}}
+            @onInput={{@onUsernameInput}}
+            {{on 'blur' @onUsernameBlur}}
+          />
           {{#if @usernameAvailable}}
             <Cue
               @tone='success'
@@ -223,9 +199,6 @@ export const RegisterForm: TemplateOnlyComponent<RegisterFormSignature> =
         align-items: center;
         gap: var(--boxel-sp-sm);
         color: var(--muted-foreground);
-      }
-      .username-prefix {
-        padding-right: 0;
       }
       .error-message {
         color: var(--destructive-ink);

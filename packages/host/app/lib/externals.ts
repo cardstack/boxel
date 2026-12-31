@@ -65,6 +65,7 @@ import * as boxelUiModifiers from '@cardstack/boxel-ui/modifiers';
 import * as runtime from '@cardstack/runtime-common';
 import type { VirtualNetwork } from '@cardstack/runtime-common';
 import * as automationCronRule from '@cardstack/runtime-common/automation-cron-rule';
+import { MAPPED_PACKAGE_PREFIXES } from '@cardstack/runtime-common/host-package-names';
 import {
   PACKAGES_FAKE_ORIGIN,
   fallbackShim,
@@ -137,10 +138,12 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
   // Registered as a package namespace rather than a realm: the content behind
   // it is this bundle's own, so carrying a Host package's name is correct.
   // `addRealmMapping` refuses those names precisely so a realm cannot.
-  virtualNetwork.addPackageMapping(
-    '@cardstack/boxel-ui/',
-    `${PACKAGES_FAKE_ORIGIN}@cardstack/boxel-ui/`,
-  );
+  for (let prefix of MAPPED_PACKAGE_PREFIXES) {
+    virtualNetwork.addPackageMapping(
+      prefix,
+      `${PACKAGES_FAKE_ORIGIN}${prefix}`,
+    );
+  }
   virtualNetwork.shimModule('@glimmer/component', glimmerComponent);
   virtualNetwork.shimModule('@glimmer/tracking', glimmerTracking);
   virtualNetwork.shimModule('@glimmer/validator', glimmerValidator);

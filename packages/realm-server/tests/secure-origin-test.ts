@@ -705,7 +705,6 @@ module(basename(import.meta.filename), function () {
         'reset-password.gts',
         'reset-link.ts',
         'new-password-fields.gts',
-        'input-group.gts',
         'matrix.js',
       ]) {
         assert.ok(

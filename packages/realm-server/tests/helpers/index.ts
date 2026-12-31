@@ -632,7 +632,7 @@ export function makeTestReconciler(
     history?: RealmHistory;
   },
 ): RealmRegistryReconciler {
-  let reconciler = new RealmRegistryReconciler({
+  let reconciler: RealmRegistryReconciler = new RealmRegistryReconciler({
     dbAdapter,
     prepareRealmFromRow: (row: RealmRegistryRow) => {
       if (!dynamicMountDeps) {
@@ -668,6 +668,13 @@ export function makeTestReconciler(
             ...(publishedMount.publishedFrom
               ? { publishedFrom: publishedMount.publishedFrom }
               : {}),
+          }),
+          // As the production server gives every realm it mounts.
+          policyWriteAuditor: createPolicyWriteAuditor({
+            dbAdapter,
+            realmFor: (url: URL) =>
+              findRealm(url, { realms, reconciler, dbAdapter }),
+            virtualNetwork: dynamicMountDeps.virtualNetwork,
           }),
           ...(dynamicMountDeps.history
             ? { history: dynamicMountDeps.history }

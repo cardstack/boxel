@@ -15,11 +15,10 @@ import ColorField from '@cardstack/base/color';
 import { Tag } from './tag';
 import { User } from './user';
 import { BoxelSelect } from '@cardstack/boxel-ui/components';
-import { RadioInput } from '@cardstack/boxel-ui/components';
+import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
-import { fn } from '@ember/helper';
 import ChevronsUp from '@cardstack/boxel-icons/chevrons-up';
 import ChevronUp from '@cardstack/boxel-icons/chevron-up';
 import ChevronsDown from '@cardstack/boxel-icons/chevrons-down';
@@ -439,37 +438,30 @@ export class FittedTask extends Component<typeof Task> {
 class EditPriority extends Component<typeof TaskPriority> {
   @tracked label = this.args.model.label;
 
-  get priorities() {
-    return TaskPriority.values;
-  }
+  options = TaskPriority.values.map(({ label }) => ({ value: label, label }));
 
   get selectedPriority() {
-    return this.priorities?.find((priority) => {
+    return TaskPriority.values.find((priority) => {
       return priority.label === this.label;
     });
   }
 
-  @action handlePriorityChange(priority: TaskPriority): void {
-    this.label = priority.label;
+  @action handlePriorityChange(label: string): void {
+    this.label = label;
     this.args.model.label = this.selectedPriority?.label;
     this.args.model.index = this.selectedPriority?.index;
   }
 
   <template>
     <div class='priority-field'>
-      <RadioInput
-        @groupDescription='Select Task Priority'
-        @items={{this.priorities}}
-        @checkedId={{this.selectedPriority.label}}
+      <RadioGroup
+        @label='Select Task Priority'
         @orientation='horizontal'
-        @spacing='default'
-        @keyName='label'
-        as |item|
-      >
-        <item.component @onChange={{fn this.handlePriorityChange item.data}}>
-          {{item.data.label}}
-        </item.component>
-      </RadioInput>
+        @variant='outlined'
+        @options={{this.options}}
+        @value={{this.selectedPriority.label}}
+        @onValueChange={{this.handlePriorityChange}}
+      />
     </div>
   </template>
 }

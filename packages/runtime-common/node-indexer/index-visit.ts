@@ -1,6 +1,7 @@
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { computeContentHash } from '../content-hash.ts';
 import type {
+  RejectCode,
   ResolvedDefinition,
   ResolverContext,
 } from '../definition-resolver/types.ts';
@@ -55,6 +56,9 @@ export type DefinitionRead = { built: boolean } & (
   // The definition can't be built. `error` names the modules it depends on in
   // its `deps`, so that mending one indexes the card again.
   | { error: SerializedError }
+  // Node can't tell what the type is, though a tab may: no realm on this
+  // server holds its module.
+  | { unsupported: RejectCode }
 );
 
 // Where a Node index visit reads definitions and modules, as the indexing
@@ -489,7 +493,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   // else from the definition, so it isn't one the visit used.
   async #kindOf(codeRef: CodeRef): Promise<DefinitionKind> {
     let read = await this.#readDefinition(codeRef);
-    return 'error' in read || read.definition.type === 'field-def'
+    return !('definition' in read) || read.definition.type === 'field-def'
       ? (await this.#lookupDefinition(codeRef)).type
       : read.definition.type;
   }
@@ -499,22 +503,20 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     let definition = await this.#definitionOf(codeRef);
     if (definition.translation.status === 'rejected') {
       let { reasons } = definition.translation;
-      let codes = [...new Set(reasons.map(({ code }) => code))];
-      throw new DefinitionUnsupportedError(
-        `the Node indexer cannot index cards that use ${internalKeyOf(definition.codeRef)}: ${codes.join(', ')}`,
-        codes,
-      );
+      throw unsupported(definition.codeRef, [
+        ...new Set(reasons.map(({ code }) => code)),
+      ]);
     }
     return definition;
   }
 
   async #definitionOf(codeRef: CodeRef): Promise<ResolvedDefinition> {
     let read = await this.#readDefinition(codeRef);
-    let usedRef = 'error' in read ? codeRef : read.definition.codeRef;
+    let usedRef = 'definition' in read ? read.definition.codeRef : codeRef;
     // A type its module doesn't export has no verdict of its own. The one on
     // the definition that names it vouches for it, but not for what it extends.
     let vouching =
-      'type' in usedRef && !('error' in read)
+      'type' in usedRef && 'definition' in read
         ? [usedRef, ...read.definition.extends]
         : [usedRef];
     for (let ref of vouching) {
@@ -525,6 +527,9 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     }
     if ('error' in read) {
       throw new DefinitionUnavailableError(read.error);
+    }
+    if ('unsupported' in read) {
+      throw unsupported(codeRef, [read.unsupported]);
     }
     return read.definition;
   }
@@ -565,6 +570,13 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       typeof error === 'object' && error !== null && this.#failures.has(error)
     );
   }
+}
+
+function unsupported(codeRef: CodeRef, codes: RejectCode[]) {
+  return new DefinitionUnsupportedError(
+    `the Node indexer cannot index cards that use ${internalKeyOf(codeRef)}: ${codes.join(', ')}`,
+    codes,
+  );
 }
 
 function isTimeout(error: unknown): error is EvaluationTimeoutError {

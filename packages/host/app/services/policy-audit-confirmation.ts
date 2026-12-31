@@ -16,6 +16,11 @@ export const CONFIRMED_LIST_REUSE_MS = 60_000;
 // makes, and is sent again carrying it only once the person confirms in the
 // modal this service drives.
 //
+// It also asks a workspace's direct writer to allow what the workspace's
+// policy holds back: openings that a policy whose rules its code computes came
+// to make without a save, which the realm keeps from people who aren't signed
+// in until one of its direct writers allows them (`held`).
+//
 // One question is open at a time: a save that runs while the modal is up
 // waits on the same answer. A declined list is asked about again the next
 // time a save is refused for it. Where no modal is mounted to ask with (a
@@ -23,6 +28,9 @@ export const CONFIRMED_LIST_REUSE_MS = 60_000;
 // at once and the save reports the refusal.
 export default class PolicyAuditConfirmationService extends Service {
   @tracked pending: PolicyShareAudit | undefined;
+  // Whether the open question is about openings the policy holds back,
+  // rather than a save.
+  @tracked pendingHeld = false;
 
   #answer: Promise<boolean> | undefined;
   #resolve: ((confirmed: boolean) => void) | undefined;
@@ -40,9 +48,13 @@ export default class PolicyAuditConfirmationService extends Service {
     };
   }
 
-  confirm(audit: PolicyShareAudit): Promise<boolean> {
+  confirm(
+    audit: PolicyShareAudit,
+    { held = false }: { held?: boolean } = {},
+  ): Promise<boolean> {
     let confirmedAt = this.#confirmed.get(audit.confirmation);
     if (
+      !held &&
       confirmedAt !== undefined &&
       Date.now() - confirmedAt < CONFIRMED_LIST_REUSE_MS
     ) {
@@ -51,12 +63,17 @@ export default class PolicyAuditConfirmationService extends Service {
     if (this.#askers === 0) {
       return Promise.resolve(false);
     }
-    if (this.pending?.confirmation === audit.confirmation && this.#answer) {
+    if (
+      this.pending?.confirmation === audit.confirmation &&
+      this.pendingHeld === held &&
+      this.#answer
+    ) {
       return this.#answer;
     }
     // A different list supersedes the one on screen, which is left unsaved.
     this.#resolve?.(false);
     this.pending = audit;
+    this.pendingHeld = held;
     this.#answer = new Promise<boolean>((resolve) => {
       this.#resolve = resolve;
     });
@@ -68,11 +85,14 @@ export default class PolicyAuditConfirmationService extends Service {
     if (!audit) {
       return;
     }
-    if (confirmed) {
+    // Only a save's answer is reused: allowing what the policy holds back
+    // confirms no save, so a later save is still asked about.
+    if (confirmed && !this.pendingHeld) {
       this.#confirmed.set(audit.confirmation, Date.now());
     }
     let resolve = this.#resolve;
     this.pending = undefined;
+    this.pendingHeld = false;
     this.#answer = undefined;
     this.#resolve = undefined;
     resolve?.(confirmed);

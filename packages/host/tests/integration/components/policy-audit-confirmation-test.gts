@@ -185,6 +185,32 @@ module('Integration | policy audit confirmation', function (hooks) {
     );
   });
 
+  test('allowing what a policy holds back confirms no save with the same list', async function (assert) {
+    let writes = mountRefusingRealm();
+    await renderModal();
+    let confirmation = getService('policy-audit-confirmation');
+    let allowing = confirmation.confirm(audit, { held: true });
+    await waitFor('[data-test-policy-audit-modal]');
+    await click('[data-test-policy-audit-confirm]');
+    assert.true(await allowing);
+
+    let saving = getService('card-service').saveSource(
+      new URL(POLICY_URL),
+      '{}',
+      'editor',
+    );
+    await waitFor('[data-test-policy-audit-modal]');
+    assert
+      .dom('[data-test-policy-audit-modal]')
+      .exists('the save is asked about on its own');
+    await click('[data-test-policy-audit-confirm]');
+    assert.strictEqual((await saving).status, 204);
+    assert.deepEqual(
+      writes.map((write) => write.confirmation),
+      [null, audit.confirmation],
+    );
+  });
+
   test('with nothing mounted to ask with, a refused save reports the refusal at once', async function (assert) {
     let writes = mountRefusingRealm();
     await assert.rejects(

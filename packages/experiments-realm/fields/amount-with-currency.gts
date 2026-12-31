@@ -8,8 +8,7 @@ import { FieldDef, field, contains } from '@cardstack/base/card-api';
 import { Component } from '@cardstack/base/card-api';
 import { CurrencyField } from './currency';
 import { action } from '@ember/object';
-import { BoxelInputGroup } from '@cardstack/boxel-ui/components';
-import { guidFor } from '@ember/object/internals';
+import { Input } from '@cardstack/pretui/components/input';
 
 class View extends Component<typeof AmountWithCurrency> {
   get formatNumberWithSeparator() {
@@ -29,10 +28,6 @@ class View extends Component<typeof AmountWithCurrency> {
 }
 
 class Edit extends Component<typeof AmountWithCurrency> {
-  get id() {
-    return guidFor(this);
-  }
-
   @action
   setAmount(val: number | null | undefined) {
     let newModel = new AmountWithCurrency();
@@ -60,60 +55,42 @@ class Edit extends Component<typeof AmountWithCurrency> {
   }
 
   <template>
-    <BoxelInputGroup
-      @id={{this.id}}
-      @placeholder='0.00'
-      @value={{this.textInputValidator.asString}}
-      @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
-      @errorMessage={{this.textInputValidator.errorMessage}}
-      @onInput={{this.textInputValidator.onInput}}
-      @autocomplete='off'
-      @inputmode='decimal'
-      class='input-selectable-currency-amount'
-    >
-      <:before as |Accessories|>
-        <Accessories.Text>{{@model.currency.symbol}}</Accessories.Text>
-      </:before>
-      <:after>
-        <div class='input-selectable-currency'>
-          <@fields.currency />
-        </div>
-      </:after>
-    </BoxelInputGroup>
+    <div class='amount-row'>
+      <div class='amount-input'>
+        <Input
+          @prefix={{@model.currency.symbol}}
+          @value={{this.textInputValidator.asString}}
+          @placeholder='0.00'
+          @invalid={{this.textInputValidator.isInvalid}}
+          @errorMessage={{this.textInputValidator.errorMessage}}
+          @announceErrors={{true}}
+          @onInput={{this.textInputValidator.onInput}}
+          autocomplete='off'
+          inputmode='decimal'
+          aria-label='Amount'
+        />
+      </div>
+      <div class='currency-select'>
+        <@fields.currency />
+      </div>
+    </div>
     <style scoped>
-      .input-selectable-currency-amount {
-        position: relative;
-        width: 100%;
-      }
+      .amount-row {
+        /* the currency picker's height and type size */
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+        --pretui-field-message-font-size: var(--boxel-font-size-xs);
 
-      .input-selectable-currency-amount__select[aria-disabled='true'] {
-        opacity: 0.5;
+        display: flex;
+        align-items: flex-start;
+        gap: var(--boxel-sp-xs);
       }
-
-      .input-selectable-currency-amount__dropdown-item {
-        white-space: nowrap;
+      .amount-input {
+        flex: 1;
+        min-width: 0;
       }
-
-      .input-selectable-currency-amount__dropdown
-        :deep(.ember-power-select-options[role='listbox']) {
-        max-height: 18em;
-      }
-
-      .input-selectable-currency > div {
-        height: 100%;
-      }
-
-      :deep(.currency-field-edit) {
-        min-width: 100px;
-        height: 100%;
-        font-size: var(--boxel-font-size-sm);
-      }
-
-      .boxel-selectable-currency-icon__icon {
-        margin-right: var(--boxel-sp-xxxs);
-        vertical-align: bottom;
-        width: var(--boxel-icon-sm);
-        height: var(--boxel-icon-sm);
+      .currency-select {
+        min-width: 6.25rem;
       }
     </style>
   </template>

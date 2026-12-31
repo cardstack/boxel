@@ -1,5 +1,6 @@
 import type { SerializedError } from '../error.ts';
 import type { BrokenLinkSummary, Diagnostics } from '../index.ts';
+import { isBundledModule } from '../node-indexer/bundled-modules.ts';
 import type { LinkCheck } from './linked-card-reader.ts';
 import {
   isPrefixForm,
@@ -953,8 +954,10 @@ function hasValue(object: Record<string, unknown>, key: string): boolean {
 // when it is outside the card's schema and the Node render edge holds it, or
 // when no definition the card reaches imports it. A card or file dep on one
 // side only is a mismatch, and so is a schema module, which the modules of
-// the browser's own `types` always are. One way, the Node deps need only
-// cover the browser's.
+// the browser's own `types` always are, down to the first the host bundles.
+// Neither side follows that one to what it extends, so a later one is there for
+// another reason, such as a realm module's own import of `field`. One way, the
+// Node deps need only cover the browser's.
 function compareDeps(
   browser: { deps: string[]; types?: string[] | null },
   node: { deps: string[] } & NodeIndexResultFacts,
@@ -965,8 +968,12 @@ function compareDeps(
   let nodeDeps = new Set(node.deps);
   let browserSet = new Set(browser.deps);
   let renderEdge = new Set(node.renderEdgeModules ?? []);
+  let ownModules = (browser.types ?? []).map((type) =>
+    type.slice(0, type.lastIndexOf('/')),
+  );
+  let firstBundled = ownModules.findIndex(isBundledModule);
   let typeModules = new Set(
-    (browser.types ?? []).map((type) => type.slice(0, type.lastIndexOf('/'))),
+    firstBundled === -1 ? ownModules : ownModules.slice(0, firstBundled + 1),
   );
   for (let dep of [...browserSet].sort()) {
     if (nodeDeps.has(dep)) {

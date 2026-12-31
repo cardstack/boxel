@@ -205,14 +205,17 @@ const FILES: Record<string, string> = {
         computeVia: bxl(jq\`.all[0]\`),
       });
     }
+    // The parser can't read \`target\`, so nothing is known about it.
+    export class Hiding extends CardDef { @field target = makeField(); }
     export class LeftOut extends CardDef {
       static displayName = "Left out";
+      @field hiding = linksTo(() => Hiding);
       @field latest = linksTo(TargetCard, {
         searchable: true,
-        computeVia: bxl(jq\`.nothing.target\`),
+        computeVia: bxl(jq\`.hiding.target\`),
       });
       @field money = contains(Money, {
-        computeVia: bxl(jq\`{ t: .nothing.target }\`, { as: Money }),
+        computeVia: bxl(jq\`{ t: .hiding.target }\`, { as: Money }),
       });
     }
   `,

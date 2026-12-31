@@ -51,7 +51,102 @@ class UnnamedBooking extends GroupBooking {}
 
 const BOOKING_TYPES = [Booking, GroupBooking, UnnamedBooking];
 
+// A value of each kind a field can hold, and a card that omits the field.
+const VALUES_BY_TYPE: Record<string, unknown>[] = [
+  ...[
+    'text',
+    '',
+    5,
+    0,
+    NaN,
+    10n,
+    true,
+    false,
+    new Date('2026-12-21T09:00:00Z'),
+    new Date('soon'),
+    '2026-12-21T09:00:00.000Z',
+    ['text'],
+    [],
+    { name: 'Example Co' },
+    null,
+  ].map((v) => ({ v })),
+  {},
+];
+
 const translates: Record<string, Translates> = {
+  'a test for a date': {
+    source: 'function() { return this.v instanceof Date; }',
+    bxl: 'js_is_date(.v)',
+    inputs: VALUES_BY_TYPE,
+  },
+  'a test for anything but a date': {
+    source:
+      "function() { return !(this.v instanceof Date) ? 'other' : 'date'; }",
+    bxl: 'if (js_is_date(.v) | not) then "other" else "date" end',
+    inputs: VALUES_BY_TYPE,
+  },
+  'a typeof test for text': {
+    source: "function() { return typeof this.v === 'string'; }",
+    bxl: '(js_typeof(.v) == "string")',
+    inputs: VALUES_BY_TYPE,
+  },
+  'a typeof test for a number': {
+    source: "function() { return typeof this.v === 'number'; }",
+    bxl: '(js_typeof(.v) == "number")',
+    inputs: VALUES_BY_TYPE,
+  },
+  'a typeof test for a boolean, with the type first': {
+    source: "function() { return 'boolean' === typeof this.v; }",
+    bxl: '(js_typeof(.v) == "boolean")',
+    inputs: VALUES_BY_TYPE,
+  },
+  'a typeof test for a bigint': {
+    source: "function() { return typeof this.v === 'bigint'; }",
+    bxl: '(js_typeof(.v) == "bigint")',
+    inputs: VALUES_BY_TYPE,
+  },
+  'typeof tests with !==, in either order': {
+    source:
+      "function() { return [typeof this.v !== 'string', 'number' !== typeof (this.v as any), typeof this.v !== `boolean`, 'bigint' !== typeof this.v]; }",
+    bxl: '[(js_typeof(.v) != "string"), (js_typeof(.v) != "number"), (js_typeof(.v) != "boolean"), (js_typeof(.v) != "bigint")]',
+    inputs: VALUES_BY_TYPE,
+  },
+  'type tests of an empty link, a converted value and an unset variable': {
+    source:
+      "function() { let unset; return [typeof this.link?.v === 'string', this.link?.v instanceof Date, new Date(this.v) instanceof Date, typeof (this.n * 2) === 'number', typeof `${this.n}` === 'string', typeof unset === 'string', unset instanceof Date]; }",
+    bxl: 'null as $unset | [(js_typeof(.link.v) == "string"), js_is_date(.link.v), js_is_date(js_date(.v)), (js_typeof(js_mul(.n; 2)) == "number"), (js_typeof("\\(js_string(.n))") == "string"), (js_typeof($unset) == "string"), js_is_date($unset)]',
+    inputs: [
+      { link: { v: 'a' }, v: 'soon', n: 2 },
+      { link: { v: new Date(0) }, v: '2026-12-21', n: '3' },
+      { link: null, v: null, n: null },
+      {},
+    ],
+  },
+  'a date or the text of one': {
+    source: `function() {
+      const d = this.v;
+      if (!d) return '';
+      if (typeof d === 'string') return d.slice(0, 10);
+      return d instanceof Date ? d.toISOString() : 'Unknown';
+    }`,
+    bxl: '.v as $d | if (js_truthy($d) | not) then "" else if (js_typeof($d) == "string") then js_slice($d; 0; 10) else if js_is_date($d) then js_to_iso_string($d) else "Unknown" end end end',
+    // `toISOString` throws for an invalid date.
+    inputs: VALUES_BY_TYPE.filter(
+      ({ v }) => !(v instanceof Date && Number.isNaN(v.getTime())),
+    ),
+  },
+  'the numbers in a list': {
+    source:
+      "function() { return (this.xs ?? []).filter((x): x is number => typeof x === 'number').map((x) => x * 2); }",
+    bxl: '[[(if .xs == null then [] else .xs end)[] as $x | if (js_typeof($x) == "number") then $x else empty end][] as $x_2 | js_mul($x_2; 2)]',
+    inputs: [{ xs: [1, '2', null, 3n, new Date(0), 4.5] }, { xs: null }, {}],
+  },
+  'a try around type tests, which cannot throw': {
+    source:
+      "function() { try { return this.v instanceof Date || typeof this.v === 'number'; } catch { return 0; } }",
+    bxl: '(js_is_date(.v) or (js_typeof(.v) == "number"))',
+    inputs: VALUES_BY_TYPE,
+  },
   'a field pick': {
     source: `function(this: Widget) {
       return this.name;
@@ -2238,7 +2333,7 @@ const rejects: Record<
     at: 'this.notes !== undefined',
   },
   'unsupported-operator': {
-    source: "function() { return typeof this.value === 'string'; }",
+    source: "function() { return typeof this.value === 'object'; }",
     at: 'typeof this.value',
   },
   'new-expression': {
@@ -2615,6 +2710,27 @@ interface TranslatesHelpers {
 }
 
 const translatesHelpers: Record<string, TranslatesHelpers> = {
+  'a helper that tests a type, called without the value too': {
+    modules: {
+      card: `const TEXT = 'string';
+        const isText = (value?: unknown) => typeof value === TEXT;
+        const isDate = (value?: unknown) => value instanceof Date;`,
+    },
+    source:
+      'function () { return [isText(this.a), isText(), isDate(this.a), isDate()]; }',
+    bxl: '[helper_isText(.a), helper_isText(null), helper_isDate(.a), helper_isDate(null)]',
+    helpers: {
+      helper_isText: {
+        from: 'card isText',
+        bxl: 'def helper_isText($value): (js_typeof($value) == "string");',
+      },
+      helper_isDate: {
+        from: 'card isDate',
+        bxl: 'def helper_isDate($value): js_is_date($value);',
+      },
+    },
+    inputs: [{ a: 'text' }, { a: new Date(0) }, { a: 5 }, { a: null }, {}],
+  },
   'a helper in the same module': {
     modules: {
       card: `function netOf(amount: number, pct: number) {
@@ -3546,6 +3662,30 @@ const rejectsHelpers: Record<
   string,
   { modules: Modules; source: string; reasons: string[][] }
 > = {
+  'instanceof a class named Date that the module declares or imports': {
+    modules: {
+      card: "import { Date } from './dates';",
+      dates: 'export class Date {}',
+    },
+    source: 'function () { return this.a instanceof Date; }',
+    reasons: [
+      ['unsupported-operator', 'this.a instanceof Date'],
+      ['free-variable', 'Date'],
+    ],
+  },
+  'an enum or a namespace named as a JavaScript global': {
+    modules: {
+      card: 'export enum Date { Due } namespace Math { export const zero = 0; }',
+    },
+    source:
+      'function () { return [this.a instanceof Date, new Date(this.a), Math.round(this.b)]; }',
+    reasons: [
+      ['unsupported-operator', 'this.a instanceof Date'],
+      ['free-variable', 'Date'],
+      ['new-expression', 'new Date(this.a)'],
+      ['helper-call', 'Math.round(this.b)'],
+    ],
+  },
   "the realm's info": {
     modules: {
       card: `import { realmInfo, realmURL } from '@cardstack/base/card-api';
@@ -4351,6 +4491,42 @@ const differsWhenEmpty: Record<
     input: { paid: false },
     kinds: ['date'],
   },
+  'a date in a branch that tests for text': {
+    source:
+      "function () { return typeof this.due === 'string' ? new Date(this.due).getTime() : 0; }",
+    input: {},
+    kinds: [],
+  },
+  'a sum after a return that tests for a number': {
+    source:
+      "function () { if ('number' !== typeof this.price) { return 0; } return this.price + 1; }",
+    input: {},
+    kinds: [],
+  },
+  'a sum where a type test failed': {
+    source:
+      "function () { return typeof this.price === 'string' ? 0 : this.price + 1; }",
+    input: {},
+    kinds: ['number'],
+  },
+  'a sum where a test for a date passed': {
+    source:
+      'function () { return this.due instanceof Date ? this.due - 1 : 0; }',
+    input: {},
+    kinds: [],
+  },
+  'a sum where a test for a date failed': {
+    source:
+      'function () { return this.due instanceof Date ? 0 : this.due - 1; }',
+    input: {},
+    kinds: ['number'],
+  },
+  'a product whose type is tested': {
+    source:
+      "function () { return typeof (this.price * this.count) === 'number'; }",
+    input: { price: 2 },
+    kinds: [],
+  },
   'a sum': {
     source: 'function () { return this.price + this.tax; }',
     input: { price: 2 },
@@ -5112,6 +5288,30 @@ tests['two export * of one name give the last'] = async (assert) => {
       Object.values(result.helpers).map(({ defined }) => defined),
     [{ module: `${REALM}b`, name: 'helper_fmt' }],
   );
+};
+
+// `cardOf` copies its input, and a copy of a card isn't one.
+tests['a type test of a card the field links to'] = async (assert) => {
+  let linked = Object.assign(new Booking(), { name: 'Example Co' });
+  for (let test of [
+    'this.v instanceof Date',
+    "typeof this.v === 'string'",
+    "typeof this.v !== 'number'",
+  ]) {
+    let source = `function () { return ${test}; }`;
+    let result = translateComputeVia(source);
+    if (result.status !== 'translated') {
+      assert.ok(false, `${test} was rejected`);
+      continue;
+    }
+    let formula = result.formula.source;
+    let card = Object.assign(new Booking(), { v: linked });
+    assert.strictEqual(
+      bxl(jq(Object.assign([formula], { raw: [formula] }))).call(card),
+      new Function(`return (${source});`)().call(card),
+      test,
+    );
+  }
 };
 
 tests['reads a helper below a template at its place in the authored source'] =
@@ -6594,6 +6794,58 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
   "a type name through an arrow function's this, which is not the card": {
     source: '() => this.constructor.displayName',
     reasons: [['this-escape', 'this.constructor']],
+  },
+  'a typeof test that undefined and null answer differently': {
+    source:
+      "function() { return [typeof this.a === 'undefined', 'object' !== typeof this.b]; }",
+    reasons: [
+      ['unsupported-operator', 'typeof this.a'],
+      ['unsupported-operator', 'typeof this.b'],
+    ],
+  },
+  'typeof used as a value': {
+    source:
+      "function() { const type = typeof this.a; switch (typeof this.b) { case 'string': return type; } return typeof this.c === typeof this.d; }",
+    reasons: [
+      ['unsupported-operator', 'typeof this.a'],
+      ['unsupported-operator', 'typeof this.b'],
+      ['equality-without-literal', 'typeof this.c === typeof this.d'],
+      ['unsupported-operator', 'typeof this.c'],
+      ['unsupported-operator', 'typeof this.d'],
+    ],
+  },
+  'a typeof test for a type no field holds, or with ==': {
+    source:
+      "function() { return [typeof this.a === 'function', typeof this.b === 'date', typeof this.c == 'string']; }",
+    reasons: [
+      ['unsupported-operator', 'typeof this.a'],
+      ['unsupported-operator', 'typeof this.b'],
+      ['loose-equality', "typeof this.c == 'string'"],
+      ['unsupported-operator', 'typeof this.c'],
+    ],
+  },
+  'a type test of something the translator rejects': {
+    source:
+      "function() { return [typeof find(this.a) === 'string', this instanceof Date]; }",
+    reasons: [
+      ['helper-call', 'find(this.a)'],
+      ['this-escape', 'this'],
+    ],
+  },
+  'instanceof any other class': {
+    source:
+      'function() { return [this.a instanceof Array, this.b instanceof Money]; }',
+    reasons: [
+      ['unsupported-operator', 'this.a instanceof Array'],
+      ['unsupported-builtin', 'Array'],
+      ['unsupported-operator', 'this.b instanceof Money'],
+      ['free-variable', 'Money'],
+    ],
+  },
+  'instanceof a Date the body declares': {
+    source:
+      'function() { const Date = this.type; return this.a instanceof Date; }',
+    reasons: [['unsupported-operator', 'this.a instanceof Date']],
   },
   'unary plus, which refuses a bigint where Number() converts one': {
     source: 'function() { return +this.a; }',
