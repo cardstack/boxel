@@ -1,3 +1,4 @@
+import type { CaptureManifest } from './capture-spec.ts';
 import type { DBAdapter } from './db.ts';
 import {
   addExplicitParens,
@@ -69,6 +70,10 @@ export interface PubliclyReadablePrerender {
   embeddedHtml?: Record<string, string> | null;
   fittedHtml?: Record<string, string> | null;
   deps?: string[];
+  // The card's declared captures as the render drew them, which are the only
+  // ones a caller who isn't signed in is served. Null where the pass draws no
+  // captures (it has no MediaCache to persist them into).
+  captures?: CaptureManifest | null;
   // Why there is no copy, or what the copy couldn't load.
   diagnostics?: Record<string, unknown>;
 }
@@ -150,7 +155,8 @@ export function publiclyReadablePrerenderColumn(
     | 'atom_html'
     | 'embedded_html'
     | 'fitted_html'
-    | 'deps',
+    | 'deps'
+    | 'captures',
   epoch: number | string,
 ): string {
   // A number is one this process read from the database, so it is written

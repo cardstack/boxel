@@ -73,12 +73,17 @@ export type MediaCacheLane = 'declared' | 'on-demand';
 // The `renderedAs` of a capture the realm makes of its own cards (a declared
 // capture, rendered by indexing under realm authority). Such a capture is
 // the realm's artifact, like its prerendered HTML, and serves to every reader
-// of the card.
+// of the card, except that a caller who isn't signed in to a realm with a
+// host URL is served a card's declared captures only as its publicly
+// readable prerender drew them (ADR 062 §1.2).
 export const REALM_AUTHORITY_RENDER = '';
 
-// The `renderedAs` of a capture asked for by a reader who authenticated
-// nobody. It renders with no session, so it draws only what anyone may read,
-// and serves back to readers who authenticated nobody. The same spelling the
+// The `renderedAs` of a capture drawn with no session: one asked for by a
+// reader who authenticated nobody, or a card's declared capture drawn by its
+// publicly readable prerender. It draws what anyone may read, except rows a
+// search or query field fetches from a realm with no host URL, which that
+// realm draws as its own owner sees them (`docs/adr/remediation/062.md`). It
+// serves back to readers who authenticated nobody. The same spelling the
 // realm's permissions give everyone.
 export const ANONYMOUS_RENDER = '*';
 
@@ -634,7 +639,9 @@ const GC_LIVE_PRERENDERED_ROW = `
 // The unreferenced arm, once in the reason CASE and once in the WHERE via
 // this helper so the two can't drift. Carries the min-age cutoff for the
 // manifest-stability guard, so unlike the tombstone arm it is an Expression
-// rather than a bare string. The `jsonb_typeof` guard keeps a malformed
+// rather than a bare string. A row's manifests are its realm's own
+// (`captures`) and its publicly readable prerender's, either of which
+// protects the slots it names. The `jsonb_typeof` guard keeps a malformed
 // manifest (anything but an object) from erroring the whole sweep —
 // `jsonb_each` refuses scalars — and a NULL manifest simply protects
 // nothing, which is the point: a live row with no manifest says the source
@@ -648,9 +655,12 @@ function gcUnreferencedPredicate(minAgeCutoff: number): Expression {
     `)
      AND NOT EXISTS (
        SELECT 1 ${GC_LIVE_PRERENDERED_ROW}
-         AND jsonb_typeof(p.captures) = 'object'
          AND EXISTS (
-           SELECT 1 FROM jsonb_each(p.captures) AS slot
+           SELECT 1
+             FROM (VALUES (p.captures), (p.publicly_readable_prerender_captures)) AS m (manifest)
+             CROSS JOIN LATERAL jsonb_each(
+               CASE WHEN jsonb_typeof(m.manifest) = 'object' THEN m.manifest END
+             ) AS slot
            WHERE slot.value->>'specHash' = r.capture_spec_hash
          )
      )`,

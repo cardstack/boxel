@@ -187,6 +187,7 @@
    publicly_readable_prerender_status TEXT,
    publicly_readable_prerender_epoch,
    publicly_readable_prerender_diagnostics BLOB,
+   publicly_readable_prerender_captures BLOB,
    PRIMARY KEY ( url, realm_url, type ) 
 );
 
@@ -221,6 +222,7 @@
    publicly_readable_prerender_status TEXT,
    publicly_readable_prerender_epoch,
    publicly_readable_prerender_diagnostics BLOB,
+   publicly_readable_prerender_captures BLOB,
    PRIMARY KEY ( realm_url, staging_id, url, type ) 
 );
 

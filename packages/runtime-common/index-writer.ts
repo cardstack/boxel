@@ -2430,6 +2430,7 @@ export class Batch {
       publicly_readable_prerender_diagnostics: publiclyReadablePrerender
         ? (publiclyReadablePrerender.diagnostics ?? null)
         : { message: 'the visit made no publicly readable prerender' },
+      publicly_readable_prerender_captures: rendered?.captures ?? null,
     };
   }
 
@@ -2467,6 +2468,8 @@ export class Batch {
         publicly_readable_prerender_epoch: epoch,
         publicly_readable_prerender_diagnostics:
           production.publicly_readable_prerender_diagnostics ?? null,
+        publicly_readable_prerender_captures:
+          production.publicly_readable_prerender_captures ?? null,
       };
     }
     return {
@@ -2481,6 +2484,7 @@ export class Batch {
       publicly_readable_prerender_diagnostics: {
         message: 'the card failed to render',
       },
+      publicly_readable_prerender_captures: null,
     };
   }
 
