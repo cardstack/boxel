@@ -53,6 +53,7 @@ import {
 import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
 import { deleteFailuresOfMissingCards } from '../node-definitions/row-history.ts';
 import type {
+  EarlyReads,
   NodeVisitSettings,
   RowCheck,
   RowCheckContext,
@@ -513,30 +514,36 @@ async function checkAndRecordRows(
       ),
   };
   let chunks = chunksOf(urls, CHECK_CHUNK_SIZE);
-  let nextReaders:
-    | Promise<Pick<RowCheckContext, 'reader' | 'earlyReader'>>
+  let nextReads:
+    | Promise<{ earlyReads: EarlyReads; isFromDisk: boolean }>
     | undefined;
   for (let [i, chunk] of chunks.entries()) {
     if (!beforeEach()) {
       break;
     }
     let startedAt = Date.now();
-    let readers = await (nextReaders ?? { reader: await makeReader() });
-    nextReaders = undefined;
+    let reader = await makeReader();
+    let { earlyReads, isFromDisk } = (await nextReads) ?? {};
+    nextReads = undefined;
+    if (isFromDisk && reader === overHTTP) {
+      await earlyReads?.dropAllBut(new Set());
+      earlyReads = undefined;
+    }
     let { checks, failed } = await checkRows(chunk, {
       ...context,
-      ...readers,
+      reader,
+      earlyReads,
       // The next chunk's first files are read while this one's rows are
       // compared, so that its first visit doesn't wait for a whole read.
       onFilesRead() {
         let next = chunks[i + 1];
         if (next) {
-          nextReaders = makeReader().then(async (reader) => ({
-            reader,
-            earlyReader: await startReading(next, { ...context, reader }),
+          nextReads = makeReader().then(async (reader) => ({
+            earlyReads: await startReading(next, { ...context, reader }),
+            isFromDisk: reader !== overHTTP,
           }));
           // The next chunk hears of it.
-          nextReaders.catch(() => {});
+          nextReads.catch(() => {});
         }
       },
     });

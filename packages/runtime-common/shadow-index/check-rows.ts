@@ -140,7 +140,7 @@ export interface RowCheckContext {
   reader: Reader;
   // What `startReading` gave for these files, whose reads can be older than the
   // snapshot of the index.
-  earlyReader?: Reader;
+  earlyReads?: EarlyReads;
   realmInfo: Record<string, unknown>;
   nodeDefinitions: NodeDefinitions;
   settings: NodeVisitSettings;
@@ -202,10 +202,50 @@ interface Visited {
   outcome?: Outcome;
 }
 
-// Starts reading the first of the files that a later `checkRows` is given, and
-// gives the `earlyReader` to give it. A file it has read is given as it was
-// then, once. The files it reads are bounded as `readAhead` bounds them, by the
-// sizes the realm recorded.
+interface EarlyRead {
+  read: ReturnType<Reader['readFile']>;
+  timings: ReadFileTimings;
+}
+
+// The reads made for a `checkRows` before it began.
+export class EarlyReads {
+  #reads: Map<string, EarlyRead>;
+
+  constructor(reads: Map<string, EarlyRead>) {
+    this.#reads = reads;
+  }
+
+  // Gives a file's read, once.
+  take(url: string): EarlyRead | undefined {
+    let read = this.#reads.get(url);
+    this.#reads.delete(url);
+    return read;
+  }
+
+  // Lets go at once of the files that aren't among `urls`, and settles when
+  // their reads have ended. It throws when the disk didn't answer for one, which
+  // fails a job (ADR 078 §1.4) whether or not it needs the file.
+  async dropAllBut(urls: ReadonlySet<string>): Promise<void> {
+    await Promise.all(
+      [...this.#reads.keys()]
+        .filter((url) => !urls.has(url))
+        .map((url) =>
+          this.take(url)!.read.then(
+            () => {},
+            (error) => {
+              if (error instanceof DiskTimeoutError) {
+                throw error;
+              }
+            },
+          ),
+        ),
+    );
+  }
+}
+
+// Starts reading the first of the files that a later `checkRows` is given. The
+// files it reads are bounded as `readAhead` bounds them, by the sizes the realm
+// recorded.
 export async function startReading(
   urls: readonly string[],
   {
@@ -213,7 +253,7 @@ export async function startReading(
     realmURL,
     reader,
   }: Pick<RowCheckContext, 'dbAdapter' | 'realmURL' | 'reader'>,
-): Promise<Reader> {
+): Promise<EarlyReads> {
   let paths = new RealmPaths(new URL(realmURL));
   let first = urls
     .slice(0, FIRST_READS)
@@ -223,10 +263,7 @@ export async function startReading(
     realmURL,
     first.map(({ path }) => path),
   );
-  let reads = new Map<
-    string,
-    { read: ReturnType<Reader['readFile']>; timings: ReadFileTimings }
-  >();
+  let reads = new Map<string, EarlyRead>();
   let bytes = 0;
   for (let { url, path } of first) {
     if (bytes >= READ_AHEAD_BYTES) {
@@ -240,25 +277,11 @@ export async function startReading(
       metadataMs: 0,
     };
     let read = reader.readFile(new URL(url), { timings });
-    // Its visit hears of it.
+    // What takes or drops it hears of it.
     read.catch(() => {});
     reads.set(url, { read, timings });
   }
-  return {
-    ...reader,
-    async readFile(url, opts) {
-      let started = reads.get(url.href);
-      reads.delete(url.href);
-      let file = await started?.read;
-      if (!started || !file) {
-        return await reader.readFile(url, opts);
-      }
-      if (opts?.timings) {
-        Object.assign(opts.timings, started.timings);
-      }
-      return file;
-    },
-  };
+  return new EarlyReads(reads);
 }
 
 // Visits each file with the Node producer and compares the rows it gives with
@@ -335,6 +358,15 @@ export async function checkRows(
           let rows = committed.get(url);
           return rows ? [{ url: new URL(url), committed: rows }] : [];
         });
+        let dropped = context.earlyReads?.dropAllBut(
+          new Set(
+            files
+              .filter(({ committed }) => canReadEarly(committed))
+              .map(({ url }) => url.href),
+          ),
+        );
+        // Heard of once the files are visited.
+        dropped?.catch(() => {});
         let claimRead = await visitor.readAhead(files);
         for (let file of files) {
           if (!context.beforeEach()) {
@@ -354,6 +386,7 @@ export async function checkRows(
             visits.push(visited);
           }
         }
+        await dropped;
         context.onFilesRead?.();
         for (let visited of visits) {
           if (!context.beforeEach()) {
@@ -536,33 +569,42 @@ class RowVisitor {
     { url, committed: { instance, file } }: FileToVisit,
     recorded: { contentHash?: string; contentSize?: number } | undefined,
   ): Promise<VisitRead> {
-    if (
-      verdictCoversRow(instance?.diagnostics ?? undefined, 'instance') ||
-      verdictCoversRow(file?.diagnostics ?? undefined, 'file')
-    ) {
+    if (isOlderRowKept({ instance, file })) {
       return { outcome: superseded('older-row-kept') };
     }
-    let { realmURL, reader, earlyReader, jobInfo } = this.#context;
-    // An error row doesn't say which version of the file it was built from
-    // (`isBuiltFrom`), so a read from before the row was can't be told apart.
-    if (earlyReader && !instance?.has_error && !file?.has_error) {
-      reader = earlyReader;
-    }
+    let { realmURL, reader, earlyReads, jobInfo } = this.#context;
+    let early = earlyReads?.take(url.href);
     try {
       let fileRead = await readFileForIndexing({
         url,
         realmURL: new URL(realmURL),
         ignoreMap: new Map(),
         realmPaths: this.#realmPaths,
-        reader,
+        reader: early
+          ? {
+              ...reader,
+              async readFile(fileURL, opts) {
+                let read = await early.read;
+                if (!read) {
+                  return await reader.readFile(fileURL, opts);
+                }
+                if (opts?.timings) {
+                  Object.assign(opts.timings, early.timings);
+                }
+                return read;
+              },
+            }
+          : reader,
         batch: {
           // The time the row has. A pass records one for a file that has none,
           // and a check writes nothing.
           ensureFileCreatedAt: async () =>
             (file?.resource_created_at ?? instance?.resource_created_at) || 0,
+          // The record can be of a newer version than an early read is, so the
+          // hash of one comes from its bytes.
           getContentMeta: async () => ({
-            contentHash: recorded?.contentHash,
-            contentSize: recorded?.contentSize,
+            contentHash: early ? undefined : recorded?.contentHash,
+            contentSize: early ? undefined : recorded?.contentSize,
           }),
           recordedCreatedAt: async () => undefined,
         },
@@ -626,6 +668,23 @@ class RowVisitor {
     }
     return { url, committed, result, outcome };
   }
+}
+
+// Whether the visit that wrote a file's rows left an older visit's in place.
+function isOlderRowKept({ instance, file }: CommittedRows): boolean {
+  return (
+    verdictCoversRow(instance?.diagnostics ?? undefined, 'instance') ||
+    verdictCoversRow(file?.diagnostics ?? undefined, 'file')
+  );
+}
+
+// Whether a read from before a file's rows were can be used. An error row
+// doesn't say which version of the file it was built from (`isBuiltFrom`), so
+// such a read can't be told apart.
+function canReadEarly(rows: CommittedRows): boolean {
+  return (
+    !isOlderRowKept(rows) && !rows.instance?.has_error && !rows.file?.has_error
+  );
 }
 
 // Whether a file modified at a time is the one a row was built from.
@@ -943,9 +1002,10 @@ class RowComparer {
   //
   // Rows can match all the same: a card's `deps` come from the indexed version
   // of a module when the process has parsed it, whatever its definition was
-  // built from. For a match, two kinds of module aren't asked about. The base
-  // realm's change only with a deploy. A missing one leaves a card without its
-  // definition, so rows that match without it are both error rows.
+  // built from. For a match, the base realm's modules aren't asked about, since
+  // they change only with a deploy. Nor does a missing module count for two
+  // error rows that match: one in a realm the owner can't read is always missing
+  // to the Node indexer, and leaves the card without its definition.
   async #hasMovedModule(
     nodeRows: Partial<Record<RowType, IndexRow>>,
     verdict: 'match' | 'mismatch',
@@ -970,9 +1030,10 @@ class RowComparer {
       }
     }
     await this.#askAbout(byURL);
+    let canBeMissing = verdict === 'match' && nodeRows.instance?.has_error;
     for (let url of byURL.keys()) {
       let state = await this.#indexedModules.get(url);
-      if (state === 'moved' || (state === 'missing' && verdict !== 'match')) {
+      if (state === 'moved' || (state === 'missing' && !canBeMissing)) {
         return true;
       }
     }

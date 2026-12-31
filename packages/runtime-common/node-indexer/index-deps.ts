@@ -35,12 +35,27 @@ export interface ModuleGraphContext extends Pick<
   knownSchemas?: KnownSchemas;
 }
 
-// By type, the modules that decide what it is, and the IR of each module that
-// was read to find them, or undefined for one there was none of.
+// By type, the modules that decide what it is, and what stands for the IR of
+// each module that was read to find them (`markOf`).
 export type KnownSchemas = Map<
   string,
-  { modules: Set<string>; read: Map<string, ModuleIR | undefined> }
+  { modules: Set<string>; read: Map<string, IRMark> }
 >;
+
+// Undefined for a module there was no IR of.
+type IRMark = object | undefined;
+
+const irMarks = new WeakMap<ModuleIR, object>();
+
+// Stands for an IR without keeping it in memory.
+function markOf(ir: ModuleIR | undefined): IRMark {
+  if (!ir) {
+    return undefined;
+  }
+  let mark = irMarks.get(ir) ?? {};
+  irMarks.set(ir, mark);
+  return mark;
+}
 
 const MAX_KNOWN_SCHEMAS = 1_000;
 
@@ -251,7 +266,7 @@ export class ModuleGraph {
     if (known && (await this.#isCurrent(known.read))) {
       return known.modules;
     }
-    let read = new Map<string, ModuleIR | undefined>();
+    let read = new Map<string, IRMark>();
     let modules = await this.#schemaOf(ref, read);
     if (knownSchemas) {
       // Moved to the end, so that the first key is the oldest.
@@ -264,13 +279,11 @@ export class ModuleGraph {
     return modules;
   }
 
-  async #isCurrent(
-    read: ReadonlyMap<string, ModuleIR | undefined>,
-  ): Promise<boolean> {
+  async #isCurrent(read: ReadonlyMap<string, IRMark>): Promise<boolean> {
     let same = await Promise.all(
       [...read].map(
-        async ([identifier, ir]) =>
-          (await this.#module(identifier)).module?.ir === ir,
+        async ([identifier, mark]) =>
+          markOf((await this.#module(identifier)).module?.ir) === mark,
       ),
       // The type may no longer need a module that can't be read. If it does,
       // finding its schema again fails.
@@ -281,13 +294,13 @@ export class ModuleGraph {
   // Adds each module it looks up to `read`.
   async #schemaOf(
     ref: { module: RealmResourceIdentifier; name: string },
-    read: Map<string, ModuleIR | undefined>,
+    read: Map<string, IRMark>,
   ): Promise<Set<string>> {
     let modules = new Set<string>();
     let classes = new ClassGraph({
       lookupModule: async (identifier) => {
         let { id, module } = await this.#module(identifier);
-        read.set(identifier, module?.ir);
+        read.set(identifier, markOf(module?.ir));
         modules.add(id);
         return module ?? 'non-realm';
       },
