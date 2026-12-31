@@ -165,7 +165,7 @@ async function check(
     return {
       ready: false,
       stage: 'index-failed',
-      detail: `The boot index of ${url} failed: ${unbuilt}`,
+      detail: `No full index of ${url} has completed; the last one failed: ${unbuilt}. Reindex the realm to clear this; a write or a restart won't.`,
     };
   }
 

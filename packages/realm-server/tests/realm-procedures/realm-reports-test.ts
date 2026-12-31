@@ -398,7 +398,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(resultOf(executed), {
         ready: false,
         stage: 'index-failed',
-        detail: `The boot index of ${REALM} failed: the worker ran out of memory`,
+        detail: `No full index of ${REALM} has completed; the last one failed: the worker ran out of memory. Reindex the realm to clear this; a write or a restart won't.`,
       });
     });
 

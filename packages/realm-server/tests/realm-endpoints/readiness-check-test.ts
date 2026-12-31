@@ -396,7 +396,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
 
     // A realm whose every index visit times out idle, with the canary module
     // render behaving as `canary` says; started, so its boot index has run.
-    async function startRealmWithIdleTimeouts(canary: 'ready' | 'timeout') {
+    // `setCanary` changes how the canary renders from then on, so a later pass
+    // can behave differently from the boot index.
+    async function startRealmWithIdleTimeouts(
+      initialCanary: 'ready' | 'timeout',
+    ) {
+      let canary = initialCanary;
       let real = await getTestPrerenderer();
       let indexVisits: string[] = [];
       let canaryRenders = 0;
@@ -451,6 +456,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       )) as { status: string; result: unknown }[];
       return {
         realm,
+        setCanary: (next: 'ready' | 'timeout') => {
+          canary = next;
+        },
         indexVisits,
         canaryRenders: () => canaryRenders,
         job,
@@ -605,6 +613,43 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         after.headers.get('Retry-After'),
         null,
         'still carries no retry hint',
+      );
+    });
+
+    // A completed from-scratch pass is the only way out of `index-failed`
+    // once a write has landed, so the reindex must record a full index.
+    test('a reindex that completes after a write clears index-failed', async function (assert) {
+      let { realm, setCanary } = await startRealmWithIdleTimeouts('timeout');
+      await realm.write(
+        'card-extra.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { title: 'Extra' },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/base/card-api'),
+                name: 'CardDef',
+              },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      assert.strictEqual(
+        (await readinessOf(realm)).headers.get('X-Boxel-Not-Ready'),
+        'index-failed',
+        'the write left the realm index-failed',
+      );
+
+      setCanary('ready');
+      await realm.reindex();
+
+      let after = await readinessOf(realm);
+      assert.strictEqual(
+        after.status,
+        200,
+        'the completed reindex made the realm ready',
       );
     });
 
