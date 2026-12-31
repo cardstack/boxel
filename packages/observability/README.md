@@ -731,10 +731,8 @@ runs. All three stay quiet while no realm has recording turned on.
   A deploy hands the lease over in seconds.
 - "Realm history recording behind" fires for each realm whose oldest
   unrecorded write is more than 30 minutes old while a task runs. A healthy
-  realm records a write within a minute. A maintenance pass holds a realm's
-  recording while it repacks, 2 to 3 minutes under load and about 20 minutes
-  for the first repack of a realm with 100,000 files, larger than any
-  production realm. After an outage, every realm written meanwhile fires
+  realm records a write within a minute. A maintenance pass runs beside
+  recording, so a repack doesn't hold a realm's recording up. After an outage, every realm written meanwhile fires
   until the task catches up, which took about 20 minutes per hour of outage.
 - "Realm history recording stalled" fires for each realm whose recording has
   stalled, with the reason, for as long as it stays stalled. A stall lasts
