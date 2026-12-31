@@ -585,6 +585,7 @@ export interface NodeDefinitionPromotion {
   entriesFor(
     moduleURLs: string[],
     userId: string,
+    deadline: number,
   ): Promise<DefinitionCacheEntry[]>;
   // Whether the Node builder reads the module: a realm on this server holds
   // it, and its owner is on this server's homeserver.
@@ -766,10 +767,12 @@ export interface DefinitionLookup {
   // The Node entries of modules in any realm on this server that `userId` may
   // read, building those the cache lacks. A Node build of a module leaves no
   // entry for the other modules it read, and a batch read finds only one
-  // realm's. Empty in a lookup without the Node option.
+  // realm's. Leaves out what isn't there by `deadline`. Empty in a lookup
+  // without the Node option.
   nodeEntriesFor?(
     moduleURLs: string[],
     userId: string,
+    deadline: number,
   ): Promise<DefinitionCacheEntry[]>;
 }
 
@@ -2822,12 +2825,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   async nodeEntriesFor(
     moduleURLs: string[],
     userId: string,
+    deadline: number,
   ): Promise<DefinitionCacheEntry[]> {
     if (!this.#node || moduleURLs.length === 0) {
       return [];
     }
     try {
-      return await withinNodeWait(this.#node.entriesFor(moduleURLs, userId));
+      return await this.#node.entriesFor(moduleURLs, userId, deadline);
     } catch (error) {
       log.warn(
         `could not read the Node entries of ${moduleURLs.length} modules: ${describeErrorChain(error)}`,
@@ -3557,7 +3561,8 @@ class RealmScopedDefinitionLookup implements DefinitionLookup {
   async nodeEntriesFor(
     moduleURLs: string[],
     userId: string,
+    deadline: number,
   ): Promise<DefinitionCacheEntry[]> {
-    return await this.#inner.nodeEntriesFor(moduleURLs, userId);
+    return await this.#inner.nodeEntriesFor(moduleURLs, userId, deadline);
   }
 }

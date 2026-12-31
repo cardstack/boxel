@@ -529,10 +529,11 @@ export class IndexRunner {
           resolvedRealmURL,
         });
       },
-      readNodeEntries: async (moduleIds) =>
+      readNodeEntries: async (moduleIds, deadline) =>
         (await this.#definitionLookup.nodeEntriesFor?.(
           moduleIds,
           this.#realmOwnerUserId,
+          deadline,
         )) ?? [],
       getDependencyRows: async (urls) =>
         await this.batch.getDependencyRows(urls),

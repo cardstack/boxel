@@ -25,7 +25,10 @@ interface DependencyResolverOptions {
     moduleIds: string[],
   ): Promise<DefinitionCacheEntries>;
   // See `DefinitionLookup.nodeEntriesFor`.
-  readNodeEntries?(moduleIds: string[]): Promise<DefinitionCacheEntry[]>;
+  readNodeEntries?(
+    moduleIds: string[],
+    deadline: number,
+  ): Promise<DefinitionCacheEntry[]>;
   getDependencyRows(urls: string[]): Promise<DependencyIndexRow[]>;
   // Slim projection (url, type, deps only) used by invalidation ordering.
   // Selection priority is applied server-side; see IndexWriter.

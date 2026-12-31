@@ -103,7 +103,11 @@ its definitions. It MUST also look behind a Node entry, at the modules in its
 need, so a type it links to can be broken while the entry is good. A module
 found that way may have no entry yet, or be another realm's. Its Node entry
 MUST then be read, or built, in the realm that holds it, if the reader may read
-that realm.
+that realm. Its error MUST NOT be forwarded when that realm has a tab entry of
+the module without one, and MUST NOT quote a module of a realm the reader may
+not read. No error that only says a module is past a limit of Node's parser may
+be forwarded. The time one card's search waits for these entries MUST be
+bounded, and a module that can't be had MUST NOT be tried again for each card.
 
 ## 2. Rationale
 
@@ -152,8 +156,11 @@ definition goes unseen until the check, as a builder bug in any other edit does
 
 A Node entry's `deps` leave out the modules that only a template uses, so the
 error of such a module no longer reaches the index row of a card through a
-promoted module. The card's index row doesn't depend on it. The card's HTML
-render loads the module, and records the error on its own row.
+promoted module. The card's index row doesn't depend on it. The same goes for a
+module that parses but throws when it runs, wherever it is used: Node never runs
+one, so a definition that reaches it stays trusted until the shadow checks the
+edit. The card's HTML render loads the module in both cases, and records the
+error on its own row.
 
 ## 3. Considered options
 

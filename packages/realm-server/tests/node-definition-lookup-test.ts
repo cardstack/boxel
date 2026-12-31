@@ -230,6 +230,9 @@ module(basename(import.meta.filename), function (hooks) {
   let files: Record<string, string>;
   // The files of another realm, which only some tests set up.
   let otherFiles: Record<string, string>;
+  // The files asked for, and what answers in place of a file.
+  let requests: string[];
+  let answerInstead: (url: string) => Promise<Response> | undefined;
   let visibility: 'public' | 'private';
   let virtualNetwork: VirtualNetwork;
   let tab: TabBuilder;
@@ -252,6 +255,8 @@ module(basename(import.meta.filename), function (hooks) {
       dbAdapter = _dbAdapter;
       files = { 'target.gts': TARGET };
       otherFiles = {};
+      requests = [];
+      answerInstead = () => undefined;
       visibility = 'public';
       virtualNetwork = createVirtualNetwork();
       tab = new TabBuilder(() => files, virtualNetwork);
@@ -270,6 +275,11 @@ module(basename(import.meta.filename), function (hooks) {
       lookupIconModuleIR: lookupPlatformIconModuleIR,
       async getAuthedFetch() {
         return (async (input: URL) => {
+          requests.push(input.href);
+          let answer = answerInstead(input.href);
+          if (answer) {
+            return await answer;
+          }
           let source = sourceAt(input.href);
           return new Response(source ?? 'not found', {
             status: source === undefined ? 404 : 200,
@@ -580,14 +590,156 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
+  const PUBLIC_OTHER: RealmPermissions = {
+    '*': ['read'],
+    [OTHER_OWNER]: ['read', 'write', 'realm-owner'],
+  };
+
+  async function dropNodeEntries(realmURL: string) {
+    await dbAdapter.execute(
+      `DELETE FROM modules WHERE builder = 'node' AND resolved_realm_url = $1`,
+      { bind: [realmURL] },
+    );
+  }
+
+  test('a module of a realm with a registered prefix has one answer', async function (assert) {
+    virtualNetwork.addRealmMapping('@test/lookup/', REALM);
+    files = { ...LINKING };
+    await matchAll();
+    await onVerdicts(['LinkedCard'], `verdict = 'mismatch'`);
+    files['part.gts'] = UNPARSABLE;
+    let lookup = makeLookup();
+    await lookup.invalidate(`${REALM}part.gts`);
+    await buildInNode();
+    await buildInTab();
+    assertErrors(assert, await errorsForwardedTo('target', lookup), [
+      /^tab: part\.gts does not parse$/,
+    ]);
+  });
+
+  test('a module of another realm is reported until what it needs is fixed', async function (assert) {
+    await linkToOtherRealm(PUBLIC_OTHER);
+    await matchAll();
+    otherFiles['part.gts'] = UNPARSABLE;
+    await dropNodeEntries(OTHER_REALM);
+    let lookup = makeLookup();
+    assert.strictEqual((await errorsForwardedTo('target', lookup)).length, 2);
+
+    // As when part.gts is in a third realm: its edit leaves middle.gts's entry.
+    otherFiles['part.gts'] = LINKED_CHAIN['part.gts'];
+    await dbAdapter.execute(
+      `DELETE FROM modules WHERE url = '${OTHER_REALM}part.gts'`,
+    );
+    await dbAdapter.execute(
+      `UPDATE modules SET created_at = created_at - 60000
+       WHERE error_doc IS NOT NULL`,
+    );
+    assertErrors(assert, await errorsForwardedTo('target', lookup), []);
+  });
+
+  test('a module of another realm that only Node fails on is not reported, and one behind it is', async function (assert) {
+    await linkToOtherRealm(PUBLIC_OTHER);
+    await matchAll();
+    await nodeDefinitions.build(
+      Object.keys(otherFiles).map((path) => `${OTHER_REALM}${path}`),
+    );
+    // Tab entries like the ones Node built.
+    await dbAdapter.execute(
+      `INSERT INTO modules (url, file_alias, definitions, deps, created_at,
+         resolved_realm_url, cache_scope, auth_user_id, builder, indexer_version)
+       SELECT url, file_alias, definitions, deps, created_at,
+         resolved_realm_url, cache_scope, auth_user_id, 'tab', ''
+       FROM modules WHERE resolved_realm_url = $1`,
+      { bind: [OTHER_REALM] },
+    );
+    otherFiles['part.gts'] = UNPARSABLE;
+    await dropNodeEntries(OTHER_REALM);
+    let lookup = makeLookup();
+    assertErrors(assert, await errorsForwardedTo('target', lookup), []);
+
+    await dbAdapter.execute(
+      `DELETE FROM modules
+       WHERE builder = 'tab' AND url = '${OTHER_REALM}part.gts'`,
+    );
+    assertErrors(assert, await errorsForwardedTo('target', lookup), [
+      /of module ".*\/other\/part\.gts"/,
+    ]);
+  });
+
+  test('a module that is slow, missing or refused is not asked for again for each card', async function (assert) {
+    await linkToOtherRealm(PUBLIC_OTHER);
+    let lookup = makeLookup();
+    let answer!: (response: Response) => void;
+    let slow = new Promise<Response>((resolve) => (answer = resolve));
+    answerInstead = (url) =>
+      url.includes('/other/part')
+        ? slow
+        : url.includes('/other/refused')
+          ? Promise.resolve(new Response('no', { status: 403 }))
+          : undefined;
+    let read = async (ms: number) =>
+      (
+        await lookup.nodeEntriesFor(
+          ['linked', 'part', 'gone', 'refused'].map(
+            (name) => `${OTHER_REALM}${name}`,
+          ),
+          OWNER,
+          soon(ms),
+        )
+      ).map(({ deps }) => deps.some((dep) => dep.endsWith('/middle')));
+    assert.deepEqual(await read(1500), [true], 'only linked.gts is there');
+    let asked = requests.length;
+    let startedAt = Date.now();
+    assert.deepEqual(await read(1500), [true]);
+    assert.ok(Date.now() - startedAt < 1000, 'it does not wait again');
+    assert.strictEqual(requests.length, asked, 'it asks for no file again');
+
+    // The slow build's entry is used once it is there.
+    answer(new Response(LINKED_CHAIN['part.gts']));
+    let count = 0;
+    for (let i = 0; i < 50 && count < 2; i++) {
+      count = (await read(1500)).length;
+    }
+    assert.strictEqual(count, 2);
+  });
+
+  test('an error does not quote a module of a realm the reader may not read', async function (assert) {
+    const READER = '@reader:localhost';
+    await dbAdapter.execute(`DELETE FROM realm_user_permissions`);
+    await setUp({
+      [OWNER]: ['read', 'write', 'realm-owner'],
+      [OTHER_OWNER]: ['read'],
+    });
+    await insertPermissions(dbAdapter, new URL(OTHER_REALM), PUBLIC_OTHER);
+    otherFiles = {
+      'linked.gts': LINKED_CHAIN['linked.gts'].replace(
+        './middle',
+        `${REALM}middle`,
+      ),
+    };
+    files = { 'middle.gts': UNPARSABLE };
+    let errorFor = async (userId: string) => {
+      let [entry] = await makeLookup().nodeEntriesFor(
+        [`${OTHER_REALM}linked`],
+        userId,
+        soon(),
+      );
+      return JSON.stringify(entry.error);
+    };
+    assert.true((await errorFor(OTHER_OWNER)).includes(`${REALM}middle`));
+    let withheld = await errorFor(READER);
+    assert.false(withheld.includes(REALM));
+    assert.true(withheld.includes(`${OTHER_REALM}linked`));
+  });
+
   test('the Node entries of a realm are given only to a user who may read it', async function (assert) {
     await linkToOtherRealm({
       [OTHER_OWNER]: ['read', 'write', 'realm-owner'],
     });
     let lookup = makeLookup();
     let linked = [`${OTHER_REALM}linked`];
-    assert.deepEqual(await lookup.nodeEntriesFor(linked, OWNER), []);
-    let entries = await lookup.nodeEntriesFor(linked, OTHER_OWNER);
+    assert.deepEqual(await lookup.nodeEntriesFor(linked, OWNER, soon()), []);
+    let entries = await lookup.nodeEntriesFor(linked, OTHER_OWNER, soon());
     assert.deepEqual(
       entries.map(({ builder, resolvedRealmURL }) => [
         builder,
@@ -596,7 +748,7 @@ module(basename(import.meta.filename), function (hooks) {
       [['node', OTHER_REALM]],
     );
     assert.deepEqual(
-      await lookup.nodeEntriesFor(linked, OWNER),
+      await lookup.nodeEntriesFor(linked, OWNER, soon()),
       [],
       'nor once they are cached',
     );
@@ -753,7 +905,8 @@ module(basename(import.meta.filename), function (hooks) {
       realmURL: new URL(REALM),
       virtualNetwork,
       readDefinitionCacheEntries: (urls) => readBatch(lookup, urls),
-      readNodeEntries: (urls) => lookup.nodeEntriesFor(urls, OWNER),
+      readNodeEntries: (urls, deadline) =>
+        lookup.nodeEntriesFor(urls, OWNER, deadline),
       getDependencyRows: async () => [],
       getInvalidations: () => [],
       canonicalURLMemo: new Map(),
@@ -1081,6 +1234,10 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(tab.builds, [`${REALM}target.gts`]);
   });
 });
+
+function soon(ms = 5000) {
+  return Date.now() + ms;
+}
 
 async function waitUntil(condition: () => boolean, timeoutMs = 5000) {
   let deadline = Date.now() + timeoutMs;

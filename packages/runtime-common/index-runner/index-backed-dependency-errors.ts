@@ -5,12 +5,16 @@ import type {
 } from '../definition-lookup.ts';
 import { isTransientRenderError, type SerializedError } from '../error.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
+import { PAST_LIMIT_STATUS } from '../node-definitions/build-entry.ts';
 import { canonicalURL, type CanonicalURLMemo } from './dependency-url.ts';
 import {
   canTraverseRelationshipDependency,
   normalizeDependencyForLookup,
   normalizeStoredDependency,
 } from './dependency-normalization.ts';
+
+// How long one card's search for broken modules may wait for Node entries.
+const NODE_ENTRIES_WAIT_MS = 5_000;
 
 interface IndexBackedDependencyErrorOptions {
   realmURL: URL;
@@ -19,7 +23,10 @@ interface IndexBackedDependencyErrorOptions {
     moduleIds: string[],
   ): Promise<DefinitionCacheEntries>;
   // See `DefinitionLookup.nodeEntriesFor`.
-  readNodeEntries?(moduleIds: string[]): Promise<DefinitionCacheEntry[]>;
+  readNodeEntries?(
+    moduleIds: string[],
+    deadline: number,
+  ): Promise<DefinitionCacheEntry[]>;
   getDependencyRows(urls: string[]): Promise<DependencyIndexRow[]>;
   getInvalidations(): string[];
   canonicalURLMemo: CanonicalURLMemo;
@@ -255,12 +262,24 @@ export class IndexBackedDependencyErrors {
   private async readModulesFromCache(
     deps: string[],
     behindNode: Set<string>,
+    deadline: number,
   ): Promise<{ errors: SerializedError[]; reached: string[] }> {
     let entries = await this.#readDefinitionCacheEntries(deps);
-    let missing = deps.filter((dep) => behindNode.has(dep) && !entries[dep]);
+    // Entries are there under URLs, and `deps` can be in prefix form.
+    let found = new Set(
+      Object.keys(entries).map((url) =>
+        normalizeDependencyForLookup(
+          url,
+          this.#realmURL,
+          this.#virtualNetwork,
+          this.#canonicalURLMemo,
+        ),
+      ),
+    );
+    let missing = deps.filter((dep) => behindNode.has(dep) && !found.has(dep));
     let nodeEntries =
       missing.length > 0
-        ? ((await this.#readNodeEntries?.(missing)) ?? [])
+        ? ((await this.#readNodeEntries?.(missing, deadline)) ?? [])
         : [];
     let errors: SerializedError[] = [];
     let reached: string[] = [];
@@ -269,7 +288,12 @@ export class IndexBackedDependencyErrors {
       if (entry.builder === 'node') {
         reached.push(...entry.deps);
       }
-      if (!entry.error?.error) {
+      // Past a limit of Node's parser, a module isn't known to be broken.
+      if (
+        !entry.error?.error ||
+        (entry.builder === 'node' &&
+          entry.error.error.status === PAST_LIMIT_STATUS)
+      ) {
         continue;
       }
       let normalized = {
@@ -288,6 +312,7 @@ export class IndexBackedDependencyErrors {
     let pending = new Set<string>();
     let visited = new Set<string>();
     let behindNode = new Set<string>();
+    let deadline = Date.now() + NODE_ENTRIES_WAIT_MS;
     let enqueue = (dep: string, base: URL, isBehindNode = false) => {
       let normalized = normalizeDependencyForLookup(
         dep,
@@ -323,6 +348,7 @@ export class IndexBackedDependencyErrors {
       let { errors, reached } = await this.readModulesFromCache(
         batchDeps,
         behindNode,
+        deadline,
       );
       for (let dep of reached) {
         enqueue(dep, relativeTo, true);
