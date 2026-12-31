@@ -160,7 +160,7 @@ async function upsertBootstrapRealms(
   return seen;
 }
 
-// Mirror every standard-mode realm_user_permissions row (public read,
+// Mirror the standard-mode realm_user_permissions rows (public read,
 // realm-owner, named-user read/write) onto each bootstrap realm at the
 // env-mode URL by path-matching. Static-URL permission migrations
 // (`http://localhost:4201/<endpoint>/`, canonical base URL) don't match

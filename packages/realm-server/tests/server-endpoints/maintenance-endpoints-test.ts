@@ -2592,6 +2592,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           testRealmURL,
         );
         assert.strictEqual(perms['mary'], undefined, 'the row is gone');
+        assert.strictEqual(
+          response.body.matrixAccountDataWarning,
+          'account_data sync skipped: "mary" is not a fully-qualified matrix user-id',
+          'no Matrix account is edited for a name that is no Matrix id',
+        );
       });
 
       // A stored event room the realm server isn't in shows that a removal
