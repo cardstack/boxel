@@ -319,8 +319,9 @@ function isRecordedNodeError(
 ): boolean {
   return checks.every(
     ({ name, differences }) =>
-      recorded.get(name)?.reasons.join() === 'node-error' &&
-      differences.every(({ code }) => code === 'node-error'),
+      ['node-error', 'module-past-limit'].includes(
+        recorded.get(name)?.reasons.join() ?? '',
+      ) && differences.every(({ code }) => code === 'node-error'),
   );
 }
 

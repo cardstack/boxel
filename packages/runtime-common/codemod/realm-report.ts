@@ -70,8 +70,8 @@ export interface DefinitionReport {
 }
 
 // Why a module couldn't be read: its realm has no such file, the codemod wasn't
-// told where to find its realm, it doesn't parse, or it is nested too deeply for
-// the parser's stack, though it may be valid.
+// told where to find its realm, it doesn't parse, or it is too large or
+// nested too deeply for the parser, though it may be valid.
 export type Unread =
   | { why: 'missing' }
   | { why: 'unmapped' }
@@ -430,7 +430,7 @@ function unreadText(unread: Unread): string {
     case 'parse-error':
       return `syntax error on line ${unread.line}`;
     case 'too-deep':
-      return 'code nested too deeply to read';
+      return 'code too large or nested too deeply to read';
   }
 }
 
