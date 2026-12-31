@@ -18,6 +18,7 @@ import type ToolService from '@cardstack/host/services/tool-service';
 import UseAiAssistantTool from '@cardstack/host/tools/ai-assistant';
 import OpenAiAssistantRoomTool from '@cardstack/host/tools/open-ai-assistant-room';
 import SetActiveLLMTool from '@cardstack/host/tools/set-active-llm';
+import UpdateRoomSkillsTool from '@cardstack/host/tools/update-room-skills';
 
 import {
   setupIntegrationTestRealm,
@@ -280,6 +281,48 @@ module('Integration | tools | ai-assistant', function (hooks) {
       [skillsIndexId],
       'the new room has the default skill',
     );
+  });
+
+  test('creates a new room with the requested skills already in it', async function (assert) {
+    let skillId = `${testRealmURL}skill1`;
+    let defaultSkillURL =
+      getService('network').virtualNetwork.toURL(skillsIndexId).href;
+    let updates = 0;
+    let originalExecute = UpdateRoomSkillsTool.prototype.execute;
+    try {
+      // @ts-expect-error abusing JS to test this
+      UpdateRoomSkillsTool.prototype.execute = async function (input) {
+        updates++;
+        return await originalExecute.call(this, input);
+      };
+
+      let aiAssistantCommand = new UseAiAssistantTool(toolService.toolContext);
+      let result = await aiAssistantCommand.execute({
+        roomId: 'new',
+        // The default skill is named again, by its URL
+        skillCardIds: [skillId, defaultSkillURL],
+      });
+
+      let skillsState = getRoomState(
+        result.roomId,
+        APP_BOXEL_ROOM_SKILLS_EVENT_TYPE,
+        '',
+      );
+      assert.deepEqual(
+        skillsState.enabledSkillCards
+          .map((skill: { sourceUrl: string }) => skill.sourceUrl)
+          .sort(),
+        [skillId, skillsIndexId].sort(),
+        'the room has the default skill once and the requested skill',
+      );
+      assert.strictEqual(
+        updates,
+        0,
+        'the skills are not added in a second pass',
+      );
+    } finally {
+      UpdateRoomSkillsTool.prototype.execute = originalExecute;
+    }
   });
 
   test('handles clientGeneratedId', async function (assert) {
