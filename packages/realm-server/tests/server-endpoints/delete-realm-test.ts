@@ -232,10 +232,37 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         { bind: [url, `${url}person.gts`] },
       );
       await context.dbAdapter.execute(
+        `INSERT INTO shadow_definitions
+           (realm_url, module_url, name, verdict, reasons, differences, indexer_version, node_built_at, checked_at)
+         VALUES ($1, $2, 'Person', 'match', '[]', '[]', 'v1', 1, 1)`,
+        { bind: [url, `${url}person`] },
+      );
+      await context.dbAdapter.execute(
+        `INSERT INTO shadow_row_history (definition, first_checked_at) VALUES ($1, 1)`,
+        { bind: [`${url}person/Person`] },
+      );
+      await context.dbAdapter.execute(
+        `INSERT INTO shadow_failing_cards (realm_url, url, definition, failed_at) VALUES ($1, $2, $3, 1)`,
+        {
+          bind: [url, `${url}mango.json`, `${unrelatedRealmURL}person/Person`],
+        },
+      );
+      await context.dbAdapter.execute(
         `INSERT INTO definition_icons (type_key, realm_url, module_url, icon_html, source_hash, rendered_at) VALUES ($1, $2, $3, '<svg></svg>', 'hash', 1)`,
         { bind: [`${url}person/Person`, url, `${url}person.gts`] },
       );
     }
+    // A module that is gone has no verdict, and its definition keeps its
+    // history. A realm under this one's URL holds its own definitions.
+    let nestedRealmURL = `${realmURL}nested/`;
+    await context.dbAdapter.execute(
+      `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES ($1, 'source', $2, 'mango')`,
+      { bind: [nestedRealmURL, `nested-${uuidv4()}`] },
+    );
+    await context.dbAdapter.execute(
+      `INSERT INTO shadow_row_history (definition, first_checked_at) VALUES ($1, 1), ($2, 1)`,
+      { bind: [`${realmURL}gone/Gone`, `${nestedRealmURL}person/Person`] },
+    );
 
     let existingSourceRealmVersionRows = await context.dbAdapter.execute(
       `SELECT * FROM realm_generations WHERE realm_url = '${realmURL}'`,
@@ -574,6 +601,25 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       transpiledRealms,
       [unrelatedRealmURL],
       'module_transpile_cache keeps only the unrelated realm rows',
+    );
+
+    let definitionsWithHistory = (
+      await context.dbAdapter.execute(
+        `SELECT definition FROM shadow_row_history`,
+      )
+    ).map(({ definition }) => definition);
+    assert.deepEqual(
+      definitionsWithHistory.sort(),
+      [
+        `${nestedRealmURL}person/Person`,
+        `${unrelatedRealmURL}person/Person`,
+      ].sort(),
+      'only the history of the other realms’ definitions is left',
+    );
+    assert.deepEqual(
+      await context.dbAdapter.execute(`SELECT url FROM shadow_failing_cards`),
+      [{ url: `${unrelatedRealmURL}mango.json` }],
+      'and only its failing card',
     );
 
     let realmsWithIcons = (
