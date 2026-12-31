@@ -126,7 +126,7 @@ const TRANSLATOR_MESSAGES: Record<
   'this-escape':
     "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`, and for the name of its realm, `realmName`.",
   'computed-member':
-    "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
+    "This code looks a property up by a name it works out, or uses an item a list may not have, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. If it takes a list apart, as in `const [first, last] = names`, give each name a fallback where it is used, as in `last ?? ''`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':
     'This code reads a property that every JavaScript value has, such as `constructor`. A formula reads only fields. Store what you need in a field, and read that.',
   'method-call':

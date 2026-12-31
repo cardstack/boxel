@@ -14,7 +14,7 @@ export const TRANSLATOR_REASONS = {
   'this-escape':
     'The body uses `this` other than to read a field or, directly, `this.constructor.displayName` or `this[realmInfo]?.name`: alone, passed along, through any other use of `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
-    "A property is read with a computed key from a value that is not a constant or a lookup table of literals, the key may be `null` and the table has a 'null' or 'undefined' key, or a lookup that may find nothing is used where `undefined` and `null` convert differently; `TABLE[key] ?? fallback` translates.",
+    "A property is read with a computed key from a value that is not a constant or a lookup table of literals, the key may be `null` and the table has a 'null' or 'undefined' key, or a lookup that may find nothing, or a name in a list pattern that may be past the end of the list, is used where `undefined` and `null` convert differently; `TABLE[key] ?? fallback` translates.",
   'builtin-property':
     'A JavaScript builtin property such as `constructor` is read from a value, or an inherited one such as `toString` from a constant.',
   'method-call':
@@ -75,7 +75,7 @@ export const TRANSLATOR_REASONS = {
     'A `try` has a `finally` or a `catch` that does more than return a value, or its block can throw and either would not give `null` there or the `catch` returns something other than text or `null`.',
   throw: 'The body throws.',
   destructuring:
-    'A destructuring pattern uses defaults, rest, nesting or computed keys, or a parameter of a callback or helper is a list pattern or rest, or a callback parameter has a default.',
+    'A destructuring pattern uses defaults, rest, nesting or computed keys, or a parameter of a callback or helper is a rest parameter, or a callback parameter has a default.',
   'unsupported-statement':
     'A statement the translator does not map, such as a labeled statement or a `switch` case that falls through into the next.',
   'unsupported-expression':
