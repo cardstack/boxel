@@ -630,7 +630,7 @@ module(basename(import.meta.filename), function (hooks) {
       'an invalid blocklist',
       assert,
     );
-    let [blocked] = records;
+    let [blocked] = records.filter((r) => r.route.endsWith('/_search'));
     assert.strictEqual(blocked?.outcome, 'blocked');
     assert.strictEqual(blocked?.blockReason, 'blocklist-invalid');
     assert.strictEqual(blocked?.grant, ANONYMOUS_ARTICLE_GRANT);

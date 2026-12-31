@@ -426,8 +426,14 @@ export default class CardPrerender extends Component {
         // the instance's source for itself; the URL rides along so the route
         // can confirm the stash names the card it is rendering. Mirrors the
         // out-of-process runner, and the fileRender pass's own stash below.
+        // The realm info the pass read is left out: this page also shows the
+        // app, whose realm info can be newer, as after a permission change.
         if (cardSource) {
-          (globalThis as any).__boxelCardRenderData = { ...cardSource, url };
+          (globalThis as any).__boxelCardRenderData = {
+            ...cardSource,
+            url,
+            realmInfo: undefined,
+          };
         }
         try {
           await this.#primeCardType(url, context, cardSource);
