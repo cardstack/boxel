@@ -13,6 +13,7 @@ import {
   StringField,
 } from '@cardstack/base/card-api';
 import { CardsGrid } from '@cardstack/base/cards-grid';
+import { RealmConfig } from '@cardstack/base/realm-config';
 import setBackgroundImage from '@cardstack/base/helpers/set-background-image';
 
 import { eq } from '@cardstack/boxel-ui/helpers';
@@ -284,9 +285,10 @@ export class RealmDashboard extends CardDef {
   static displayName = 'Overview';
   static prefersWideFormat = true;
 
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
   @field cardTitle = contains(StringField, {
     computeVia: bxl(
-      jq`if js_truthy(js_trim(.cardInfo.name)) then .cardInfo.name else realmName end`,
+      jq`if js_truthy(js_trim(.cardInfo.name)) then .cardInfo.name else .realmConfig.cardInfo.name // "Overview" end`,
     ),
   });
   @field cardsGrid = linksTo(() => CardsGrid);

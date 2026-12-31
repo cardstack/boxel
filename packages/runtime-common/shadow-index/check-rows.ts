@@ -141,7 +141,6 @@ export interface RowCheckContext {
   // What `startReading` gave for these files, whose reads can be older than the
   // snapshot of the index.
   earlyReads?: EarlyReads;
-  realmInfo: Record<string, unknown>;
   nodeDefinitions: NodeDefinitions;
   settings: NodeVisitSettings;
   jobInfo: JobInfo;
@@ -502,8 +501,7 @@ class RowVisitor {
     definitions: VisitDefinitions,
     links: LinkedCardReader,
   ) {
-    let { virtualNetwork, nodeDefinitions, realmInfo, realmURL, settings } =
-      context;
+    let { virtualNetwork, nodeDefinitions, realmURL, settings } = context;
     this.#context = context;
     this.#links = links;
     this.#realmPaths = new RealmPaths(new URL(realmURL));
@@ -511,7 +509,6 @@ class RowVisitor {
       ...settings,
       version: nodeDefinitions.indexerVersion,
       definitions,
-      realmInfo,
       resolveURL: (reference, base) =>
         virtualNetwork.resolveURL(reference, base),
       unresolveURL: (url) => virtualNetwork.unresolveURL(url),

@@ -21990,7 +21990,12 @@ export class Realm {
       // skip-index-wait and automation-run callers — return no `included` at
       // all.
       let entry = await timings.time('readback', () =>
-        this.#realmIndexQueryEngine.cardDocument(new URL(newURL)),
+        this.#realmIndexQueryEngine.cardDocument(new URL(newURL), {
+          // A caller only the realm's policy admits may not read its config.
+          ...(this.#coarseDeclined(requestContext) === 'all'
+            ? { withholdOwnRealmConfig: true }
+            : {}),
+        }),
       );
       if (!entry || entry?.type === 'error') {
         let err = entry
@@ -22494,7 +22499,12 @@ export class Realm {
     // writer's own latency rather than every other writer's.
     let readEntry = async () =>
       await timings.time('readback', () =>
-        this.#realmIndexQueryEngine.cardDocument(new URL(instanceURL)),
+        this.#realmIndexQueryEngine.cardDocument(new URL(instanceURL), {
+          // A caller only the realm's policy admits may not read its config.
+          ...(this.#coarseDeclined(requestContext) === 'all'
+            ? { withholdOwnRealmConfig: true }
+            : {}),
+        }),
       );
     let doc: SingleCardDocument;
     if (!result.meta.changed && !run) {
@@ -25029,6 +25039,7 @@ export class Realm {
       ...(read.anonymousVisitor
         ? { anonymousVisitor: read.anonymousVisitor }
         : {}),
+      ...(read.withholdOwnRealmConfig ? { withholdOwnRealmConfig: true } : {}),
       ...(read.signal ? { signal: read.signal } : {}),
       // What a caller in this process asked of the search (see
       // `InProcessRequestOptions`).
@@ -27168,6 +27179,7 @@ export class Realm {
       ...(opts?.onCrossRealmRead
         ? { onCrossRealmRead: opts.onCrossRealmRead }
         : {}),
+      ...(opts?.withholdOwnRealmConfig ? { withholdOwnRealmConfig: true } : {}),
       ...(readsAsNobody
         ? {
             onCrossRealmLinkWithheld: (url: string) => {
