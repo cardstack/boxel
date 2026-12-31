@@ -12,6 +12,12 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`members` on a linked card's type.** `createLinkedEvaluationPass` takes the
+  names a type gives its instances other than by a field, such as getters. A
+  formula translated from JavaScript that reads one is `tainted`, since the
+  JavaScript reads a value the pass doesn't have. Any other formula reads
+  `null`, as before.
+
 - **`analyzeBxlFormula`.** Takes a formula's source and mode (`tag`, `fx` or
   `jq`), its `with` helpers' sources and the labels it compiles with, and returns
   the dotted field paths it reads, directly or through its helpers'

@@ -27,6 +27,7 @@ type Members = Pick<
   | 'fields'
   | 'operations'
   | 'unreadMembers'
+  | 'otherMembers'
   | 'primitive'
   | 'serializerName'
   | 'overrides'
@@ -51,9 +52,10 @@ type Override = (typeof OVERRIDES)[number];
 // A class body's members, as far as the index row depends on them: `@field`
 // and `@operation` members, `static [primitive]`, `static [fieldSerializer]`,
 // overrides of the serialization hooks, `static icon` and `static captures`.
-// `static displayName` is read with the class header. Templates, methods,
-// getters and other statics are ignored. `owner` is the class's local name, which names an
-// `enumField(…)` written as a field's type.
+// `static displayName` is read with the class header. Of methods, getters and
+// plain properties only the name is read, and templates and other statics are
+// ignored. `owner` is the class's local name, which names an `enumField(…)`
+// written as a field's type.
 export function readClassMembers(
   body: t.ClassBody,
   owner: string,
@@ -62,6 +64,7 @@ export function readClassMembers(
   let fields: FieldIR[] = [];
   let operations: OperationIR[] = [];
   let unreadMembers: { name: string; span: Span }[] = [];
+  let otherMembers = new Set<string>();
   let overrides: Override[] = [];
   let icon: ClassIR['icon'];
   let captures: ClassIR['captures'];
@@ -117,6 +120,16 @@ export function readClassMembers(
       continue;
     }
     if (!member.static) {
+      let name = memberName(member);
+      if (
+        name !== undefined &&
+        !(
+          member.type === 'ClassMethod' &&
+          (member.kind === 'set' || member.kind === 'constructor')
+        )
+      ) {
+        otherMembers.add(name);
+      }
       continue;
     }
     if (member.computed) {
@@ -166,6 +179,7 @@ export function readClassMembers(
     fields,
     operations,
     ...(unreadMembers.length > 0 ? { unreadMembers } : {}),
+    ...(otherMembers.size > 0 ? { otherMembers: [...otherMembers] } : {}),
     ...(primitive ? { primitive: true as const } : {}),
     ...(serializerName !== undefined ? { serializerName } : {}),
     overrides,

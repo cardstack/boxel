@@ -1817,14 +1817,17 @@ import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/
 export class Game extends CardDef {
   @field nick = contains(StringField);
   @field home = linksTo(() => Game, { query: { filter: { eq: { nick: 'Home' } } } });
-  get area() { return 'North'; }
-  get zone() { return 'North'; }
+  @field place = linksTo(() => Place);
   @field byArea = contains(StringField, {
-    computeVia: function (this: Game) { return this.nick ? this.area : this.home?.nick; },
+    computeVia: function (this: Game) { return this.nick ? this.place?.area : this.home?.nick; },
   });
   @field byZone = contains(StringField, {
-    computeVia: function (this: Game) { return this.nick ? this.zone : this.home?.nick; },
+    computeVia: function (this: Game) { return this.nick ? this.place?.zone : this.home?.nick; },
   });
+}
+export class Place extends CardDef {
+  @field area = makeField();
+  @field zone = makeField();
 }
 `,
     };
@@ -1835,6 +1838,105 @@ export class Game extends CardDef {
       assert.false(name in serialized.data.attributes!, name);
       assert.false(name in searchDoc, name);
     }
+  });
+
+  test('reads a name no type declares as nothing, and as a value where the linked card has such a field', async function (assert) {
+    let modules = {
+      'slide.gts': `
+import { CardDef, FieldDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { bxl, jq } from '@cardstack/bxl';
+export class Slide extends CardDef {
+  @field heading = contains(StringField);
+  @field next = linksTo(() => Slide);
+  @field cardTitle = contains(StringField, {
+    computeVia: function (this: Slide) { return this.cardInfo?.title ?? this.heading ?? 'Untitled'; },
+  });
+  @field onlyUndeclared = contains(StringField, {
+    computeVia: function (this: Slide) { return this.cardInfo?.title; },
+  });
+  @field nextNote = contains(StringField, {
+    computeVia: bxl(jq\`.next.note // "none"\`),
+  });
+}
+export class NotedSlide extends Slide {
+  @field note = contains(StringField);
+}
+export class Inner extends FieldDef { @field a = contains(StringField); }
+export class GetterInner extends Inner { get deco() { return 'Getter'; } }
+export class GetterSlide extends Slide { get note() { return 'Getter'; } }
+export class Reader extends Slide {
+  @field inner = contains(Inner);
+  @field viaLink = contains(StringField, {
+    computeVia: function (this: Reader) { return this.next?.note ?? 'none'; },
+  });
+  @field viaContains = contains(StringField, {
+    computeVia: function (this: Reader) { return this.inner?.deco ?? 'none'; },
+  });
+  @field through = contains(StringField, {
+    computeVia: bxl(jq\`.viaLink\`),
+  });
+}
+`,
+    };
+    let links = linksOf({
+      'noted.json': card('./slide', 'NotedSlide', { note: 'Pause' }),
+      'plain.json': card('./slide', 'Slide'),
+      'getter.json': card('./slide', 'GetterSlide'),
+    });
+    let rowOf = (attributes: Record<string, unknown>, next: string) =>
+      computeCardRow({
+        ...inputFor(
+          'a.json',
+          card('./slide', 'Slide', attributes, { next: link(next) }),
+          modules,
+        ),
+        pass: passOf(links, modules),
+      });
+    let { serialized, searchDoc, undefinedReads } = await rowOf(
+      { heading: 'Intro' },
+      './noted',
+    );
+    assert.strictEqual(serialized.data.attributes!.cardTitle, 'Intro');
+    assert.strictEqual(searchDoc.cardTitle, 'Intro');
+    assert.strictEqual(serialized.data.attributes!.nextNote, 'Pause');
+    assert.deepEqual(undefinedReads, ['onlyUndeclared']);
+
+    let bare = await rowOf({}, './plain');
+    assert.strictEqual(bare.serialized.data.attributes!.cardTitle, 'Untitled');
+    assert.strictEqual(bare.serialized.data.attributes!.nextNote, 'none');
+
+    // JavaScript reads the getter of the class the value has, which Node can't.
+    let readerOf = async (next: string, inner: string) => {
+      let { serialized } = await computeCardRow({
+        ...inputFor(
+          'a.json',
+          card(
+            './slide',
+            'Reader',
+            { inner: {} },
+            { next: link(next) },
+            { inner: { adoptsFrom: { module: './slide', name: inner } } },
+          ),
+          modules,
+        ),
+        pass: passOf(links, modules),
+      });
+      let { viaLink, viaContains, through, nextNote } =
+        serialized.data.attributes!;
+      return { viaLink, viaContains, through, nextNote };
+    };
+    assert.deepEqual(await readerOf('./plain', 'Inner'), {
+      viaLink: 'none',
+      viaContains: 'none',
+      through: 'none',
+      nextNote: 'none',
+    });
+    assert.deepEqual(await readerOf('./getter', 'GetterInner'), {
+      viaLink: undefined,
+      viaContains: undefined,
+      through: undefined,
+      nextNote: 'none',
+    });
   });
 
   test("leaves out the base realm's computed fields that read one that depends on a query", async function (assert) {

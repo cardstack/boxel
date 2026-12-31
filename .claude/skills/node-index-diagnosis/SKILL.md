@@ -794,8 +794,9 @@ SELECT diff->>'code' AS code, regexp_replace(diff->>'path', '^fields\.[^.\[]+', 
 Some mismatches need no fix. Recognize them, and leave them out of the count of mismatches that need work:
 
 - **`browser-error`:** the browser can't load the module, and Node, which never runs it, builds the definition from its source. The cards are already broken in the browser: a helper used in a template without an import (`eq`, `or`, `gt`, `concat`, `format-date` and others), a class used before it is defined, a name that doesn't exist, old compiled code that no longer runs, or an error in a module it imports. The tab entry's `error_doc` (`indexing-diagnostics`, Mode T) has the browser's error. Those cards stay in the browser, with the error they already have.
+- **`node-error`, for a module with merge-conflict markers left in it:** the browser's compiler drops a `<<<<<<<`, `=======` or `>>>>>>>` line outside a template and builds what remains, so both sides of an unfinished merge are in the definition, one after the other. Node's parser refuses the file. That is deliberate: dropping the markers would hide the unfinished merge. The cards stay in the browser until someone finishes the merge in the source. The Node entry's error is `<module> does not parse: Unexpected token (<line>:<column>)`, and a definition that extends or holds a type from such a module has the same error, naming that module. Any other syntax Node can't parse gives the same message, so look for a marker at that line before you leave one out.
 
-The mismatches that need work, without those:
+The mismatches that need work, without `browser-error`. Its `node-error` count still includes modules with conflict markers, since only their source tells them apart; `indexing-diagnostics`, Mode T, has the query that lists each Node error ("Node entries that hold an error the tab entry doesn't"):
 
 ```sql
 SELECT reason, count(*) AS definitions, count(DISTINCT realm_url) AS realms
@@ -804,7 +805,7 @@ SELECT reason, count(*) AS definitions, count(DISTINCT realm_url) AS realms
  GROUP BY 1 ORDER BY 2 DESC;
 ```
 
-A field declared with a `field` or field call that doesn't come straight from `@cardstack/base/card-api`, such as one a realm module re-exports, isn't a mismatch: the definition is rejected with `platform-name-not-imported`, and its differences show the field as `missing-field`. So is a module stored as compiled output, whose fields are `static { dt7948.g(this.prototype, "name", [field], …) }` blocks: it is rejected with `compiled-decorator`. An export a factory function builds, as `export const Status = statusField(…)` where `statusField` declares a class or calls `enumField`, is rejected with `class-factory`; its only difference is `code-ref`, since the tab has no export name for it.
+A field declared with a `field` or field call that doesn't come straight from `@cardstack/base/card-api`, such as one a realm module re-exports, isn't a mismatch: the definition is rejected with `platform-name-not-imported`, and its differences show the field as `missing-field`. So is a module stored as compiled output, whose fields are `static { dt7948.g(this.prototype, "name", [field], …) }` blocks: it is rejected with `compiled-decorator`. An export a factory function builds, as `export const Status = statusField(…)` where `statusField` declares a class or calls `enumField`, is rejected with `class-factory`; its only difference is `code-ref`, since the tab has no export name for it. A definition with a field such as `linksTo(() => Gone)`, whose module doesn't export `Gone`, is rejected with `missing-export`. The tab fails on that definition, so its difference is `browser-error`, and the module's other definitions are compared as usual.
 
 A boxel-icons module that doesn't exist is the 404 icon on both sides, as the host's loader serves `error-404` in its place, so it is neither a `node-error` nor a mismatch.
 

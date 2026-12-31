@@ -96,6 +96,10 @@ export type ComputeViaTranslation =
       // read from anything but the card, such as `this.friends[0].config` or a
       // shared function's argument, may still be `undefined`.
       undefinedWhen?: UndefinedWhen;
+      // Which reads of the card the code converts, to text or a number say,
+      // where they may be `undefined`. Absent when it converts none, and from
+      // `translateComputeVia`.
+      converts?: UndefinedWhen;
       // Present when a `catch` returns something in place of which the formula
       // gives `null`.
       caught?: CaughtFallback;
@@ -217,6 +221,8 @@ export interface TranslatedFunction {
 // A difference, and which omitted values cause it.
 export interface FoundDifference extends ValueDifference {
   when: Omitted;
+  // The same with the paths read from the card, where they are known.
+  unset?: Unset;
 }
 
 // Part of what a call passes a helper: the argument at an index, an item of the
@@ -1198,7 +1204,7 @@ class Translator {
   // differ.
   private differs(kind: DifferenceKind, out: Out): void {
     if (out.omitted && !this.discarding && !isNonNull(out)) {
-      this.differences.push({ kind, when: out.omitted });
+      this.differences.push({ kind, when: out.omitted, unset: out.unset });
     }
   }
 

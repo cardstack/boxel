@@ -58,6 +58,12 @@ to the same rule, because the list may be too short. Where the list's items are
 never `null`, it MAY instead translate a conversion to a number, giving the
 `NaN` that `undefined` converts to.
 
+The resolver MUST reject, with `converts-undeclared`, a definition whose
+translated body converts a value that may come from a name no class of the type
+declares, such as `'x' + this.gone`. It MUST NOT reject one that reads such a
+name where `undefined` and `null` give the same result, such as
+`this.gone ?? this.title`, or that returns it as the field's own value.
+
 ### 1.3. The Node indexer reports the reads
 
 The Node indexer MUST report in `undefinedReads` the search-doc path, without
@@ -132,6 +138,10 @@ nothing, are different: they are `undefined` for every card and on every save,
 whatever its data. Accepting them would change what a field shows everywhere,
 and §1.3 wouldn't report it, since no read of the card made the value. The
 call is in the code, so the translator can see it and reject it.
+
+A name no class of a type declares is `undefined` for every card in the same way.
+The translator reads one body and doesn't know what the card's type declares,
+so the resolver, which does, rejects the definition.
 
 A lookup table is different. The translator holds the whole table, so it can
 tell where a key may be missing, and a key the table doesn't list is an

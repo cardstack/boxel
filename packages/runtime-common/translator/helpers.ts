@@ -409,6 +409,8 @@ export class HelperTranslator {
     };
     include(body);
     let differences: ValueDifference[] = [];
+    // The paths converted, and '' for what isn't known.
+    let converts = new Set<string>();
     let gathered = new Set<string>();
     // Takes the differences in a function, and in the helpers it calls, that
     // happen when it is given `given`.
@@ -426,8 +428,12 @@ export class HelperTranslator {
         return;
       }
       gathered.add(key);
-      for (let { kind, module = within?.module, when } of found) {
+      for (let { kind, module = within?.module, when, unset } of found) {
         if (omittedGiven(when, given)) {
+          // What reaches a conversion in a helper isn't followed to the card.
+          for (let path of within || !Array.isArray(unset) ? [''] : unset) {
+            converts.add(path.startsWith('.') ? path.slice(1) : '');
+          }
           differences.push(
             module === undefined || module === home.ir.moduleURL
               ? { kind }
@@ -459,6 +465,9 @@ export class HelperTranslator {
       helpers,
       constants: [...constants.values()],
       differences: distinctDifferences(differences),
+      ...(converts.size > 0
+        ? { converts: converts.has('') || [...converts].sort() }
+        : {}),
       ...undefinedResult(body.returned),
       ...caughtFallback(body.fallbacks),
     };

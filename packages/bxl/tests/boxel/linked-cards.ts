@@ -1292,6 +1292,50 @@ await check(
   },
 );
 
+await check(
+  'a translated formula that reads a member of the type is tainted, and an authored one reads null',
+  async () => {
+    const { reader } = memoryReader({
+      'c/member': found(
+        { fields: { name: { type: 'contains' } }, members: ['label'] },
+        { name: 'A' },
+      ),
+      'c/plain': found({ fields: { name: { type: 'contains' } } }, {}),
+    });
+    const source = '.next.label // "none"';
+    const type: LinkedCardType = {
+      fields: {
+        next: { type: 'linksTo' },
+        translated: {
+          type: 'contains',
+          computed: { mode: 'jq', source, translated: true },
+        },
+        authored: { type: 'contains', computed: { mode: 'jq', source } },
+        whole: {
+          type: 'contains',
+          computed: {
+            mode: 'jq',
+            source: '.next | tostring | contains("label")',
+            translated: true,
+          },
+        },
+      },
+    };
+    const p = createLinkedEvaluationPass(reader);
+    const read = async (next: string, name: string) => {
+      const { value, tainted } = await p.evaluateField(
+        { id: `o/${next}`, type, fields: { next } },
+        name,
+      );
+      return tainted ? 'tainted' : value;
+    };
+    strictEqual(await read('c/member', 'translated'), 'tainted');
+    strictEqual(await read('c/plain', 'translated'), 'none');
+    strictEqual(await read('c/member', 'authored'), 'none');
+    strictEqual(await read('c/member', 'whole'), false);
+  },
+);
+
 // ------------------------------------------ Helpers, functions, typed values
 
 await check('a formula calls helpers, and helpers call helpers', async () => {

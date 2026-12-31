@@ -605,8 +605,10 @@ evaluator can make it wrong with every existing test green:
   closure argument on something other than its input needs a case in `#native`.
   A core jq native is taken to read its input too, unless
   `CORE_IGNORES_INPUT` lists it.
-- **It must not invent a path.** The resolver marks a path it can't resolve as
-  tainted, so a made-up `title.x` stops the field being indexed. Builtins
+- **It must not invent a path.** The resolver follows each path through the
+  declared types. A made-up path that reaches a getter rejects a translated
+  definition, one that reaches a field Node can't compute stops the field being
+  indexed, and so does a name it can't rule out as a field. Builtins
   written in jq run through their own definitions. One that indexes a value in
   ways that name no field needs describing instead: a text search such as
   `index("x")` goes in `TEXT_SEARCHES`, and others get a case in `#call`, as
@@ -1124,7 +1126,8 @@ it writes is what the shadow measured. It reads and writes no files.
 - **`reads-getter` is a field whose formula would read a class member that isn't
   a field:** a getter, a method or a plain property. JavaScript reads it off the
   card, and a formula sees only fields, so it would give `null` with no error.
-  `MemberReads` (`codemod/member-read.ts`) follows each path the formula reads
+  `MemberReads` (`definition-resolver/member-read.ts`), which the resolver
+  rejects such a definition with too, follows each path the formula reads
   through the declared types: the card's own members, its parents', and those
   of what it links to or contains. A name nothing declares isn't one, since a
   subtype may have a field by that name, and nor is a `static`, a setter or a

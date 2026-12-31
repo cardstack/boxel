@@ -19,6 +19,7 @@ import {
   moduleOf,
   ResolutionFailure,
   type Lineage,
+  type FieldType,
   type ResolvedField,
   type Target,
 } from './class-graph.ts';
@@ -180,7 +181,16 @@ interface Shape {
   fields: Map<string, ResolvedField>;
   // The code ref of a class as this definition names it, or undefined when
   // nothing can name it.
-  refOf(target: Target): CodeRef | undefined;
+  refOf(target: FieldType['target']): CodeRef | undefined;
+}
+
+// The names a type gives its instances that no field of it has.
+function otherMembersOf(
+  { classes }: Lineage,
+  fields: Map<string, ResolvedField>,
+): string[] {
+  let names = new Set(classes.flatMap(({ cls }) => cls.otherMembers ?? []));
+  return [...names].filter((name) => !fields.has(name)).sort();
 }
 
 class DefinitionResolver {
@@ -260,6 +270,7 @@ class DefinitionResolver {
       shape.definition.type === 'card-def'
         ? thumbnailCaptureOf(lineage)
         : undefined;
+    let otherMembers = otherMembersOf(lineage, shape.fields);
     let { translated, ...computedFields } = await this.#computedFieldsOf(shape);
     return {
       ...shape.definition,
@@ -275,6 +286,7 @@ class DefinitionResolver {
       typeName:
         displayNameOf(lineage) ??
         (lineage.end === 'base-def' ? BASE_DEF_DISPLAY_NAME : null),
+      ...(otherMembers.length > 0 ? { otherMembers } : {}),
       ...(serializerName ? { serializerName } : {}),
       ...(icon ? { icon } : {}),
       ...(thumbnailCapture !== undefined ? { thumbnailCapture } : {}),
@@ -427,7 +439,7 @@ class DefinitionResolver {
         namedBy.set(target.cls, name);
       }
     }
-    let refOf = (target: Target): CodeRef | undefined => {
+    let refOf = (target: FieldType['target']): CodeRef | undefined => {
       if (target.kind === 'base-def') {
         return baseDefRef;
       }
@@ -592,7 +604,8 @@ class DefinitionResolver {
     let lineage = await this.#graph.lineage(from);
     if (codeRef.type === 'fieldOf') {
       let { fields } = await this.#shapeOf(lineage, codeRef.card);
-      return fields.get(codeRef.field)?.type?.target;
+      let target = fields.get(codeRef.field)?.type?.target;
+      return target?.kind === 'missing-export' ? undefined : target;
     }
     let parent = lineage.classes[1];
     if (parent) {
@@ -627,9 +640,16 @@ class DefinitionResolver {
       }
       let { target } = type;
       let reachedBy = through ?? name;
-      if (target.kind === 'non-realm' || target.kind === 'other') {
+      if (
+        target.kind === 'non-realm' ||
+        target.kind === 'other' ||
+        target.kind === 'missing-export'
+      ) {
         reasons.add(ir, {
-          code: codeOf(target.kind),
+          code:
+            target.kind === 'missing-export'
+              ? 'missing-export'
+              : codeOf(target.kind),
           field: reachedBy,
           at: owner === 0 && through === undefined ? undefined : refs[owner],
           span: field.span,

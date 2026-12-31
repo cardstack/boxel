@@ -747,5 +747,9 @@ has the value that causes it:
   `this.price ?? new Fee(…)` for a `contains(Fee)` may give a `Money`. `{ as }`
   copies it into a `Fee`.
 - **The translator doesn't know the card's fields.** `this.anything` reads
-  `.anything`; the resolver checks each read against the definition and marks
-  a read it can't resolve as tainted.
+  `.anything`, and the resolver checks each read against the definition. A name
+  no class of the type declares reads as `null`. The resolver rejects the
+  definition with `reads-getter` when the name is a getter, a method or a plain
+  property, and with `converts-undeclared` when the body converts an undeclared
+  name to text, a number or a date. When a class may have a field the parser
+  couldn't read, the read is tainted and the field isn't indexed.
