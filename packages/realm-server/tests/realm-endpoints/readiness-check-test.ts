@@ -449,17 +449,22 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
            WHERE job_type = 'from-scratch-index' AND concurrency_group = $1`,
         { bind: [indexingConcurrencyGroup(realm.url)] },
       )) as { status: string; result: unknown }[];
-      let readiness = await realm.handle(
+      return {
+        realm,
+        indexVisits,
+        canaryRenders: () => canaryRenders,
+        job,
+        readiness: await readinessOf(realm),
+      };
+    }
+
+    async function readinessOf(realm: Realm) {
+      let response = await realm.handle(
         new Request(`${realmURL}_readiness-check`, {
           headers: { Accept: SupportedMimeType.RealmInfo },
         }),
       );
-      return {
-        indexVisits,
-        canaryRenders: () => canaryRenders,
-        job,
-        readiness: readiness!,
-      };
+      return response!;
     }
 
     // The response the prerender server sends for a render that hit its
@@ -550,6 +555,92 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.true(
         body.includes('timed out with the page idle'),
         `the body carries the failure: ${body}`,
+      );
+    });
+
+    // A write's incremental pass writes index rows and advances the realm's
+    // generation, but it indexes only the file it names. The realm's other
+    // files were never indexed, so the failure stands.
+    test('a write after the failed boot index leaves the realm index-failed', async function (assert) {
+      let { realm, readiness } = await startRealmWithIdleTimeouts('timeout');
+      assert.strictEqual(
+        readiness.headers.get('X-Boxel-Not-Ready'),
+        'index-failed',
+        'the boot index failed',
+      );
+
+      await realm.write(
+        'card-extra.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { title: 'Extra' },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/base/card-api'),
+                name: 'CardDef',
+              },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      let [generation] = (await dbAdapter.execute(
+        `SELECT current_generation FROM realm_generations WHERE realm_url = $1`,
+        { bind: [realm.url] },
+      )) as { current_generation: number | string }[];
+      assert.true(
+        Number(generation?.current_generation) > 0,
+        "the write's pass committed index rows for the realm",
+      );
+
+      let after = await readinessOf(realm);
+      assert.strictEqual(after.status, 503, 'still reports not-ready');
+      assert.strictEqual(
+        after.headers.get('X-Boxel-Not-Ready'),
+        'index-failed',
+        'still names the failed boot index',
+      );
+      assert.strictEqual(
+        after.headers.get('Retry-After'),
+        null,
+        'still carries no retry hint',
+      );
+    });
+
+    // A reindex can take a long time. While it is queued or running, a
+    // poller must keep waiting rather than stop on the earlier failure.
+    test('a queued reindex of a failed realm reports index, not index-failed', async function (assert) {
+      let { realm } = await startRealmWithIdleTimeouts('timeout');
+      let [{ id: parkedJobId }] = (await dbAdapter.execute(
+        `INSERT INTO jobs (job_type, concurrency_group, timeout, priority, args)
+           VALUES ('from-scratch-index', $1, 3600, 10, $2)
+           RETURNING id`,
+        {
+          bind: [
+            indexingConcurrencyGroup(realm.url),
+            JSON.stringify({ realmURL: realm.url }),
+          ],
+        },
+      )) as { id: number }[];
+      // Reserved by a peer, so no worker here claims and fails it.
+      await dbAdapter.execute(
+        `INSERT INTO job_reservations (job_id, locked_until, worker_id)
+           VALUES ($1, NOW() + interval '5 minutes', 'peer-replica-worker')`,
+        { bind: [parkedJobId] },
+      );
+
+      let response = await readinessOf(realm);
+      assert.strictEqual(response.status, 503, 'reports not-ready');
+      assert.strictEqual(
+        response.headers.get('X-Boxel-Not-Ready'),
+        'index',
+        'names the reindex as the outstanding stage',
+      );
+      assert.strictEqual(
+        response.headers.get('Retry-After'),
+        '1',
+        'tells the poller to come back',
       );
     });
 

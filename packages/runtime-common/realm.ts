@@ -6477,10 +6477,12 @@ export class Realm {
     }
 
     // The lane is clear, so every from-scratch job for this realm has run. A
-    // realm that has never had an index built, whose newest such job was
-    // rejected, is mounted over nothing: reporting ready would hand the caller
-    // a realm that serves nothing, and `index` would keep it polling for work
-    // that is not coming. Both facts are read from shared state (see
+    // realm that has never had a full index built, whose newest such job was
+    // rejected, is mounted over at most the files written to it since:
+    // reporting ready would hand the caller a realm that serves next to
+    // nothing, and `index` would keep it polling for work that is not coming.
+    // While a from-scratch job is queued or running, the lane gate above
+    // answers `index` first, so a poller keeps waiting through a reindex. Both facts are read from shared state (see
     // unbuiltIndexFailure), so every replica answers alike, and a pass that
     // completes from any path — this realm's own endpoints, a publish, the
     // system-wide reindex — clears it as soon as it lands. The body carries

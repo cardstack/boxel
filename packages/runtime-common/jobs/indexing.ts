@@ -238,19 +238,22 @@ export function prerenderSpawnedPriority({
 // deadline only between requests, so an attempt started just under the wire
 // overshoots by up to the length of the hold. A shorter budget bounds that
 // overshoot; no budget removes it.
-// Why a realm that has never had an index built has none: the failure of the
-// newest from-scratch job in its index lane, when that job was rejected.
-// Undefined when the realm has an index, when no from-scratch job has run, or
-// when the newest one completed.
+// Why a realm that has never had a full index built has none: the failure of
+// the newest from-scratch job in its index lane, when that job was rejected
+// and no from-scratch job in the lane has ever completed. Undefined when no
+// from-scratch job has run, when the newest one completed, or when an earlier
+// one did.
 //
-// "Never had an index built" is read from `realm_generations`: a pass inserts
-// the realm's row at generation 0 before it visits anything and advances the
-// generation only when it completes, so a row at 0 — or none — means no pass
-// has ever promoted rows. A rejected job over an index that a later pass built
-// is history and does not count. Both facts come from the rows every replica
-// reads, so the answer holds whichever replica ran the job and whichever path
-// enqueued it — a realm's own reindex endpoints, a publish, a system-wide
-// reindex — and a pass that completes from any of them clears it as it lands.
+// "Never had a full index built" is read from the from-scratch jobs alone. An
+// incremental pass also writes index rows and advances the realm's generation,
+// but it indexes only the files a write named, so one write to a realm whose
+// boot index failed leaves most of it unindexed; it must not clear the failure.
+// A rejected job over an index that an earlier pass built is history and does
+// not count: that realm serves what the earlier pass indexed. Both facts come
+// from the rows every replica reads, so the answer holds whichever replica ran
+// the job and whichever path enqueued it — a realm's own reindex endpoints, a
+// publish, a system-wide reindex — and a pass that completes from any of them
+// clears it as it lands.
 export async function unbuiltIndexFailure(
   dbAdapter: DBAdapter,
   realmURL: string,
@@ -258,19 +261,21 @@ export async function unbuiltIndexFailure(
   if (dbAdapter.kind !== 'pg') {
     return undefined;
   }
-  let [generation] = (await query(dbAdapter, [
-    'SELECT current_generation FROM realm_generations WHERE realm_url =',
-    param(realmURL),
-  ])) as { current_generation: number | string }[];
-  if (generation && Number(generation.current_generation) > 0) {
-    return undefined;
-  }
+  let lane = laneFamilyPredicate(indexingConcurrencyGroup(realmURL));
   let [job] = (await query(dbAdapter, [
     `SELECT status, result FROM jobs WHERE job_type = 'from-scratch-index' AND`,
-    ...laneFamilyPredicate(indexingConcurrencyGroup(realmURL)),
+    ...lane,
     'ORDER BY id DESC LIMIT 1',
   ])) as { status: string; result: unknown }[];
   if (!job || job.status !== 'rejected') {
+    return undefined;
+  }
+  let [built] = (await query(dbAdapter, [
+    `SELECT 1 FROM jobs WHERE job_type = 'from-scratch-index' AND status = 'resolved' AND`,
+    ...lane,
+    'LIMIT 1',
+  ])) as unknown[];
+  if (built) {
     return undefined;
   }
   let { result } = job;
