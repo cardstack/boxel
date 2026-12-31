@@ -292,6 +292,13 @@ function isInOwnNamespace(
  * a realm takes on in a person's name is taken on in a service account's.
  * `realm-owner` plays no part: it names the user the realm is indexed as, not
  * an authority (ADR 006 §1.2).
+ *
+ * Any well-formed Matrix id counts, whether or not it names an account. So a
+ * mistyped id with `write` counts too, and the realm's last real
+ * administrator may drop their own `write` and leave only it. That is
+ * accepted: requiring a Boxel account (a `users` row) would also refuse
+ * handing a realm to a collaborator who has not signed in yet, and an id on
+ * another homeserver (ADR 004) can't be checked that way at all.
  */
 export function isRealmAdministrator(
   permissions: RealmPermissions,
