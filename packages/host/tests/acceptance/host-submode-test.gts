@@ -1906,7 +1906,7 @@ module('Acceptance | host submode', function (hooks) {
 
         // Should display the error message (extracted from the response)
         assert
-          .dom('[data-test-boxel-input-group-error-message]')
+          .dom('[data-test-pretui-text-control-error]')
           .hasText('There was an error claiming this domain');
       });
 

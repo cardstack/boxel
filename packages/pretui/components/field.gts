@@ -394,13 +394,11 @@ export class Field extends Component<FieldSignature> {
         }
         .pretui-fieldctl > :deep(.pretui-input),
         .pretui-fieldctl > :deep(.pretui-inputwrap),
-        .pretui-fieldctl > :deep(.pretui-boxelwrap),
         .pretui-fieldctl > :deep(.pretui-selectwrap) {
           width: 100%;
         }
         .pretui-fieldbody > :deep(.pretui-input),
         .pretui-fieldbody > :deep(.pretui-inputwrap),
-        .pretui-fieldbody > :deep(.pretui-boxelwrap),
         .pretui-fieldbody > :deep(.pretui-selectwrap) {
           justify-self: stretch;
         }
@@ -429,13 +427,12 @@ export class Field extends Component<FieldSignature> {
           ) {
           --input: var(--destructive-ink);
         }
-        /* Input's family and the boxel-ui-wrapped controls: the invalid
-           dress travels through tokens — repoint the wrapper's
-           --border/--background and the control inside draws from them.
+        /* Input's family: the invalid dress travels through tokens —
+           repoint the wrapper's --border/--background and the control
+           inside draws from them.
            A control sets --pretui-invalid-border/-background on its wrapper
            to choose its own dress. */
-        .pretui-fieldw[data-invalid] :deep(.pretui-inputwrap),
-        .pretui-fieldw[data-invalid] :deep(.pretui-boxelwrap) {
+        .pretui-fieldw[data-invalid] :deep(.pretui-inputwrap) {
           --border: var(--pretui-invalid-border, var(--destructive-ink));
           --background: var(--pretui-invalid-background, var(--field));
         }

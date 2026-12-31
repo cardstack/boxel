@@ -14,7 +14,6 @@
 // Origins, curing rooms, cupping panels, spring bookings.
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { Button } from './components/button';
-import { InputGroup } from './components/input-group';
 import { Avatar } from './components/avatar';
 import { AvatarGroup } from './components/avatar-group';
 import { Chip } from './components/chip';
@@ -395,38 +394,6 @@ const StatSingle: TemplateOnlyComponent = <template>
   <Stat @label='Open orders' @value={{staOrders}} @hint={{staSince}} />
 </template>;
 
-// ── InputGroup ───────────────────────────────────────────────────────────
-const IGR = seedFrom('InputGroup');
-const igrPrice = pick(IGR, 0, AMOUNTS).replace(/[^0-9.]/g, '');
-const igrSupplier = pick(IGR, 1, SUPPLIERS);
-const igrPriceHelp = 'What ' + igrSupplier + ' quoted for spring lots.';
-const igrSearchPlaceholder =
-  'Search ' + String((IGR % 20) + 30) + ' suppliers…';
-const igrLot = pick(IGR, 2, DATES).replaceAll('-', '').slice(2);
-
-const InputGroupPrice: TemplateOnlyComponent = <template>
-  <InputGroup @value={{igrPrice}} @helperText={{igrPriceHelp}}>
-    <:start>$</:start>
-    <:end>/kg</:end>
-  </InputGroup>
-</template>;
-
-const InputGroupSearch: TemplateOnlyComponent = <template>
-  <InputGroup @placeholder={{igrSearchPlaceholder}}>
-    <:start>⌕</:start>
-  </InputGroup>
-</template>;
-
-const InputGroupLot: TemplateOnlyComponent = <template>
-  <InputGroup
-    @value={{igrLot}}
-    @readonly={{true}}
-    @helperText='Assigned at intake.'
-  >
-    <:start>LOT-</:start>
-  </InputGroup>
-</template>;
-
 // ── The gallery map ──────────────────────────────────────────────────────
 
 const EXAMPLES_INLINE: Record<string, ExampleSpec[]> = {
@@ -550,22 +517,6 @@ const EXAMPLES_INLINE: Record<string, ExampleSpec[]> = {
     {
       title: 'Single stat',
       component: StatSingle,
-    },
-  ],
-  InputGroup: [
-    {
-      title: 'Price per kilogram',
-      note: 'Accessories share one hairline and one focus ring with the control.',
-      component: InputGroupPrice,
-    },
-    {
-      title: 'Search',
-      component: InputGroupSearch,
-    },
-    {
-      title: 'Prefixed lot code',
-      note: 'Read-only value behind a fixed prefix.',
-      component: InputGroupLot,
     },
   ],
 };

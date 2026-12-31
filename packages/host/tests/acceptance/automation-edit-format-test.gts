@@ -1,6 +1,7 @@
 import {
   click,
   fillIn,
+  find,
   triggerKeyEvent,
   waitFor,
   waitUntil,
@@ -445,6 +446,14 @@ module('Acceptance | automation edit format', function (hooks) {
     assert
       .dom('dialog[open]')
       .includesText('Use letters, numbers, dashes and underscores');
+    assert.dom(name).hasAttribute('aria-invalid', 'true');
+    let descriptions = (find(name)?.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .map((id) => document.getElementById(id)?.textContent ?? '');
+    assert.ok(
+      descriptions.some((text) => text.includes('Use letters, numbers')),
+      'the error is read with the field',
+    );
 
     await fillIn(name, 'scripts/nightly');
     await click('[data-test-automation-new-script-create]');

@@ -131,7 +131,6 @@ import { DEMOS_IMAGE } from './components/image.usage';
 import { DEMOS_IN_VIEW } from './components/in-view.usage';
 import { DEMOS_INDICATOR } from './components/indicator.usage';
 import { DEMOS_INFINITE_SCROLL } from './components/infinite-scroll.usage';
-import { DEMOS_INPUT_GROUP } from './components/input-group.usage';
 import { DEMOS_INPUT } from './components/input.usage';
 import { DEMOS_INTERACTIVE_INPUT } from './components/interactive-input.usage';
 import { DEMOS_ITEM } from './components/item.usage';
@@ -430,7 +429,6 @@ const REGISTRIES: Record<string, Record<string, unknown>> = {
   DEMOS_IN_VIEW,
   DEMOS_INDICATOR,
   DEMOS_INFINITE_SCROLL,
-  DEMOS_INPUT_GROUP,
   DEMOS_INPUT,
   DEMOS_INTERACTIVE_INPUT,
   DEMOS_ITEM,

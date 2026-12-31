@@ -11,6 +11,7 @@ import { tracked } from '@glimmer/tracking';
 import ExternalLink from '@cardstack/boxel-icons/external-link';
 import Settings from '@cardstack/boxel-icons/settings';
 import Undo2 from '@cardstack/boxel-icons/undo-2';
+import { Input as PretInput } from '@cardstack/pretui/components/input';
 import { not } from '@cardstack/pretui/helpers';
 
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
@@ -21,7 +22,6 @@ import { modifier } from 'ember-modifier';
 
 import {
   BoxelButton,
-  BoxelInputGroup,
   ProgressBar,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
@@ -57,10 +57,7 @@ import type {
   ErrorDocumentViolation,
 } from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
-import type {
-  ClaimedDomain,
-  SubdomainAvailabilityResult,
-} from '@cardstack/host/services/realm-server';
+import type { ClaimedDomain } from '@cardstack/host/services/realm-server';
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 import CheckDomainAvailabilityTool from '@cardstack/host/tools/check-domain-availability';
@@ -123,10 +120,7 @@ export default class PublishRealmModal extends Component<Signature> {
     null;
   @tracked private isCustomSubdomainSetupVisible = false;
   @tracked private customSubdomain = '';
-  @tracked
-  private customSubdomainAvailability: SubdomainAvailabilityResult | null =
-    null;
-  @tracked private customSubdomainError: string | null = null;
+  @tracked private customSubdomainError: string | undefined;
   @tracked private isCheckingCustomSubdomain = false;
   @tracked private claimedDomain: ClaimedDomain | null = null;
   // Server-issued random path segment for the "Unlisted Link" target
@@ -529,15 +523,8 @@ export default class PublishRealmModal extends Component<Signature> {
     return 'custom-site-name';
   }
 
-  get customSubdomainState() {
-    // Check for errors first, as they should take priority
-    if (this.customSubdomainError) {
-      return 'invalid';
-    }
-    if (this.customSubdomainAvailability?.available) {
-      return 'valid';
-    }
-    return undefined;
+  get customSubdomainSuffix() {
+    return `.${this.customSubdomainBase}`;
   }
 
   get isClaimCustomSubdomainDisabled() {
@@ -623,8 +610,7 @@ export default class PublishRealmModal extends Component<Signature> {
   }
 
   private clearCustomSubdomainFeedback() {
-    this.customSubdomainAvailability = null;
-    this.customSubdomainError = null;
+    this.customSubdomainError = undefined;
   }
 
   private applyClaimedDomain(
@@ -749,7 +735,7 @@ export default class PublishRealmModal extends Component<Signature> {
       return;
     }
 
-    this.customSubdomainError = null;
+    this.customSubdomainError = undefined;
 
     try {
       await this.realmServer.deleteBoxelClaimedDomain(this.claimedDomain.id);
@@ -936,10 +922,6 @@ export default class PublishRealmModal extends Component<Signature> {
           this.toolService.toolContext,
         );
         let result = await command.execute({ type: 'custom', name: subdomain });
-        this.customSubdomainAvailability = {
-          available: result.available,
-          hostname: `${subdomain}.${this.customSubdomainBase}`,
-        };
 
         if (result.available) {
           // Keep the full domain including port if present (e.g., "localhost:4201")
@@ -988,7 +970,6 @@ export default class PublishRealmModal extends Component<Signature> {
           error instanceof Error
             ? error.message
             : 'Failed to check site name availability';
-        this.customSubdomainAvailability = null;
         this.setCustomSubdomainSelection(null);
       } finally {
         this.isCheckingCustomSubdomain = false;
@@ -1589,24 +1570,23 @@ export default class PublishRealmModal extends Component<Signature> {
                     Choose a site name
                   </label>
                   <div class='custom-subdomain-row'>
-                    <BoxelInputGroup
-                      @id='custom-subdomain-input'
-                      @placeholder='custom-name'
-                      @value={{this.customSubdomain}}
-                      @state={{this.customSubdomainState}}
-                      @errorMessage={{this.customSubdomainError}}
-                      {{on 'input' this.handleCustomSubdomainInput}}
+                    <div
                       class='custom-subdomain-input'
-                      spellcheck='false'
-                      {{ignoredByPasswordManagers}}
                       data-test-custom-subdomain-input
                     >
-                      <:after as |Accessories|>
-                        <Accessories.Text
-                          class='custom-domain-suffix'
-                        >.{{this.customSubdomainBase}}</Accessories.Text>
-                      </:after>
-                    </BoxelInputGroup>
+                      <PretInput
+                        @controlId='custom-subdomain-input'
+                        @placeholder='custom-name'
+                        @value={{this.customSubdomain}}
+                        @suffix={{this.customSubdomainSuffix}}
+                        @invalid={{if this.customSubdomainError true false}}
+                        @errorMessage={{this.customSubdomainError}}
+                        @announceErrors={{true}}
+                        spellcheck='false'
+                        {{on 'input' this.handleCustomSubdomainInput}}
+                        {{ignoredByPasswordManagers}}
+                      />
+                    </div>
                     <BoxelButton
                       @kind='primary'
                       @size='small'
@@ -2212,21 +2192,24 @@ export default class PublishRealmModal extends Component<Signature> {
       .custom-subdomain-row {
         display: flex;
         flex-wrap: wrap;
-        align-items: center;
+        align-items: flex-start;
         gap: var(--boxel-sp-xs);
       }
 
-      .custom-subdomain-row :deep(.container) {
+      .custom-subdomain-input {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+        --pretui-field-message-font-size: var(--boxel-font-size-xs);
         flex: 1 1 12rem;
         min-width: 0;
       }
 
+      /* centered on the field alone, not the field and its error */
       .custom-subdomain-row .claim-custom-subdomain-button {
         flex-shrink: 0;
-      }
-
-      .custom-domain-suffix {
-        color: var(--boxel-450);
+        margin-block-start: calc(
+          (var(--boxel-form-control-height) - var(--boxel-button-sm)) / 2
+        );
       }
 
       .custom-subdomain-cancel {
