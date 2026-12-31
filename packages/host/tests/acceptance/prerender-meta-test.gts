@@ -19,11 +19,13 @@ import {
 import {
   setupLocalIndexing,
   setupOnSave,
+  setupRealmCacheTeardown,
   testRealmURL,
   testRRI,
   setupAcceptanceTestRealm,
   SYSTEM_CARD_FIXTURE_CONTENTS,
   capturePrerenderResult,
+  withCachedRealmSetup,
 } from '../helpers';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
@@ -47,6 +49,27 @@ function expectMetaSearchDoc(
   );
 }
 
+const customRenderPath = (
+  url: string,
+  renderOptions: RenderRouteOptions,
+  nonce: number,
+) =>
+  `/render/${encodeURIComponent(url)}/${nonce}/${encodeURIComponent(
+    JSON.stringify(renderOptions),
+  )}`;
+
+async function depsOf(path: string, clearCache: boolean, nonce: number) {
+  await visit(
+    customRenderPath(
+      `${testRealmURL}${path}`,
+      { ...(clearCache ? { clearCache: true } : {}), cardRender: true },
+      nonce,
+    ) + '/meta',
+  );
+  let { value } = await capturePrerenderResult('textContent');
+  return (JSON.parse(value) as PrerenderMeta).deps ?? [];
+}
+
 module('Acceptance | prerender | meta', function (hooks) {
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
@@ -63,14 +86,6 @@ module('Acceptance | prerender | meta', function (hooks) {
     `/render/${encodeURIComponent(
       url,
     )}/${nonce}/${DEFAULT_RENDER_OPTIONS_SEGMENT}${suffix}`;
-  const customRenderPath = (
-    url: string,
-    renderOptions: RenderRouteOptions,
-    nonce: number,
-  ) =>
-    `/render/${encodeURIComponent(url)}/${nonce}/${encodeURIComponent(
-      JSON.stringify(renderOptions),
-    )}`;
 
   async function captureFileExtractResult(): Promise<FileExtractResponse> {
     await waitUntil(
@@ -919,17 +934,6 @@ module('Acceptance | prerender | meta', function (hooks) {
   });
 
   test('a card depends on the module a linked card names, loaded already or not', async function (assert) {
-    let depsOf = async (path: string, clearCache: boolean, nonce: number) => {
-      await visit(
-        customRenderPath(
-          `${testRealmURL}${path}`,
-          { ...(clearCache ? { clearCache: true } : {}), cardRender: true },
-          nonce,
-        ) + '/meta',
-      );
-      let { value } = await capturePrerenderResult('textContent');
-      return (JSON.parse(value) as PrerenderMeta).deps ?? [];
-    };
     let alias = `${testRealmURL}pet-alias`;
     assert.true(
       (await depsOf('Person/first.json', true, 1)).includes(alias),
@@ -1125,4 +1129,71 @@ module('Acceptance | prerender | meta', function (hooks) {
       'the build reports that it fell back to fetching',
     );
   });
+});
+
+module('Acceptance | prerender | meta | search doc deps', function (hooks) {
+  setupApplicationTest(hooks);
+  setupLocalIndexing(hooks);
+  setupOnSave(hooks);
+  setupRealmCacheTeardown(hooks);
+
+  let mockMatrixUtils = setupMockMatrix(hooks, {
+    loggedInAs: '@testuser:localhost',
+  });
+
+  hooks.beforeEach(async function () {
+    // Nothing but the search doc reads these links: a formula or a template
+    // that did would record the linked card's type by itself.
+    let personLinkingTo = (relationship: string) => ({
+      data: {
+        relationships: { [relationship]: { links: { self: './student' } } },
+        meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+      },
+    });
+    await withCachedRealmSetup(() =>
+      setupAcceptanceTestRealm({
+        mockMatrixUtils,
+        contents: {
+          ...SYSTEM_CARD_FIXTURE_CONTENTS,
+          'person.gts': `
+            import { CardDef, field, linksTo, linksToMany } from '@cardstack/base/card-api';
+            export class Person extends CardDef {
+              @field friend = linksTo(() => Person, { searchable: true });
+              @field teammates = linksToMany(() => Person, { searchable: true });
+            }
+          `,
+          'student.gts': `
+            import { Person } from './person';
+            export class Student extends Person {}
+          `,
+          'Person/student.json': {
+            data: {
+              meta: { adoptsFrom: { module: '../student', name: 'Student' } },
+            },
+          },
+          'Person/friend-1.json': personLinkingTo('friend'),
+          'Person/friend-2.json': personLinkingTo('friend'),
+          'Person/teammate-1.json': personLinkingTo('teammates.0'),
+          'Person/teammate-2.json': personLinkingTo('teammates.0'),
+        },
+      }),
+    );
+  });
+
+  for (let [link, card] of [
+    ['linksTo', 'friend'],
+    ['linksToMany', 'teammate'],
+  ]) {
+    test(`a card depends on the type of a card only its search doc reads through a ${link}, loaded already or not`, async function (assert) {
+      let student = `${testRealmURL}student`;
+      assert.true(
+        (await depsOf(`Person/${card}-1.json`, true, 1)).includes(student),
+        'when the search doc loads the card',
+      );
+      assert.true(
+        (await depsOf(`Person/${card}-2.json`, false, 2)).includes(student),
+        'when an earlier render has loaded it',
+      );
+    });
+  }
 });
