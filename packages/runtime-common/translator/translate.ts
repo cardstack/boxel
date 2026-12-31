@@ -5846,10 +5846,11 @@ function shallow(held: Held, depth: number): Held {
 }
 
 // `values` with one of each, so that what is known of a variable stops growing
-// once a loop has given it every value it can have.
+// once a loop has given it every value it can have. `JSON.stringify` would take
+// `Infinity` for `null`.
 function distinct(values: ConstantValue[]): ConstantValue[] {
   return [
-    ...new Map(values.map((value) => [JSON.stringify(value), value])).values(),
+    ...new Map(values.map((value) => [jqLiteral(value), value])).values(),
   ];
 }
 
@@ -6187,13 +6188,13 @@ function areComparable(a: Out, b: Out): boolean {
   return (isA && isB) || ((isA || isB) && (isNeverNull(a) || isNeverNull(b)));
 }
 
-// Whether a value can't be `null`, going by the constants it can be as well.
+// Whether a value can't be `null`, going by the constants it can be as well. A
+// callback that may end without a value gives one that is only `omitted`.
 function isNeverNull(out: Out): boolean {
   return (
     isNonNull(out) ||
     (!out.missing &&
       !out.omitted &&
-      !out.unset &&
       (out.among?.every((value) => value !== null) ?? false))
   );
 }

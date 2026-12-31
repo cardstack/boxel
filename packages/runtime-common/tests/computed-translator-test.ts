@@ -4004,6 +4004,21 @@ const rejectsHelpers: Record<
       ],
     ],
   },
+  'a constant beside a null or an undefined, compared with a value that may be null':
+    {
+      modules: {
+        card: "const T = { none: null, big: 1e999 }; const KEYS = ['a', 'b'];",
+      },
+      source: `function () {
+        return [(this.t ? T.none : T.big) === this.b, (this.t ? T.big : T.none) === this.b,
+          KEYS.map((k) => { if (this.t) return k; }).some((key) => key === this.b)];
+      }`,
+      reasons: [
+        ['equality-without-literal', '(this.t ? T.none : T.big) === this.b'],
+        ['equality-without-literal', '(this.t ? T.big : T.none) === this.b'],
+        ['equality-without-literal', 'key === this.b'],
+      ],
+    },
   'inherited names of a value a lookup gives': {
     modules: {
       card: "const T = { a: { n: 1 }, b: 'x' };",
