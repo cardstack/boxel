@@ -2055,6 +2055,982 @@
           "x": 0,
           "y": 111
         },
+        "id": 44,
+        "panels": [],
+        "title": "Promotion: Node definitions, and what holds the rest back",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Definitions Node can't be trusted with, by how many other definitions have a card that used one when the shadow last checked it. `cards` are those cards, the definition's own included, and the Realm picker limits them, not the definitions. The time range doesn't apply. `why` is the reason of the card's latest check. When a definition is rejected only for others it reaches, those are listed in its place, and a card held by several counts under each. A card's check names one definition it used, so mending that one can show another behind it.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No card is held back by a definition"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 760
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 112
+        },
+        "id": 45,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "holds_back",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH latest AS MATERIALIZED (\n  SELECT DISTINCT ON (s.realm_url, s.url) s.realm_url, s.url, s.verdict, s.reason, s.definition\n    FROM shadow_index s\n   WHERE ('__all' IN ($realm) OR s.realm_url IN ($realm))\n   ORDER BY s.realm_url, s.url, s.checked_at DESC, s.id DESC\n), held AS MATERIALIZED (\n  SELECT l.realm_url, l.definition, regexp_replace(l.reason, '^definition-', '') AS why, i.types->>0 AS type, count(*) AS cards\n    FROM latest l\n    JOIN boxel_index i ON i.realm_url = l.realm_url AND i.url = l.url AND i.type = 'instance' AND i.is_deleted IS NOT TRUE\n   WHERE l.verdict = 'rejected' AND l.reason LIKE 'definition-%' AND l.definition IS NOT NULL\n   GROUP BY 1, 2, 3, 4\n), inherited AS MATERIALIZED (\n  SELECT DISTINCT k.key AS definition, coalesce((r.reason->'at'->>'module') || '/' || (r.reason->'at'->>'name'), r.reason->>'module') AS source\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n    CROSS JOIN LATERAL (VALUES (d.module_url || '/' || d.name),\n                               (CASE WHEN rr.kind = 'bootstrap' THEN regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name END)) AS k(key)\n    CROSS JOIN LATERAL jsonb_array_elements(d.translation->'reasons') AS r(reason)\n   WHERE d.verdict = 'rejected' AND k.key IS NOT NULL\n     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.translation->'reasons') AS own(reason) WHERE NOT own.reason ? 'at')\n)\nSELECT regexp_replace(coalesce(n.source, h.definition), '^https?://', '') AS definition,\n       h.why,\n       count(DISTINCT h.type) FILTER (WHERE h.type <> coalesce(n.source, h.definition)) AS holds_back,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.realm_url) AS card_realms\n  FROM held h\n  LEFT JOIN inherited n ON n.definition = h.definition AND h.why = 'rejected'\n GROUP BY 1, 2\n ORDER BY holds_back DESC, cards DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Definitions that hold back the most others",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "Which indexer the types of the cards and files that shadow jobs checked would go to, and for the browser, why. Nothing is routed by this: it is what each job found when it ended. A job counts each type once, so a type that several jobs checked counts once for each.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "types per job",
+              "axisPlacement": "auto",
+              "drawStyle": "bars",
+              "fillOpacity": 70,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "never",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "normal"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "short",
+            "noValue": "No shadow job reported a route in this range"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/^node/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "green"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/rejected$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "purple"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/mismatch$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "red"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/never-checked$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "orange"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(new-builder|builder-changed)$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "yellow"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(chain|operations)-changed$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "light-blue"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/not-built$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "dark-red"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/node-failed$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-red"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/unserved-realm$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "text"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 121
+        },
+        "id": 46,
+        "options": {
+          "legend": {
+            "calcs": [
+              "sum"
+            ],
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "sum by (route, cause) (count_over_time({service=\"worker\", env=\"$env\"} |= \"boxel:node-index\" |= \"definition-route\" | json log=\"log\" | drop __error__, __error_details__ | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | regexp \"(?P<event_json>\\\\{.*)\" | line_format \"{{ .event_json }}\" | json | event=\"definition-route\" | label_format all=\"'__all'\" | (realmURL=~`${realm:regex}` or all=~`${realm:regex}`) [$__interval]))",
+            "legendFormat": "{{route}} {{cause}}",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "title": "Definitions by route",
+        "type": "timeseries",
+        "interval": "1m",
+        "maxDataPoints": 100
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "The realm server's lookups of single definitions, by the builder whose definition answered. `node, check due` is one whose sources changed since the shadow last checked it. Counted only where the realm server may answer with Node's definitions, so there is nothing to show while that is off. The Realm picker means the realm that holds the definition.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "lookups",
+              "axisPlacement": "auto",
+              "drawStyle": "bars",
+              "fillOpacity": 70,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "never",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "normal"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "short",
+            "noValue": "No lookup was answered while Node definitions were on"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/^node$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "green"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/^node, check due$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "yellow"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/^tab$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 121
+        },
+        "id": 47,
+        "options": {
+          "legend": {
+            "calcs": [
+              "sum"
+            ],
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "sum by (answer) (sum_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:node-index\" |= \"definition-lookups\" | json log=\"log\" | drop __error__, __error_details__ | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | regexp \"(?P<event_json>\\\\{.*)\" | line_format \"{{ .event_json }}\" | json | event=\"definition-lookups\" | label_format all=\"'__all'\" | (realmURL=~`${realm:regex}` or all=~`${realm:regex}`) | label_format answer=\"{{ .builder }}{{ if eq .due `true` }}, check due{{ end }}\" | unwrap lookups [$__interval]))",
+            "legendFormat": "{{answer}}",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "title": "Definition lookups by builder",
+        "type": "timeseries",
+        "interval": "1m",
+        "maxDataPoints": 100
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "The lookups the tab's definition answered, by why Node's couldn't: the definition isn't trusted (`rejected`, `mismatch`, `never-checked`, `builder-changed` or `new-builder` after a deploy, `chain-changed` after an edit), the Node build gave none (`not-built`) or failed (`node-failed`), or no realm on this server holds the module (`unserved-realm`).\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "lookups",
+              "axisPlacement": "auto",
+              "drawStyle": "bars",
+              "fillOpacity": 70,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "never",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "normal"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "short",
+            "noValue": "No lookup was answered while Node definitions were on"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/rejected$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "purple"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/mismatch$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "red"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/never-checked$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "orange"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(new-builder|builder-changed)$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "yellow"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(chain|operations)-changed$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "light-blue"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/not-built$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "dark-red"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/node-failed$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-red"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/unserved-realm$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "text"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 129
+        },
+        "id": 48,
+        "options": {
+          "legend": {
+            "calcs": [
+              "sum"
+            ],
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "sum by (reason) (sum_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:node-index\" |= \"definition-lookups\" | json log=\"log\" | drop __error__, __error_details__ | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | regexp \"(?P<event_json>\\\\{.*)\" | line_format \"{{ .event_json }}\" | json | event=\"definition-lookups\" | label_format all=\"'__all'\" | (realmURL=~`${realm:regex}` or all=~`${realm:regex}`) | builder=\"tab\" | unwrap lookups [$__interval]))",
+            "legendFormat": "{{reason}}",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "title": "Why the tab answered",
+        "type": "timeseries",
+        "interval": "1m",
+        "maxDataPoints": 100
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Modules the pre-warm sweep of a full reindex built, in Node and in a prerender tab, bucketed by when the `prerender_html` job finished. A module already in the cache isn't built and doesn't count.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "modules",
+              "axisPlacement": "auto",
+              "drawStyle": "bars",
+              "fillOpacity": 70,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "never",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "normal"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "short",
+            "noValue": "No pre-warm sweep finished in this range"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/^node$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "green"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/^tab$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 129
+        },
+        "id": 49,
+        "options": {
+          "legend": {
+            "calcs": [
+              "sum"
+            ],
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "SELECT $__timeGroupAlias(j.finished_at, $__interval),\n       sum(coalesce((j.result->'phaseTimings'->>'preWarmNodeModules')::numeric, 0)) AS node,\n       sum((j.result->'phaseTimings'->>'preWarmTabModules')::numeric) AS tab\n  FROM jobs j\n WHERE j.job_type = 'prerender_html'\n   AND j.status = 'resolved'\n   AND j.result->'phaseTimings' ? 'preWarmTabModules'\n   AND $__timeFilter(j.finished_at)\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Modules pre-warm built",
+        "type": "timeseries"
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "Definitions that stayed trusted through an edit, so that Node's definition could be used before the shadow checked it, and whose check came in the range. The wait runs from the first Node entry built from the edit to its verdict. `Found a difference` are the checks that didn't match: until then readers could have been given a wrong definition. Definitions due a check because a deploy changed the base realm are left out.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "None checked",
+            "unit": "none"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byFrameRefID",
+                "options": "A"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "Checked"
+                },
+                {
+                  "id": "unit",
+                  "value": "none"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byFrameRefID",
+                "options": "B"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "Wait p50"
+                },
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byFrameRefID",
+                "options": "C"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "Wait p95"
+                },
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byFrameRefID",
+                "options": "D"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "Found a difference"
+                },
+                {
+                  "id": "unit",
+                  "value": "none"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 5,
+          "w": 16,
+          "x": 0,
+          "y": 137
+        },
+        "id": 50,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "sum(count_over_time({service=\"worker\", env=\"$env\"} |= \"boxel:node-index\" |= \"definition-verdict\" | json log=\"log\" | drop __error__, __error_details__ | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | regexp \"(?P<event_json>\\\\{.*)\" | line_format \"{{ .event_json }}\" | json | event=\"definition-verdict\" | label_format all=\"'__all'\" | (realmURL=~`${realm:regex}` or all=~`${realm:regex}`) | uncheckedChange=\"edit\" [$__range]))",
+            "legendFormat": "Checked",
+            "queryType": "instant",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "quantile_over_time(0.5, {service=\"worker\", env=\"$env\"} |= \"boxel:node-index\" |= \"definition-verdict\" | json log=\"log\" | drop __error__, __error_details__ | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | regexp \"(?P<event_json>\\\\{.*)\" | line_format \"{{ .event_json }}\" | json | event=\"definition-verdict\" | label_format all=\"'__all'\" | (realmURL=~`${realm:regex}` or all=~`${realm:regex}`) | uncheckedChange=\"edit\" | unwrap uncheckedMs [$__range]) by ()",
+            "legendFormat": "Wait p50",
+            "queryType": "instant",
+            "refId": "B"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "quantile_over_time(0.95, {service=\"worker\", env=\"$env\"} |= \"boxel:node-index\" |= \"definition-verdict\" | json log=\"log\" | drop __error__, __error_details__ | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | regexp \"(?P<event_json>\\\\{.*)\" | line_format \"{{ .event_json }}\" | json | event=\"definition-verdict\" | label_format all=\"'__all'\" | (realmURL=~`${realm:regex}` or all=~`${realm:regex}`) | uncheckedChange=\"edit\" | unwrap uncheckedMs [$__range]) by ()",
+            "legendFormat": "Wait p95",
+            "queryType": "instant",
+            "refId": "C"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "(sum(count_over_time({service=\"worker\", env=\"$env\"} |= \"boxel:node-index\" |= \"definition-verdict\" | json log=\"log\" | drop __error__, __error_details__ | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | regexp \"(?P<event_json>\\\\{.*)\" | line_format \"{{ .event_json }}\" | json | event=\"definition-verdict\" | label_format all=\"'__all'\" | (realmURL=~`${realm:regex}` or all=~`${realm:regex}`) | uncheckedChange=\"edit\" | verdict!=\"match\" [$__range])) or sum(count_over_time({service=\"worker\", env=\"$env\"} |= \"boxel:node-index\" |= \"definition-verdict\" | json log=\"log\" | drop __error__, __error_details__ | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | regexp \"(?P<event_json>\\\\{.*)\" | line_format \"{{ .event_json }}\" | json | event=\"definition-verdict\" | label_format all=\"'__all'\" | (realmURL=~`${realm:regex}` or all=~`${realm:regex}`) | uncheckedChange=\"edit\" [$__range])) * 0)",
+            "legendFormat": "Found a difference",
+            "queryType": "instant",
+            "refId": "D"
+          }
+        ],
+        "title": "Edited definitions used before their check",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Trusted definitions whose sources changed, or whose base realm a deploy changed, and that the shadow hasn't checked since, now rather than over the range. A count that stays up means shadow jobs aren't reaching them.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "None",
+            "unit": "none"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "waiting"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "none"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "displayName",
+                  "value": "Waiting"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "oldest"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "displayName",
+                  "value": "Oldest"
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 5,
+          "w": 8,
+          "x": 16,
+          "y": 137
+        },
+        "id": 51,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "/.*/",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT count(*) AS waiting,\n       (EXTRACT(EPOCH FROM now()) * 1000)::bigint - min(sources_changed_at) AS oldest\n  FROM shadow_definitions\n WHERE verdict = 'match'\n   AND sources_changed_at IS NOT NULL\n   AND ('__all' IN ($realm) OR realm_url IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "Edited definitions waiting for a check",
+        "type": "stat"
+      },
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 142
+        },
         "id": 34,
         "panels": [],
         "title": "Shadow: lag and overhead",
@@ -2095,7 +3071,7 @@
           "h": 8,
           "w": 16,
           "x": 0,
-          "y": 112
+          "y": 143
         },
         "id": 35,
         "options": {
@@ -2193,7 +3169,7 @@
           "h": 8,
           "w": 8,
           "x": 16,
-          "y": 112
+          "y": 143
         },
         "id": 36,
         "options": {
@@ -2289,7 +3265,7 @@
           "h": 7,
           "w": 24,
           "x": 0,
-          "y": 120
+          "y": 151
         },
         "id": 37,
         "options": {
@@ -2362,7 +3338,7 @@
           "h": 8,
           "w": 10,
           "x": 0,
-          "y": 127
+          "y": 158
         },
         "id": 38,
         "options": {
@@ -2471,7 +3447,7 @@
           "h": 8,
           "w": 14,
           "x": 10,
-          "y": 127
+          "y": 158
         },
         "id": 39,
         "options": {
@@ -2515,7 +3491,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 135
+          "y": 166
         },
         "id": 6,
         "panels": [],
@@ -2557,7 +3533,7 @@
           "h": 8,
           "w": 24,
           "x": 0,
-          "y": 136
+          "y": 167
         },
         "id": 7,
         "options": {
@@ -2654,7 +3630,7 @@
           "h": 7,
           "w": 24,
           "x": 0,
-          "y": 144
+          "y": 175
         },
         "id": 8,
         "options": {
@@ -2698,7 +3674,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 151
+          "y": 182
         },
         "id": 9,
         "panels": [],
@@ -2727,7 +3703,7 @@
           "h": 4,
           "w": 6,
           "x": 0,
-          "y": 152
+          "y": 183
         },
         "id": 10,
         "options": {
@@ -2783,7 +3759,7 @@
           "h": 4,
           "w": 6,
           "x": 6,
-          "y": 152
+          "y": 183
         },
         "id": 11,
         "options": {
@@ -2840,7 +3816,7 @@
           "h": 4,
           "w": 6,
           "x": 12,
-          "y": 152
+          "y": 183
         },
         "id": 12,
         "options": {
@@ -2896,7 +3872,7 @@
           "h": 4,
           "w": 6,
           "x": 18,
-          "y": 152
+          "y": 183
         },
         "id": 13,
         "options": {
@@ -2992,7 +3968,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 156
+          "y": 187
         },
         "id": 14,
         "options": {
@@ -3036,7 +4012,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 165
+          "y": 196
         },
         "id": 15,
         "panels": [],
@@ -3078,7 +4054,7 @@
           "h": 8,
           "w": 24,
           "x": 0,
-          "y": 166
+          "y": 197
         },
         "id": 16,
         "options": {
@@ -3175,7 +4151,7 @@
           "h": 7,
           "w": 24,
           "x": 0,
-          "y": 174
+          "y": 205
         },
         "id": 17,
         "options": {
@@ -3219,7 +4195,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 181
+          "y": 212
         },
         "id": 1,
         "panels": [],
@@ -3293,7 +4269,7 @@
           "h": 4,
           "w": 24,
           "x": 0,
-          "y": 182
+          "y": 213
         },
         "id": 2,
         "options": {
@@ -3362,7 +4338,7 @@
           "h": 8,
           "w": 24,
           "x": 0,
-          "y": 186
+          "y": 217
         },
         "id": 3,
         "options": {
@@ -3471,7 +4447,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 194
+          "y": 225
         },
         "id": 4,
         "options": {
@@ -3583,7 +4559,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 203
+          "y": 234
         },
         "id": 5,
         "options": {
@@ -3659,6 +4635,13 @@
           "skipUrlSync": false,
           "sort": 1,
           "type": "query"
+        },
+        {
+          "hide": 2,
+          "name": "env",
+          "query": "__ENV__",
+          "skipUrlSync": true,
+          "type": "constant"
         }
       ]
     },
