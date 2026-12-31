@@ -5,7 +5,10 @@ import {
 } from '../definition-lookup.ts';
 import { param, query } from '../expression.ts';
 import { logger } from '../log.ts';
-import { emitNodeIndex } from '../node-index-log.ts';
+import {
+  emitNodeIndex,
+  type DefinitionVerdictEvent,
+} from '../node-index-log.ts';
 import { shadowIndexPriority } from '../queue.ts';
 import {
   compareDefinitions,
@@ -137,9 +140,15 @@ export async function checkDefinitionParity(
         identity.realmURL,
         identity.moduleURL,
       );
+      let sourceHash = hashesOf(node).sourceHash;
       for (let check of checks) {
         checked.verdicts[check.verdict]++;
-        emitVerdict(identity, check, jobId);
+        emitVerdict(
+          identity,
+          check,
+          uncheckedSince(recorded.get(check.name), sourceHash),
+          jobId,
+        );
       }
     } catch (error) {
       log.warn(`could not check the definitions of ${moduleURL}`, error);
@@ -414,9 +423,25 @@ async function recordVerdicts(
   ]);
 }
 
+// How long a definition that matched went unchecked after it changed, given its
+// verdict until now. Nothing when it didn't stay trusted through the change, or
+// an earlier check already covered it.
+function uncheckedSince(
+  previous: StoredVerdict | undefined,
+  sourceHash: string | null,
+): Pick<DefinitionVerdictEvent, 'uncheckedMs' | 'uncheckedChange'> {
+  return previous?.verdict === 'match' && previous.sourcesChangedAt !== null
+    ? {
+        uncheckedMs: Math.max(0, Date.now() - previous.sourcesChangedAt),
+        uncheckedChange: previous.sourceHash === sourceHash ? 'deploy' : 'edit',
+      }
+    : {};
+}
+
 function emitVerdict(
   { realmURL, moduleURL, indexerVersion }: EntryIdentity,
   { name, verdict, reasons, differences, translation }: DefinitionCheck,
+  unchecked: ReturnType<typeof uncheckedSince>,
   jobId: number | null,
 ) {
   emitNodeIndex({
@@ -432,6 +457,7 @@ function emitVerdict(
     differences: differences
       .slice(0, MAX_LOGGED_DIFFERENCES)
       .map(({ path, code }) => `${code} ${path}`.trim()),
+    ...unchecked,
     indexerVersion,
   });
 }

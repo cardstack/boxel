@@ -26,6 +26,7 @@ import { logger } from './log.ts';
 import {
   emitNodeIndex,
   type DefinitionAnswerReason,
+  type DefinitionLookupsEvent,
 } from './node-index-log.ts';
 import type { DefinitionTrust } from './node-definitions/definition-trust.ts';
 
@@ -280,6 +281,9 @@ function parseJsonValue<T>(value: T | string | null): T | null {
 
 // Sets a key, keeping at most MAX_REMEMBERED_ANSWERS keys: the oldest set
 // goes first.
+// How often a lookup with the Node option logs how many answers it gave.
+const LOOKUP_COUNT_INTERVAL_MS = 60 * 1000;
+
 function remember<V>(map: Map<string, V>, key: string, value: V): void {
   map.delete(key);
   map.set(key, value);
@@ -877,6 +881,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // The answer last logged for each definition, so that a line is written
   // only when it changes.
   #answered = new Map<string, string>();
+  // The answers given since the counts were last logged, by realm and answer.
+  #lookupCounts = new Map<string, DefinitionLookupsEvent>();
   // Modules whose Node build threw, with when later lookups may try again.
   #nodeFailedUntil = new Map<string, number>();
 
@@ -1112,6 +1118,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         }
       }
     }
+    this.countAnswer(context, answer, reason);
     if (
       this.logAnswer(codeRef, canonicalModuleURL, context, answer, reason) &&
       error !== undefined
@@ -1207,6 +1214,39 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       indexerVersion: this.#node!.builder.version,
     });
     return true;
+  }
+
+  // Counts an answer towards the realm's next `definition-lookups` lines, one
+  // for each way of answering.
+  private countAnswer(
+    { resolvedRealmURL }: ResolvedLookupContext,
+    answer: { due: boolean } | undefined,
+    reason: DefinitionAnswerReason | undefined,
+  ): void {
+    let key = `${resolvedRealmURL}|${answer ? answer.due : reason}`;
+    let counted = this.#lookupCounts.get(key);
+    if (counted) {
+      counted.lookups++;
+      return;
+    }
+    if (this.#lookupCounts.size === 0) {
+      let timer = setTimeout(() => {
+        let counts = [...this.#lookupCounts.values()];
+        this.#lookupCounts.clear();
+        counts.forEach(emitNodeIndex);
+      }, LOOKUP_COUNT_INTERVAL_MS);
+      // The counts keep no process alive. A browser's timer is a number.
+      (timer as { unref?(): void }).unref?.();
+    }
+    this.#lookupCounts.set(key, {
+      event: 'definition-lookups',
+      realmURL: resolvedRealmURL,
+      ...(answer
+        ? { builder: 'node', due: answer.due }
+        : { builder: this.#builder.name, reason: reason! }),
+      lookups: 1,
+      indexerVersion: this.#node!.builder.version,
+    });
   }
 
   // Called when the verdicts on a module's definitions change, here or in a

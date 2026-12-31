@@ -9,6 +9,7 @@ import {
   CachingDefinitionLookup,
   insertPermissions,
   internalKeyFor,
+  logger,
   notifyDefinitionTrustChanged,
   rri,
   trimExecutableExtension,
@@ -20,6 +21,7 @@ import {
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { checkDefinitionParity } from '@cardstack/runtime-common/node-definitions/definition-parity';
+import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import type { PgAdapter } from '@cardstack/postgres';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
@@ -327,6 +329,53 @@ module(basename(import.meta.filename), function (hooks) {
       });
     });
   }
+
+  test('the lookups each builder answers are counted, and logged once a minute', async function (assert) {
+    files['target.gts'] = ONE_REJECTED;
+    await matchAll();
+    let info = sinon.stub(logger(NODE_INDEX_CHANNEL), 'info');
+    let clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      let lookup = makeLookup();
+      let counts = () => {
+        let events = info.args.map(([line]) => JSON.parse(line));
+        info.resetHistory();
+        return events
+          .filter(({ event }) => event === 'definition-lookups')
+          .map(({ realmURL, builder, due, reason, lookups }) => ({
+            realmURL,
+            builder,
+            ...(builder === 'node' ? { due } : { reason }),
+            lookups,
+          }));
+      };
+      await lookup.lookupDefinition(targetCard);
+      await lookup.lookupDefinition(targetCard);
+      await lookup.lookupCachedDefinition(targetCard);
+      await lookup.lookupDefinition(targetField);
+      assert.deepEqual(counts(), [], 'not on each lookup');
+
+      clock.tick(60_000);
+      assert.deepEqual(counts(), [
+        { realmURL: REALM, builder: 'node', due: false, lookups: 3 },
+        { realmURL: REALM, builder: 'tab', reason: 'rejected', lookups: 1 },
+      ]);
+
+      clock.tick(60_000);
+      assert.deepEqual(counts(), [], 'nothing while there are no lookups');
+
+      await lookup.lookupDefinition(targetCard);
+      clock.tick(60_000);
+      assert.deepEqual(
+        counts(),
+        [{ realmURL: REALM, builder: 'node', due: false, lookups: 1 }],
+        'each lookup is counted once',
+      );
+    } finally {
+      clock.restore();
+      info.restore();
+    }
+  });
 
   test('a trusted definition missing from the cache is built in Node, and nothing renders in a tab', async function (assert) {
     await matchAll();

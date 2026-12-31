@@ -221,7 +221,8 @@ export interface PreWarmModulesTableArgs {
 // Failures here are warned but never thrown — a mid-render sub-prerender will
 // still fire on demand if pre-warm misses a module. Returns the number of
 // modules pre-warmed (0 when there are no candidates or the cache context is
-// unresolvable), which the caller folds into the job's `totalFiles`.
+// unresolvable), which the caller folds into the job's `totalFiles`, and how
+// many of them a tab built during the sweep, the rest being cached already.
 export async function preWarmModulesTable({
   realmURL,
   invalidations,
@@ -237,9 +238,9 @@ export async function preWarmModulesTable({
   log,
   perfLog,
   onModuleWarmed,
-}: PreWarmModulesTableArgs): Promise<number> {
+}: PreWarmModulesTableArgs): Promise<{ warmed: number; tabBuilt: number }> {
   if (invalidations.length === 0 && allRealmCardModules.length === 0) {
-    return 0;
+    return { warmed: 0, tabBuilt: 0 };
   }
   let preWarmStart = Date.now();
 
@@ -341,7 +342,7 @@ export async function preWarmModulesTable({
   }
 
   if (realmOwnModules.length === 0) {
-    return 0;
+    return { warmed: 0, tabBuilt: 0 };
   }
 
   // Supply the cache context explicitly. The worker constructs a bare
@@ -364,7 +365,7 @@ export async function preWarmModulesTable({
       `${jobIdentity(jobInfo)} skipping module pre-warm: could not resolve cache context for realm ${realmURL.href}; the render phase will populate on demand`,
       err,
     );
-    return 0;
+    return { warmed: 0, tabBuilt: 0 };
   }
 
   // The render-phase reader (the realm-server's realm-scoped lookup) keys a
@@ -379,7 +380,7 @@ export async function preWarmModulesTable({
     log.warn(
       `${jobIdentity(jobInfo)} skipping module pre-warm for private realm ${realmURL.href}: empty cache user id would write cache keys the render phase cannot read`,
     );
-    return 0;
+    return { warmed: 0, tabBuilt: 0 };
   }
 
   // Drain the populate set with a bounded worker pool (serial by default — see
@@ -391,6 +392,7 @@ export async function preWarmModulesTable({
   let totalToWarm = urls.length;
   let failed = 0;
   let warmed = 0;
+  let tabBuilt = 0;
   let nextIndex = 0;
   let concurrency = Math.max(1, Math.min(prewarmConcurrency(), urls.length));
   let warmOne = async (): Promise<void> => {
@@ -403,7 +405,7 @@ export async function preWarmModulesTable({
         break;
       }
       try {
-        await definitionLookup.populateDefinitionCacheEntry({
+        let entry = await definitionLookup.populateDefinitionCacheEntry({
           moduleURL: urls[i],
           realmURL: realmURL.href,
           resolvedRealmURL,
@@ -412,6 +414,9 @@ export async function preWarmModulesTable({
           prerenderUserId,
           priority: jobPriority,
         });
+        if (entry?.createdAt !== undefined && entry.createdAt >= preWarmStart) {
+          tabBuilt += 1;
+        }
       } catch {
         failed += 1;
       }
@@ -434,9 +439,9 @@ export async function preWarmModulesTable({
   }
 
   perfLog.debug(
-    `${jobIdentity(jobInfo)} pre-warm complete in ${Date.now() - preWarmStart} ms (candidates=${urls.length} crossRealmSkipped=${crossRealmSkipped} failed=${failed} concurrency=${concurrency})`,
+    `${jobIdentity(jobInfo)} pre-warm complete in ${Date.now() - preWarmStart} ms (candidates=${urls.length} tabBuilt=${tabBuilt} crossRealmSkipped=${crossRealmSkipped} failed=${failed} concurrency=${concurrency})`,
   );
-  return warmed;
+  return { warmed, tabBuilt };
 }
 
 async function readAdoptsFromModuleFromDisk(

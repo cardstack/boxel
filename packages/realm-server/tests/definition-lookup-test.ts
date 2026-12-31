@@ -4590,39 +4590,40 @@ module(basename(import.meta.filename), function () {
         laneFamily: null,
       };
 
-      let warmed = await preWarmModulesTable({
-        realmURL: new URL(realmURL),
-        invalidations: [new URL(instanceUrl)],
-        allRealmCardModules: [sweepModule],
-        definitionLookup: workerLookup,
-        virtualNetwork,
-        reader: unusedReader,
-        getDependencyRows: async () =>
-          [
-            {
-              url: instanceUrl,
-              type: 'instance',
-              deps: [realmOwnHelper, baseDep, iconDep],
-              hasError: false,
-              isDeleted: false,
-              errorDoc: null,
-            },
-          ] as DependencyIndexRow[],
-        getModuleCacheContext: async () => ({
-          resolvedRealmURL: realmURL,
-          cacheScope: 'realm-auth' as const,
-          authUserId: testUserId,
-        }),
-        prerenderUserId: testUserId,
-        jobPriority: 10,
-        jobInfo,
-        log: logger('test-prewarm'),
-        perfLog: logger('test-prewarm-perf'),
-      });
+      let sweep = () =>
+        preWarmModulesTable({
+          realmURL: new URL(realmURL),
+          invalidations: [new URL(instanceUrl)],
+          allRealmCardModules: [sweepModule],
+          definitionLookup: workerLookup,
+          virtualNetwork,
+          reader: unusedReader,
+          getDependencyRows: async () =>
+            [
+              {
+                url: instanceUrl,
+                type: 'instance',
+                deps: [realmOwnHelper, baseDep, iconDep],
+                hasError: false,
+                isDeleted: false,
+                errorDoc: null,
+              },
+            ] as DependencyIndexRow[],
+          getModuleCacheContext: async () => ({
+            resolvedRealmURL: realmURL,
+            cacheScope: 'realm-auth' as const,
+            authUserId: testUserId,
+          }),
+          prerenderUserId: testUserId,
+          jobPriority: 10,
+          jobInfo,
+          log: logger('test-prewarm'),
+          perfLog: logger('test-prewarm-perf'),
+        });
 
-      assert.strictEqual(
-        warmed,
-        2,
+      assert.deepEqual(
+        await sweep(),
+        { warmed: 2, tabBuilt: 2 },
         'only the realm-own modules were warmed (sweep module + deps-layer helper)',
       );
       assert.deepEqual(
@@ -4643,6 +4644,12 @@ module(basename(import.meta.filename), function () {
         `every persisted module row is realm-own (got: ${rows
           .map((row) => row.url)
           .join(', ')})`,
+      );
+
+      assert.deepEqual(
+        await sweep(),
+        { warmed: 2, tabBuilt: 0 },
+        'a second sweep finds both cached, and no tab builds them',
       );
     });
 

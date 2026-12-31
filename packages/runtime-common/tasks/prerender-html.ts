@@ -114,7 +114,8 @@ export interface PrerenderHtmlResult extends JSONTypes.Object {
   stats: Stats;
   // Phase wall-clocks the job paid, by name, or null when it recorded none.
   // `preWarmMs` is the module pre-warm sweep (from-scratch-spawned jobs only),
-  // so dashboards attribute the sweep to the job that pays it. `spawnGateMs`
+  // so dashboards attribute the sweep to the job that pays it, and
+  // `preWarmTabModules` how many modules a tab built for it. `spawnGateMs`
   // is how long the visits waited for the spawning passes to commit, and
   // `indexCommitToHtmlMs` the time from the latest of those commits to this
   // job's own commit of the HTML rows (see `PrerenderHtmlPassResult`). `swapMs`,
@@ -577,6 +578,7 @@ const runPrerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       stats,
       phaseTimings: phaseTimingsRecord({
         preWarmMs: pass.preWarmMs,
+        preWarmTabModules: pass.preWarmTabModules,
         spawnGateMs: pass.spawnGateMs,
         indexCommitToHtmlMs: pass.indexCommitToHtmlMs,
         swapMs: pass.swapMs,

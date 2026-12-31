@@ -2404,12 +2404,25 @@ ${'f(1);'.repeat(150_000)}`,
         due: true,
       });
 
+      await dbAdapter.execute(
+        `UPDATE shadow_definitions SET sources_changed_at = $1`,
+        { bind: [Date.now() - 60_000] },
+      );
+      let info = sinon.stub(logger(NODE_INDEX_CHANNEL), 'info');
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.strictEqual((await verdicts(clinic))[0].verdict, 'match');
       assert.deepEqual(
         await trust(`${clinic}visit.gts`, 'Visit'),
         { trusted: true, due: false },
         'the check is current',
+      );
+      let { uncheckedMs, uncheckedChange } = info.args
+        .map(([line]) => JSON.parse(line))
+        .find(({ name }) => name === 'Visit');
+      assert.strictEqual(uncheckedChange, 'edit');
+      assert.true(
+        uncheckedMs >= 60_000,
+        `its event says how long the edit went unchecked: ${uncheckedMs}`,
       );
     });
 
