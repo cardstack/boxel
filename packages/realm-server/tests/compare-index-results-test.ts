@@ -383,6 +383,45 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a type past the first bundled one is no schema module of its own', function (assert) {
+      let image = '@cardstack/base/image';
+      let cardAPI = '@cardstack/base/card-api';
+      let types = [
+        `${personModule}/Person`,
+        `${image}/default`,
+        `${cardAPI}/CardDef`,
+      ];
+      let deps = [...cardResult().deps, image, cardAPI];
+      let compareWithout = (dep: string) =>
+        compareIndexResults(
+          cardResult({ types, deps }),
+          {
+            ...cardResult({ types, deps: deps.filter((d) => d !== dep) }),
+            renderEdgeModules: [personModule, image, cardAPI],
+          },
+          {
+            staticImportGraph: new Set([...staticImportGraph, image, cardAPI]),
+            isModule: (dep) => dep === image || dep === cardAPI,
+            isSchemaModule: () => false,
+          },
+        );
+      assert.deepEqual(compareWithout(cardAPI), {
+        verdict: 'match',
+        differences: [
+          {
+            column: 'deps',
+            path: '',
+            url: cardAPI,
+            code: 'narrower-index-edge',
+          },
+        ],
+      });
+      assert.deepEqual(compareWithout(image), {
+        verdict: 'mismatch',
+        differences: [{ column: 'deps', path: '', url: image }],
+      });
+    });
+
     test('a module neither Node edge holds and no reached definition imports is browser-overcapture', function (assert) {
       let browser = cardResult({ deps: [...cardResult().deps, commandModule] });
       assert.deepEqual(compare(browser, cardResult()), {
