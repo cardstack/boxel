@@ -7,6 +7,7 @@ import Globe from '@cardstack/boxel-icons/globe';
 import { Dialog } from './dialog';
 import { Popover } from './popover';
 import { EditInPlace } from './edit-in-place';
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 const OPTIONS = [
   { value: 'green', label: 'Green' },
@@ -15,6 +16,14 @@ const OPTIONS = [
 const FLAGGED = [
   { value: 'jp', label: 'Japan', glyph: '🇯🇵' },
   { value: 'pt', label: 'Portugal', glyph: '🇵🇹' },
+];
+type Icon = TemplateOnlyComponent<{ Element: SVGSVGElement }>;
+const Up: Icon = <template><svg data-test-icon='up' ...attributes></svg></template>;
+const Down: Icon = <template><svg data-test-icon='down' ...attributes></svg></template>;
+const SOME_ICONS = [
+  { value: 'high', label: 'High', icon: Up },
+  { value: 'low', label: 'Low', icon: Down },
+  { value: 'none', label: 'No priority' },
 ];
 
 function wrapper(): HTMLElement {
@@ -181,6 +190,31 @@ module('Pretui | components/select', function (hooks) {
     let glyphs = Array.from(document.querySelectorAll("[role='listbox'] [data-test-pretui-select-option-glyph]"));
     assert.deepEqual(glyphs.map((g) => g.textContent?.trim()), ['🇯🇵', '🇵🇹'], 'each row draws its glyph');
     assert.true(glyphs.every((g) => g.getAttribute('aria-hidden') === 'true'), 'each one hidden from assistive technology');
+  });
+
+  test("an option's icon leads its label on the trigger and in the list, and the label alone names the option", async function (assert) {
+    await render(<template><Select @options={{SOME_ICONS}} @defaultValue='low' /></template>);
+    let icon = '[data-test-pretui-select-option-icon]';
+    let label = '[data-test-pretui-select-option]';
+    let face = trigger().querySelector(icon);
+    assert.dom(face).hasAttribute('data-test-icon', 'down', "the trigger draws the chosen option's icon");
+    assert.dom(face).hasAttribute('aria-hidden', 'true');
+    assert.ok(face?.nextElementSibling?.querySelector(label), 'before its label');
+
+    await click(trigger());
+    let rows = Array.from(document.querySelectorAll("[role='option']"));
+    let icons = rows.map((row) => row.querySelector(icon));
+    assert.deepEqual(
+      icons.map((i) => i?.getAttribute('data-test-icon')),
+      ['up', 'down', undefined],
+      'each row draws its own icon, and the option without one draws none',
+    );
+    assert.true(icons.every((i) => !i || i.getAttribute('aria-hidden') === 'true'), 'each one hidden from assistive technology');
+    assert.deepEqual(rows.map((row) => row.textContent?.trim()), ['High', 'Low', 'No priority']);
+
+    await click(rows[2]!);
+    assert.dom(icon, trigger()).doesNotExist('choosing the option without an icon leaves none on the trigger');
+    assert.dom(label, trigger()).hasText('No priority');
   });
 
   test('the search and the trigger typeahead read the label, not the glyph', async function (assert) {
