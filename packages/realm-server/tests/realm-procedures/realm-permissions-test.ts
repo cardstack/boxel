@@ -117,7 +117,12 @@ function realmHost(rows: RealmPermissions) {
     realmPermissions: async () => structuredClone(rows),
     hasAdministrator: (permissions) =>
       Object.values(permissions).some((actions) => actions.includes('write')),
-    writePermissions: async (patch, current) => {
+    writePermissions: async (judge) => {
+      let current = structuredClone(rows);
+      let patch = judge(current);
+      if (isRefusal(patch)) {
+        return patch;
+      }
       written.push({ patch: structuredClone(patch), current });
       for (let [user, actions] of Object.entries(patch)) {
         if (actions && actions.length > 0) {
@@ -126,6 +131,7 @@ function realmHost(rows: RealmPermissions) {
           delete rows[user];
         }
       }
+      return undefined;
     },
   };
   return { host, written };

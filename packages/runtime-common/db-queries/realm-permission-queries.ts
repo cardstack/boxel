@@ -20,7 +20,7 @@ import {
 } from '../realm-permission-checker.ts';
 
 async function insertPermission(
-  dbAdapter: DBAdapter,
+  q: Querier,
   realmURL: URL,
   username: string,
   permissions: {
@@ -41,8 +41,7 @@ async function insertPermission(
     realm_owner,
   });
 
-  await query(
-    dbAdapter,
+  await q(
     upsert(
       'realm_user_permissions',
       'realm_user_permissions_pkey',
@@ -52,12 +51,8 @@ async function insertPermission(
   );
 }
 
-async function removePermissions(
-  dbAdapter: DBAdapter,
-  realmURL: URL,
-  username: string,
-) {
-  await query(dbAdapter, [
+async function removePermissions(q: Querier, realmURL: URL, username: string) {
+  await q([
     'DELETE from realm_user_permissions WHERE username =',
     param(username),
     'and realm_url =',
@@ -81,14 +76,16 @@ export async function insertPermissions(
   dbAdapter: DBAdapter,
   realmURL: URL,
   permissions: RealmPermissions,
+  querier?: Querier,
 ) {
+  let q = querier ?? dbAdapterQuerier(dbAdapter);
   let insertPromises = Object.entries(permissions).map(
     ([user, userPermissions]) => {
       if (userPermissions == null || userPermissions.length === 0) {
-        return removePermissions(dbAdapter, realmURL, user);
+        return removePermissions(q, realmURL, user);
       }
 
-      return insertPermission(dbAdapter, realmURL, user, {
+      return insertPermission(q, realmURL, user, {
         read: userPermissions.includes('read'),
         write: userPermissions.includes('write'),
         realmOwner: userPermissions.includes('realm-owner'),
@@ -112,8 +109,10 @@ export async function permissionsExist(dbAdapter: DBAdapter, realmURL: URL) {
 export async function fetchRealmPermissions(
   dbAdapter: DBAdapter,
   realmURL: URL,
+  querier?: Querier,
 ): Promise<RealmPermissions> {
-  let permissions = (await query(dbAdapter, [
+  let q = querier ?? dbAdapterQuerier(dbAdapter);
+  let permissions = (await q([
     `SELECT username, read, write, realm_owner FROM realm_user_permissions WHERE realm_url =`,
     param(realmURL.href),
   ])) as {

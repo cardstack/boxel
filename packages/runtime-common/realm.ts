@@ -5823,6 +5823,11 @@ class CodecRedirect extends Error {
   }
 }
 
+// Prefixed onto the realm URL to form the key of the lock a change to the
+// realm's permission rows holds, so the key cannot coincide with any other
+// advisory lock taken on a realm.
+const PERMISSIONS_LOCK_NAMESPACE = 'realm-permissions:';
+
 export class Realm {
   #startedUp = new Deferred<void>();
   #connectEnabled: () => boolean;
@@ -26983,8 +26988,7 @@ export class Realm {
             new URL(this.#realmServerURL),
           ),
         ),
-      writePermissions: (patch, current) =>
-        this.#writePermissions(patch, current),
+      writePermissions: (judge) => this.#writePermissions(judge),
       unshareableFormatsOf: async (url) =>
         (
           await readPlan(
@@ -27713,13 +27717,42 @@ export class Realm {
     return mtimes;
   }
 
-  // Writes a change to the realm's permission rows, judged against
-  // `currentPermissions` by `updatePermissions`, and tells whom it concerns.
+  // Writes the change `judge` makes to the realm's permission rows, and tells
+  // whom it concerns. The read `judge` is given, its judgment and the write
+  // run in one transaction holding a lock on the realm's permissions, so the
+  // changes made here to one realm run one at a time across replicas. The lock
+  // is a transaction-scoped advisory lock rather than row locks, which would
+  // let a change that inserts a row run alongside one that reads the others.
+  // SQLite runs every transaction on its one connection, so there is nothing
+  // to lock there.
   async #writePermissions(
-    patch: RealmPermissions,
-    currentPermissions: RealmPermissions,
-  ): Promise<void> {
-    await insertPermissions(this.#dbAdapter, new URL(this.url), patch);
+    judge: (current: RealmPermissions) => RealmPermissions | Refusal,
+  ): Promise<Refusal | undefined> {
+    let realmURL = new URL(this.url);
+    let judged = await this.#dbAdapter.withTransaction(async (txQuery) => {
+      if (this.#dbAdapter.kind === 'pg') {
+        await txQuery([
+          'SELECT pg_advisory_xact_lock(hashtextextended(',
+          param(`${PERMISSIONS_LOCK_NAMESPACE}${realmURL.href}`),
+          ', 0))',
+        ] as Expression);
+      }
+      let current = await fetchRealmPermissions(
+        this.#dbAdapter,
+        realmURL,
+        txQuery,
+      );
+      let patch = judge(current);
+      if (isRefusal(patch)) {
+        return patch;
+      }
+      await insertPermissions(this.#dbAdapter, realmURL, patch, txQuery);
+      return { patch, current };
+    });
+    if (isRefusal(judged)) {
+      return judged;
+    }
+    let { patch, current: currentPermissions } = judged;
     // CS-11178: `RealmInfo.visibility` is derived from `realm_permissions`
     // and memoized into `#cachedRealmInfo` by `parseRealmInfo`. Without
     // this invalidation a PATCH on this replica leaves the *local*
@@ -27771,6 +27804,7 @@ export class Realm {
     }
     affected.delete('*');
     await this.notifyRealmsListUpdated([...affected]);
+    return undefined;
   }
 
   // Notify each affected user that their set of accessible realms changed, so

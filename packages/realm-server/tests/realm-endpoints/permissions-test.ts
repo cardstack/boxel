@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import type { Test, SuperTest } from 'supertest';
 import { basename } from 'path';
-import type { Realm } from '@cardstack/runtime-common';
+import type { Realm, RealmPermissions } from '@cardstack/runtime-common';
 import {
   fetchRealmPermissions,
   insertPermissions,
@@ -930,6 +930,53 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             },
             'permissions did not change',
           );
+        });
+
+        test("two administrators who remove each other's write at once leave the realm an administrator", async function (assert) {
+          let rows: RealmPermissions = {
+            mary: ['read', 'write', 'realm-owner'],
+            bob: ['read', 'write'],
+          };
+          let patchAs = (user: string, other: string) =>
+            request
+              .patch('/_permissions')
+              .set('Accept', 'application/vnd.api+json')
+              .set(
+                'Authorization',
+                `Bearer ${createJWT(testRealm, user, rows[user])}`,
+              )
+              .send({
+                data: {
+                  id: testRealmHref,
+                  type: 'permissions',
+                  attributes: { permissions: { [other]: ['read'] } },
+                },
+              });
+          // One crossed pair can happen to run one after the other, so the
+          // test runs several.
+          for (let round = 0; round < 10; round++) {
+            await insertPermissions(dbAdapter, testRealmURL, rows);
+            let responses = await Promise.all([
+              patchAs('mary', 'bob'),
+              patchAs('bob', 'mary'),
+            ]);
+            let permissions = await fetchRealmPermissions(
+              dbAdapter,
+              testRealmURL,
+            );
+            assert.strictEqual(
+              responses.filter((r) => r.status === 200).length,
+              1,
+              `round ${round}: one PATCH succeeds`,
+            );
+            assert.true(
+              Boolean(
+                permissions.mary?.includes('write') ||
+                permissions.bob?.includes('write'),
+              ),
+              `round ${round}: an administrator remains`,
+            );
+          }
         });
 
         test("an owner whose write was removed can't manage permissions", async function (assert) {
