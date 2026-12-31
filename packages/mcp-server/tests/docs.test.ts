@@ -182,10 +182,17 @@ test('with a topic, returns its text: a skill, a file it links to, the glossary'
   assert.equal(value.pages, 1);
   assert.match(value.text, /^---\nname: catalog-reuse/);
   assert.equal(value.next, undefined);
+  for (let topic of ['../catalog-reuse/SKILL.md', '../catalog-reuse']) {
+    let { value: linked } = await call(docs, { topic });
+    assert.equal(linked.path, 'catalog-reuse/SKILL.md', topic);
+  }
 
   for (let topic of [
     'catalog-reuse/references/guide.md',
     'catalog-reuse/../catalog-reuse/references/guide.md',
+    // As another skill links to it, relative to that skill's folder.
+    '../catalog-reuse/references/guide.md',
+    '../../catalog-reuse/references/guide.md',
   ]) {
     let { value: linked } = await call(docs, { topic });
     assert.equal(linked.path, 'catalog-reuse/references/guide.md', topic);
@@ -203,12 +210,13 @@ test('with a topic, returns its text: a skill, a file it links to, the glossary'
   assert.match(index.text, /Boxel Skills Index/);
 });
 
-test('refuses a topic it does not serve: unknown, app-only, binary or outside the release', async () => {
+test('refuses a topic it does not serve: unknown, app-only or binary', async () => {
   let docs = docsFor();
   for (let topic of [
     'no-such-skill',
+    '../no-such-skill/SKILL.md',
+    '..',
     'catalog-reuse/references/picture.png',
-    '../catalog-reuse/SKILL.md',
     'index.json',
   ]) {
     let { result, value, report } = await call(docs, { topic });
