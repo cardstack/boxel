@@ -308,11 +308,13 @@ export class FormulaResolver {
         ],
       ),
     );
+    let built = await this.#shapeOf(as, ir);
     return {
       literal,
       helpers,
       ...analyzeFormula(literal, helpers, at),
-      ...(await this.#shapeOf(as, ir)),
+      // An object returned for a primitive field is the value itself.
+      ...(built.shape && isPrimitive(built.shape) ? {} : built),
       ...(translation.caught ? { caught: translation.caught } : {}),
     };
   }

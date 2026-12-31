@@ -13,6 +13,7 @@ import {
   extractFileReferenceUrls,
 } from '../bfm-card-references.ts';
 import type { CodeRef } from '../code-ref.ts';
+import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
 import { internalKeyOf } from '../internal-key.ts';
 import {
   computeSkillSetContentToc,
@@ -223,6 +224,10 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
     moduleHref: ({ ref }, { base, resolveURL }) => {
       if (!ref?.module) {
         return undefined;
+      }
+      // The one package a tab maps to a URL (`packages/host/app/lib/externals.ts`).
+      if (ref.module.startsWith('@cardstack/boxel-ui/')) {
+        return `${PACKAGES_FAKE_ORIGIN}${ref.module}`;
       }
       try {
         return resolveURL(ref.module, base)?.href;
