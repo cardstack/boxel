@@ -316,10 +316,19 @@ function unquote(value: string): string {
 // a skill's name gives its `SKILL.md`, a listed top file's topic its file,
 // and anything else is read as a path from the top of the release, with `.`
 // and `..` resolved, so a link a skill makes relative to itself
-// (`catalog-reuse/../boxel/SKILL.md`) works too. A folder's path gives its
-// `README.md`, or its `SKILL.md`.
+// (`catalog-reuse/../boxel/SKILL.md`) works too. A `..` left at the start
+// climbs above the top of the release, which only a link copied from inside
+// a skill's folder does, so it is dropped: another skill's link
+// `../boxel/SKILL.md` reads `boxel/SKILL.md`. A link that stays within its
+// own skill, such as `../SKILL.md` from `references/`, then names a top-level
+// path, which is refused unless a skill or top file happens to sit there.
+// A folder's path gives its `README.md`, or its `SKILL.md`. A link's
+// `#section` is dropped, so the topic reads the whole file it is in.
 export function topicPath(docs: Docs, topic: string): string | undefined {
-  let name = topic.trim().replace(/^\/+|\/+$/g, '');
+  let name = topic
+    .trim()
+    .replace(/#.*$/, '')
+    .replace(/^\/+|\/+$/g, '');
   if (hasSkill(docs, name)) {
     return `${name}/${SKILL_FILE}`;
   }
@@ -327,8 +336,8 @@ export function topicPath(docs: Docs, topic: string): string | undefined {
   if (listed) {
     return listed.path;
   }
-  let path = posix.normalize(name);
-  if (path.startsWith('..') || path.startsWith('/')) {
+  let path = posix.normalize(name).replace(/^(\.\.(\/|$))+/, '');
+  if (path === '' || path === '.' || path.startsWith('/')) {
     return undefined;
   }
   // A link to a folder reads the file that introduces it.
