@@ -54,6 +54,8 @@ import { searchPrincipal } from '../../card-operations/policy-query.ts';
 import type { SerializedError } from '../../error.ts';
 import { transientRenderRetriesExhausted } from '../../error.ts';
 import {
+  byDeadline,
+  isUnreadWrite,
   WRITE_ENQUEUE_GRACE_MS,
   type WriteIndexOutcome,
 } from '../../jobs/indexing.ts';
@@ -355,6 +357,11 @@ function aclRefusal(
 // realm ACL refused (`declined`), every write must be theirs, and the reports
 // keep only what is on paths their policy lets them read, each write counting
 // the findings on what it rewrote that are left out.
+//
+// A wait longer than 0 is the most the report takes, however busy the
+// database is: a read the wait runs out on is given up, and a write whose
+// indexing finished but whose findings weren't read in time is reported
+// `pending`, as one still indexing is, since how it went isn't known yet.
 async function writeReports(
   touchedBy: string[],
   waitMs: number,
@@ -362,6 +369,9 @@ async function writeReports(
   host: Reads,
   declined: Exclude<CoarseVerdict, string> | undefined,
 ): Promise<{ data: IndexingFinding[]; writes: WriteReport[] } | Refusal> {
+  let deadline = waitMs > 0 ? Date.now() + waitMs : undefined;
+  let inTime = <T>(work: Promise<T>): Promise<T | undefined> =>
+    deadline === undefined ? work : byDeadline(work, deadline);
   let outcomes: WriteIndexOutcome[];
   if (declined) {
     let verdict = await ownWriteOutcomes(touchedBy, waitMs, clearance, host);
@@ -382,20 +392,38 @@ async function writeReports(
       ),
     ),
   ].sort();
-  let data = await findings(host, indexedURLs);
-  let readable = declined
-    ? await readablePaths(
-        [
-          ...indexedURLs,
-          ...data.map(findingURL),
-          ...data.flatMap(depsOf),
-          ...data.flatMap(errorIdOf),
-        ],
-        clearance,
-        declined,
-        host,
-      )
-    : undefined;
+  let found = await inTime(findings(host, indexedURLs));
+  let readable =
+    declined && found
+      ? await inTime(
+          readablePaths(
+            [
+              ...indexedURLs,
+              ...found.map(findingURL),
+              ...found.flatMap(depsOf),
+              ...found.flatMap(errorIdOf),
+            ],
+            clearance,
+            declined,
+            host,
+          ),
+        )
+      : undefined;
+  let data: IndexingFinding[] = found ?? [];
+  if (found === undefined || (declined && readable === undefined)) {
+    // The wait ran out before how the indexed writes went could be read.
+    outcomes = outcomes.map(
+      (outcome): WriteIndexOutcome =>
+        outcome.kind === 'indexed'
+          ? {
+              kind: 'pending',
+              jobIds: outcome.jobIds,
+              writers: outcome.writers,
+            }
+          : outcome,
+    );
+    data = [];
+  }
   let writes = touchedBy.map((id, index): WriteReport => {
     let outcome = outcomes[index];
     if (outcome.kind !== 'indexed') {
@@ -459,19 +487,35 @@ async function ownWriteOutcomes(
     { untilQueued: true },
   );
   let me = clearance.effectiveUser;
+  // A write not read before the wait ran out has no writer to check yet. It
+  // answers `pending` whoever made it, so it tells the caller nothing about
+  // another's write.
   let allTheirs = () =>
     outcomes.every(
-      (outcome) => outcome.kind === 'no-index-pass' || madeOnlyBy(outcome, me),
+      (outcome) =>
+        outcome.kind === 'no-index-pass' ||
+        isUnreadWrite(outcome) ||
+        madeOnlyBy(outcome, me),
     );
+  let someTheirs = () =>
+    outcomes.some(
+      (outcome) => outcome.kind !== 'no-index-pass' && !isUnreadWrite(outcome),
+    );
+  let sealed = () => {
+    let { seal } = clearance;
+    return seal && someTheirs()
+      ? workRefusal(clearance, { code: 'archived' }, seal.message)
+      : undefined;
+  };
   if (!allTheirs()) {
     return 'not-theirs';
   }
   if (outcomes.every((outcome) => outcome.kind === 'no-index-pass')) {
     return outcomes;
   }
-  let { seal } = clearance;
-  if (seal) {
-    return workRefusal(clearance, { code: 'archived' }, seal.message);
+  let refusal = sealed();
+  if (refusal) {
+    return refusal;
   }
   let left = waitMs - (Date.now() - started);
   let pending = touchedBy.filter(
@@ -486,6 +530,11 @@ async function ownWriteOutcomes(
     // Another write may have sent the same request id while the realm waited.
     if (!allTheirs()) {
       return 'not-theirs';
+    }
+    // A write first read only now may be the first known to be theirs.
+    refusal = sealed();
+    if (refusal) {
+      return refusal;
     }
   }
   return outcomes;

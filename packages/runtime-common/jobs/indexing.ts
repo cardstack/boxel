@@ -690,6 +690,14 @@ export async function awaitWriteIndexed(
 // writes still pending rather than one wake per write. With `untilQueued`,
 // it answers once a job carries each id, or the grace for one to be queued
 // runs out, without waiting for any write's indexing to finish.
+//
+// A wait longer than 0 answers within it, however long the database takes:
+// every read of the jobs table is given up once the wait has run out, so a
+// busy connection pool, whose queue can hold a read for longer than the wait
+// itself, cannot hold the answer past it. Each write then keeps the last
+// answer read for it, and one never read answers `pending` with no job ids
+// (`isUnreadWrite`). A wait of 0 reads the jobs as they stand, however long
+// that takes.
 export async function awaitWritesIndexed(
   dbAdapter: DBAdapter,
   realmURL: string,
@@ -701,24 +709,32 @@ export async function awaitWritesIndexed(
   }
   let timeoutMs = Math.max(0, opts.timeoutMs);
   let deadline = Date.now() + timeoutMs;
-  let outcomes = await readWriteIndexOutcomes(
-    dbAdapter,
-    realmURL,
-    clientRequestIds,
-  );
+  let read = (ids: readonly string[]) => {
+    let reading = readWriteIndexOutcomes(dbAdapter, realmURL, ids);
+    return timeoutMs > 0 ? byDeadline(reading, deadline) : reading;
+  };
+  let first = await read(clientRequestIds);
+  if (first === undefined) {
+    return clientRequestIds.map(unreadWrite);
+  }
+  let outcomes = first;
   // Reads again, together, the writes whose last answer is `kind`, keeping
-  // the others'.
-  let reread = async (kind: WriteIndexOutcome['kind']) => {
+  // the others'. Says whether the read came back before the deadline.
+  let reread = async (kind: WriteIndexOutcome['kind']): Promise<boolean> => {
     let again = clientRequestIds.filter(
       (_id, index) => outcomes[index].kind === kind,
     );
-    let read = await readWriteIndexOutcomes(dbAdapter, realmURL, again);
-    let byId = new Map(again.map((id, index) => [id, read[index]]));
+    let answers = await read(again);
+    if (answers === undefined) {
+      return false;
+    }
+    let byId = new Map(again.map((id, index) => [id, answers[index]]));
     outcomes = outcomes.map((outcome, index) =>
       outcome.kind === kind
         ? (byId.get(clientRequestIds[index]) ?? outcome)
         : outcome,
     );
+    return true;
   };
 
   // A write whose wait for its indexing ran out may have answered before its
@@ -736,7 +752,13 @@ export async function awaitWritesIndexed(
         Math.min(WRITE_ENQUEUE_POLL_MS, Math.max(0, graceEnd - Date.now())),
       ),
     );
-    await reread('no-index-pass');
+    if (!(await reread('no-index-pass'))) {
+      // The wait ran out before the grace could be confirmed, so a write
+      // still without a job is not known to have none.
+      return outcomes.map((outcome) =>
+        outcome.kind === 'no-index-pass' ? unreadWrite() : outcome,
+      );
+    }
   }
   if (
     opts.untilQueued ||
@@ -760,6 +782,43 @@ export async function awaitWritesIndexed(
     },
   );
   return outcomes;
+}
+
+// The answer for a write whose jobs a wait could not read before it ran out:
+// `pending`, which says to ask again, with no job ids and no writers, since
+// none were read. A write that was read has at least one job when it is
+// `pending`.
+function unreadWrite(): WriteIndexOutcome {
+  return { kind: 'pending', jobIds: [], writers: [] };
+}
+
+// Whether nothing about the write the outcome is for was read before the wait
+// ran out (see `awaitWritesIndexed`).
+export function isUnreadWrite(outcome: WriteIndexOutcome): boolean {
+  return outcome.kind === 'pending' && outcome.jobIds.length === 0;
+}
+
+// `work`'s value, or undefined once `deadline` (a `Date.now()` time) passes
+// first. The work is left to finish on its own, as a query queued for a
+// connection cannot be withdrawn; its value, or its failure, is dropped.
+export async function byDeadline<T>(
+  work: Promise<T>,
+  deadline: number,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = new Promise<undefined>((resolve) => {
+    timer = setTimeout(
+      () => resolve(undefined),
+      Math.max(0, deadline - Date.now()),
+    );
+  });
+  // A failure after the deadline has no one to report to.
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface AwaitWritesIndexedOptions {

@@ -74,7 +74,19 @@ function unexpected(name: string) {
 // answered with the outcomes of the ids it asks about, in their order.
 async function reportOn(
   reads: (WriteIndexOutcome | Record<string, WriteIndexOutcome>)[],
-  { archived = false, touchedBy = TOUCHED_BY as string | string[] } = {},
+  {
+    archived = false,
+    touchedBy = TOUCHED_BY as string | string[],
+    waitMs = 30_000,
+    indexingErrorRows = async () => [],
+  }: {
+    archived?: boolean;
+    touchedBy?: string | string[];
+    waitMs?: number;
+    indexingErrorRows?: ProcedureHost<
+      typeof indexingErrors
+    >['indexingErrorRows'];
+  } = {},
 ): Promise<Executed<IndexingErrorsReport, Clearance>> {
   let left = [...reads];
   let host: ProcedureHost<typeof indexingErrors> = {
@@ -89,7 +101,7 @@ async function reportOn(
         'kind' in next ? (next as WriteIndexOutcome) : next[id],
       );
     },
-    indexingErrorRows: async () => [],
+    indexingErrorRows,
     staleRenderingRows: async () => [],
     capabilityCore: unexpected('capabilityCore'),
   };
@@ -102,7 +114,7 @@ async function reportOn(
         url: `${REALM}_indexing-errors`,
         skipIndexWait: false,
         touchedBy,
-        waitMs: 30_000,
+        waitMs,
       }),
       transport: 'http',
     },
@@ -126,6 +138,49 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       touchedBy: TOUCHED_BY,
       outcome: 'index-failed',
       failure: POLICY_INDEX_FAILED_MESSAGE,
+    });
+  });
+
+  test('a write whose findings the wait runs out on is pending, answered within the wait', async function (assert) {
+    let started = Date.now();
+    let executed = await reportOn(
+      [
+        { kind: 'pending', jobIds: [1], writers: [ME] },
+        {
+          kind: 'indexed',
+          jobIds: [1],
+          urls: [`${REALM}a.json`],
+          writers: [ME],
+          complete: true,
+        },
+      ],
+      { waitMs: 300, indexingErrorRows: () => new Promise(() => {}) },
+    );
+    let elapsed = Date.now() - started;
+    if (isRefusal(executed)) {
+      throw new Error(`the call was refused: ${executed.message}`);
+    }
+    assert.deepEqual(executed.result.meta.write, {
+      touchedBy: TOUCHED_BY,
+      outcome: 'pending',
+    });
+    assert.deepEqual(executed.result.data, []);
+    assert.ok(elapsed < 1_000, `it answered within its wait (${elapsed} ms)`);
+  });
+
+  test("a write the wait ran out before reading is pending, not refused as another's", async function (assert) {
+    let unread: WriteIndexOutcome = {
+      kind: 'pending',
+      jobIds: [],
+      writers: [],
+    };
+    let executed = await reportOn([unread, unread], { archived: true });
+    if (isRefusal(executed)) {
+      throw new Error(`the call was refused: ${executed.message}`);
+    }
+    assert.deepEqual(executed.result.meta.write, {
+      touchedBy: TOUCHED_BY,
+      outcome: 'pending',
     });
   });
 

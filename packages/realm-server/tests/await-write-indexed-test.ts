@@ -94,6 +94,28 @@ function indexed(invalidations: string[], phaseTimings: object = {}) {
   };
 }
 
+// The adapter as a busy connection pool leaves it once `stall` is called:
+// every query from then on waits for a connection that never frees.
+function stallable(adapter: PgAdapter): { adapter: PgAdapter; stall(): void } {
+  let stalled = false;
+  let proxy = new Proxy(adapter, {
+    get(target, prop) {
+      if (prop === 'execute') {
+        return (...args: Parameters<PgAdapter['execute']>) =>
+          stalled ? new Promise(() => {}) : target.execute(...args);
+      }
+      let value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return {
+    adapter: proxy,
+    stall() {
+      stalled = true;
+    },
+  };
+}
+
 module(basename(import.meta.filename), function (hooks) {
   let dbAdapter: PgAdapter;
   setupDB(hooks, {
@@ -209,6 +231,43 @@ module(basename(import.meta.filename), function (hooks) {
       Date.now() - started < 10_000,
       'the wait ended when the job finished, well before its limit',
     );
+  });
+
+  test('a wait the database never answers ends on time, with the write pending', async function (assert) {
+    await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'this-write' }],
+      result: indexed([`${realmURL}a.json`]),
+    });
+    let busy = stallable(dbAdapter);
+    busy.stall();
+    let started = Date.now();
+    let outcomes = await awaitWritesIndexed(
+      busy.adapter,
+      realmURL,
+      ['this-write', 'that-write'],
+      { timeoutMs: 500 },
+    );
+    let elapsed = Date.now() - started;
+    assert.deepEqual(outcomes, [
+      { kind: 'pending', jobIds: [], writers: [] },
+      { kind: 'pending', jobIds: [], writers: [] },
+    ]);
+    assert.ok(elapsed < 1_000, `it answered within its wait (${elapsed} ms)`);
+  });
+
+  test("a wait that runs out while it looks for the write's job is pending, not taken for no index pass", async function (assert) {
+    let busy = stallable(dbAdapter);
+    let started = Date.now();
+    let waiting = awaitWriteIndexed(busy.adapter, realmURL, 'this-write', {
+      timeoutMs: 1_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    busy.stall();
+    let outcome = await waiting;
+    let elapsed = Date.now() - started;
+    assert.deepEqual(outcome, { kind: 'pending', jobIds: [], writers: [] });
+    assert.ok(elapsed < 1_500, `it answered within its wait (${elapsed} ms)`);
   });
 
   test("a merged job is found by each write it carries, and names only that write's writer", async function (assert) {
