@@ -2,11 +2,11 @@ import { computeContentHash } from '../content-hash.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import { isPlainObject } from '../is-plain-object.ts';
 
-// What definition parity compares, and the two hashes a Node entry and a
-// verdict record of it, which tell what changed since a definition was
-// checked. `indexer_version` covers this file, so a change to what is compared
-// rebuilds every Node entry, and gives each definition a new hash where what
-// it now covers differs.
+// What definition parity compares, and the hashes a Node entry and a verdict
+// record of it, which tell what changed since a definition was checked.
+// `indexer_version` covers this file, so a change to what is compared rebuilds
+// every Node entry, and gives each definition a new hash where what it now
+// covers differs.
 
 // The parts of a definition that are compared, each with the code a
 // difference in it is recorded with.
@@ -63,6 +63,12 @@ export function definitionHash(
       },
     }),
   );
+}
+
+// A hash of a definition's operations alone, which decide who may do what, so
+// that an edit to them can be told from any other (ADR 075 §1.4).
+export function operationsHash({ operations }: Definition): string {
+  return computeContentHash(canonicalJSON(operations ?? {}));
 }
 
 // A hash of the sources a Node build read: each module it reached, by URL,

@@ -15,7 +15,11 @@ import type { ModuleIR } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import { isPastLimit } from '../syntax-nesting.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
-import { definitionHash, sourceHash } from './definition-hashes.ts';
+import {
+  definitionHash,
+  operationsHash,
+  sourceHash,
+} from './definition-hashes.ts';
 
 // What a Node build stores for a module: this file shapes the entry, so
 // `indexer_version` hashes it, and everything it needs from outside the hash
@@ -188,6 +192,7 @@ export async function buildDefinitionEntry(
           sourceHash: sources,
           platformHash: platformSources,
           definitionHash: definitionHash(entry.definition, types),
+          operationsHash: operationsHash(entry.definition),
         };
       }
     }

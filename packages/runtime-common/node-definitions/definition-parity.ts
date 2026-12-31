@@ -14,6 +14,7 @@ import {
 } from './compare-definitions.ts';
 import {
   definitionTrust,
+  isWaitingForCheck,
   nodeDefinitionsOf,
   readVerdicts,
   verdictsAreCurrent,
@@ -48,7 +49,7 @@ export interface DefinitionParityChecked {
 // A module whose verdicts are current (`verdictsAreCurrent`) is passed over
 // without a tab build, so verdicts outlive a cache clear and a deploy that
 // leave the definitions as they were. Modules with a trusted definition whose
-// sources changed are checked first.
+// sources changed, or one an edit took the trust from, are checked first.
 //
 // A tab entry the cache lacks is built at the shadow's priority, below
 // everything else that asks for a tab, and kept, so the reader that would have
@@ -150,8 +151,8 @@ export async function checkDefinitionParity(
 
   // The modules in the order they are checked: those with a trusted
   // definition whose sources changed first, as readers use those on trust,
-  // and those whose edit changed a definition's chain, whose cards wait for
-  // this check to use Node's definition again.
+  // and those whose edit changed a definition's chain or its operations, whose
+  // cards wait for this check to use Node's definition again.
   // Finding that out records any definition a new builder changed, which is
   // then no longer trusted, as `definitionTrust` does.
   async function dueFirst(urls: string[]): Promise<string[]> {
@@ -167,7 +168,7 @@ export async function checkDefinitionParity(
           ? [...(await definitionTrust(dbAdapter, node, indexerVersion))]
           : [];
         let isDue = trust.some(([, answer]) =>
-          answer.trusted ? answer.due : answer.reason === 'chain-changed',
+          answer.trusted ? answer.due : isWaitingForCheck(answer.reason),
         );
         (isDue ? due : others).push(moduleURL);
       } catch (error) {
@@ -293,6 +294,7 @@ function hashesOf(node: ModuleEntry): {
   sourceHash: string | null;
   platformHash: string | null;
   definitionHashes: Map<string, string | null>;
+  operationsHashes: Map<string, string | null>;
   types: Map<string, string[]>;
 } {
   let definitions = nodeDefinitionsOf(node);
@@ -304,6 +306,12 @@ function hashesOf(node: ModuleEntry): {
       [...definitions].map(([name, { definitionHash }]) => [
         name,
         definitionHash ?? null,
+      ]),
+    ),
+    operationsHashes: new Map(
+      [...definitions].map(([name, { operationsHash }]) => [
+        name,
+        operationsHash ?? null,
       ]),
     ),
     types: new Map([...definitions].map(([name, { types }]) => [name, types])),
@@ -338,6 +346,7 @@ async function recordVerdicts(
     sourceHash,
     platformHash,
     definitionHashes,
+    operationsHashes,
     types,
   }: ReturnType<typeof hashesOf>,
   jobId: number | null,
@@ -348,6 +357,7 @@ async function recordVerdicts(
     platform_hash: platformHash,
     definition_hash: definitionHashes.get(check.name) ?? null,
     types: types.get(check.name) ?? null,
+    operations_hash: operationsHashes.get(check.name) ?? null,
   }));
   await query(dbAdapter, [
     `WITH checked AS (
@@ -355,7 +365,8 @@ async function recordVerdicts(
     param(JSON.stringify(rows)),
     `::jsonb) AS c(name text, verdict text, reasons jsonb, differences jsonb,
                     translation jsonb, source_hash text, definition_hash text,
-                    platform_hash text, types jsonb)
+                    platform_hash text, types jsonb,
+                    operations_hash text)
      ), gone AS (
        DELETE FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
@@ -370,7 +381,7 @@ async function recordVerdicts(
      INSERT INTO shadow_definitions
        (realm_url, module_url, name, verdict, reasons, differences,
         translation, indexer_version, node_built_at, job_id, checked_at,
-        source_hash, definition_hash, platform_hash, types)
+        source_hash, definition_hash, platform_hash, types, operations_hash)
      SELECT`,
     param(realmURL),
     ',',
@@ -383,7 +394,8 @@ async function recordVerdicts(
     param(jobId),
     '::integer,',
     param(Date.now()),
-    `::bigint, source_hash, definition_hash, platform_hash, types
+    `::bigint, source_hash, definition_hash, platform_hash, types,
+            operations_hash
      FROM checked ORDER BY name
      ON CONFLICT (realm_url, module_url, name) DO UPDATE SET
        verdict = EXCLUDED.verdict,
@@ -398,6 +410,7 @@ async function recordVerdicts(
        definition_hash = EXCLUDED.definition_hash,
        platform_hash = EXCLUDED.platform_hash,
        types = EXCLUDED.types,
+       operations_hash = EXCLUDED.operations_hash,
        builder_changed_version = NULL,
        sources_changed_at = CASE
          WHEN EXCLUDED.verdict = 'match' THEN NULL
