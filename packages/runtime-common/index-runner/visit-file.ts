@@ -459,8 +459,17 @@ export async function renderFileForIndexing({
     realmURL: realmURL.href,
     lastModified,
     isCardInstance: Boolean(parsedCardResource),
-    ...(parsedCardResource ? { realmInfo: await realmInfo } : {}),
   });
+  // The realm's info travels with the source, so a visit that carries none
+  // doesn't wait for it.
+  if (cardSource) {
+    let waitStart = Date.now();
+    let info = await realmInfo;
+    readSteps.realmInfoWait = Date.now() - waitStart;
+    if (info) {
+      cardSource.realmInfo = info;
+    }
+  }
 
   let visitArgs = {
     affinityType: 'realm' as const,
@@ -509,13 +518,14 @@ export async function renderFileForIndexing({
   };
 
   // Everything from the claim to here — waiting on the read, when it had not
-  // finished ahead of the visit, and building the render options — is the
-  // visit's pre-render client overhead on the pass's critical path. The
-  // render round-trip and the post-render bookkeeping are measured separately
-  // and persisted on the row's diagnostics so the index job's between-render
-  // wall is attributable per row (see IndexVisitClientTimings).
+  // finished ahead of the visit, building the render options and waiting for
+  // the realm's info — is the visit's pre-render client overhead on the
+  // pass's critical path. The render round-trip and the post-render
+  // bookkeeping are measured separately and persisted on the row's diagnostics
+  // so the index job's between-render wall is attributable per row (see
+  // IndexVisitClientTimings).
   let readEnd = Date.now();
-  readSteps.prep = readEnd - prepStart;
+  readSteps.prep = readEnd - prepStart - (readSteps.realmInfoWait ?? 0);
   let readMs = readEnd - claimedAt;
   let renderStart = Date.now();
   let indexResponse: RenderVisitResponse;

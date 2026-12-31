@@ -74,6 +74,17 @@ module('Unit | Service | realm | realm info in a render', function (hooks) {
     assert.deepEqual(infoRequests, []);
   });
 
+  test('a tab that holds no info for the realm takes the info its visit was handed', async function (assert) {
+    realm.getOrCreateRealmResource(REALM, undefined, { exact: true }).info =
+      undefined;
+
+    await realm.ensureRealmMetaForRender(REALM, handed);
+
+    assert.strictEqual(realm.info(REALM).name, 'From the pass');
+    assert.true(realm.isPublic(REALM));
+    assert.deepEqual(infoRequests, []);
+  });
+
   test('a render handed no info reads it from the server', async function (assert) {
     await realm.ensureRealmMetaForRender(REALM);
 

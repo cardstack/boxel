@@ -549,6 +549,9 @@ class RealmResource {
         return;
       }
       let { info, isPublic } = await this.fetchInfoFromServer();
+      if (this.info) {
+        return;
+      }
       this.info = new TrackedObject({ ...info, isIndexing: false, isPublic });
     } finally {
       this.fetchingInfo = undefined;
@@ -636,7 +639,16 @@ class RealmResource {
   // Unlike `refreshInfo`, a later call doesn't cancel an earlier one.
   async reloadInfo(current?: VisitRealmInfo): Promise<void> {
     if (!this.info) {
-      await this.fetchInfo();
+      if (!current) {
+        await this.fetchInfo();
+        return;
+      }
+      this.info = new TrackedObject({
+        url: this.realmURL,
+        ...current.info,
+        isIndexing: false,
+        isPublic: current.isPublic,
+      });
       return;
     }
     this.updateInfo(current ?? (await this.fetchInfoFromServer()));

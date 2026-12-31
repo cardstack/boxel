@@ -1139,6 +1139,11 @@ export interface IndexVisitReadTimings {
   contentMeta?: number;
   // Building the visit's render options and card-source argument.
   prep?: number;
+  // How long the visit waited for the realm's info, which the pass reads once
+  // for a round of visits and each card's visit carries. Part of the pass's
+  // critical path, and not of `prep`. Absent for a visit that carries no card
+  // source.
+  realmInfoWait?: number;
   // The index loop reads a few visits ahead of the one rendering, so the read
   // above (`fileRead` through `contentMeta`) mostly runs while earlier visits
   // render. `readStage` is that read's wall, from its first step to its last.
@@ -1173,7 +1178,8 @@ export interface IndexVisitClientTimings {
   // Wall on the pass's critical path before the render request: from the loop
   // asking for the visit's read (the file bytes and the file-metadata
   // lookups, read ahead of the visit) to the render request, so waiting on a
-  // read still in flight plus building the render options.
+  // read still in flight, building the render options and waiting for the
+  // realm's info.
   // `indexVisitReadMs` says how much of the read itself ran ahead.
   read?: number;
   // The index visit's round trip as the pass waits on it: from sending the
@@ -1710,24 +1716,17 @@ export function cardSourceForVisit({
   realmURL,
   lastModified,
   isCardInstance,
-  realmInfo,
 }: {
   source: string;
   realmURL: string;
   // Seconds since the epoch, as `Reader#readFile` reports it.
   lastModified: number;
   isCardInstance: boolean;
-  realmInfo?: VisitRealmInfo;
 }): CardSourceVisitArgs | undefined {
   if (!isCardInstance || source.length > MAX_STASHED_CARD_SOURCE_LENGTH) {
     return undefined;
   }
-  return {
-    source,
-    realmURL,
-    lastModified: lastModified * 1000,
-    ...(realmInfo ? { realmInfo } : {}),
-  };
+  return { source, realmURL, lastModified: lastModified * 1000 };
 }
 
 // Inputs the declared-capture steps need from the indexing side:
