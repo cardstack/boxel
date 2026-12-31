@@ -204,13 +204,30 @@ function blankTemplates(source: string, templates: Templates): string {
   return output + source.slice(offset);
 }
 
-// Parses a module whose templates are blanked. No one Babel plugin reads every
-// decorator the compiler accepts: `decorators-legacy` rejects one after
-// `export`, and `decorators` rejects one on a parameter. A module with both gets
-// a parse error, though it compiles. When neither plugin reads a module, the
-// first one's error says what is wrong with it, unless that error is about a
-// decorator.
+// A merge conflict marker at the start of a line. content-tag reads the line as
+// a comment, so a module with one left in it loads in a tab.
+const CONFLICT_MARKERS = /^([ \t]*)(?:={7}|[<>]{7}(?= ))/gm;
+
+// Parses a module whose templates are blanked. Conflict markers are looked for
+// only in a module that doesn't parse, since a string can hold one too.
 function parseScript(js: string): t.File {
+  try {
+    return parseWithDecorators(js);
+  } catch (error) {
+    let commented = js.replace(CONFLICT_MARKERS, '$1//     ');
+    if (error instanceof RangeError || commented === js) {
+      throw error;
+    }
+    return parseWithDecorators(commented);
+  }
+}
+
+// No one Babel plugin reads every decorator the compiler accepts:
+// `decorators-legacy` rejects one after `export`, and `decorators` rejects one
+// on a parameter. A module with both gets a parse error, though it compiles.
+// When neither plugin reads a module, the first one's error says what is wrong
+// with it, unless that error is about a decorator.
+function parseWithDecorators(js: string): t.File {
   let options = { ...getBabelOptions(), tokens: false };
   try {
     return babelParse(js, options);
