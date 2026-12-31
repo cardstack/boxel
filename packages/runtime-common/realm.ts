@@ -383,6 +383,7 @@ import {
   SESSION_TOKEN_TTL,
   maybeURL,
   insertPermissions,
+  withRealmPermissionsLock,
   maybeHandleScopedCSSRequest,
   SCOPED_CSS_SERVING_PREFIX,
   authorizationMiddleware,
@@ -26956,8 +26957,7 @@ export class Realm {
             new URL(this.#realmServerURL),
           ),
         ),
-      writePermissions: (patch, current) =>
-        this.#writePermissions(patch, current),
+      writePermissions: (judge) => this.#writePermissions(judge),
       unshareableFormatsOf: async (url) =>
         (
           await readPlan(
@@ -27687,13 +27687,35 @@ export class Realm {
     return mtimes;
   }
 
-  // Writes a change to the realm's permission rows, judged against
-  // `currentPermissions` by `updatePermissions`, and tells whom it concerns.
+  // Writes the change `judge` makes to the realm's permission rows, and tells
+  // whom it concerns. The read `judge` is given, its judgment and the write
+  // run under the realm's permissions lock, so `judge` sees the rows any
+  // earlier change wrote.
   async #writePermissions(
-    patch: RealmPermissions,
-    currentPermissions: RealmPermissions,
-  ): Promise<void> {
-    await insertPermissions(this.#dbAdapter, new URL(this.url), patch);
+    judge: (current: RealmPermissions) => RealmPermissions | Refusal,
+  ): Promise<Refusal | undefined> {
+    let realmURL = new URL(this.url);
+    let judged = await withRealmPermissionsLock(
+      this.#dbAdapter,
+      realmURL,
+      async (txQuery) => {
+        let current = await fetchRealmPermissions(
+          this.#dbAdapter,
+          realmURL,
+          txQuery,
+        );
+        let patch = judge(current);
+        if (isRefusal(patch)) {
+          return patch;
+        }
+        await insertPermissions(this.#dbAdapter, realmURL, patch, txQuery);
+        return { patch, current };
+      },
+    );
+    if (isRefusal(judged)) {
+      return judged;
+    }
+    let { patch, current: currentPermissions } = judged;
     // CS-11178: `RealmInfo.visibility` is derived from `realm_permissions`
     // and memoized into `#cachedRealmInfo` by `parseRealmInfo`. Without
     // this invalidation a PATCH on this replica leaves the *local*
@@ -27745,6 +27767,7 @@ export class Realm {
     }
     affected.delete('*');
     await this.notifyRealmsListUpdated([...affected]);
+    return undefined;
   }
 
   // Notify each affected user that their set of accessible realms changed, so

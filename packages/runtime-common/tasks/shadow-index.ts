@@ -106,11 +106,6 @@ export const SHADOW_INDEX_RETENTION_MS = 28 * 24 * 60 * 60 * 1000;
 // URLs recorded per statement, which bounds the statement's bind parameters.
 const RECORD_CHUNK_SIZE = 500;
 
-// Files checked against one snapshot of the index. The snapshot holds a
-// transaction open, and what a check makes is held until all of them are
-// compared.
-const CHECK_CHUNK_SIZE = 50;
-
 // How many of a check's differences its log line lists. Its row has them all.
 const MAX_LOGGED_DIFFERENCES = 20;
 
@@ -406,6 +401,8 @@ class JobDefinitionParity {
         for (let [name, stored] of await readVerdicts(dbAdapter, node)) {
           if (stored.reasons.includes('node-error')) {
             untrusted.set(name, 'mismatch');
+          } else if (stored.reasons.includes('module-past-limit')) {
+            untrusted.set(name, 'rejected');
           }
         }
       } else if (node) {
@@ -488,7 +485,7 @@ async function checkAndRecordRows(
   });
   // Loaded when a job needs it: it brings the module parser, and it can't be
   // evaluated before the package's index, which loads this file.
-  let { checkRows, startReading } =
+  let { batchesToCheck, checkRows, startReading } =
     await import('../shadow-index/check-rows.ts');
   let overHTTP = taskArgs.getReader(fetch, realmURL);
   // Made for each chunk, so that a realm archived while the job runs stops being
@@ -511,14 +508,17 @@ async function checkAndRecordRows(
         error,
       ),
   };
-  let chunks = chunksOf(urls, CHECK_CHUNK_SIZE);
+  let chunks = batchesToCheck(urls, { dbAdapter, realmURL });
+  let next = chunks.next();
   let nextReads:
-    | Promise<{ earlyReads: EarlyReads; isFromDisk: boolean }>
+    | Promise<{ earlyReads?: EarlyReads; isFromDisk: boolean }>
     | undefined;
-  for (let [i, chunk] of chunks.entries()) {
-    if (!beforeEach()) {
+  for (;;) {
+    let { value: chunk } = await next;
+    if (!chunk || !beforeEach()) {
       break;
     }
+    let following: typeof next | undefined;
     let startedAt = Date.now();
     let reader = await makeReader();
     let { earlyReads, isFromDisk } = (await nextReads) ?? {};
@@ -534,17 +534,21 @@ async function checkAndRecordRows(
       // The next chunk's first files are read while this one's rows are
       // compared, so that its first visit doesn't wait for a whole read.
       onFilesRead() {
-        let next = chunks[i + 1];
-        if (next) {
-          nextReads = makeReader().then(async (reader) => ({
-            earlyReads: await startReading(next, { ...context, reader }),
+        following = chunks.next();
+        nextReads = Promise.all([following, makeReader()]).then(
+          async ([{ value: urls }, reader]) => ({
+            earlyReads:
+              urls && (await startReading(urls, { ...context, reader })),
             isFromDisk: reader !== overHTTP,
-          }));
-          // The next chunk hears of it.
-          nextReads.catch(() => {});
-        }
+          }),
+        );
+        // The next chunk hears of it.
+        nextReads.catch(() => {});
       },
     });
+    next = following ?? chunks.next();
+    // Whatever ends the job first, the next chunk hears of it.
+    next.catch(() => {});
     done.checkMs += Date.now() - startedAt;
     done.failed += failed;
     // Made once the snapshot is closed, since it can wait on a tab for minutes.

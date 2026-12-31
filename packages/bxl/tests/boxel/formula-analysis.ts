@@ -289,6 +289,12 @@ check('a translated index leads to the element it picks', () => {
     ).reads,
     ['items', 'items.price', 'items.rank'],
   );
+  deepStrictEqual(
+    jqMode(
+      '(js_spread(.items)) as $list | js_index($list; 0) as $first | $first.price',
+    ),
+    jqMode('js_index(js_spread(.items); 0) | .price'),
+  );
   // A key that isn't known still names one element, which isn't read whole.
   const atKey = jqMode('js_index(.items; .at) | .price');
   deepStrictEqual(atKey.reads, ['at', 'items', 'items.price']);

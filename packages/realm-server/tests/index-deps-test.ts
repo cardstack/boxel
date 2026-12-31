@@ -708,6 +708,38 @@ export class A extends ${body}
     );
   });
 
+  test('each type that a card reaches has every module its code reads, though they share them', async function (assert) {
+    let cardOf = (name: string, body: string) => `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import { label } from './label';
+export class ${name} extends CardDef {
+  @field title = contains(StringField, {
+    computeVia: function (this: ${name}) { return ${body}; },
+  });
+}
+`;
+    let graph = graphOf({
+      'one.gts': cardOf('One', `label('one')`),
+      'two.gts': cardOf('Two', `label('two')`),
+      'label.ts': `
+import { prefix } from './prefix';
+export function label(name: string) { return prefix + name; }
+`,
+      'prefix.ts': `export const prefix = 'No. ';`,
+    });
+    let found = await Promise.all(
+      ['One', 'Two'].map((name) =>
+        graph.schemaModules([ref(`${REALM}${name.toLowerCase()}`, name)]),
+      ),
+    );
+    assert.deepEqual(
+      found.map((modules) => [...modules].sort()),
+      ['one', 'two'].map((name) =>
+        [CARD_API, `${REALM}label`, `${REALM}${name}`, `${REALM}prefix`].sort(),
+      ),
+    );
+  });
+
   test('a module lookup that fails is tried again', async function (assert) {
     let context = contextFor(REALM, MODULES);
     let failures = 1;

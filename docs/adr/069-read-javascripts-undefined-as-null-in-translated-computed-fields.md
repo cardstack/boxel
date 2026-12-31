@@ -53,6 +53,11 @@ when the constant may not hold it, such as `RATES[this.kind] * 3`.
 It SHOULD translate such a read where `undefined` and `null` give the same
 result, such as `RATES[this.kind] ?? 0`.
 
+It MUST hold a name in a list pattern, such as `m` in `const [y, m] = parts`,
+to the same rule, because the list may be too short. Where the list's items are
+never `null`, it MAY instead translate a conversion to a number, giving the
+`NaN` that `undefined` converts to.
+
 ### 1.3. The Node indexer reports the reads
 
 The Node indexer MUST report in `undefinedReads` the search-doc path, without

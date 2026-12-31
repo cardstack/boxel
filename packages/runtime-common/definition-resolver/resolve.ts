@@ -71,6 +71,10 @@ export async function resolveModuleDefinitions(
   for (let exported of names) {
     try {
       let target = await graph.findExport(ir, exported);
+      if (target?.kind === 'other' && target.ir) {
+        // Whether it is a definition can't be told of a module past a limit.
+        assertParsed(target.ir);
+      }
       let definition =
         target &&
         (await builder.resolve(target, {
