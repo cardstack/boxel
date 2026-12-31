@@ -2,6 +2,7 @@ import type Koa from 'koa';
 import {
   fetchRealmPermissions,
   insertPermissions,
+  isMatrixUserId,
   logger,
   namedRealmUsers,
   param,
@@ -31,18 +32,17 @@ import { notifyRealmsListUpdated } from './archive-realm-utils.ts';
 
 const log = logger('realm-server');
 
-function isMatrixUserId(user: string): boolean {
-  return user.startsWith('@') && user.includes(':');
-}
-
 // Takes one `read` / `write` row off a realm: a user's, or the `*` row that
 // grants everyone. Removing the `*` row leaves the access that other rows and
 // the realm's policy grant, and leaves published copies of the realm public.
 // The `*` row of a system realm is refused, because every other realm reads it
 // through that row. The `users` row is refused; it is changed through the
-// realm's permissions endpoint. The realm owner's row is refused: a row
-// delete can't keep the owner's `read` and `realm-owner`, which every
-// permission endpoint must preserve (ADR 006 §1.2).
+// realm's permissions endpoint. A row under any other name is removed, even
+// one that is no Matrix id, such as a bare `mary`: removing it names no one
+// new, and it is how such a row, which grants nothing, gets cleaned up. The
+// realm owner's row is refused: a row delete can't keep the owner's `read`
+// and `realm-owner`, which every permission endpoint must preserve (ADR 006
+// §1.2).
 //
 // No session is revoked here. A per-realm session token names the permission
 // set it was minted with, and the realm compares that set against the user's
@@ -68,14 +68,17 @@ export default function handleRemoveRealmUserPermission({
       await sendResponseForBadRequest(ctxt, `user param must be specified`);
       return;
     }
-    let isEveryone = user === '*';
-    if (!isEveryone && !isMatrixUserId(user)) {
+    if (user === 'users') {
       await sendResponseForBadRequest(
         ctxt,
-        `user param must be "*" or a fully-qualified matrix user id (got "${user}"); the "users" grant is changed through the realm's permissions endpoint`,
+        `the "users" grant is changed through the realm's permissions endpoint`,
       );
       return;
     }
+    let isEveryone = user === '*';
+    // A row stored under a name that is no Matrix id belongs to no account, so
+    // there is no workspace list to edit under it.
+    let isAccount = isMatrixUserId(user);
 
     // realm_user_permissions is keyed by the exact `realm_url` string, and
     // the grant endpoint writes the canonical realm-root form, so the removal
@@ -168,7 +171,9 @@ export default function handleRemoveRealmUserPermission({
     // both sides. The `*` row belongs to no account, so it has no list to edit.
     let matrixAccountDataWarning: string | undefined;
     let removedFromAccountData = false;
-    if (!isEveryone) {
+    if (!isEveryone && !isAccount) {
+      matrixAccountDataWarning = `account_data sync skipped: "${user}" is not a fully-qualified matrix user-id`;
+    } else if (!isEveryone) {
       let creds = resolveAdminCreds(
         matrixClient.matrixURL,
         matrixAdminUsername,
