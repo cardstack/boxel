@@ -514,25 +514,20 @@ async function ownWriteOutcomes(
         isUnreadWrite(outcome) ||
         madeOnlyBy(outcome, me),
     );
-  let someTheirs = () =>
-    outcomes.some(
-      (outcome) => outcome.kind !== 'no-index-pass' && !isUnreadWrite(outcome),
-    );
-  let sealed = () => {
-    let { seal } = clearance;
-    return seal && someTheirs()
-      ? workRefusal(clearance, { code: 'archived' }, seal.message)
-      : undefined;
-  };
   if (!allTheirs()) {
     return 'not-theirs';
   }
   if (outcomes.every((outcome) => outcome.kind === 'no-index-pass')) {
     return outcomes;
   }
-  let refusal = sealed();
-  if (refusal) {
-    return refusal;
+  let { seal } = clearance;
+  if (
+    seal &&
+    outcomes.some(
+      (outcome) => outcome.kind !== 'no-index-pass' && !isUnreadWrite(outcome),
+    )
+  ) {
+    return workRefusal(clearance, { code: 'archived' }, seal.message);
   }
   let left = waitMs - (Date.now() - started);
   // A write not read yet is left out: whose it is isn't known, and a caller
@@ -550,11 +545,6 @@ async function ownWriteOutcomes(
     // Another write may have sent the same request id while the realm waited.
     if (!allTheirs()) {
       return 'not-theirs';
-    }
-    // A write first read only now may be the first known to be theirs.
-    refusal = sealed();
-    if (refusal) {
-      return refusal;
     }
   }
   return outcomes;
