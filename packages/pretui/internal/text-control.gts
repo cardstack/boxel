@@ -165,7 +165,6 @@ export class TextControl extends Component<TextControlSignature> {
            padding-block and --boxel-form-control-line-height-sm add up to
            --boxel-form-control-height-sm, so change them together. */
         .pretui-textcontrol {
-          --_inset: calc(0.625rem - 1px);
           box-sizing: border-box;
           display: block;
           width: 100%;
@@ -174,7 +173,7 @@ export class TextControl extends Component<TextControlSignature> {
           min-height: var(--_pretui-field-h);
           margin: 0;
           padding-block: 0.25rem;
-          padding-inline: var(--_inset);
+          padding-inline: var(--_pretui-field-inset);
           font: inherit;
           letter-spacing: inherit;
           line-height: var(--boxel-form-control-line-height-sm);

@@ -310,6 +310,10 @@ export class FieldDress extends Component<FieldDressSignature> {
             var(--pretui-field-h, var(--boxel-form-control-height-sm))
           );
           --_pretui-field-radius: calc(var(--radius) - 0.125rem);
+          /* from inside the field's 1px edge to its text, Select's inset */
+          --_pretui-field-inset: calc(0.625rem - 1px);
+          /* the room the entry keeps beside a long prefix or suffix */
+          --_pretui-field-entry-min-w: 4rem;
           /* the invalid dress, from the control's own validation or an
              invalid Field: the -ink edge, as on Autocomplete (the fill hue
              misses a boundary's 3:1), and no tint */
@@ -382,7 +386,7 @@ export class FieldDress extends Component<FieldDressSignature> {
            its text and glyphs sit where they do in a field with no affix */
         .pretui-inputwrap-field[data-affixed] > .pretui-inputwrap-control {
           flex: 1 1 0;
-          min-width: 4rem;
+          min-width: var(--_pretui-field-entry-min-w);
           margin-block: -1px;
         }
         .pretui-inputaffix {
@@ -407,10 +411,10 @@ export class FieldDress extends Component<FieldDressSignature> {
         /* the same inset from the edge as the text of a field with no affix;
            on the box, since the prefix's own start is its right side */
         .pretui-inputwrap-field:has(> .pretui-inputaffix-prefix) {
-          padding-inline-start: calc(0.625rem - 1px);
+          padding-inline-start: var(--_pretui-field-inset);
         }
         .pretui-inputwrap-field:has(> .pretui-inputaffix-suffix) {
-          padding-inline-end: calc(0.625rem - 1px);
+          padding-inline-end: var(--_pretui-field-inset);
         }
         /* an icon or a button in place of the text */
         .pretui-inputslot {
@@ -422,10 +426,10 @@ export class FieldDress extends Component<FieldDressSignature> {
           cursor: text;
         }
         .pretui-inputslot-prefix {
-          padding-inline-start: calc(0.625rem - 1px);
+          padding-inline-start: var(--_pretui-field-inset);
         }
         .pretui-inputslot-suffix {
-          padding-inline-end: calc(0.625rem - 1px);
+          padding-inline-end: var(--_pretui-field-inset);
         }
         /* an icon needs more room beside the entry than text does */
         .pretui-inputwrap-field:has(> .pretui-inputslot-prefix) {
@@ -445,10 +449,10 @@ export class FieldDress extends Component<FieldDressSignature> {
         }
         /* the entry stops as far from that line as from the field's edge */
         .pretui-inputwrap-field:has(> .pretui-inputslot-prefix > :is(button, a)) {
-          --_pretui-prefix-gap: calc(0.625rem - 1px);
+          --_pretui-prefix-gap: var(--_pretui-field-inset);
         }
         .pretui-inputwrap-field:has(> .pretui-inputslot-suffix > :is(button, a)) {
-          --_pretui-suffix-gap: calc(0.625rem - 1px);
+          --_pretui-suffix-gap: var(--_pretui-field-inset);
         }
         .pretui-inputslot-prefix:has(> :is(button, a)) {
           border-inline-end: 1px solid var(--border);
@@ -514,7 +518,11 @@ export class FieldDress extends Component<FieldDressSignature> {
            --pretui-field-font-size */
         .pretui-inputmsg {
           margin-block: var(--boxel-sp-3xs) 0;
-          margin-inline: var(--pretui-field-message-inset, 0.625rem) 0;
+          margin-inline: var(
+              --pretui-field-message-inset,
+              calc(var(--_pretui-field-inset) + 1px)
+            )
+            0;
           font-size: var(
             --pretui-field-message-font-size,
             var(--boxel-font-size-2xs)
