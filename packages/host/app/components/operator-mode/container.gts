@@ -58,6 +58,8 @@ import ToastArea from '../toast-area';
 
 import CardHistory from './card-history';
 import CreateListingModal from './create-listing-modal';
+import LegacyWorkspaceNotice from './legacy-workspace-notice';
+import OtherTabSwitched from './other-tab-switched';
 import PolicyAuditConfirmationModal from './policy-audit-confirmation-modal';
 
 import type CapabilitiesService from '../../services/capabilities';
@@ -296,6 +298,20 @@ export default class OperatorModeContainer extends Component<Signature> {
     return this.operatorModeStateService.state?.submode === Submodes.Host;
   }
 
+  // A published copy the user edits, on screen: the dashboard covers it.
+  private get isLegacyWorkspaceOpen() {
+    if (
+      !this.matrixService.isLoggedIn ||
+      this.operatorModeStateService.workspaceChooserOpened
+    ) {
+      return false;
+    }
+    let { openRealmURL } = this.operatorModeStateService;
+    return openRealmURL
+      ? this.realmServer.isLegacyPublishedRealm(openRealmURL)
+      : false;
+  }
+
   <template>
     <div class='operator-mode' {{stampChromeTheme}} ...attributes>
       <FileChooserModal />
@@ -315,28 +331,38 @@ export default class OperatorModeContainer extends Component<Signature> {
         />
       {{/if}}
 
-      {{#if
-        this.operatorModeStateService.operatorModeController.accountSwitchFailed
-      }}
-        <AccountSwitchFailed @onBackToHome={{this.backToHome}} />
-      {{else if
-        this.operatorModeStateService.operatorModeController.pendingSignIn
-      }}
-        <ConfirmSignIn
-          @account={{this.operatorModeStateService.operatorModeController.pendingSignIn.auth.user_id}}
-          @currentAccount={{this.matrixService.persistedUserId}}
-          @onConfirm={{this.switchToPendingSignIn}}
-          @onCancel={{this.declinePendingSignIn}}
-        />
-      {{else if (not this.matrixService.isLoggedIn)}}
-        <SecureSignIn />
-      {{else if this.isCodeMode}}
-        <CodeSubmode @saveSourceOnClose={{perform this.saveSource}} />
-      {{else if this.isHostMode}}
-        <HostSubmode />
-      {{else}}
-        <InteractSubmode />
+      {{#if this.isLegacyWorkspaceOpen}}
+        <LegacyWorkspaceNotice />
       {{/if}}
+      <div class='submode-area'>
+        {{#if
+          this.operatorModeStateService.operatorModeController.accountSwitchFailed
+        }}
+          <AccountSwitchFailed @onBackToHome={{this.backToHome}} />
+        {{else if
+          this.operatorModeStateService.operatorModeController.pendingSignIn
+        }}
+          <ConfirmSignIn
+            @account={{this.operatorModeStateService.operatorModeController.pendingSignIn.auth.user_id}}
+            @currentAccount={{this.matrixService.persistedUserId}}
+            @onConfirm={{this.switchToPendingSignIn}}
+            @onCancel={{this.declinePendingSignIn}}
+          />
+        {{else if (not this.matrixService.isLoggedIn)}}
+          {{#if this.matrixService.otherTabAccount}}
+            {{! Signing in would navigate a tab that only the user may reload. }}
+            <OtherTabSwitched />
+          {{else}}
+            <SecureSignIn />
+          {{/if}}
+        {{else if this.isCodeMode}}
+          <CodeSubmode @saveSourceOnClose={{perform this.saveSource}} />
+        {{else if this.isHostMode}}
+          <HostSubmode />
+        {{else}}
+          <InteractSubmode />
+        {{/if}}
+      </div>
     </div>
 
     <style scoped>
@@ -385,6 +411,13 @@ export default class OperatorModeContainer extends Component<Signature> {
         right: 0;
         height: 100%;
         position: fixed;
+        display: flex;
+        flex-direction: column;
+      }
+      /* All of it, less the notice above it when there is one. */
+      .submode-area {
+        flex: 1;
+        min-height: 0;
       }
       .operator-mode > div {
         align-items: flex-start;

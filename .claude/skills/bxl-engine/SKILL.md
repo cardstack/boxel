@@ -802,10 +802,10 @@ indexing path.
 
 `src/bxl/bridge/card-input-native.ts` holds the builtins that read what a
 JavaScript `computeVia` reached for outside the card's fields:
-`cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and `/2`,
-`formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
+`cardDisplayName/0`, `cardMeta/0` and `/1`, `realmName/0`, `resolveURL/1` and
+`/2`, `formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
 `card-input` library, which `DEFAULT_BUILTIN_LIBRARIES` includes, so every
-computed field resolves them. Seven rules hold them together:
+computed field resolves them. Eight rules hold them together:
 
 - **They read the raw card, not the lazy view.** A card reaches a builtin as
   the facade `materializeCardInput` built, which has no class and no
@@ -816,7 +816,7 @@ computed field resolves them. Seven rules hold them together:
   answers `null` on every live card while plain-JSON tests stay green.
 - **Two card shapes answer them.** A card-api instance carries its type as
   its class. A stand-in from `createLinkedEvaluationPass` has no class, so the
-  pass stamps `CARD_DISPLAY_NAME` and `CARD_META` on it, and a compound value
+  pass stamps `CARD_DISPLAY_NAME`, `CARD_META` and `CARD_REALM_INFO` on it, and a compound value
   gets its owning card's id under `cardstack-relative-to`. A change to what a
   builtin reads needs both shapes changed together; the coverage cases cover
   the instance shape and `tests/boxel/linked-cards.ts` the stand-in.
@@ -852,6 +852,16 @@ computed field resolves them. Seven rules hold them together:
   `realmInfo` from its current settings, so a stored computed reading them
   would index `null` or a stale value. Add a key only once the render route
   gives it the live value.
+- **`realmName` makes the card depend on the realm's `realm.json`,** so a
+  rename indexes again each card that reads the name, and no other. In
+  card-api the `[realmInfo]` getter records the dependency while a computed
+  field runs, and not for a read from a template. In
+  `createLinkedEvaluationPass` the host's `readRealm(cardId)` returns the name
+  with the `source` it read, which joins `cardsRead`. The value has to be the
+  new name in the very pass the rename starts, so nothing on its way may come
+  from the index: `Realm.parseRealmInfo` takes the name from the file, and a
+  prerender tab reads realm info again when its render scope moves. Any other
+  setting a formula reads needs all of that first.
 - **`markdownText`'s patterns cap every span.** Regex work isn't counted
   against the runtime's step budget, so an uncapped lazy span such as
   `[\s\S]*?` makes a body of unclosed openers (`_a _a …`) quadratic: 15 s at
@@ -924,11 +934,17 @@ to call them.
   translator rejects an argument that may be `null` where JavaScript has a
   default for `undefined`.
   A row is for a method on a string unless its `on` says a number or a date.
-- **No builtin reads the host's time zone or locale,** because the indexer, the
-  realm server and a viewer's browser don't share one. `js_date` takes a
+- **Only a date's text reads the host's time zone and locale.** `js_string`, `js_add` and `js_join` print a date as JavaScript does,
+  so a translated field keeps the text its body gave: the indexer runs in UTC,
+  as the prerender's tabs do, and a viewer's browser prints its own zone. The
+  worker's and the prerender's Dockerfiles set `TZ=UTC` for this, so change
+  them together. The zone's name in that text follows the process's locale. No
+  image sets one, so both print `Coordinated Universal Time`; an image that sets
+  a locale makes their rows differ unless the other sets the same.
+  Everything else must give one answer everywhere. `js_date` takes a
   number, a `Date`, or text whose instant the text itself fixes: a date alone,
-  which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
-  throws on any other text JavaScript finds a date in, and on a day or second
+  which JavaScript reads as UTC, a date and time with `Z` or an offset,
+  or the text a date prints as, which has its offset. It throws on any other text JavaScript finds a date in, and on a day or second
   that doesn't exist, such as `2026-02-30`, which engines read differently. It
   gives an invalid date, as JavaScript does, when the text holds none. The
   local getters and `toLocaleDateString` have no builtin, and
@@ -954,19 +970,15 @@ to call them.
   `js_length`, `js_slice`, `js_includes`, `js_index_of`, `js_spread`,
   `js_flat` and `js_sort` have one.
 - `js_string` and `js_join` walk arrays element by element instead of calling
-  `String()` or `join` on them, so the Date refusal reaches a Date nested in
-  an array. `String([date])` would quietly give the host-zone string, and a coverage
-  case pins the refusal.
+  `String()` or `join` on them, so a long result is charged as it is built.
 - `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
   dispatch as helpers and take `,` or `;` between arguments. Without that
   entry a comma is jq's operator: `js_add(a, b)` fails as `js_add/1`, and
   `js_truthy(a, b)` silently emits two values.
 - Two field values aren't JSON and reach them raw: a `Date` (`DateField`,
   `DateTimeField`) and a `bigint` (`BigIntegerField`). Both follow
-  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, but
-  its string form depends on the host time zone, so `js_string` and `js_add`
-  throw on one rather than give a value that varies between indexing and the
-  browser. A `bigint` throws JavaScript's `TypeError` messages where
+  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, and
+  to JavaScript's text for `js_string` and `js_add`. A `bigint` throws JavaScript's `TypeError` messages where
   JavaScript does: added to a number, or passed to `js_round`.
 - BXL has no `undefined`, and that divergence is accepted rather than
   reproduced (ADR 069). Three reads are `undefined` to the JavaScript and
@@ -992,7 +1004,9 @@ to call them.
   may be this divergence rather than a translator bug.
 - Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
   compute every expected value, or the error expected, by running the
-  JavaScript operator on the same input. The `Date` refusals are the one
+  JavaScript operator on the same input. A case that prints a date
+  runs the JavaScript under the zone the program ran in (`inHostZone`), and
+  `js_date`'s refusals, of text engines or zones read differently, are the
   written-down exception. Keep it that way: a case written down from what the helper returned
   would ratify a divergence from JavaScript, which is the one defect these
   helpers exist to prevent.
@@ -1020,8 +1034,9 @@ the card. A list callback therefore binds its item with
 `.items[] as $item | …` rather than piping into it. `reduce` is the one form
 where jq replaces `.`, with the accumulator, so inside its body a card field
 reads through `$card`, bound before the `reduce`. `cardDisplayName`, the
-translation of `this.constructor.displayName`, reads the card from `.` too, so
-there it is `($card | cardDisplayName)`. A new form that changes `.` needs the
+translation of `this.constructor.displayName`, and `realmName`, that of
+`this[realmInfo]?.name`, read the card from `.` too, so there they are
+`($card | cardDisplayName)` and `($card | realmName)`. A new form that changes `.` needs the
 same treatment, or its card reads silently read something else.
 
 ## The codemod core
@@ -1099,7 +1114,8 @@ it writes is what the shadow measured. It reads and writes no files.
   `module-not-writable`, for a field that needs a helper added to a module
   `canWrite` is false for, with the functions that need one; `import-cycle`;
   `class-name-hidden`, for a compound value whose class has the name of a class
-  expression around the field, so the formula can't name it; `read-back-failed`;
+  expression around the field, so the formula can't name it; `reads-getter`;
+  `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1107,6 +1123,15 @@ it writes is what the shadow measured. It reads and writes no files.
   so the cycle did no harm, but when the helper's module loads first the card's
   class runs before the BXL helper exists and the module throws. Move the
   function to a module that doesn't import the card, and it converts.
+- **`reads-getter` is a field whose formula would read a class member that isn't
+  a field:** a getter, a method or a plain property. JavaScript reads it off the
+  card, and a formula sees only fields, so it would give `null` with no error.
+  `MemberReads` (`codemod/member-read.ts`) follows each path the formula reads
+  through the declared types: the card's own members, its parents', and those
+  of what it links to or contains. A name nothing declares isn't one, since a
+  subtype may have a field by that name, and nor is a `static`, a setter or a
+  `declare`. The modules it reads only for their types aren't in the report's
+  `files`.
 - **It reads its output back.** The result is parsed again, and each converted
   field, with its `{ as }` class, and each added helper must be exactly what
   the translator gave. If one
@@ -1133,13 +1158,14 @@ helper or other top-level statement that holds each one.
   markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
   so a card rejected only for a helper elsewhere gets no comment. A field left
-  with `import-cycle` or `class-name-hidden` gives a reason of that name at its
-  own span, because only the card's author can move the function or rename the
-  class expression.
+  with `import-cycle`, `class-name-hidden` or `reads-getter` gives a reason of
+  that name at its own span, because only the card's author can move the
+  function, rename the class expression or make the getter a field.
 - **`reason-messages.ts` holds one message for each code** the parser, the
   resolver and the translator give, and for `import-cycle`,
-  `class-name-hidden` and `table-changed`, with the link to its entry in
-  `docs/card-definition-syntax.md`. Those three and a code only the translator
+  `class-name-hidden`, `reads-getter` and `table-changed`, with the link to its
+  entry in `docs/card-definition-syntax.md`. Those four and a code only the
+  translator
   gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or
@@ -1158,8 +1184,9 @@ of one realm. It takes the realm's URL, the URLs of its modules and
 serves it. It returns the `files` that change and a `report`. It reads nothing
 but through `lookupModule` and writes nothing, so a command line, a dry run and
 a platform job can all call it. The command line is `mise run codemod:bxl`, in
-`realm-server/lib/codemod-directory.ts`, for a realm's files on this machine;
-the `bxl-codemod` skill says how to use it.
+`realm-server/lib/codemod-directory.ts` for a realm's files on this machine and
+`codemod-served-realm.ts` for a realm a local realm server serves; the
+`bxl-codemod` skill says how to use it.
 
 - **It converts, then comments.** It removes the comments of an earlier run,
   converts until a round converts nothing more (one round can remove the import
@@ -1249,11 +1276,15 @@ JavaScript's when the card's JSON omits something it reads. Each entry has a
 - `date`, `number`, `comparison` and `sort`: the formula makes 1970 or 0 of the
   value, where JavaScript has an invalid date or `NaN`.
 - `text`: the formula says "null" where JavaScript says "undefined".
+- `list`, `compound` and `boolean`: the field itself is `null` where the JavaScript gives
+  `undefined`, for which card-api gives the field its empty value: an empty list
+  for `containsMany` and `linksToMany`, a new instance for a `contains` of a
+  compound type, and `false` for a `BooleanField`. These have no `module`.
 
-The translator finds them (`differences` on its result) as it translates. It
-lists a field only when no guard rules the empty value out and the result can
-differ, because most converted fields read something that could be empty and a
-list of them all would bury the few to fix:
+The translator finds the first two groups (`differences` on its result) as it
+translates. It lists a field only when no guard rules the empty value out and
+the result can differ, because most converted fields read something that could
+be empty and a list of them all would bury the few to fix:
 
 - **It follows guards:** `??`, `||`, `&&`, `?:`, an `if` around the code, and one
   that returns or continues before it. `Translator.present` holds the paths that
@@ -1273,6 +1304,26 @@ list of them all would bury the few to fix:
   past the end.
 - **It doesn't follow a guard that depends on which items a list holds,** such as
   a `filter` on a property before a sum, so a few listed fields need no change.
+
+The last group takes two steps, because the translator doesn't know the types of
+the card's fields:
+
+- **The translator says when the JavaScript gives `undefined`,** as
+  `undefinedWhen` on its result: `true`, or the paths of the fields that decide
+  it, such as `friend` and `friend.pets`. It is absent when a fallback or an
+  early return rules `undefined` out. In a body that builds its values with
+  `new`, a path that returns nothing doesn't count, because there the formula
+  gives the empty value itself.
+- **`codemod/emptied-field.ts` reads the types.** It lists the field when it has
+  an empty value and a path ends in a field that can be empty: a link, a
+  primitive other than a boolean, or a computed field, since a formula can give
+  `null` whatever its type. So `return this.pets` of a stored list isn't listed.
+  A path it can't follow counts as one that can be empty. A `contains` whose type
+  it can't follow isn't listed, and `unreadImports` has the import it couldn't
+  read.
+- **A property of anything but the card isn't followed,** as in
+  `this.prices.find((p) => p.main).amounts`, so a field that is `undefined` only
+  because of one isn't listed.
 
 A stored report without `differsWhenEmpty` was made before the codemod checked
 for it, which doesn't mean there is nothing to list.

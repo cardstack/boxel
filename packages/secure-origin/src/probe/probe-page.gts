@@ -1,7 +1,7 @@
-// One Pret UI component that wraps boxel-ui, Accordion, with an item open,
-// and one boxel-icons icon. The item's chevron is boxel-ui's own boxel-icons
-// import, and the key is the package's, so the bundle reaches boxel-icons
-// both through Pret UI and from the package by name.
+// One Pret UI component, Accordion, with an item open, and one boxel-icons
+// icon. The item's chevron is Pret UI's own boxel-icons import, and the key is
+// the package's, so the bundle reaches boxel-icons both through Pret UI and
+// from the package by name.
 import KeyRound from '@cardstack/boxel-icons/key-round';
 import { Accordion } from '@cardstack/pretui/components/accordion';
 

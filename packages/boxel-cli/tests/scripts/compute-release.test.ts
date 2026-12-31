@@ -110,6 +110,12 @@ describe('detectSurfaces', () => {
     ).toEqual({ npmTouched: false, pluginTouched: true });
   });
 
+  it('plugin-only when the call map source changed', () => {
+    expect(
+      detectSurfaces(['packages/boxel-cli/scripts/runner-map.ts']),
+    ).toEqual({ npmTouched: false, pluginTouched: true });
+  });
+
   it('neither surface when only the boxel-skills fetch script changed', () => {
     // The boxel-skills plugin ships from its own repository; the fetch script
     // only feeds the monorepo's local copy.

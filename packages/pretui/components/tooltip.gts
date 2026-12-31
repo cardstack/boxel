@@ -302,9 +302,11 @@ export class Tooltip extends Component<TooltipSignature> {
           inset: auto;
           margin: 0;
           border: 0;
-          /* the bubble's edge in forced-colors mode, which drops its shadow;
-             an outline, unlike a border, leaves the bridge's box alone */
-          outline: 1px solid transparent;
+          /* the bubble's edge, which sets it off from a dark surface, and in
+             forced-colors mode, which drops its shadow; an outline, unlike a
+             border, leaves the bridge's box alone */
+          outline: 1px solid
+            color-mix(in oklab, var(--tooltip-foreground) 35%, transparent);
           overflow: visible;
           background-color: var(--tooltip);
           color: var(--tooltip-foreground);

@@ -1,3 +1,4 @@
+import { bxl, jq } from '@cardstack/bxl';
 import { module, test } from 'qunit';
 
 import {
@@ -122,9 +123,7 @@ module('Unit | instance-filter-matcher', function (hooks) {
       // stubbed `isQueryTaintedField` (the real taint recording needs a live
       // query resolution the unit environment has no store for).
       @field ageDoubled = contains(NumberField, {
-        computeVia: function (this: Person) {
-          return (this.age ?? 0) * 2;
-        },
+        computeVia: bxl(jq`js_mul(if .age == null then 0 else .age end; 2)`),
       });
     }
     class FancyPerson extends Person {

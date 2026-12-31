@@ -31,12 +31,17 @@ export const issueStatusOptions: Option[] = [
 
 export const issueTypeOptions: Option[] = [
   { value: 'bootstrap', label: 'Bootstrap' },
+  { value: 'analysis', label: 'Analysis' },
+  { value: 'design', label: 'Design' },
   { value: 'feature', label: 'Feature' },
+  { value: 'enhancement', label: 'Enhancement' },
   { value: 'adjustment', label: 'Adjustment' },
   { value: 'bug', label: 'Bug' },
+  { value: 'defect', label: 'Defect' },
   { value: 'task', label: 'Task' },
   { value: 'research', label: 'Research' },
   { value: 'infrastructure', label: 'Infrastructure' },
+  { value: 'hardening', label: 'Hardening' },
 ];
 
 export const issuePriorityOptions: Option[] = [

@@ -148,12 +148,11 @@ export class FormulaResolver {
     if (!formula || (await this.reasons(lineage, name)).length > 0) {
       return undefined;
     }
-    let { literal, helpers, analysis, as, caught } = await this.#read(
-      formula,
-      resolved.field,
-      ir,
-    );
+    let read = await this.#read(formula, resolved.field, ir);
+    let { literal, helpers, analysis, as, caught } = read;
     let { calls, helperCalls, reads } = analysis!;
+    let wholeReads = await this.#wholeReads(lineage, read);
+    let returnedReads = await this.#returnedReads(lineage, read);
     let asRef = as && refOf(as);
     let tainted = await this.#taintOfField(lineage, name, resolved, '', []);
     return {
@@ -163,9 +162,80 @@ export class FormulaResolver {
       ),
       ...(asRef ? { as: asRef } : {}),
       reads,
+      ...(wholeReads.length > 0 ? { wholeReads } : {}),
+      ...(returnedReads.length > 0 ? { returnedReads } : {}),
       ...(tainted ? { tainted } : {}),
       ...(caught ? { caught } : {}),
     };
+  }
+
+  // The paths whose value a formula may read everything inside of. Taking a
+  // list's elements reads nothing in them, and taking the entries of anything
+  // else reads all of it.
+  //
+  // `{ as }` copies the stored fields of any part of the formula's value that
+  // isn't yet an instance of the class that part becomes. The analysis doesn't
+  // say which part a returned value is, so one counts as read whole unless it
+  // is an instance of every class a part can become.
+  async #wholeReads(
+    lineage: Lineage,
+    { analysis, shape }: ReadFormula,
+  ): Promise<string[]> {
+    let { wholeReads, elementReads, returnedReads } = analysis!;
+    let shapes = (await this.#shapesIn(shape)).filter((s) => !isPrimitive(s));
+    let whole: string[] = [];
+    for (let path of new Set([
+      ...wholeReads,
+      ...elementReads,
+      ...(shapes.length > 0 ? returnedReads : []),
+    ])) {
+      let field = await this.#fieldAt(lineage, path);
+      let value = path === '' ? lineage : field?.type?.lineage;
+      let isList =
+        field?.field.call === 'containsMany' ||
+        field?.field.call === 'linksToMany';
+      if (
+        !isStoredPrimitive(field) &&
+        (wholeReads.includes(path) ||
+          (elementReads.includes(path) && !isList) ||
+          (returnedReads.includes(path) &&
+            shapes.some(
+              ({ classes: [{ cls: target }] }) =>
+                !value?.classes.some(({ cls }) => cls === target),
+            )))
+      ) {
+        whole.push(path);
+      }
+    }
+    return whole.sort();
+  }
+
+  async #returnedReads(
+    lineage: Lineage,
+    { analysis }: ReadFormula,
+  ): Promise<string[]> {
+    let returned: string[] = [];
+    for (let path of analysis!.returnedReads) {
+      if (!isStoredPrimitive(await this.#fieldAt(lineage, path))) {
+        returned.push(path);
+      }
+    }
+    return returned.sort();
+  }
+
+  // The field at the end of a path. Undefined for the card itself, and for a
+  // path that leads to no field.
+  async #fieldAt(
+    lineage: Lineage,
+    path: string,
+  ): Promise<ResolvedField | undefined> {
+    let from: Lineage | undefined = lineage;
+    let field: ResolvedField | undefined;
+    for (let name of path === '' ? [] : path.split('.')) {
+      field = from && (await orUnresolved(this.#graph.fields(from)))?.get(name);
+      from = field?.type?.lineage;
+    }
+    return field;
   }
 
   // The index in the lineage of the base realm class whose JavaScript computes
@@ -271,8 +341,9 @@ export class FormulaResolver {
     return { ...read, as, shape };
   }
 
-  // The first query field or unresolvable path that a computed field's value
-  // depends on, itself or through other computed fields. The taint's path
+  // The first unresolvable path that a computed field's value depends on, itself
+  // or through other computed fields, or else the first query field: a formula
+  // with only query fields is run, and one with both isn't. The taint's path
   // starts at `base`, the path of the value that has the field. `seen` is
   // what the search has visited, so types and formulas that lead back to
   // themselves stop.
@@ -317,15 +388,16 @@ export class FormulaResolver {
       ['elements', elementReads],
       [await this.#shapesIn(read.shape), read.shape ? returnedReads : []],
     ];
+    let taint: Taint | undefined;
     for (let [extent, paths] of extents) {
       for (let path of paths) {
-        let taint = await this.#taintOfRead(lineage, base, path, extent, seen);
-        if (taint) {
-          return taint;
-        }
+        taint = worseTaint(
+          taint,
+          await this.#taintOfRead(lineage, base, path, extent, seen),
+        );
       }
     }
-    return undefined;
+    return taint;
   }
 
   async #taintOfRead(
@@ -338,26 +410,25 @@ export class FormulaResolver {
     let at = base;
     let from: Lineage | undefined = lineage;
     let last: ResolvedField | undefined;
+    let taint: Taint | undefined;
     for (let name of path === '' ? [] : path.split('.')) {
       let container = at;
       at = pathTo(at, name);
       if (last?.type?.target.kind === 'class' && isPrimitive(from!)) {
         // A primitive's value is plain data, whatever is in it.
-        return undefined;
+        return taint;
       }
       let resolved: ResolvedField | undefined =
         from && (await orUnresolved(this.#graph.fields(from)))?.get(name);
       if (!resolved) {
         return unresolved(at);
       }
-      let taint = await this.#taintOfStep(
-        from!,
-        name,
-        resolved,
-        container,
-        seen,
+      taint = worseTaint(
+        taint,
+        await this.#taintOfStep(from!, name, resolved, container, seen),
       );
-      if (taint) {
+      if (isQueryField(resolved.field)) {
+        // A run that gets this far leaves the field out, whatever comes next.
         return taint;
       }
       last = resolved;
@@ -366,21 +437,24 @@ export class FormulaResolver {
     let isList =
       last?.field.call === 'containsMany' || last?.field.call === 'linksToMany';
     if (extent === 'value' || (extent === 'elements' && isList)) {
-      return undefined;
+      return taint;
     }
     if (Array.isArray(extent)) {
       let value = last ? last.type?.lineage : lineage;
       for (let shape of value ? extent : []) {
-        let taint = await this.#taintOfShape(value!, shape, at, seen);
-        if (taint) {
-          return taint;
-        }
+        taint = worseTaint(
+          taint,
+          await this.#taintOfShape(value!, shape, at, seen),
+        );
       }
-      return undefined;
+      return taint;
     }
-    return last
-      ? await this.#taintInsideField(last, at, seen)
-      : await this.#taintInside(lineage, at, seen);
+    return worseTaint(
+      taint,
+      last
+        ? await this.#taintInsideField(last, at, seen)
+        : await this.#taintInside(lineage, at, seen),
+    );
   }
 
   // The class `{ as }` names and those its fields contain, each of which part
@@ -424,30 +498,34 @@ export class FormulaResolver {
     if (!from || !to) {
       return unresolved(path);
     }
+    let taint: Taint | undefined;
     for (let [name, { field, type }] of to) {
       let resolved = from.get(name);
       if (!resolved || field.options.computeVia) {
         continue;
       }
-      let taint = await this.#taintOfStep(value, name, resolved, path, seen);
+      taint = worseTaint(
+        taint,
+        await this.#taintOfStep(value, name, resolved, path, seen),
+      );
       if (
-        !taint &&
+        !isQueryField(resolved.field) &&
         isContained(field) &&
         resolved.type?.lineage &&
         type?.lineage
       ) {
-        taint = await this.#taintOfShape(
-          resolved.type.lineage,
-          type.lineage,
-          pathTo(path, name),
-          seen,
+        taint = worseTaint(
+          taint,
+          await this.#taintOfShape(
+            resolved.type.lineage,
+            type.lineage,
+            pathTo(path, name),
+            seen,
+          ),
         );
       }
-      if (taint) {
-        return taint;
-      }
     }
-    return undefined;
+    return taint;
   }
 
   // The taint of one field's own value.
@@ -490,15 +568,20 @@ export class FormulaResolver {
     if (!fields || lineage.end !== 'base-def') {
       return unresolved(path);
     }
+    let taint: Taint | undefined;
     for (let [name, resolved] of fields) {
-      let taint =
-        (await this.#taintOfStep(lineage, name, resolved, path, seen)) ??
-        (await this.#taintInsideField(resolved, pathTo(path, name), seen));
-      if (taint) {
-        return taint;
+      taint = worseTaint(
+        taint,
+        await this.#taintOfStep(lineage, name, resolved, path, seen),
+      );
+      if (!isQueryField(resolved.field)) {
+        taint = worseTaint(
+          taint,
+          await this.#taintInsideField(resolved, pathTo(path, name), seen),
+        );
       }
     }
-    return undefined;
+    return taint;
   }
 }
 
@@ -553,6 +636,18 @@ function unresolved(path: string): Taint {
   return { reason: 'unresolved-read', path };
 }
 
+// Of two taints, the one that decides what the indexer does: an unresolvable
+// path over a query field, and the first of two alike.
+function worseTaint(
+  first: Taint | undefined,
+  second: Taint | undefined,
+): Taint | undefined {
+  return first?.reason !== 'unresolved-read' &&
+    second?.reason === 'unresolved-read'
+    ? second
+    : (first ?? second);
+}
+
 function pathTo(base: string, name: string): string {
   return base === '' ? name : `${base}.${name}`;
 }
@@ -561,6 +656,17 @@ function isQueryField({ call, options }: FieldIR): boolean {
   return (
     (call === 'linksTo' || call === 'linksToMany') &&
     options.query !== undefined
+  );
+}
+
+// Whether a field holds a value with nothing more inside it. A computed field
+// of a primitive type can hold any value its formula returns.
+function isStoredPrimitive(resolved: ResolvedField | undefined): boolean {
+  let type = resolved?.type?.lineage;
+  return (
+    type !== undefined &&
+    isPrimitive(type) &&
+    !resolved!.field.options.computeVia
   );
 }
 

@@ -6,19 +6,16 @@ import {
   contains,
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class PuppyCard extends CardDef {
   static displayName = 'Puppy Card';
   @field name = contains(StringField);
   @field picture = contains(Base64ImageField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: PuppyCard) {
-      return this.name;
-    },
+    computeVia: bxl(jq`.name`),
   });
   @field cardThumbnailURL = contains(MaybeBase64Field, {
-    computeVia: function (this: PuppyCard) {
-      return this.picture.base64;
-    },
+    computeVia: bxl(jq`.picture.base64`),
   });
 }

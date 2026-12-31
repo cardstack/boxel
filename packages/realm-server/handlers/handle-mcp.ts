@@ -16,13 +16,16 @@
 // scopes, and logged as the same refusal (ADR 021 §1.3).
 //
 // Each tool call is logged on the `boxel:mcp` channel (`lib/mcp-telemetry.ts`),
-// a refused one included.
+// a refused one included, with the call id the lines of the procedures it
+// runs share (`withCallId`).
 //
 // It is stateless, with plain JSON responses: no session, and no event
 // stream. A body over `MCP_MAX_BODY_BYTES` is answered `413` unread, and the
 // MCP server answers a JSON-RPC batch `400`.
 
+import { randomUUID } from 'node:crypto';
 import type Koa from 'koa';
+import { withCallId } from '@cardstack/runtime-common/realm-procedures/call-telemetry';
 import {
   includedScopes,
   stepUpScopes,
@@ -132,11 +135,20 @@ export function mcpHandler({
       }
       throw error;
     }
-    let result = await handle(await fetchRequestFromContext(ctxt), {
-      scopes: caller.scopes,
-      oauthCaller: caller,
-      requester: requesterFromOAuthCaller(caller, resource),
-    });
+    // The request holds one tool call, whose lines share this id: its
+    // `boxel:mcp` line, and the lines of the procedures it runs and of the
+    // gate decisions they make. A write's `boxel:mcp` line also names its
+    // writeId.
+    let callId = randomUUID();
+    let request = await fetchRequestFromContext(ctxt);
+    let result = await withCallId(callId, () =>
+      handle(request, {
+        scopes: caller.scopes,
+        oauthCaller: caller,
+        requester: requesterFromOAuthCaller(caller, resource),
+        callId,
+      }),
+    );
     if (!(result instanceof Response)) {
       logCallerRefused(
         caller,

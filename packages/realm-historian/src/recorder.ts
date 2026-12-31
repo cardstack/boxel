@@ -15,7 +15,10 @@
 //    An appended change is read only up to the event's `size`, the bytes that
 //    write left. An appended change to a file above the size threshold is not
 //    read: it becomes a size-only entry, from the size and fingerprint the
-//    event carries.
+//    event carries. The read corrects for the NFS client's caches
+//    (`readRealmPath`): a file another write renamed over while it was read
+//    is read again, and a path its event added or modified that reads as
+//    missing is read again once its directories are revalidated.
 // 2. Check. The captured bytes' fingerprint is compared with the event's
 //    `contentHash`. A mismatch means a newer write replaced the path before it
 //    was captured. It is settled when the group closes, since a later event in
@@ -101,8 +104,8 @@
 // over the realm's shard, and reads the realm's events again from its
 // cursor. A lost lease or a failed query ends the task through `onFatal`.
 //
-// Background work on the realm, such as a reconcile pass or maintenance,
-// runs in the same queue as the events (`runBackground`), so it never runs
+// Background work on the realm, such as a reconcile pass, runs in the same
+// queue as the events (`runBackground`), so it never runs
 // between a commit and its cursor update, and never while the realm has
 // events in hand: a job asked for while the realm has events captured, being
 // handled or queued is skipped at once, and one that reaches the front of
@@ -114,12 +117,17 @@
 // since a full queue holds up every realm the task records; either way the
 // job counts as not having run. A job in the queue is skipped the same way
 // while a sweep is under way: the sweep's objects are loose and no revision
-// reaches them until it commits, so maintenance would prune them. A job can
+// reaches them until it commits. An initial snapshot's walk writes its
+// objects to a pack instead (`pack-writer.ts`), which goes into the repo just
+// before HEAD moves to the snapshot. A job can
 // run outside the queue instead (`BackgroundJob.outsideQueue`): it runs
 // whether or not the realm has events in hand, and reaches the queue only
-// through a sweep it asks for.
+// through a sweep it asks for. A job that removes objects, such as
+// maintenance (`BackgroundJob.removesObjects`), waits in the queue as any
+// job does, so it starts only once the realm is loaded and holds nothing
+// uncommitted, and is skipped on a stalled realm. It then runs outside the
+// queue, so the realm records on through a repack.
 
-import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
   CONTENT_HASH_WHOLE_LIMIT_BYTES,
@@ -135,12 +143,21 @@ import {
   type Querier,
 } from '@cardstack/runtime-common';
 import {
+  beginObjectRemoval,
   BLOB_MODE,
   ObjectStore,
+  type ObjectRemoval,
   TREE_MODE,
   type Identity,
 } from './git-objects.ts';
-import { EMPTY_TREE_ID, HeadTree, type FileEntry } from './head-tree.ts';
+import {
+  EMPTY_TREE_ID,
+  HeadTree,
+  pathStateAt,
+  type FileEntry,
+  type PathState,
+} from './head-tree.ts';
+import { PackWriter } from './pack-writer.ts';
 import {
   closedByClock,
   decide,
@@ -158,12 +175,10 @@ import {
   initRepo,
   MAIN_REF,
   parseJournalSeq,
-  parseSizeOnlyMarker,
   readMain,
   readRevisions,
   repoPath,
   revisionMessage,
-  runGit,
   unrecordableReason,
   updateMain,
   writeSizeOnlyEntry,
@@ -185,6 +200,8 @@ import { reconcileRealm } from './reconciler.ts';
 import { emitRealmHistory, msSince } from './telemetry.ts';
 import {
   readRealmFile,
+  STALE_READ_ATTEMPTS,
+  SWEEP_RETRY_AFTER_MS,
   walkRealm,
   type RecordedPath,
   type SweptChange,
@@ -241,6 +258,9 @@ export interface BackgroundContext {
   gitDir: string;
   head: string | undefined;
   signal: AbortSignal;
+  // For a job that removes objects (`BackgroundJob.removesObjects`), the
+  // only way it may remove a loose object.
+  removal?: ObjectRemoval;
   // Walks the realm directory, and leaves the differences it finds to be
   // recorded once the clock has passed the walk. Resolves once the walk has
   // ended, or at once when the realm has a sweep under way already. Only a
@@ -276,6 +296,14 @@ export interface BackgroundJob {
   // reads, or asks for a sweep. Its signal fires only when the recorder
   // stops.
   outsideQueue?: boolean;
+  // Whether the job may remove loose objects that HEAD doesn't reach, as
+  // maintenance does. It waits in the queue as any job does, so it starts
+  // only once the realm is loaded and holds nothing uncommitted. It then
+  // runs outside the queue, so the realm records on while it runs, and
+  // removes objects only through its context's `removal`, which keeps every
+  // object a revision written meanwhile uses. Its signal fires only when the
+  // recorder stops.
+  removesObjects?: boolean;
   run(context: BackgroundContext): Promise<void>;
 }
 
@@ -351,6 +379,9 @@ interface CapturedChange {
   size?: number;
   // Whether that is what the event says its write left.
   matched: boolean;
+  // Whether another write replaced the file during every attempt to read it
+  // (`readRealmPath`), so `entry` says nothing about what the path holds.
+  replaced?: boolean;
   // Wall-clock milliseconds.
   capturedAt: number;
 }
@@ -372,13 +403,6 @@ interface Group {
 interface Final {
   change: CapturedChange;
   captured: CapturedEvent;
-}
-
-interface PathState {
-  path: string;
-  contentHash: string;
-  size: number;
-  objectId: string;
 }
 
 // A revision that left a path out as superseded, and the `seq` of the first
@@ -410,6 +434,9 @@ interface Walk extends WalkResult {
   since: ReadPosition;
   startedAt: number;
   endedAt: number;
+  // The pack an initial snapshot's walk wrote its objects to, which its
+  // revision's trees and commit go to as well.
+  pack?: PackWriter;
 }
 
 // A sweep under way: walking, or waiting to commit.
@@ -687,6 +714,23 @@ export class Recorder implements ManagedRecorder {
       work.resolve('skipped');
       return;
     }
+    if (work.job.removesObjects) {
+      // Begun once the realm is loaded and holds nothing uncommitted, so
+      // every object a later revision uses is reachable from HEAD now or
+      // written from now on, which the removal leaves alone. The job then
+      // runs outside the queue, so the realm records on while it runs.
+      let removal: ObjectRemoval;
+      try {
+        removal = beginObjectRemoval(this.#gitDir);
+      } catch (error) {
+        work.reject(error);
+        return;
+      }
+      this.#runOutsideQueue(work.job, removal)
+        .finally(() => removal.end())
+        .then(work.resolve, work.reject);
+      return;
+    }
     let abort = new AbortController();
     this.#backgroundAbort = abort;
     try {
@@ -726,19 +770,26 @@ export class Recorder implements ManagedRecorder {
 
   // Runs a job outside the queue. The recorder waits for it when it stops,
   // and for the stall its failure can make.
-  #runOutsideQueue(job: BackgroundJob): Promise<BackgroundOutcome> {
-    let outcome = this.#outsideJob(job);
+  #runOutsideQueue(
+    job: BackgroundJob,
+    removal?: ObjectRemoval,
+  ): Promise<BackgroundOutcome> {
+    let outcome = this.#outsideJob(job, removal);
     this.#track(outcome);
     return outcome;
   }
 
-  async #outsideJob(job: BackgroundJob): Promise<BackgroundOutcome> {
+  async #outsideJob(
+    job: BackgroundJob,
+    removal?: ObjectRemoval,
+  ): Promise<BackgroundOutcome> {
     let signal = this.#outsideAbort.signal;
     try {
       await job.run({
         gitDir: this.#gitDir,
         head: this.#head,
         signal,
+        removal,
         sweep: () => this.#sweepForJob(),
         recordUnattributed: () =>
           Promise.reject(
@@ -794,6 +845,8 @@ export class Recorder implements ManagedRecorder {
     this.#captured = [];
     this.#closed = [];
     this.#open = undefined;
+    this.#abandon(this.#scanSweep);
+    this.#abandon(this.#sweep);
     this.#scanSweep = undefined;
     this.#sweep = undefined;
     this.#outsideAbort.abort();
@@ -1101,13 +1154,33 @@ export class Recorder implements ManagedRecorder {
         capturedAt,
       };
     }
-    let bytes = await readRealmFile(
-      join(this.#options.realm.directory, path),
-      appendedBytes,
-    );
-    if (bytes === null) {
+    // A path its event added or modified should be there: one that reads as
+    // missing is read again once its directories are revalidated.
+    let read = await readRealmFile(this.#options.realm.directory, path, {
+      limit: appendedBytes,
+      revalidateMissing: status !== 'D',
+    });
+    if (read.status === 'replaced') {
+      // Another write renamed a newer file over the path during every
+      // attempt, so this write is superseded. The newer write is captured
+      // from its own event, or read again if no event comes
+      // (`#recordUnattributed`).
+      log.warn(
+        `${path} of ${this.#options.realm.url} was replaced during each of ${STALE_READ_ATTEMPTS} reads; recording its write as superseded`,
+      );
+      return {
+        path,
+        status,
+        entry: null,
+        matched: false,
+        replaced: true,
+        capturedAt,
+      };
+    }
+    if (read.status === 'missing') {
       return { path, status, entry: null, matched: status === 'D', capturedAt };
     }
+    let bytes = read.value;
     let fingerprint = computeContentHash(bytes);
     let { id } = await this.#store.writeBlob(bytes);
     return {
@@ -1166,6 +1239,7 @@ export class Recorder implements ManagedRecorder {
       comparePositions(this.#scanSweep.scan, this.#cursor) <= 0
     ) {
       // Another writer recorded the scan.
+      this.#abandon(this.#scanSweep);
       this.#scanSweep = undefined;
     }
     this.#open = undefined;
@@ -1461,6 +1535,9 @@ export class Recorder implements ManagedRecorder {
     let { realm } = this.#options;
     let signal = this.#outsideAbort.signal;
     let release = await this.#walks.acquire(signal);
+    // The pack an initial snapshot's walk writes to, removed if the walk
+    // fails.
+    let pack: PackWriter | undefined;
     try {
       let [state] = await this.#query(
         `SELECT cursor_xid::text AS cursor_xid, cursor_seq::text AS cursor_seq,
@@ -1486,14 +1563,22 @@ export class Recorder implements ManagedRecorder {
       await initRepo(this.#gitDir);
       await this.#hook('walk');
       let started = performance.now();
+      // A realm with no HEAD has every file to write, so its snapshot is
+      // written as one pack rather than a loose object per file. The repo
+      // decides, not `#head`: a sweep runs outside the queue, before the
+      // recorder has loaded the realm's HEAD.
+      pack = (await readMain(this.#gitDir))
+        ? undefined
+        : await PackWriter.create(this.#gitDir);
       let result = await walkRealm({
         directory: realm.directory,
-        store: this.#store,
+        store: pack ?? this.#store,
         recorded,
         sizeOnlyAboveBytes: this.#sizeOnlyAbove,
         sizeOnlyThresholdBytes: this.#sizeOnlyThreshold,
         signal,
       });
+      await pack?.pause();
       let [{ now }] = await this.#query(
         `SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
         [],
@@ -1524,7 +1609,11 @@ export class Recorder implements ManagedRecorder {
         since,
         startedAt: Number(state.now),
         endedAt: Number(now),
+        ...(pack ? { pack } : {}),
       };
+    } catch (error) {
+      await pack?.discard();
+      throw error;
     } finally {
       release();
     }
@@ -1592,6 +1681,7 @@ export class Recorder implements ManagedRecorder {
       // Nothing to record, and nothing for the HEAD check to change. A
       // background sweep records when it ran; an initial snapshot leaves the
       // realm's first revision to go first, and the daily sweep to follow.
+      this.#abandon(pending);
       this.#sweep = undefined;
       this.#snapshotTried = true;
       if (pending.forJob) {
@@ -1623,6 +1713,7 @@ export class Recorder implements ManagedRecorder {
       // Another writer moved HEAD, which makes the walk stale.
       log.info(`dropped a sweep of ${realm.url}: another writer moved HEAD`);
     }
+    this.#abandon(pending);
     if (this.#sweep === pending) {
       this.#sweep = undefined;
     }
@@ -1637,6 +1728,7 @@ export class Recorder implements ManagedRecorder {
     let [scan] = group.events;
     let pending = this.#scanSweep;
     if (!pending?.scan || comparePositions(pending.scan, scan.position) !== 0) {
+      this.#abandon(pending);
       this.#scanSweep = this.#startWalk({
         scan: scan.position,
         forJob: false,
@@ -1663,6 +1755,7 @@ export class Recorder implements ManagedRecorder {
     }
     await this.#hook('commit');
     if (await this.#syncWithRepo()) {
+      this.#dropPackedWalk(pending);
       this.#regroup();
       return 'regrouped';
     }
@@ -1672,6 +1765,7 @@ export class Recorder implements ManagedRecorder {
         cursor: scan.position,
       })) === 'regrouped'
     ) {
+      this.#dropPackedWalk(pending);
       return 'regrouped';
     }
     if (this.#scanSweep === pending) {
@@ -1680,6 +1774,48 @@ export class Recorder implements ManagedRecorder {
     this.#finish(group);
     log.debug(`recorded the scan event ${scan.event.seq} of ${realm.url}`);
     return 'committed';
+  }
+
+  // Removes the unfinished pack of a sweep that won't be recorded, once its
+  // walk ends, since a walk still under way writes to it.
+  #abandon(pending: PendingSweep | undefined): void {
+    if (pending) {
+      this.#track(pending.ended.then(() => pending.walk?.pack?.discard()));
+    }
+  }
+
+  // Writing or finishing a snapshot's pack failed. HEAD hasn't moved, so the
+  // walk is dropped and a sweep asked for, as after a walk that failed, and
+  // the cursor moves to `cursor`, as `#recordSweep` would have moved it.
+  async #packFailed(
+    pack: PackWriter,
+    error: unknown,
+    cursor: ReadPosition,
+  ): Promise<'committed'> {
+    await pack.discard();
+    this.#walkFailed(error, 'dropping the initial snapshot');
+    await this.#hook('cursor');
+    // The sweep waits as long as a sweep job that failed would: the job that
+    // asked for this one has already returned, and a cause that persists
+    // would otherwise have the realm walked and its pack written again at
+    // every poll.
+    await this.#persist({
+      cursor,
+      head: this.#head,
+      requestSweep: true,
+      requestSweepAfterMs: SWEEP_RETRY_AFTER_MS,
+    });
+    return 'committed';
+  }
+
+  // HEAD moved before a scan's walk was recorded. Its pack may already be
+  // finished, and a finished pack takes no more objects, so the scan walks
+  // the realm again rather than record the walk on top of the new HEAD.
+  #dropPackedWalk(pending: PendingSweep): void {
+    if (pending.walk?.pack && this.#scanSweep === pending) {
+      this.#abandon(pending);
+      this.#scanSweep = undefined;
+    }
   }
 
   // A walk failed. A failure that ends the task does; otherwise the caller
@@ -1736,13 +1872,23 @@ export class Recorder implements ManagedRecorder {
       }
     }
     let started = performance.now();
-    let tree = await this.#tree.apply(this.#store, changes);
+    let store = walk.pack ?? this.#store;
+    let tree: HeadTree;
+    try {
+      tree = await this.#tree.apply(store, changes);
+    } catch (error) {
+      if (!walk.pack) {
+        throw error;
+      }
+      return await this.#packFailed(walk.pack, error, cursor);
+    }
     let net = netChanges(this.#tree, tree, changes.keys()).sort((a, b) =>
       a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
     );
     let kept = leftOut > 0 ? `, ${leftOut} left to later events` : '';
     let lastSweptAt = walk.startedAt;
     if (net.length === 0) {
+      await walk.pack?.discard();
       await this.#hook('cursor');
       await this.#persist({
         cursor,
@@ -1785,11 +1931,26 @@ export class Recorder implements ManagedRecorder {
     let author = scan
       ? authorIdentity(event!.author, new Date(scan.state.latestAt))
       : authorIdentity(SYSTEM_AUTHOR, new Date(walk.endedAt));
-    let commit = await this.#writeRevision(
-      tree,
-      author,
-      buildMessage(revisionMessage({ subject }), trailers),
-    );
+    let commit: string;
+    try {
+      commit = await this.#writeRevision(
+        tree,
+        author,
+        buildMessage(revisionMessage({ subject }), trailers),
+        store,
+      );
+      if (walk.pack) {
+        // Git sees none of the pack's objects until it is in place, so it
+        // goes in before HEAD can reach them.
+        let name = await walk.pack.finish();
+        log.info(`wrote the snapshot of ${realm.url} as ${name}`);
+      }
+    } catch (error) {
+      if (!walk.pack) {
+        throw error;
+      }
+      return await this.#packFailed(walk.pack, error, cursor);
+    }
     if (!(await this.#moveHead(commit))) {
       this.#regroup();
       return 'regrouped';
@@ -1927,7 +2088,15 @@ export class Recorder implements ManagedRecorder {
     let changes = new Map<string, FileEntry | null>();
     let upserts: PathState[] = [];
     let deletes: string[] = [];
-    for (let { change } of finals) {
+    for (let final of finals) {
+      let change = final.change.replaced
+        ? await this.#readReplaced(final.change)
+        : final.change;
+      if (!change) {
+        // Still replaced on every read: left as recorded, for the path's
+        // next event or the next sweep.
+        continue;
+      }
       changes.set(change.path, change.entry);
       if (change.entry) {
         upserts.push({
@@ -1993,6 +2162,34 @@ export class Recorder implements ManagedRecorder {
     log.info(
       `recorded ${commit} for ${realm.url}: unattributed changes to ${net.length} path(s), superseding writes in ${[...new Set([...named.values()].flat())].join(', ')}`,
     );
+  }
+
+  // What the disk holds at a path whose capture another write replaced
+  // during every read, read again now; undefined when it is replaced again.
+  async #readReplaced(
+    change: CapturedChange,
+  ): Promise<CapturedChange | undefined> {
+    let read = await readRealmFile(this.#options.realm.directory, change.path, {
+      revalidateMissing: change.status !== 'D',
+    });
+    if (read.status === 'replaced') {
+      log.warn(
+        `${change.path} of ${this.#options.realm.url} was replaced during each of ${STALE_READ_ATTEMPTS} reads again; leaving it as recorded`,
+      );
+      return undefined;
+    }
+    if (read.status === 'missing') {
+      return { ...change, entry: null, replaced: false };
+    }
+    let bytes = read.value;
+    let { id } = await this.#store.writeBlob(bytes);
+    return {
+      ...change,
+      entry: { mode: BLOB_MODE, id },
+      fingerprint: computeContentHash(bytes),
+      size: bytes.byteLength,
+      replaced: false,
+    };
   }
 
   // When the realm's recording has been turned back on and its gap not yet
@@ -2192,11 +2389,12 @@ export class Recorder implements ManagedRecorder {
     tree: HeadTree,
     author: Identity,
     message: string,
+    store: ObjectStore = this.#store,
   ): Promise<string> {
     if (tree.root === EMPTY_TREE_ID) {
-      await this.#store.writeTree([]);
+      await store.writeTree([]);
     }
-    let { id } = await this.#store.writeCommit({
+    let { id } = await store.writeCommit({
       tree: tree.root,
       parents: this.#head ? [this.#head] : [],
       author,
@@ -2314,7 +2512,7 @@ export class Recorder implements ManagedRecorder {
       if (previous?.id === entry.id && previous.mode === entry.mode) {
         continue;
       }
-      upserts.push(await this.#pathStateOf(after, path, entry));
+      upserts.push(await pathStateAt(this.#gitDir, after, path, entry));
     }
     for (let path of before.files.keys()) {
       if (!after.entry(path)) {
@@ -2322,39 +2520,6 @@ export class Recorder implements ManagedRecorder {
       }
     }
     return { upserts, deletes };
-  }
-
-  async #pathStateOf(
-    tree: HeadTree,
-    path: string,
-    entry: FileEntry,
-  ): Promise<PathState> {
-    if (entry.mode === TREE_MODE) {
-      let marker = tree.marker(path);
-      let sizeOnly = marker
-        ? parseSizeOnlyMarker(
-            await runGit(this.#gitDir, ['cat-file', 'blob', marker]),
-          )
-        : undefined;
-      if (!sizeOnly) {
-        throw new Error(
-          `${path} at HEAD is neither a file nor a size-only entry`,
-        );
-      }
-      return {
-        path,
-        contentHash: sizeOnly.fingerprint,
-        size: sizeOnly.size,
-        objectId: entry.id,
-      };
-    }
-    let bytes = await runGit(this.#gitDir, ['cat-file', 'blob', entry.id]);
-    return {
-      path,
-      contentHash: computeContentHash(bytes),
-      size: bytes.byteLength,
-      objectId: entry.id,
-    };
   }
 
   // Moves the cursor, HEAD and path state in one transaction, after checking
@@ -2370,6 +2535,7 @@ export class Recorder implements ManagedRecorder {
     deletes = [],
     lastSweptAt,
     requestSweep = false,
+    requestSweepAfterMs = 0,
     clearGap = false,
   }: {
     cursor: ReadPosition;
@@ -2378,6 +2544,8 @@ export class Recorder implements ManagedRecorder {
     deletes?: string[];
     lastSweptAt?: number;
     requestSweep?: boolean;
+    // How long after now the sweep asked for comes due.
+    requestSweepAfterMs?: number;
     clearGap?: boolean;
   }): Promise<void> {
     let { db, realm } = this.#options;
@@ -2400,7 +2568,13 @@ export class Recorder implements ManagedRecorder {
                 '::float8)',
               ]
             : []),
-          ...(requestSweep ? [', sweep_requested_at = now()'] : []),
+          ...(requestSweep
+            ? [
+                ', sweep_requested_at = now() +',
+                param(requestSweepAfterMs),
+                "::float8 * interval '1 millisecond'",
+              ]
+            : []),
           ...(clearGap ? [', gap_pending = false'] : []),
           'WHERE realm_id =',
           param(realm.id),

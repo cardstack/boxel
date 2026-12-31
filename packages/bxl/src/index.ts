@@ -166,7 +166,7 @@ export type {
   PreparedBoxelRuntime,
 } from './boxel-runtime.ts';
 
-export const VERSION = '0.7.0-unstable.38';
+export const VERSION = '0.7.0-unstable.45';
 
 /**
  * Runtime identity: the version plus the set of behaviors this build of the
@@ -303,8 +303,10 @@ export {
   LinkedCompound,
 } from './bxl/bridge/linked-cards.ts';
 export type {
+  EvaluationLimit,
   LinkedCard,
   LinkedCardMeta,
+  LinkedRealmRead,
   LinkedCardRead,
   LinkedCardReader,
   LinkedCardType,

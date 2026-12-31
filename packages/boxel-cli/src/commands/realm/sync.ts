@@ -336,9 +336,13 @@ class RealmSyncer extends RealmSyncBase {
         }
       }
 
-      // The upload's last request ends the push unless deletes follow it.
+      // The upload's last request ends the push unless deletes follow it. A
+      // batch the realm turns away for now is sent again only while its files
+      // are unchanged on the realm since this sync read its mtimes, unless
+      // local copies win every conflict.
       const result = await this.uploadFilesAtomic(filesToUpload, addPaths, {
         final: toPushDelete.length === 0,
+        realmMtimes: this.syncOptions.preferLocal ? undefined : remoteMtimes,
       });
       // Record every file the server actually wrote, even when other
       // files in the same batch failed — see push.ts for the symmetric

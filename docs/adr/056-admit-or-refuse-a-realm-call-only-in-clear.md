@@ -158,9 +158,23 @@ return a `ServerClearance` or a `Refusal`, and §1.2 and §1.3 hold for it. It
 MUST run its checks in this order: who may call; what the credential itself
 allows; a secure session, where the posture asks for one; the OAuth ceiling
 against the level, unless the posture says the call reaches no realm; the
-target's ACL decision; the archived seal. The seal MUST apply only where the
-posture asks for it, and never at `administer`, since restoring a realm has to
-reach it. For an automation run, what its credential allows is its admission,
+target's ACL decision; the archived seal. Among what the credential allows,
+Clear MUST refuse a caller whose OAuth token is for `/mcp`, the connector,
+every call whose posture asks for the realm's administrators
+(`asAdministrator`) or refuses the connector (`refusesConnector`), whatever
+its scopes: deleting, archiving or publishing a realm, managing its host URLs,
+claiming a domain, changing the user's bots, commands and incoming webhooks,
+minting realm sessions, running a command, downloading a whole realm, and
+forwarding a request that spends the user's credits. A procedure added later
+that administers a realm or the user's bots, commands or webhooks, mints a
+credential, runs a command or spends what no `/mcp` scope covers MUST set
+`refusesConnector`, unless it already sets `asAdministrator`. A Boxel API
+token on those calls MUST still be judged by its ceiling and the target, since
+ADR 021 §1.6 lets boxel-cli make them. Calls on the caller's own account that
+grant nothing beyond it (reading or editing the user's record and workspace
+list, starting a checkout the user completes themselves) stay admitted to the
+connector; no `/mcp` scope maps their routes. The seal MUST apply only where the posture asks for it,
+and never at `administer`, since restoring a realm has to reach it. For an automation run, what its credential allows is its admission,
 from the run's row on every call: the person it acts as kept their sessions,
 the run is running and owned by its token's attempt, as that person, and the
 person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run

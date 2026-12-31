@@ -14,6 +14,7 @@ import {
   testRealmHref,
   waitUntil,
 } from '../helpers/index.ts';
+import { testRowParity } from '../helpers/row-parity.ts';
 import type { PgAdapter as TestPgAdapter } from '@cardstack/postgres';
 
 const PERSON_CARD_SOURCE = `
@@ -24,14 +25,13 @@ import {
   CardDef,
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Person extends CardDef {
   static displayName = 'Person';
   @field firstName = contains(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Person) {
-      return this.firstName;
-    },
+    computeVia: bxl(jq\`.firstName\`),
   });
   static isolated = class Isolated extends Component<typeof this> {
     <template>
@@ -49,14 +49,13 @@ import {
   CardDef,
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Article extends CardDef {
   static displayName = 'Article';
   @field title = contains(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Article) {
-      return this.title;
-    },
+    computeVia: bxl(jq\`.title\`),
   });
   static isolated = class Isolated extends Component<typeof this> {
     <template>
@@ -138,6 +137,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         },
         onRealmSetup,
       });
+
+      testRowParity(() => ({ realm: testRealm, dbAdapter }));
 
       let { getMessagesSince } = setupMatrixRoom(hooks, () => ({
         testRealm,

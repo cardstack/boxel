@@ -1,13 +1,14 @@
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
-
 import type { Loader } from '@cardstack/runtime-common';
 
 import { setupRenderingTest } from '../helpers/setup';
 
-import type { GetMenuItemParams } from '@cardstack/base/card-api';
+import type {
+  GetMenuItemParams,
+  MenuItemOptions,
+} from '@cardstack/base/card-api';
 import type { FileDef } from '@cardstack/base/file-api';
 
 let getDefaultFileMenuItems: (

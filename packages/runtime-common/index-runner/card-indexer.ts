@@ -195,14 +195,21 @@ export async function performCardIndexing({
       ),
     ]);
     // Runtime deps are authoritative. Relationship deps from source/search-doc
-    // remain as a direct-edge fallback for short-circuit error paths.
+    // remain as a direct-edge fallback for short-circuit error paths. A render
+    // that fails before it has a model names the file of the card it was asked
+    // for, which a row never lists as its own dependency.
+    let ownFile = `${instanceURL.href}.json`;
+    let ownFiles = [
+      ownFile,
+      dependencyResolver.canonicalURL(ownFile, instanceURL.href),
+    ];
     renderError.error.deps = uniqueDeps(
       renderError.error.deps,
       runtimeErrorDeps,
       metaModuleDeps,
       errorIdDep,
       relationshipDeps,
-    );
+    ).filter((dep) => !ownFiles.includes(dep));
 
     if (renderError.cardType) {
       renderError.searchData = {

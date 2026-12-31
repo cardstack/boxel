@@ -4,6 +4,7 @@ import NumberField from '@cardstack/base/number';
 import DateTimeField from '@cardstack/base/datetime';
 import enumField from '@cardstack/base/enum';
 import { Project, Issue } from './darkfactory.gts';
+import { bxl, jq } from '@cardstack/bxl';
 
 // Lifecycle status shared by every validation run.
 export const ValidationStatusField = enumField(StringField, {
@@ -31,16 +32,11 @@ export class ValidationResult extends CardDef {
   @field durationMs = contains(NumberField);
   @field errorMessage = contains(StringField);
 
+  // Starts with the card type's display name without its spaces, such as
+  // `LintResult`.
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: ValidationResult) {
-      let seq = this.sequenceNumber ?? '?';
-      let status = this.status ?? 'unknown';
-      return `${this.resultLabel} #${seq} — ${status}`;
-    },
+    computeVia: bxl(
+      jq`(if .sequenceNumber == null then "?" else .sequenceNumber end) as $seq | (if .status == null then "unknown" else .status end) as $status | (js_join(js_split(cardDisplayName; " "); "")) as $v_label | "\($v_label) #\(js_string($seq)) — \(js_string($status))"`,
+    ),
   });
-
-  // Title prefix for `cardTitle`; subclasses override with their card name.
-  get resultLabel(): string {
-    return 'Result';
-  }
 }

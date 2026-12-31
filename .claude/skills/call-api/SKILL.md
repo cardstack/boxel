@@ -284,9 +284,13 @@ the declaration.
 
 `callApi` is not a write (`isWrite` is false, so it is never staged or
 committed), but it needs write authority: `travelsAsWrite` is true, so the
-client sends it on POST, a QUERY batch carrying one is refused
-`wrong-entry-point`, and a caller the ACL declined writes to (a delegated,
-read-only session) needs a policy grant. It runs in the batch's read pass,
+client sends it on POST, a QUERY batch carrying one is refused, and a caller
+the ACL declined writes to (a delegated, read-only session) needs a policy
+grant. The QUERY refusal is `wrong-entry-point` for a caller the ACL admits.
+A caller the ACL declined outright gets the gate's refusal instead, the 404
+`no such target`, whether or not the policy grants the
+operation, and no grant is evaluated for it (`GatedResolveOptions.readOnly`
+in `card-operations/dispatch.ts`). It runs in the batch's read pass,
 against pre-batch state.
 
 ### Slots at send time

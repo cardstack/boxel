@@ -44,6 +44,7 @@ import {
   type PolicyDecisionEvent,
   type PolicyDecisionReason,
 } from './telemetry.ts';
+import { noteGateDecision } from '../realm-procedures/call-telemetry.ts';
 import {
   opensToAnonymous,
   type CompiledOperationGrant,
@@ -1177,6 +1178,10 @@ function recordDecision(
       return;
     }
     let caller = scope.caller;
+    let evaluationMs = elapsedMs(started);
+    // An explain carries a trace and is not advisory. A capability check
+    // carries one too, and records nothing.
+    let hypothetical = scope.trace !== undefined;
     emitPolicyDecision({
       kind: 'policy-decision',
       realmURL: core.realmURL,
@@ -1197,11 +1202,14 @@ function recordDecision(
       tier: notes.tier,
       predicates: notes.predicates,
       predicateMs: Math.round(notes.predicateMs * 100) / 100,
-      evaluationMs: elapsedMs(started),
-      // An explain carries a trace and is not advisory. A capability check
-      // carries one too, and records nothing.
-      hypothetical: scope.trace !== undefined,
+      evaluationMs,
+      hypothetical,
     });
+    // The procedure call this decision was made in reports it on its own
+    // line. An explain decides nothing for the call it runs in.
+    if (!hypothetical) {
+      noteGateDecision(outcome, evaluationMs);
+    }
   });
 }
 

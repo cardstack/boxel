@@ -1037,6 +1037,7 @@ export class Flyer extends CardDef {}
           scopes: lookup.caller.scopes,
           oauthCaller: lookup.caller,
           requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          callId: 'test-call',
         },
       );
       let route = await lint(AUTH.teacher());
@@ -1129,6 +1130,7 @@ export class Flyer extends CardDef {}
       export class Tally extends CardDef {
         @field label = contains(StringField);
         @field shout = contains(StringField, {
+          // @js-compute-fixture: throws on purpose, where a formula gives null
           computeVia: function (this: Tally) {
             if (this.label === 'boom') {
               throw new Error('a tally cannot shout boom');

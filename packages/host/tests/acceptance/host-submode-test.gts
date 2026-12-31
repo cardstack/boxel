@@ -20,6 +20,7 @@ import {
   baseRealm,
   param,
   query,
+  PublishedCopyEditedError,
   ReadinessTimeoutError,
   type PublishProgress,
 } from '@cardstack/runtime-common';
@@ -62,15 +63,14 @@ import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
 const personCardSource = `
   import { contains, containsMany, field, linksToMany, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Person extends CardDef {
     static displayName = 'Person';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Person) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
       <template>
@@ -1349,6 +1349,38 @@ module('Acceptance | host submode', function (hooks) {
           restoreRealmInfo();
           delete (matrixService as unknown as Record<string, unknown>).userName;
         }
+      });
+
+      test('asks before it replaces edits made to a published copy', async function (assert) {
+        let overwrites: (boolean | undefined)[] = [];
+        let realmServer = getService('realm-server');
+        let publishRealm = realmServer.publishRealm;
+        realmServer.publishRealm = async (source, published, opts) => {
+          overwrites.push(opts?.overwriteEdits);
+          if (!opts?.overwriteEdits) {
+            throw new PublishedCopyEditedError(published);
+          }
+          return publishRealm(source, published);
+        };
+        publishDeferred.fulfill();
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await click('[data-test-default-domain-checkbox]');
+        await click('[data-test-publish-button]');
+        await waitFor('[data-test-edited-sites]');
+        assert
+          .dom('[data-test-edited-sites]')
+          .containsText('someone edited the published copy')
+          .isFocused('the question scrolls into view');
+        assert.dom('[data-test-domain-publish-error]').doesNotExist();
+        assert.deepEqual(overwrites, [false]);
+
+        await click('[data-test-replace-edits]');
+        await waitFor('[data-test-edited-sites]', { count: 0 });
+        assert.deepEqual(overwrites, [false, true]);
       });
 
       // Indexing and prerendering a realm take minutes, and a bare spinner

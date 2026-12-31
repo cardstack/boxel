@@ -452,9 +452,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     setupPermissionedRealmCached(hooks, {
       fixture: 'simple',
       permissions: {
-        owner: ['read', 'write', 'realm-owner'],
-        writer: ['read', 'write'],
-        reader: ['read'],
+        '@owner:localhost': ['read', 'write', 'realm-owner'],
+        '@writer:localhost': ['read', 'write'],
+        '@reader:localhost': ['read'],
         '@node-test_realm:localhost': ['read', 'realm-owner'],
       },
       onRealmSetup(args) {
@@ -466,7 +466,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     function readerAuth() {
-      return `Bearer ${createJWT(testRealm, 'reader', ['read'])}`;
+      return `Bearer ${createJWT(testRealm, '@reader:localhost', ['read'])}`;
     }
 
     test('an anonymous caller is refused with 401 on every route, before the route runs', async function (assert) {
@@ -1648,7 +1648,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         .set('Content-Type', 'text/plain')
         .set(
           'Authorization',
-          `Bearer ${createJWT(testRealm, 'owner', ['read', 'write', 'realm-owner'])}`,
+          `Bearer ${createJWT(testRealm, '@owner:localhost', ['read', 'write', 'realm-owner'])}`,
         )
         .send('stored at the probe path');
       assert.strictEqual(stored.status, 204, 'the owner stores the file');
@@ -1772,7 +1772,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       let auth = (user: 'reader' | 'writer' | 'owner') =>
         `Bearer ${createJWT(
           testRealm,
-          user,
+          `@${user}:localhost`,
           user === 'owner'
             ? ['read', 'write', 'realm-owner']
             : user === 'writer'
@@ -2004,7 +2004,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         .set('Accept', SupportedMimeType.CardJson)
         .set(
           'Authorization',
-          `Bearer ${createJWT(testRealm, 'owner', ['read', 'write', 'realm-owner'])}`,
+          `Bearer ${createJWT(testRealm, '@owner:localhost', ['read', 'write', 'realm-owner'])}`,
         );
       assert.strictEqual(person.status, 200, 'and nothing was deleted');
     });
@@ -2086,7 +2086,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('X-HTTP-Method-Override', 'QUERY')
           .set('Accept', SupportedMimeType.CardJson)
           .set('Content-Type', 'application/json')
-          .set('Authorization', `Bearer ${createJWT(testRealm, 'stranger')}`)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, '@stranger:localhost')}`,
+          )
           .send(JSON.stringify({ filter: { 'item.on': baseCardRef } }));
       testRealm.__testOnlySetCoarseAdmission(() => true);
       try {

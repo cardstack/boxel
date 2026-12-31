@@ -88,6 +88,7 @@ async function execute<I, O, H extends Partial<RealmProcedureHost>>(
     admit(cleared),
     noLimits,
     host,
+    { realm: () => REALM, admittedAs: () => 'allowed' },
   );
   return { executed, cleared };
 }
@@ -239,6 +240,22 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           body({ [READER]: ['read', 'assume-user'] }),
           "The request body does not specify realm permissions correctly: 'assume-user' is not a valid permission",
         ],
+        // A row names a user by their full Matrix id, or is `*` or `users`.
+        ...[
+          '0',
+          'mary',
+          '@mary',
+          'mary:example.test',
+          '@mary:',
+          'Users',
+          '@mary:example.test ',
+          '@ma ry:example.test',
+          '@mary:/example.test',
+          '@Mary:example.test',
+        ].map((name): [string, string] => [
+          body({ [name]: ['read', 'write'] }),
+          `The request body does not specify realm permissions correctly: ${JSON.stringify(name)} is not a user: name a user by their full Matrix id, such as @someone:example.com, or use * or users`,
+        ]),
       ];
       for (let [requestBody, message] of cases) {
         let refusal = await refusedFor(requestBody);
@@ -301,6 +318,18 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(resultOf(executed).permissions, {
         [OWNER]: ['read', 'realm-owner'],
       });
+      assert.strictEqual(written.length, 1);
+    });
+
+    test('a row stored under a name that is no Matrix id can still be removed', async function (assert) {
+      let rows: RealmPermissions = { ...structuredClone(ROWS), mary: ['read'] };
+      let { host, written } = realmHost(rows);
+      let { executed } = await execute(
+        updatePermissions,
+        { body: body({ mary: null }) },
+        host,
+      );
+      assert.deepEqual(resultOf(executed).permissions, ROWS);
       assert.strictEqual(written.length, 1);
     });
 

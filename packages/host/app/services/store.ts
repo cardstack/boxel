@@ -2914,10 +2914,38 @@ export default class StoreService extends Service implements StoreInterface {
       {
         resolvesQueryFieldsEagerly: () => this.resolvesQueryFieldsEagerly(),
         receivesIndexEventsFor: (id) => this.receivesIndexEventsFor(id),
+        realmInfoFor: (id) =>
+          this.realm.isInfoLoaded(id as RealmIdentifier)
+            ? this.realm.info(id)
+            : undefined,
+        loadRealmInfo: (doc) => this.#loadRealmInfoInRender(doc),
         getSearchResource: (parent, getQuery, getRealms, opts) =>
           this.getSearchResource(parent, getQuery, getRealms, opts),
       },
     );
+  }
+
+  // A render builds linked cards from their stored source, which says nothing
+  // of their realm, and evaluates their computed fields once, so it waits for
+  // the info of their realm. One it can't read leaves the card without a realm
+  // name rather than failing the render.
+  async #loadRealmInfoInRender(doc: SingleCardDocument): Promise<void> {
+    if (!(globalThis as any).__boxelRenderContext) {
+      return;
+    }
+    let realmURL =
+      doc.data.meta?.realmURL ??
+      (doc.data.id ? this.realm.realmOf(rri(doc.data.id)) : undefined);
+    if (!realmURL) {
+      return;
+    }
+    try {
+      await this.realm.ensureRealmMetaForRender(realmURL);
+    } catch (error) {
+      storeLogger.warn(
+        `could not read the info of realm ${realmURL}, which linked card ${doc.data.id} is in: ${error}`,
+      );
+    }
   }
 
   // A query-backed relationship resolves when its owner deserializes here, so a
@@ -3422,10 +3450,11 @@ export default class StoreService extends Service implements StoreInterface {
 
     // A realm's name/icon is injected into every card's `meta.realmInfo` at
     // request time, but changing it (by editing the RealmConfig card at
-    // realm.json) only invalidates the config card itself — not the cards that
-    // display it. The realm index card (CardsGrid) renders the realm name as
-    // its title, so reload it when the config card is re-indexed to refresh
-    // that title without a browser reload. Scoped to the config card so we
+    // realm.json) only invalidates the config card and the cards with a
+    // computed field that reads the name — not the cards whose templates
+    // display it. The realm index card (CardsGrid) displays it, so reload it
+    // when the config card is re-indexed to refresh what it shows without a
+    // browser reload. Scoped to the config card so we
     // don't reload on every unrelated card edit. Instance invalidations carry
     // the card id without `.json`, so the RealmConfig card at
     // `<realm>/realm.json` appears here as `<realm>/realm`.
@@ -4551,6 +4580,7 @@ export default class StoreService extends Service implements StoreInterface {
             };
           }
         }
+        await this.#loadRealmInfoInRender(json);
         doc = json;
       }
       let instance = await this.createFromSerialized(

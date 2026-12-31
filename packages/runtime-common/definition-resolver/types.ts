@@ -50,8 +50,11 @@ export interface ResolvedDefinition extends Definition {
   // `static captures` of the class and of those it adopts from. Absent when
   // none does, and when more than one does, which the card API refuses.
   thumbnailCapture?: string;
-  // Which indexer handles the definition's cards. The resolver always says
-  // `browser`.
+  // Which indexer handles the definition's cards. It depends on verdicts that
+  // come after a definition is built, and on the verdicts of other definitions,
+  // so no `modules` entry holds it: the resolver always says `browser`, and
+  // `DefinitionRoutes` works it out when it is asked for and fills it in on the
+  // definition it answers.
   route: 'node' | 'browser';
   translation: Translation;
 }
@@ -81,19 +84,29 @@ export interface ComputedField {
   // Every field path the formula reads, dotted, through links and helper
   // parameters included. `''` is the card itself.
   reads: string[];
+  // The paths whose value the formula may read everything inside of, through
+  // the links in it too, as `tostring` or a comparison does. `''` is the card
+  // itself. A stored primitive's path isn't listed. Absent when there are none.
+  wholeReads?: string[];
+  // The paths whose value the formula may return, itself or inside an object or
+  // array it builds, so a read that goes on past the field reads inside them.
+  // Stored primitives are left out, as in `wholeReads`. Absent when there are
+  // none.
+  returnedReads?: string[];
   tainted?: Taint;
   // On a formula the translator gave, present when a `catch` in the
   // JavaScript returns something where the formula gives `null`.
   caught?: CaughtFallback;
 }
 
-// Why the indexer skips a computed field without running it: its value depends
-// on a query's results, or on a path nothing is known about. A field that
-// depends on one only through the base realm's JavaScript has none, and the
-// indexer leaves it out after running it.
+// What in a computed field's formula can keep it out of the index: a query's
+// results, or a path nothing is known about. The indexer runs a formula that
+// names a query's field, and leaves the field out only when the run reads it. It
+// doesn't run one with an unknown path. A field that depends on one only
+// through the base realm's JavaScript has no taint.
 export interface Taint {
   reason: 'reads-query-field' | 'unresolved-read';
-  // The query field, or the shortest path that can't be resolved, from the
+  // The shortest path that can't be resolved, or else the query field, from the
   // card whose field is tainted. It isn't among `reads` when the formula gets
   // to it through another computed field or inside a value it reads whole.
   path: string;

@@ -92,6 +92,8 @@ export const BUNDLED_BASE_MODULES: Record<
     import('@cardstack/base/components/markdown-editor-mode-select'),
   'components/password-managers': () =>
     import('@cardstack/base/components/password-managers'),
+  'components/realm-config-section': () =>
+    import('@cardstack/base/components/realm-config-section'),
   'components/resize-handle': () =>
     import('@cardstack/base/components/resize-handle'),
   'components/sidebar': () => import('@cardstack/base/components/sidebar'),
@@ -321,6 +323,8 @@ export const BUNDLED_BASE_MODULES: Record<
   realm: () => import('@cardstack/base/realm'),
   'realm-api-keys': () => import('@cardstack/base/realm-api-keys'),
   'realm-automations': () => import('@cardstack/base/realm-automations'),
+  'realm-computed-fields': () =>
+    import('@cardstack/base/realm-computed-fields'),
   'realm-config': () => import('@cardstack/base/realm-config'),
   'realm-extension': () => import('@cardstack/base/realm-extension'),
   'realm-path': () => import('@cardstack/base/realm-path'),

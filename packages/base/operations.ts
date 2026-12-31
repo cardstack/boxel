@@ -2750,9 +2750,11 @@ export interface BaseInstanceOperations {
 }
 
 // What a class carries: the create that mints one of its cards. The field
-// values are the new card's own, and the realm is where it lands — the
-// session's default writable realm when the caller names none, which is the
-// realm a card created through the store lands in.
+// values are the new card's own, and the realm is where it lands, which the
+// caller must name: a create on a class that names no realm is refused. Card
+// code that creates beside its own card passes that card's realm, as
+// `{ realm: this.args.model[realmURL] }`. A create the type declares can also
+// be called on the card, `operations(this.args.model)`, to run in its realm.
 export interface CardTypeBaseOperations {
   create(
     attributes?: Record<string, unknown>,

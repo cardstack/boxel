@@ -38,6 +38,10 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(accessDecisionTests, assert, {});
     });
 
+    test('a session for a copy this realm replaced at its address writes nothing here', async function (assert) {
+      await runSharedTest(accessDecisionTests, assert, {});
+    });
+
     test('a session whose permission claim no longer matches is refused', async function (assert) {
       await runSharedTest(accessDecisionTests, assert, {});
     });

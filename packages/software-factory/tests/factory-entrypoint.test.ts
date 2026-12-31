@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 
+import { BoxelCLIClient } from '@cardstack/boxel-cli/api';
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
 
 import {
@@ -574,6 +575,7 @@ module('factory-entrypoint', function (hooks) {
 
     let capturedWorkspaceDir: string | undefined;
     let capturedRealmUrl: string | undefined;
+    let capturedLinks: unknown;
 
     await runFactoryEntrypoint(
       { briefUrl, targetRealm, realmServerUrl: null, agent: 'claude' },
@@ -587,9 +589,10 @@ module('factory-entrypoint', function (hooks) {
         createSeed: async () => mockSeedResult,
         pullTargetRealm: async () => {},
         syncWorkspaceToRealm: async () => {},
-        writeRealmIndex: async (workspaceDir, realmUrl) => {
+        writeRealmIndex: async (workspaceDir, realmUrl, links) => {
           capturedWorkspaceDir = workspaceDir;
           capturedRealmUrl = realmUrl;
+          capturedLinks = links;
         },
         linkRealmIndexBoard: async () => false,
         linkBootstrapIssueProject: async () => false,
@@ -607,7 +610,111 @@ module('factory-entrypoint', function (hooks) {
       'writeRealmIndex runs for a freshly-created realm',
     );
     assert.strictEqual(capturedRealmUrl, targetRealm);
+    assert.deepEqual(capturedLinks, {
+      board: 'Boards/sticky-note',
+      runLog: 'Runs/sticky-note',
+      runTelemetry: 'Runs/sticky-note-telemetry',
+    });
   });
+
+  for (let { name, createdControl, writeOk } of [
+    {
+      name: 'sets the dashboard on a freshly-created control realm before the pull',
+      createdControl: true,
+      writeOk: true,
+    },
+    {
+      name: 'runs on when the control realm dashboard cannot be written',
+      createdControl: true,
+      writeOk: false,
+    },
+    {
+      name: 'leaves the index page of a pre-existing control realm',
+      createdControl: false,
+      writeOk: true,
+    },
+  ]) {
+    test(`runFactoryEntrypoint ${name}, and never touches the product realm's`, async function (assert) {
+      useTestProfile();
+
+      let controlRealm = 'https://realms.example.test/testuser/control/';
+      let writes: { realm: string; path: string; content: string }[] = [];
+      let { listFiles, write } = BoxelCLIClient.prototype;
+      BoxelCLIClient.prototype.listFiles = async () => ({ filenames: [] });
+      BoxelCLIClient.prototype.write = async (realm, path, content) => {
+        if (writeOk) {
+          writes.push({ realm, path, content });
+        }
+        return { ok: writeOk };
+      };
+      let productIndexWritten = false;
+      let writesBeforePull = 0;
+      let loopRan = false;
+
+      try {
+        await runFactoryEntrypoint(
+          {
+            briefUrl,
+            targetRealm,
+            controlRealm,
+            realmServerUrl: null,
+            agent: 'claude',
+          },
+          {
+            bootstrapTargetRealm: async (resolution) => ({
+              ...bootstrappedTargetRealm,
+              url: resolution.url,
+              serverUrl: resolution.serverUrl,
+              createdRealm: resolution.url === targetRealm || createdControl,
+            }),
+            createSeed: async () => mockSeedResult,
+            pullTargetRealm: async () => {
+              writesBeforePull = writes.length;
+            },
+            syncWorkspaceToRealm: async () => {},
+            writeRealmIndex: async () => {
+              productIndexWritten = true;
+            },
+            linkBootstrapIssueProject: async () => false,
+            runIssueLoop: async () => {
+              loopRan = true;
+              return {
+                outcome: 'all_issues_done' as const,
+                outerCycles: 0,
+                issueResults: [],
+              };
+            },
+            fetch: briefFetch(),
+          },
+        );
+      } finally {
+        Object.assign(BoxelCLIClient.prototype, { listFiles, write });
+      }
+
+      assert.true(loopRan, 'the run goes ahead');
+      assert.false(productIndexWritten, 'the product realm keeps its index');
+      let indexes = writes.filter(({ path }) => path === 'index.json');
+      assert.deepEqual(
+        indexes.map(({ realm }) => realm),
+        createdControl && writeOk ? [controlRealm] : [],
+      );
+      if (createdControl && writeOk) {
+        assert.strictEqual(
+          writesBeforePull,
+          writes.length,
+          'the dashboard is written before the pull',
+        );
+        let { data } = JSON.parse(indexes[0].content);
+        assert.strictEqual(data.meta.adoptsFrom.name, 'RealmDashboard');
+        assert.deepEqual(data.relationships, {
+          cardsGrid: { links: { self: './cards-grid' } },
+          board: { links: { self: './Boards/sticky-note' } },
+          runLog: { links: { self: './Runs/sticky-note' } },
+          runTelemetry: { links: { self: './Runs/sticky-note-telemetry' } },
+        });
+      }
+    });
+  }
 
   test('runFactoryEntrypoint links the index board after the loop and re-syncs when a board was found', async function (assert) {
     useTestProfile();

@@ -12,7 +12,7 @@ export const TRANSLATOR_REASONS = {
   'has-parameters':
     'The function declares parameters; a computeVia receives none.',
   'this-escape':
-    'The body uses `this` other than to read a field or, directly, `this.constructor.displayName`: alone, passed along, through any other use of `this.constructor`, or in a function whose `this` is not the card.',
+    'The body uses `this` other than to read a field or, directly, `this.constructor.displayName` or `this[realmInfo]?.name`: alone, passed along, through any other use of `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
     "A property is read with a computed key from a value that is not a constant or a lookup table of literals, the key may be `null` and the table has a 'null' or 'undefined' key, or a lookup that may find nothing is used where `undefined` and `null` convert differently; `TABLE[key] ?? fallback` translates.",
   'builtin-property':
@@ -63,13 +63,13 @@ export const TRANSLATOR_REASONS = {
   'callback-reference':
     'A list method such as `map` or `find` is passed a function that is neither written inline nor a helper the translator can read.',
   comparator:
-    '`sort` is given a comparator other than a plain comparison of the same thing from each element: `a.n - b.n`, `a.name.localeCompare(b.name)`, or `<` and `>` giving a negative number, a positive one and `0`, joined with `||`.',
+    '`sort` is given a comparator other than a plain comparison of the same thing from each element: `a.n - b.n`, `a.name.localeCompare(b.name)`, or `<` and `>` giving a negative number, a positive one and `0`, joined with `||`. Each side can be a variable the comparator declares first.',
   'reduce-without-initial-value':
     '`reduce` is called without an initial value, so JavaScript throws on an empty list.',
   'nullable-separator':
     "`join` is given a separator that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `separator ?? ','` translates.",
   mutation:
-    "The body changes something other than a variable of its own: it assigns to a property, a constant, or a variable from inside a callback, deletes, pushes to a list something else may hold, sorts in place a list it didn't just build, or declares a `var` inside a block. `++` and `--` on a value that may not be a number count too. `[...list].sort()` translates.",
+    "The body changes something other than a variable of its own: it assigns to a constant, to a variable from inside a callback, or to a property other than one of a compound value it fills in and returns, deletes, pushes to a list something else may hold, sorts or reverses in place a list it didn't just build, or declares a `var` inside a block. `++` and `--` on a value that may not be a number count too. `[...list].sort()` and `[...list].reverse()` translate.",
   loop: 'The body has a loop other than `for…of` or `forEach`, or leaves one early with `return` or `break`, or uses `break` or a labeled `continue` elsewhere than at the end of a `switch` case.',
   'try-catch':
     'A `try` has a `finally` or a `catch` that does more than return a value, or its block can throw and either would not give `null` there or the `catch` returns something other than text or `null`.',
@@ -79,7 +79,7 @@ export const TRANSLATOR_REASONS = {
   'unsupported-statement':
     'A statement the translator does not map, such as a labeled statement or a `switch` case that falls through into the next.',
   'unsupported-expression':
-    'An expression the translator does not map, such as `await`, a spread or a tagged template.',
+    'An expression the translator does not map, such as `await`, a tagged template, or a spread argument to anything but `Math.max` and `Math.min`.',
   'too-large':
     'The translation grows past the size limit, from branches that each repeat the statements after them.',
 } as const;

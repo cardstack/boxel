@@ -22,6 +22,7 @@ import {
 } from '@cardstack/base/card-api';
 import { CardsGrid } from '@cardstack/base/cards-grid';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -163,9 +164,7 @@ module('Acceptance | Tools tests', function (hooks) {
       @field favoriteTreat = contains(StringField);
 
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -366,17 +365,14 @@ module('Acceptance | Tools tests', function (hooks) {
       @field pet = linksTo(Pet);
       @field friends = linksToMany(Pet);
       @field firstLetterOfTheName = contains(StringField, {
-        computeVia: function (this: Person) {
-          if (!this.firstName) {
-            return;
-          }
-          return this.firstName[0];
-        },
+        computeVia: bxl(
+          jq`if (js_truthy(.firstName) | not) then null else js_index(.firstName; 0) end`,
+        ),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return [this.firstName, this.lastName].filter(Boolean).join(' ');
-        },
+        computeVia: bxl(
+          jq`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")`,
+        ),
       });
 
       static isolated = class Isolated extends Component<typeof this> {

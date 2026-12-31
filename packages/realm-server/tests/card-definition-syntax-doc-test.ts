@@ -106,17 +106,14 @@ function readDoc(markdown: string) {
 
 // The `card-definition-syntax` skill in cardstack/boxel-skills carries a copy of
 // the doc's entries, so the release this repo pins is held to the same rules.
-// Releases up to v0.1.32 don't have the skill.
 const skillReferences = join(
   ensureBoxelSkills(),
   'card-definition-syntax',
   'references',
 );
-const skillDocs = existsSync(skillReferences)
-  ? ['definitions.md', 'formulas.md'].map((name) =>
-      readDoc(readFileSync(join(skillReferences, name), 'utf8')),
-    )
-  : undefined;
+const skillDocs = ['definitions.md', 'formulas.md'].map((name) =>
+  readDoc(readFileSync(join(skillReferences, name), 'utf8')),
+);
 
 const REALM = 'https://realm.example/';
 const BASE_REALM = '@cardstack/base/';
@@ -233,14 +230,12 @@ async function baseModule(name: string): Promise<ModuleSource | 'missing'> {
 module(basename(import.meta.filename), function () {
   testEntries(readDoc(doc));
 
-  if (skillDocs) {
-    module('the copy in the boxel-skills release', function () {
-      testEntries({
-        entries: skillDocs.flatMap(({ entries }) => entries),
-        others: skillDocs.flatMap(({ others }) => others),
-      });
+  module('the copy in the boxel-skills release', function () {
+    testEntries({
+      entries: skillDocs.flatMap(({ entries }) => entries),
+      others: skillDocs.flatMap(({ others }) => others),
     });
-  }
+  });
 });
 
 function testEntries({ entries, others }: ReturnType<typeof readDoc>) {

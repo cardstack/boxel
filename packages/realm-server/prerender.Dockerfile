@@ -95,6 +95,11 @@ RUN chown -R pptruser:pptruser /home/pptruser /realm-server
 
 USER pptruser
 
+# A date in a card's text prints in the process's time zone. The worker's Node
+# indexer and the prerender's Chrome must print the same text, so both images
+# set the zone.
+ENV TZ=UTC
+
 EXPOSE 4221
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

@@ -56,6 +56,9 @@ const ContextMenuButton: TemplateOnlyComponent<Signature> = <template>
 
   <style scoped>
     :global(.context-menu) {
+      /* the dropdown's radius less its 1px border, so the contents meet the
+         border's inner curve */
+      --context-menu-inner-radius: calc(var(--boxel-border-radius) - 1px);
       width: 13.5rem;
     }
 
@@ -66,12 +69,13 @@ const ContextMenuButton: TemplateOnlyComponent<Signature> = <template>
       margin-left: 2px;
     }
 
-    /* the inset ring and the hover fill are the same color */
-    .context-menu-trigger:focus-visible:hover {
+    /* the inset ring is the same teal as the hover and open-menu fills */
+    .context-menu-trigger:focus-visible:is(:hover, [aria-expanded='true']) {
       outline-color: var(--primary-foreground);
     }
 
     .context-menu-list {
+      --boxel-menu-radius: var(--context-menu-inner-radius);
       --boxel-menu-item-content-padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
       border-top-right-radius: 0;
       border-top-left-radius: 0;
@@ -83,9 +87,9 @@ const ContextMenuButton: TemplateOnlyComponent<Signature> = <template>
       justify-content: space-between;
       gap: var(--boxel-sp-xxxs);
       padding: var(--boxel-sp-sm);
-      background-color: var(--boxel-warning-100);
-      border-top-right-radius: inherit;
-      border-top-left-radius: inherit;
+      background-color: var(--boxel-warning-200);
+      border-top-right-radius: var(--context-menu-inner-radius);
+      border-top-left-radius: var(--context-menu-inner-radius);
     }
 
     .warning {

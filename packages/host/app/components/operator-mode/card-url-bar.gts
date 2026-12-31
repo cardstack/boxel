@@ -168,7 +168,7 @@ export default class CardURLBar extends Component<Signature> {
         display: flex;
         align-items: center;
         justify-content: center;
-        background-color: var(--boxel-yellow);
+        background-color: var(--boxel-warning-200);
         width: 40px;
         height: 100%;
       }

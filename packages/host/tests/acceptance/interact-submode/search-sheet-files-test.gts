@@ -27,13 +27,12 @@ const testRealmFiles: Record<string, any> = {
   }),
   'pet.gts': `
     import { CardDef, Component, StringField, field, contains } from "@cardstack/base/card-api";
+    import { bxl, jq } from "@cardstack/bxl";
     export default class Pet extends CardDef {
       static displayName = 'Pet';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq\`.name\`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>

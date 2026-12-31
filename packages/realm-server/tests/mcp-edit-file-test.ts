@@ -86,6 +86,7 @@ function writerCaller(): RealmServerMcpCaller {
     scopes,
     oauthCaller,
     requester: requesterFromOAuthCaller(oauthCaller, MCP),
+    callId: 'test-call',
   };
 }
 

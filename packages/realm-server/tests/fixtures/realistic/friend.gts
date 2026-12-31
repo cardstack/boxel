@@ -7,15 +7,14 @@ import {
   Component,
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Friend extends CardDef {
   @field firstName = contains(StringField);
   @field friend = linksTo(() => Friend);
   @field friends = linksToMany(() => Friend);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Friend) {
-      return this.firstName;
-    },
+    computeVia: bxl(jq`.firstName`),
   });
   static embedded = class Embedded extends Component<typeof this> {
     <template>

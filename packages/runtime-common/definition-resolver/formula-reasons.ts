@@ -4,6 +4,7 @@ import {
   type BxlFormulaViolation,
 } from '@cardstack/bxl';
 
+import { MAX_FORMULA_NESTING } from '../syntax-nesting.ts';
 import type {
   FormulaIR,
   HelperIR,
@@ -124,14 +125,23 @@ export function analyzeFormula(
   at: Place,
   unreadHelpers: string[] = [],
 ): { reasons: FormulaReason[]; analysis: BxlFormulaAnalysis } {
-  let analysis = analyzeBxlFormula({
-    mode,
-    source,
-    with: Object.fromEntries(
-      [...helpers].map(([key, { mode, source }]) => [key, { mode, source }]),
-    ),
-    unreadHelpers,
-  });
+  let deepHelper = [...helpers].find(([, helper]) =>
+    bracketsTooDeep(helper.source),
+  )?.[0];
+  let analysis =
+    bracketsTooDeep(source) || deepHelper !== undefined
+      ? tooDeep(deepHelper)
+      : analyzeBxlFormula({
+          mode,
+          source,
+          with: Object.fromEntries(
+            [...helpers].map(([key, { mode, source }]) => [
+              key,
+              { mode, source },
+            ]),
+          ),
+          unreadHelpers,
+        });
   let reasons = analysis.violations.map((violation) => {
     let { code, helper } = violation;
     // What a helper is called by and what it can call are both up to the
@@ -142,6 +152,54 @@ export function analyzeFormula(
     return { code, ...(node?.at ?? at), violation };
   });
   return { reasons, analysis };
+}
+
+// Whether BXL nests brackets past `MAX_FORMULA_NESTING`. The BXL parser
+// recurses into each bracket, so past the limit whether a formula parses would
+// depend on the thread's stack. It reads a string's `\(…)` as part of the
+// string, and a bracket in a comment as a bracket.
+function bracketsTooDeep(source: string): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < source.length; i++) {
+    let c = source[i];
+    if (inString) {
+      if (c === '\\') {
+        i++;
+      } else if (c === '"') {
+        inString = false;
+      }
+    } else if (c === '"') {
+      inString = true;
+    } else if (c === '(' || c === '[' || c === '{') {
+      if (++depth > MAX_FORMULA_NESTING) {
+        return true;
+      }
+    } else if (c === ')' || c === ']' || c === '}') {
+      depth--;
+    }
+  }
+  return false;
+}
+
+// The analysis of a formula whose brackets, or `helper`'s, nest too deep, as
+// of one that doesn't parse.
+function tooDeep(helper: string | undefined): BxlFormulaAnalysis {
+  return {
+    reads: [],
+    wholeReads: [],
+    elementReads: [],
+    returnedReads: [],
+    calls: [],
+    helperCalls: {},
+    violations: [
+      {
+        code: 'bxl-syntax',
+        message: `brackets nest more than ${MAX_FORMULA_NESTING} deep`,
+        ...(helper === undefined ? {} : { helper }),
+      },
+    ],
+  };
 }
 
 // Whether an exported literal can be a helper. It can also be a whole formula

@@ -50,6 +50,7 @@ const REPORT_MODULE = `
   import StringField from "@cardstack/base/string";
   import NumberField from "@cardstack/base/number";
   import { operation, params, bxl } from "@cardstack/base/operations";
+  import { bxl as formula, jq } from "@cardstack/bxl";
 
   export class ReportComment extends FieldDef {
     @field body = contains(StringField);
@@ -64,9 +65,7 @@ const REPORT_MODULE = `
     // overlay; nothing in the browser can, which is what makes an operation
     // reading it ineligible rather than wrong.
     @field shouted = contains(StringField, {
-      computeVia: function (this: Report) {
-        return (this.headline ?? '').toUpperCase();
-      },
+      computeVia: formula(jq\`js_upper(if .headline == null then "" else .headline end)\`),
     });
 
     @operation static addComment = {

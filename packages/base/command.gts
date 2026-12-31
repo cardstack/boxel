@@ -1560,6 +1560,10 @@ export class PublishRealmInput extends CardDef {
   // Bypass the pre-publish publishability gate (private-dependency and
   // error-document violations). Defaults to false.
   @field force = contains(BooleanField);
+  @field overwriteEdits = contains(BooleanField, {
+    description:
+      'Replace edits made to the published copy since it was last published. Without it, publishing over an edited copy is refused. Set it only after the user agrees to lose those edits.',
+  });
 }
 
 // Per-target outcome. 'status' is 'published' (the site is live),
@@ -1569,6 +1573,9 @@ export class PublishTargetResult extends FieldDef {
   @field publishedRealmURL = contains(StringField);
   @field status = contains(StringField);
   @field error = contains(StringField);
+  // Whether the 'error' is that the published copy was edited after it was last
+  // published. Publishing again with 'overwriteEdits' replaces those edits.
+  @field wasEdited = contains(BooleanField);
 }
 
 export class PublishRealmResult extends CardDef {

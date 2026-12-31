@@ -6,6 +6,7 @@ import {
   params,
   type OperationDeclaration,
 } from '@cardstack/base/operations';
+import { bxl, jq } from '@cardstack/bxl';
 
 // A Slack channel the team reads. Posting a message sends the message to
 // everyone in the channel, with the invoking user's own Slack token.
@@ -14,9 +15,9 @@ export class SlackChannel extends CardDef {
   @field name = contains(StringField);
   @field channelId = contains(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: SlackChannel) {
-      return this.name ? `#${this.name}` : 'Slack channel';
-    },
+    computeVia: bxl(
+      jq`if js_truthy(.name) then "#\(js_string(.name))" else "Slack channel" end`,
+    ),
   });
 
   @operation static postMessage = {

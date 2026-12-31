@@ -51,6 +51,7 @@ import {
   READS_UNDEFINED,
   UndefinedReads,
 } from '../../jqtools/evaluate/undefinedReads.ts';
+import { RegexSizeError } from '../../jqtools/evaluate/utils/regex.ts';
 import { bxlAstProgramFromNativeParsed } from '../ast/index.ts';
 import type { BuiltinLibraryName } from '../registry/index.ts';
 import { DEFAULT_BUILTIN_LIBRARIES } from '../registry/index.ts';
@@ -59,7 +60,11 @@ import {
   materializeCardInput,
   type GetFieldsFn,
 } from './card-input.ts';
-import { CARD_DISPLAY_NAME, CARD_META } from './card-input-native.ts';
+import {
+  CARD_DISPLAY_NAME,
+  CARD_META,
+  CARD_REALM_INFO,
+} from './card-input-native.ts';
 import { resolveLazyBuiltinLibrariesForExpressions } from './lazy-formulas.ts';
 import {
   parseNativeJqForRuntime,
@@ -222,6 +227,20 @@ export type LinkedCardRead =
  */
 export interface LinkedCardReader {
   read(id: string): Promise<LinkedCardRead>;
+  /**
+   * What `realmName()` answers for a card. Called only for a card that a
+   * formula asks it of. Without it, every card's is `null`.
+   */
+  readRealm?(cardId: string): Promise<LinkedRealmRead>;
+}
+
+export interface LinkedRealmRead {
+  name: string | null;
+  /**
+   * What the name was read from, which joins the evaluation's `cardsRead`:
+   * a change to it can change the value.
+   */
+  source?: string;
 }
 
 export interface LinkedEvaluationPassOptions {
@@ -232,6 +251,12 @@ export interface LinkedEvaluationPassOptions {
 }
 
 export type LinkedNullReason = 'computed-cycle' | 'evaluation-error';
+
+/**
+ * The limit an evaluation went over: a runtime limit, or `regexSize` for a
+ * pattern too large to compile.
+ */
+export type EvaluationLimit = RuntimeLimitError['limit'] | 'regexSize';
 
 export interface LinkedFieldEvaluation {
   /**
@@ -250,6 +275,8 @@ export interface LinkedFieldEvaluation {
   reason?: LinkedNullReason;
   /** The error message, when `reason` is `evaluation-error`. */
   error?: string;
+  /** The limit the formula went over, when that is why it failed. */
+  limit?: EvaluationLimit;
   /**
    * Set when a value JavaScript saw as `undefined`, and BXL reads as `null`,
    * reached the field's value, through its own formula, when that is a
@@ -260,7 +287,8 @@ export interface LinkedFieldEvaluation {
   tainted?: true;
   /**
    * Every linked card the evaluation read, found, missing or broken,
-   * through the root's formula and every computed field it reached.
+   * through the root's formula and every computed field it reached, and the
+   * `source` of every realm name it read.
    */
   cardsRead: string[];
 }
@@ -332,6 +360,7 @@ interface Evaluated {
   value: unknown;
   reason?: LinkedNullReason;
   error?: string;
+  limit?: EvaluationLimit;
   undefinedRead?: boolean;
   tainted?: boolean;
   cardsRead: Set<string>;
@@ -391,15 +420,15 @@ interface Frame {
   tainted: boolean;
 }
 
-// A runtime limit that says nothing about the formula, such as an aborted
-// signal or the clock running out, rejects the evaluation instead of
-// becoming a `null` that the memo would keep. The evaluator wraps what it
+// The limit an error says was exceeded, if any. The evaluator wraps what it
 // catches, so the original is looked for down the `cause` chain.
-function runtimeAbort(error: unknown): RuntimeLimitError | undefined {
+function limitError(
+  error: unknown,
+): RuntimeLimitError | RegexSizeError | undefined {
   for (let current = error; current; ) {
     if (
-      current instanceof RuntimeLimitError &&
-      (current.limit === 'signal' || current.limit === 'maxMillis')
+      current instanceof RuntimeLimitError ||
+      current instanceof RegexSizeError
     ) {
       return current;
     }
@@ -421,6 +450,8 @@ class Pass implements LinkedEvaluationPass {
   // the reader then finds is used for the link, so its computed values are
   // shared.
   #roots = new Map<string, RecordNode>();
+  // The realm of each card that a formula asked the realm name of.
+  #realms = new Map<string, LinkedRealmRead>();
   #compounds = new WeakMap<object, RecordNode>();
   #nodesByView = new WeakMap<object, RecordNode>();
   #programs = new Map<string, ProgramSlot>();
@@ -507,6 +538,7 @@ class Pass implements LinkedEvaluationPass {
                 ...(evaluated.error !== undefined
                   ? { error: evaluated.error }
                   : {}),
+                ...(evaluated.limit ? { limit: evaluated.limit } : {}),
                 cardsRead,
               };
             }
@@ -628,13 +660,18 @@ class Pass implements LinkedEvaluationPass {
       memo: new Map(),
     };
     // What the card-input builtins read: the type's display name, the card's
-    // metadata, and, for a compound value, the card it sits on, under the
-    // symbol card-api keeps a field value's location under.
+    // metadata and realm, and, for a compound value, the card it sits on, under
+    // the symbol card-api keeps a field value's location under.
     if (displayName !== undefined) {
       Object.defineProperty(view, CARD_DISPLAY_NAME, { value: displayName });
     }
     if (about.meta !== undefined) {
       Object.defineProperty(view, CARD_META, { value: about.meta });
+    }
+    if (id !== undefined) {
+      Object.defineProperty(view, CARD_REALM_INFO, {
+        get: () => this.#realmOf(id),
+      });
     }
     if (id === undefined && base !== undefined) {
       Object.defineProperty(view, Symbol.for('cardstack-relative-to'), {
@@ -882,6 +919,24 @@ class Pass implements LinkedEvaluationPass {
     return slot.state === 'found' ? slot.node.view : undefined;
   }
 
+  #realmOf(cardId: string): LinkedRealmRead | null {
+    let readRealm = this.#reader.readRealm?.bind(this.#reader);
+    if (!readRealm) {
+      return null;
+    }
+    let realm = this.#realms.get(cardId);
+    if (!realm) {
+      this.#queue(`realm:${cardId}`, async () => {
+        this.#realms.set(cardId, await readRealm(cardId));
+      });
+      return null;
+    }
+    if (realm.source !== undefined) {
+      this.#recordRead(realm.source);
+    }
+    return realm;
+  }
+
   #readCard(id: string): Promise<void> {
     let slot = this.#cards.get(id);
     if (slot?.state === 'reading') {
@@ -990,14 +1045,21 @@ class Pass implements LinkedEvaluationPass {
         cardsRead: frame.cardsRead,
       };
     } catch (error) {
-      let abort = runtimeAbort(error);
-      if (abort) {
-        throw abort;
+      let exceeded = limitError(error);
+      let limit: EvaluationLimit | undefined =
+        exceeded instanceof RuntimeLimitError
+          ? exceeded.limit
+          : exceeded && 'regexSize';
+      // These say nothing about the formula, so they reject the evaluation
+      // instead of becoming a `null` that the memo would keep.
+      if (limit === 'signal' || limit === 'maxMillis') {
+        throw exceeded;
       }
       evaluated = {
         value: null,
         reason: 'evaluation-error',
         error: error instanceof Error ? error.message : String(error),
+        ...(limit ? { limit } : {}),
         cardsRead: frame.cardsRead,
       };
     } finally {

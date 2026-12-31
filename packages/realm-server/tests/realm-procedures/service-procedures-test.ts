@@ -32,7 +32,12 @@ import type { Target } from '../../realm-procedures/clearance.ts';
 import { execute } from '../../realm-procedures/server.ts';
 import { readQueueStatus } from '../../realm-procedures/procedures/queue-status.ts';
 import { validateSkills } from '../../realm-procedures/procedures/validate-skills.ts';
-import { startCodemodDryRuns } from '../../realm-procedures/procedures/codemod.ts';
+import {
+  changeCodemodBatch,
+  startCodemodBatch,
+  startCodemodDryRuns,
+} from '../../realm-procedures/procedures/codemod.ts';
+import { releaseCodemodNotices } from '../../realm-procedures/procedures/codemod-notices.ts';
 import {
   addSystemKey,
   deleteSystemKey,
@@ -158,6 +163,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ['readDataKeyStatus', readDataKeyStatus, operator('data-keys')],
       ['startReseal', startReseal, operator('data-keys')],
       ['startCodemodDryRuns', startCodemodDryRuns, operator('codemod')],
+      ['startCodemodBatch', startCodemodBatch, operator('codemod')],
+      ['changeCodemodBatch', changeCodemodBatch, operator('codemod')],
+      ['releaseCodemodNotices', releaseCodemodNotices, operator('codemod')],
     ];
     let everyone: Requester[] = [
       monitor,

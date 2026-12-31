@@ -167,13 +167,6 @@ export class RealmFileChangesListener {
           `refreshDirectoryView failed for ${parsed.url} ${parsed.path}: ${String(err)}`,
         );
       });
-      // The realm reads its info, its settings and its policy pointer from
-      // `realm.json` on disk, and memoizes the parse. A peer's write to the
-      // file has to drop that here too, or this process keeps answering the
-      // old values until the file's index pass lands.
-      if (parsed.path === 'realm.json') {
-        realm.invalidateCachedRealmInfo();
-      }
     } catch (err: unknown) {
       log.warn(
         `invalidateCache failed for ${parsed.url} ${parsed.path}: ${String(err)}`,

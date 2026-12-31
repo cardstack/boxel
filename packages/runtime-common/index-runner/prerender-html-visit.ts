@@ -76,10 +76,10 @@ import {
 } from '../anonymous-access.ts';
 import type { SpawningIndexPass } from '../jobs/prerender-html.ts';
 
-// Ceiling on holding a prerender-html job's visits for its spawning passes'
-// commits. Incremental commits land in well under a second of the enqueue; a
-// from-scratch pass can hold this for its whole remaining runtime, so the
-// ceiling sits at the same scale as the passes themselves.
+// Ceiling on holding a prerender-html job's visits for spawning passes whose
+// jobs no worker holds. A pass a worker is running is waited for however long
+// it takes (see `awaitSpawningPasses`). Also how long the wait's reads may
+// keep failing before the job fails with them.
 const SPAWNING_PASS_WAIT_MS = 10 * 60_000;
 import { uniqueDeps } from './dependency-collections.ts';
 import {
@@ -390,8 +390,16 @@ export async function runPrerenderHtmlPass({
       }
     } else {
       log.warn(
-        `${jobTag} rendering against the committed index: ${gate.uncommitted.join('; ')}`,
+        `${jobTag} ${gate.superseded ? 'rendering nothing' : 'rendering against the committed index'}: ${gate.uncommitted.join('; ')}`,
       );
+    }
+    if (gate.superseded) {
+      // The retry computes the replaced pass's invalidation set again and
+      // queues a render of it that waits for the retry's own commit. URLs that
+      // a reconcile repair merged into this job may not be in that set. They
+      // stay stale until the next reconcile sweep queues them again.
+      operations.clear();
+      totalFiles = filesCompleted;
     }
   }
 
@@ -599,8 +607,22 @@ export async function runPrerenderHtmlPass({
 // unpublish do this legitimately) never will, and production then still serves exactly
 // what these renders would read, so proceeding renders a consistent state.
 // Holding a worker on wall clock instead starves every job queued behind this
-// one for the full ceiling in exactly those flows. `SPAWNING_PASS_WAIT_MS` is
-// a backstop against pathological job-row states only.
+// one for the full ceiling in exactly those flows.
+//
+// A pass a worker is running has no ceiling: a large realm's from-scratch pass
+// can take hours, and rendering before it commits stamps every row with a
+// generation the commit then supersedes, so the reconcile sweep renders the
+// whole realm again. `SPAWNING_PASS_WAIT_MS` bounds only how long the wait
+// goes on with no worker holding any of the jobs it waits for. Such a job is
+// back in the queue (its worker died) and needs a worker to claim it, which
+// may be the one this wait is holding. A dead worker whose reservation nobody
+// closed counts as holding its job until the lease expires, so the wait can
+// last the rest of that lease as well.
+//
+// A pass whose job has a later reservation than the one that ran it never
+// commits: the job runs again as a new pass. The wait ends for it at once. When
+// that is so of every pass, `superseded` is true and the job has nothing to
+// render, since each retry queues a render of its own.
 //
 // A job the queue has released stops waiting at once. The pass then reaches
 // its visit loop, whose release check ends it inside the loop's `finally`, so
@@ -630,6 +652,7 @@ export async function awaitSpawningPasses({
 }): Promise<{
   waitMs: number;
   uncommitted: string[];
+  superseded: boolean;
   // The latest ledger `committed_at` among the spawning passes the wait saw
   // commit. Absent when it saw none, and for a job with no spawning passes.
   lastCommittedAt?: number;
@@ -644,14 +667,16 @@ export async function awaitSpawningPasses({
     let noteCommitted = (committedAt: number) => {
       lastCommittedAt = Math.max(lastCommittedAt ?? committedAt, committedAt);
     };
+    let supersededCount = 0;
+    let lastClaimedAt = start;
+    let read = <T>(query: () => Promise<T>) =>
+      readWhileWaiting(query, jobInfo, start);
     while (pending.size > 0) {
       if (jobReleased(jobInfo.reservationId)) {
         break;
       }
-      for (let [passId, committedAt] of await committedPasses(
-        dbAdapter,
-        realmURL,
-        pending.keys(),
+      for (let [passId, committedAt] of await read(() =>
+        committedPasses(dbAdapter, realmURL, pending.keys()),
       )) {
         pending.delete(passId);
         noteCommitted(committedAt);
@@ -659,27 +684,39 @@ export async function awaitSpawningPasses({
       if (pending.size === 0) {
         break;
       }
-      let running = await runningJobs(
-        dbAdapter,
-        new Set([...pending.values()].map((pass) => pass.jobId)),
+      let running = await read(() =>
+        runningJobs(
+          dbAdapter,
+          new Set([...pending.values()].map((pass) => pass.jobId)),
+        ),
       );
+      let isSuperseded = ({ jobId, reservationId }: SpawningIndexPass) =>
+        reservationId !== null &&
+        (running.get(jobId)?.latestReservationId ?? 0) > reservationId;
       let stopped = [...pending.values()].filter(
-        (pass) => !running.has(pass.jobId),
+        (pass) => !running.has(pass.jobId) || isSuperseded(pass),
       );
       if (stopped.length > 0) {
         // A spawner commits its batch and only then resolves, so a terminal
         // status read here may postdate a commit the ledger probe above
         // predates — give the ledger one last read for those.
-        let committedLate = await committedPasses(
-          dbAdapter,
-          realmURL,
-          stopped.map((pass) => pass.passId),
+        let committedLate = await read(() =>
+          committedPasses(
+            dbAdapter,
+            realmURL,
+            stopped.map((pass) => pass.passId),
+          ),
         );
         for (let pass of stopped) {
           pending.delete(pass.passId);
           let committedAt = committedLate.get(pass.passId);
           if (committedAt !== undefined) {
             noteCommitted(committedAt);
+          } else if (isSuperseded(pass)) {
+            supersededCount++;
+            uncommitted.push(
+              `spawning index job ${pass.jobId} runs again without having committed pass ${pass.passId}`,
+            );
           } else {
             uncommitted.push(
               `spawning index job ${pass.jobId} stopped running without committing pass ${pass.passId}`,
@@ -688,20 +725,23 @@ export async function awaitSpawningPasses({
         }
         continue;
       }
-      if (Date.now() - start >= SPAWNING_PASS_WAIT_MS) {
+      if ([...running.values()].some(({ claimed }) => claimed)) {
+        lastClaimedAt = Date.now();
+      } else if (Date.now() - lastClaimedAt >= SPAWNING_PASS_WAIT_MS) {
         uncommitted.push(
           ...[...pending.values()].map(
             (pass) =>
-              `spawning index job ${pass.jobId} had not committed pass ${pass.passId} after ${SPAWNING_PASS_WAIT_MS} ms`,
+              `spawning index job ${pass.jobId} had not committed pass ${pass.passId} and no worker held it for ${SPAWNING_PASS_WAIT_MS} ms`,
           ),
         );
         break;
       }
-      await waitAndHeartbeat(jobInfo);
+      await waitAndHeartbeat(jobInfo, start);
     }
     return {
       waitMs: Date.now() - start,
       uncommitted,
+      superseded: supersededCount === spawningIndexPasses.length,
       ...(lastCommittedAt !== undefined ? { lastCommittedAt } : {}),
     };
   }
@@ -726,10 +766,11 @@ export async function awaitSpawningPasses({
       stopped = true;
       break;
     }
-    await waitAndHeartbeat(jobInfo);
+    await waitAndHeartbeat(jobInfo, start);
   }
   return {
     waitMs: Date.now() - start,
+    superseded: false,
     uncommitted: committed
       ? []
       : [
@@ -745,15 +786,49 @@ export async function awaitSpawningPasses({
 }
 
 // Waiting on the spawning passes is progress, and on a realm whose index pass
-// runs long this wait can reach its own ceiling — which is the same ten
-// minutes as the deadline an incremental-spawned pass is given. A job that
-// never rendered a file would otherwise be cut off here, in the exact case a
-// progress-bounded deadline exists to protect. Counting a poll as proof of
-// life costs the watchdog nothing: the wait is bounded independently by
-// `SPAWNING_PASS_WAIT_MS`.
-async function waitAndHeartbeat(jobInfo: JobInfo): Promise<void> {
+// runs long this wait can outlast the job's own deadline. A job that never
+// rendered a file would otherwise be cut off here, in the exact case a
+// progress-bounded deadline exists to protect. The wait is bounded by the
+// spawning job instead: the queue stops a job that goes a whole deadline
+// without progress, and `SPAWNING_PASS_WAIT_MS` applies once no worker holds
+// it. Neither bounds a pass that keeps reporting progress, so this wait lasts
+// as long as such a pass does.
+//
+// Most passes commit within seconds, so the polls slow down after a minute.
+async function waitAndHeartbeat(
+  jobInfo: JobInfo,
+  waitingSince: number,
+): Promise<void> {
   heartbeatJob(jobInfo.reservationId);
-  await delay(250);
+  await delay(Date.now() - waitingSince > 60_000 ? 1000 : 250);
+}
+
+// One read of the wait on the spawning passes. The wait can make thousands, so
+// a failed one is tried again rather than failing the job, until reads have
+// failed for `SPAWNING_PASS_WAIT_MS` or the queue releases the job.
+async function readWhileWaiting<T>(
+  read: () => Promise<T>,
+  jobInfo: JobInfo,
+  waitingSince: number,
+): Promise<T> {
+  let failingSince: number | undefined;
+  for (;;) {
+    try {
+      return await read();
+    } catch (e) {
+      failingSince ??= Date.now();
+      if (
+        jobReleased(jobInfo.reservationId) ||
+        Date.now() - failingSince >= SPAWNING_PASS_WAIT_MS
+      ) {
+        throw e;
+      }
+      logger('prerender-html-runner').warn(
+        `${jobIdentity(jobInfo)} could not read the state of its spawning passes, trying again: ${(e as Error)?.message}`,
+      );
+      await waitAndHeartbeat(jobInfo, waitingSince);
+    }
+  }
 }
 
 // Which of these index passes have a commit of this realm on the ledger, with
@@ -862,13 +937,23 @@ async function renderScopeForJob({
   return spawnerScope;
 }
 
-// Which of these jobs are still queued or running.
+// Which of these jobs are still queued or running, each with whether a worker
+// holds it and its latest reservation, held or not.
 async function runningJobs(
   dbAdapter: DBAdapter,
   jobIds: Set<number>,
-): Promise<Set<number>> {
+): Promise<
+  Map<number, { claimed: boolean; latestReservationId: number | null }>
+> {
   let rows = (await query(dbAdapter, [
-    'SELECT id FROM jobs WHERE',
+    `SELECT id, EXISTS (
+       SELECT 1 FROM job_reservations r
+       WHERE r.job_id = jobs.id
+         AND r.locked_until > NOW()
+         AND r.completed_at IS NULL
+     ) AS claimed, (
+       SELECT MAX(r.id) FROM job_reservations r WHERE r.job_id = jobs.id
+     ) AS latest_reservation_id FROM jobs WHERE`,
     ...every([
       [
         'id IN',
@@ -878,8 +963,23 @@ async function runningJobs(
       ],
       [`status = 'unfulfilled'`],
     ]),
-  ] as Expression)) as { id: number | string }[];
-  return new Set(rows.map((row) => Number(row.id)));
+  ] as Expression)) as {
+    id: number | string;
+    claimed: boolean;
+    latest_reservation_id: number | string | null;
+  }[];
+  return new Map(
+    rows.map((row) => [
+      Number(row.id),
+      {
+        claimed: row.claimed,
+        latestReservationId:
+          row.latest_reservation_id === null
+            ? null
+            : Number(row.latest_reservation_id),
+      },
+    ]),
+  );
 }
 
 async function committedGeneration(

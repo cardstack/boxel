@@ -1,10 +1,9 @@
 import type { CodeRef } from '../code-ref.ts';
 import type { DefinitionBuildResult } from '../definition-builder.ts';
-import { resolveModuleDefinitions } from '../definition-resolver/resolve.ts';
 import type {
-  LowerOperations,
   ResolutionError,
   ResolvedDefinition,
+  ResolvedModule,
   ResolverContext,
 } from '../definition-resolver/types.ts';
 import {
@@ -15,6 +14,7 @@ import {
 import type { ModuleIR } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
+import { definitionHash, sourceHash } from './definition-hashes.ts';
 
 // What a Node build stores for a module: this file shapes the entry, so
 // `indexer_version` hashes it, and everything it needs from outside the hash
@@ -49,18 +49,43 @@ export async function findModuleSource(
   return undefined;
 }
 
+// Parses a module's authored source into its IR.
+export type ModuleParser = (
+  moduleURL: string,
+  source: string,
+) => Promise<ModuleIR>;
+
+// Reads a module a resolve reaches. A resolve on a thread passes the parser
+// that parses on that thread, for a module whose IR isn't cached: the thread
+// is waiting for the answer, so it must not wait for a thread of its pool.
+export type ModuleLookup = (
+  identifier: Parameters<ResolverContext['lookupModule']>[0],
+  parseModule?: ModuleParser,
+) => ReturnType<ResolverContext['lookupModule']>;
+
+// Resolves a module's definitions, reading the modules it reaches through
+// `lookupModule`: `resolveModuleDefinitions`, with the platform's icons and
+// operation lowering, in-process or on a thread (ADR 074 §1.6).
+export type ModuleResolver = (
+  module: ModuleSource,
+  lookupModule: ModuleLookup,
+) => Promise<ResolvedModule>;
+
 export interface BuildEntryContext {
   // The module's IR and authored source, or why there is none.
   readModule(
     identifier: RealmResourceIdentifier,
+    parseModule?: ModuleParser,
   ): Promise<ModuleSource | 'missing' | 'non-realm'>;
   // A module's URL without its extension, spelled as the definition cache
   // records a dep. Undefined for one in a realm this server doesn't know.
   depFor(identifier: ResolutionError['module']): string | undefined;
   // The internal key a `types` list and an entry's `definitions` use.
   keyFor(ref: CodeRef): string;
-  lowerOperations: LowerOperations;
-  lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
+  // Whether a module is one of the platform's, the base realm's, which a
+  // definition's source hash leaves out and its platform hash covers.
+  isPlatformModule(dep: string): boolean;
+  resolveModule: ModuleResolver;
 }
 
 // Builds the entry of the module at `moduleURL`, whose canonical identifier is
@@ -77,8 +102,8 @@ export async function buildDefinitionEntry(
     readModule,
     depFor,
     keyFor,
-    lowerOperations,
-    lookupIconModuleIR,
+    isPlatformModule,
+    resolveModule,
   }: BuildEntryContext,
 ): Promise<DefinitionBuildResult> {
   let self = depFor(identifier) ?? trimExecutableExtension(moduleURL);
@@ -110,20 +135,16 @@ export async function buildDefinitionEntry(
     return errorEntry('it does not exist', 404, [self]);
   }
   reached.set(self, module.ir);
-  let resolved = await resolveModuleDefinitions(module, {
-    async lookupModule(imported) {
-      let dep = depFor(imported);
-      if (dep === undefined) {
-        return 'non-realm';
-      }
-      let found = await readModule(imported);
-      if (found !== 'non-realm') {
-        reached.set(dep, found === 'missing' ? found : found.ir);
-      }
-      return found;
-    },
-    lowerOperations,
-    lookupIconModuleIR,
+  let resolved = await resolveModule(module, async (imported, parseModule) => {
+    let dep = depFor(imported);
+    if (dep === undefined) {
+      return 'non-realm';
+    }
+    let found = await readModule(imported, parseModule);
+    if (found !== 'non-realm') {
+      reached.set(dep, found === 'missing' ? found : found.ir);
+    }
+    return found;
   });
   let error =
     'error' in resolved
@@ -138,17 +159,34 @@ export async function buildDefinitionEntry(
     let culprit = reached.get(depFor(error.module) ?? '');
     return errorEntry(error.message, failureStatus(culprit));
   }
+  // Every definition of the module is built from all it reached, so each
+  // records the same sources: the realms' in one hash, and the base realm's,
+  // which change only with a deploy, in another.
+  let hashOf = (platform: boolean) =>
+    sourceHash(
+      new Map(
+        [...reached]
+          .filter(([dep]) => isPlatformModule(dep) === platform)
+          .map(([dep, ir]) => [dep, ir === 'missing' ? ir : ir.contentHash]),
+      ),
+    );
+  let sources = hashOf(false);
+  let platformSources = hashOf(true);
   let definitions: DefinitionBuildResult['definitions'] = {};
   if ('definitions' in resolved) {
     for (let [name, entry] of Object.entries(resolved.definitions)) {
       if ('definition' in entry) {
+        let types = typesOf(entry.definition).map(keyFor);
         definitions[
           keyFor({ module: trimExecutableExtension(identifier), name })
         ] = {
           type: 'definition',
           definition: entry.definition,
           moduleURL: trimExecutableExtension(moduleURL),
-          types: typesOf(entry.definition).map(keyFor),
+          types,
+          sourceHash: sources,
+          platformHash: platformSources,
+          definitionHash: definitionHash(entry.definition, types),
         };
       }
     }

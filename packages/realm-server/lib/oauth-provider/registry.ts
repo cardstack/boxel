@@ -192,8 +192,7 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
 
 const BOXEL_API_WRITE_ROUTES: readonly OAuthRoute[] = [
   ...BOXEL_API_READ_ROUTES,
-  // Realm writes. A write that would change what the realm's policy admits
-  // is refused in the realm whatever route carries it (§1.6).
+  // Realm writes, `realm.json` and the realm's policy card included (§1.6).
   realm('POST', '/_atomic', SupportedMimeType.JSONAPI),
   realm('POST', '/_operations', SupportedMimeType.BoxelOperations),
   realm('POST', '/_operations', SupportedMimeType.JSONAPI),
@@ -221,13 +220,17 @@ const BOXEL_API_WRITE_ROUTES: readonly OAuthRoute[] = [
   server('POST', '/_unpublish-realm'),
   server('POST', '/_archive-realm'),
   server('POST', '/_unarchive-realm'),
-  // Mounting a realm at a host URL, marking one canonical, unmounting it, and
-  // claiming or releasing a site name to mount at. None writes a permission
-  // or mints anything (§1.6), and ADR 033 §1.6 admits a mount only of a realm
-  // whose home page is already public, and only by its administrator. A
+  // Mounting a realm at a host URL, marking one canonical, unmounting it,
+  // taking over the address of a site the realm published (which removes that
+  // copy, as `/_unpublish-realm` does, and keeps its files in a new workspace
+  // of the caller's alone, as `/_create-realm` makes one), and claiming or
+  // releasing a site name to mount at. None changes who can reach an existing
+  // realm or mints anything (§1.6), and ADR 033 §1.6 admits a mount only of a
+  // realm whose home page is already public, and only by its administrator. A
   // claim only holds a site name for its user, and serves nothing until an
   // administrator mounts a realm there.
   server('POST', '/_host-urls'),
+  server('POST', '/_host-urls/take-over-legacy-address'),
   server('PATCH', '/_host-urls/:id'),
   server('DELETE', '/_host-urls/:id'),
   server('POST', '/_boxel-claimed-domains'),
@@ -299,7 +302,7 @@ const MCP: OAuthResourceDefinition = {
       // call through `/mcp` runs within Boxel: one that would send a request
       // to an outside service (`callApi`) is refused.
       description:
-        'Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer.',
+        "Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer. It can also change who can open a workspace, including letting in people who aren't signed in.",
       label: 'Change',
       caution: true,
       routes: MCP_ROUTES,
@@ -315,7 +318,7 @@ const BOXEL_API: OAuthResourceDefinition = {
   description:
     'Lets the app work in your Boxel account as you do: read and change your workspaces and their files.',
   coverage:
-    'This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys or your password, and covers who can open a workspace only if you let it sign in as you.',
+    "This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys or your password, and adds or removes a workspace's members only if you let it sign in as you.",
   scopes: [
     {
       name: 'boxel:read',
@@ -329,7 +332,7 @@ const BOXEL_API: OAuthResourceDefinition = {
     {
       name: 'boxel:write',
       description:
-        'Create and change cards and files, and create, publish, archive and delete workspaces you own or administer.',
+        "Create and change cards and files, and create, publish, archive and delete workspaces you own or administer. It can also change who can open a workspace through its rules, including letting in people who aren't signed in.",
       label: 'Change',
       caution: true,
       routes: BOXEL_API_WRITE_ROUTES,

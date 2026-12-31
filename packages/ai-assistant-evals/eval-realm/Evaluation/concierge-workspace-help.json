@@ -14,7 +14,10 @@
       "skillFeatures": [],
       "expectedReads": [
         {
-          "files": ["boxel-environment/references/diagnosing-broken-links.md"]
+          "files": [
+            "boxel/references/diagnosing-broken-links.md",
+            "boxel-environment/references/diagnosing-broken-links.md"
+          ]
         },
         {
           "files": [

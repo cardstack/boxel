@@ -10,6 +10,7 @@ import { Button } from './button';
 import type { PretuiTone } from '../pretui-primitives';
 import { listenDocument, listenDocumentCapture } from '../focus';
 import { controlIn } from '../internal/overlay-confirm';
+import { WarningTriangle } from '../internal/warning-triangle';
 
 /**
  * Focuses the element on install. The panels here are rendered only while
@@ -253,17 +254,15 @@ export class Popconfirm extends Component<PopconfirmSignature> {
             {{listenDocument 'pointerdown' this.onDocumentPointerDown true}}
           >
             <div class='pretui-pc-body'>
-              <span class='pretui-pc-mark' aria-hidden='true'>!</span>
-              <div class='pretui-pc-text'>
-                {{#if (has-block)}}
-                  {{yield}}
-                {{else}}
-                  <span id={{this.titleId}} class='pretui-pc-title'>{{@title}}</span>
-                  {{#if @description}}
-                    <span class='pretui-pc-desc'>{{@description}}</span>
-                  {{/if}}
+              <span class='pretui-pc-mark' aria-hidden='true'><WarningTriangle /></span>
+              {{#if (has-block)}}
+                <div class='pretui-pc-text'>{{yield}}</div>
+              {{else}}
+                <span id={{this.titleId}} class='pretui-pc-title'>{{@title}}</span>
+                {{#if @description}}
+                  <span class='pretui-pc-desc'>{{@description}}</span>
                 {{/if}}
-              </div>
+              {{/if}}
             </div>
             <div class='pretui-pc-acts'>
               {{#if (has-block 'footer')}}
@@ -335,22 +334,23 @@ export class Popconfirm extends Component<PopconfirmSignature> {
           }
         }
         .pretui-pc-body {
-          display: flex;
-          gap: var(--space-3, 8px);
-          align-items: flex-start;
+          /* the mark sits in line with the title, and the description goes
+             under both */
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          align-items: start;
+          gap: var(--boxel-sp-6xs) var(--boxel-sp-2xs);
+          line-height: 1.4;
+          /* the panel sits beside its trigger, so it would take a centered
+             container's alignment and pull the title away from the mark */
+          text-align: start;
         }
         .pretui-pc-mark {
-          flex: none;
-          width: 15px;
-          height: 15px;
-          margin-top: 1px;
-          border-radius: 50%;
-          display: grid;
-          place-items: center;
-          font-size: 9px;
-          font-weight: 700;
-          background: var(--warning, var(--boxel-warning));
-          color: var(--pretui-on-warning, var(--background));
+          /* one line tall, so the triangle centers on the title's first line */
+          display: flex;
+          align-items: center;
+          block-size: 1lh;
+          color: var(--warning);
         }
         .pretui-pc-text {
           display: grid;
@@ -359,9 +359,9 @@ export class Popconfirm extends Component<PopconfirmSignature> {
         }
         .pretui-pc-title {
           font-weight: 600;
-          line-height: 1.4;
         }
         .pretui-pc-desc {
+          grid-column: 1 / -1;
           color: var(--muted-foreground);
           font-size: var(--text-ui-sm, 11.5px);
           line-height: 1.5;

@@ -143,12 +143,21 @@ function withTitle(paths: readonly string[]): string[] {
 // The type's display name, or its class name when that is `Card`, as
 // `friendlyCardType` in `packages/runtime-common/helpers/card-type-display-name.ts`
 // gives it.
-function cardTypeName({ typeName, displayNames }: ResolvedDefinition): string {
+function cardTypeName({
+  codeRef,
+  typeName,
+  displayNames,
+}: ResolvedDefinition): string {
   if (typeName !== null && typeName !== 'Card') {
     return typeName;
   }
-  // Only `CardDef` goes by `Card` in `displayNames`.
-  return displayNames[0] === 'Card' ? 'CardDef' : displayNames[0];
+  // `displayNames` has the class name of every class that goes by `Card` but one
+  // named `CardDef`, which is `Card` there. A class can be named `Card` too, and
+  // is told apart by the name it is exported under.
+  return displayNames[0] === 'Card' &&
+    !('name' in codeRef && codeRef.name === 'Card')
+    ? 'CardDef'
+    : displayNames[0];
 }
 
 // How the document spells a reference: a prefix-form one as it is, and any
@@ -279,6 +288,12 @@ function serializeFields(
         break;
     }
   }
+  if (
+    lineageOf(stored.definition).some((ref) => internalKeyOf(ref) === routeKey)
+  ) {
+    compactRoute(attributes);
+    relationships.instance ??= { links: { self: null } };
+  }
   return {
     attributes,
     relationships,
@@ -287,6 +302,31 @@ function serializeFields(
       ...(Object.keys(fields).length > 0 ? { fields } : {}),
     },
   };
+}
+
+const routeKey = '@cardstack/base/realm-config/RoutingRuleField';
+
+// Leaves out of a host route what it doesn't use, as `RoutingRuleField` does in
+// its `[serialize]` (`packages/base/realm-config.gts`). That is the one override
+// of `[serialize]` in the base realm, and a realm's own definition can't have
+// one. A change to either needs the same change to the other.
+function compactRoute(attributes: SerializedFields['attributes']) {
+  for (let [key, value] of Object.entries(attributes)) {
+    let { module, name } = (value ?? {}) as {
+      module?: unknown;
+      name?: unknown;
+    };
+    let isUnused =
+      value == null ||
+      (key === 'type' && typeof value === 'object' && !module && !name) ||
+      (key === 'routes' && Array.isArray(value) && value.length === 0) ||
+      ((key === 'match' || key === 'where') &&
+        typeof value === 'object' &&
+        Object.keys(value).length === 0);
+    if (isUnused) {
+      delete attributes[key];
+    }
+  }
 }
 
 function serialize(

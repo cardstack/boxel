@@ -1,0 +1,790 @@
+import { isCardResource } from '../card-document-shape.ts';
+import type { ResolvedCodeRef } from '../code-ref.ts';
+import { computeContentHash } from '../content-hash.ts';
+import type { DBAdapter } from '../db.ts';
+import { isCardError } from '../error.ts';
+import { dbAdapterQuerier } from '../expression.ts';
+import { getContentMeta } from '../file-meta.ts';
+import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
+import { internalKeyOf } from '../internal-key.ts';
+import {
+  DiskTimeoutError,
+  RealmPaths,
+  rri,
+  verdictCoversRow,
+  type JobInfo,
+  type LooseCardResource,
+  type NodeIndexVisitTimings,
+  type Reader,
+} from '../index.ts';
+import {
+  compareFileResults,
+  compareIndexResults,
+  supersedingCodes,
+  type CompareIndexResultsOptions,
+  type ComparedCardError,
+  type ComparedCardResult,
+  type IndexResultDifference,
+  type IndexResultVerdict,
+} from '../index-runner/compare-index-results.ts';
+import type { IndexRunnerDependencyManager } from '../index-runner/dependency-resolver.ts';
+import {
+  withLinkedCardSnapshot,
+  type LinkedCardReader,
+} from '../index-runner/linked-card-reader.ts';
+import {
+  produceIndexVisit,
+  readFileForIndexing,
+  type IndexVisitRenderResult,
+} from '../index-runner/visit-file.ts';
+import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
+import type { FailedField } from '../node-indexer/computed-fields.ts';
+import {
+  ModuleGraph,
+  schemaModulesOf,
+  staticImportGraph,
+  type CardSource,
+} from '../node-indexer/index-deps.ts';
+import {
+  NodeIndexVisitProducer,
+  type NodeIndexVisitOptions,
+  type NodeIndexVisitOutput,
+  type VisitDefinitions,
+} from '../node-indexer/index-visit.ts';
+import type { VirtualNetwork } from '../virtual-network.ts';
+import {
+  cardResultOf,
+  committedDependencies,
+  fileResultOf,
+  readCommittedRows,
+  readGenerations,
+  readModuleHashes,
+  rowsOfVisit,
+  type CommittedIndexRow,
+  type CommittedRows,
+  type IndexRow,
+  type RowType,
+} from './index-rows.ts';
+
+// What a process gives its Node index visits.
+export type NodeVisitSettings = Pick<
+  NodeIndexVisitOptions,
+  'iconsURL' | 'fileSizeLimitBytes'
+>;
+
+// Why a check that isn't a match gave its verdict. A mismatch has the column of
+// its first unexplained difference, or `failed-formula`. A superseded check
+// whose differences all trace to one read has that read's
+// allowed-difference code instead, and a rejected one can have what the Node
+// producer can't extract from the file, such as `skill-tool-definitions`.
+export type RowCheckReason =
+  // The row was written again, or removed, during the check. The pass that did
+  // it has a shadow job of its own.
+  | 'row-moved'
+  // The file isn't the one the row was built from.
+  | 'file-moved'
+  // The visit that wrote the row failed for a reason that wasn't the card's, so
+  // the row is an older visit's.
+  | 'older-row-kept'
+  // A linked card's file isn't the one its row was built from.
+  | 'linked-card-moved'
+  // A linked card couldn't be read, which says nothing about the card.
+  | 'linked-card-unread'
+  // A module the card depends on isn't the one that was indexed.
+  | 'module-moved'
+  // A formula ran out of time.
+  | 'evaluation-time'
+  // A formula failed in Node, which gives its field `null`, and in the browser
+  // failed the card.
+  | 'failed-formula'
+  // The Node indexer can't compute a type the card needs.
+  | 'definition-rejected';
+
+export interface RowCheck {
+  url: string;
+  verdict: IndexResultVerdict;
+  reason: string | null;
+  differences: IndexResultDifference[];
+  // The rows the Node producer made, unless they matched.
+  nodeRows: Partial<Record<RowType, IndexRow>> | null;
+  // Of the committed row: the instance's, for a card.
+  generation: number;
+  passId: string | null;
+  passCommittedAt: number | null;
+  browserCostMs: number | null;
+  nodeVisit: NodeIndexVisitTimings | null;
+  // The formulas that failed, and the limit each went over, if that is why. No
+  // message, since one can quote a value.
+  failedFields: Omit<FailedField, 'error'>[];
+  // The exported definitions the visit used.
+  definitions: ResolvedCodeRef[];
+  // The card's own type, or the file's when it isn't a card. Null when neither
+  // the committed row nor the visit has one, and for two error rows that match.
+  type: string | null;
+}
+
+export interface RowCheckContext {
+  dbAdapter: DBAdapter;
+  virtualNetwork: VirtualNetwork;
+  realmURL: string;
+  realmUserId: string;
+  // Fetches as the realm's user.
+  fetch: typeof globalThis.fetch;
+  reader: Reader;
+  realmInfo: Record<string, unknown>;
+  nodeDefinitions: NodeDefinitions;
+  settings: NodeVisitSettings;
+  jobInfo: JobInfo;
+  // Called ahead of each file, and ends the run by answering false.
+  beforeEach(): boolean;
+  logWarn(message: string, error?: unknown): void;
+}
+
+export interface RowsChecked {
+  checks: RowCheck[];
+  // How many files couldn't be checked, for a reason that says nothing about
+  // them, such as a realm that didn't answer.
+  failed: number;
+}
+
+type Outcome = Pick<RowCheck, 'verdict'> &
+  Partial<Pick<RowCheck, 'reason' | 'differences' | 'nodeRows'>>;
+
+interface Visited {
+  url: URL;
+  committed: CommittedRows;
+  // Absent when the check ended before the visit.
+  result?: IndexVisitRenderResult & NodeIndexVisitOutput;
+  outcome?: Outcome;
+}
+
+// Visits each file with the Node producer and compares the rows it gives with
+// the committed ones, reading the index from one snapshot, so that both were
+// built from the same linked cards. It writes nothing. A file with no live row
+// has no check.
+//
+// The files are all visited before any is compared: comparing reads linked
+// cards and definitions too, which a later visit would find already read, and
+// its timings would leave them out.
+export async function checkRows(
+  urls: readonly string[],
+  context: RowCheckContext,
+): Promise<RowsChecked> {
+  let { dbAdapter, virtualNetwork, realmURL, realmUserId, fetch } = context;
+  let failed = 0;
+  let checks: RowCheck[] = [];
+  if (urls.length === 0) {
+    return { checks, failed };
+  }
+  await withLinkedCardSnapshot(
+    {
+      dbAdapter,
+      virtualNetwork,
+      realmURL: new URL(realmURL),
+      realmUserId,
+      fetch,
+    },
+    async ({ links, query }) => {
+      let committed = await readCommittedRows(query, realmURL, urls);
+      let definitions = context.nodeDefinitions.definitionsFor(realmUserId);
+      let visitor = new RowVisitor(context, definitions, links);
+      let comparer = new RowComparer(
+        context,
+        definitions,
+        links,
+        committedDependencies({
+          querier: query,
+          realmURL,
+          virtualNetwork,
+          readDefinitionCacheEntries: (moduleURLs) =>
+            context.nodeDefinitions.cachedEntries(moduleURLs, realmURL),
+        }),
+        (modules) => readModuleHashes(query, modules),
+      );
+      let attempt = async <T>(url: string, run: () => Promise<T>) => {
+        try {
+          return await run();
+        } catch (error) {
+          // Every other file would wait for the same volume.
+          if (error instanceof DiskTimeoutError) {
+            throw error;
+          }
+          failed++;
+          context.logWarn(`could not check ${url}`, error);
+          return undefined;
+        }
+      };
+      let visits: Visited[] = [];
+      for (let url of urls) {
+        let rows = committed.get(url);
+        if (!rows) {
+          continue;
+        }
+        if (!context.beforeEach()) {
+          return;
+        }
+        let visited = await attempt(url, () =>
+          visitor.visit(new URL(url), rows),
+        );
+        if (visited) {
+          visits.push(visited);
+        }
+      }
+      for (let visited of visits) {
+        if (!context.beforeEach()) {
+          return;
+        }
+        let check = await attempt(visited.url.href, async () =>
+          checkOf(
+            visited,
+            visited.outcome ?? (await comparer.compare(visited)),
+          ),
+        );
+        if (check) {
+          checks.push(check);
+        }
+      }
+    },
+  );
+
+  // Read outside the snapshot, after everything read for the checks.
+  let generations = await readGenerations(
+    dbAdapterQuerier(dbAdapter),
+    realmURL,
+    checks.map(({ url }) => url),
+  );
+  return {
+    failed,
+    checks: checks.map((check) => {
+      let current =
+        generations.get(`instance ${check.url}`) ??
+        generations.get(`file ${check.url}`);
+      return current === check.generation
+        ? check
+        : {
+            ...check,
+            verdict: 'superseded',
+            reason: 'row-moved' satisfies RowCheckReason,
+            differences: [],
+            nodeRows: null,
+          };
+    }),
+  };
+}
+
+function checkOf(
+  { url, committed, result }: Visited,
+  { verdict, reason, differences, nodeRows }: Outcome,
+): RowCheck {
+  let row = (committed.instance ?? committed.file)!;
+  let timedOut = result?.timedOut;
+  return {
+    url: url.href,
+    verdict,
+    reason: reason ?? null,
+    differences: differences ?? [],
+    nodeRows: nodeRows ?? null,
+    generation: row.generation,
+    passId: row.diagnostics?.passId ?? null,
+    passCommittedAt: row.pass_committed_at,
+    browserCostMs: row.diagnostics?.indexVisitClientMs?.indexVisit ?? null,
+    nodeVisit: result?.diagnostics?.nodeVisit ?? null,
+    failedFields: [
+      ...(result?.failedFields ?? []).map(({ field, limit }) => ({
+        field,
+        ...(limit ? { limit } : {}),
+      })),
+      ...(timedOut
+        ? [{ field: timedOut.field, limit: 'maxMillis' as const }]
+        : []),
+    ],
+    definitions: result?.definitions ?? [],
+    type: typeOf(row, verdict, result),
+  };
+}
+
+// The type a check is of. The visit's goes first for an error row, which has no
+// types when the browser never rendered the card, and otherwise those of the
+// card's last good row, which can be of another type. Two error rows that match
+// say nothing of how the type's rows compare, so that check is of none.
+function typeOf(
+  row: CommittedIndexRow,
+  verdict: RowCheck['verdict'],
+  result: Visited['result'],
+): string | null {
+  if (!row.has_error) {
+    return row.types?.[0] ?? cardTypeOf(result) ?? null;
+  }
+  return verdict === 'match'
+    ? null
+    : (cardTypeOf(result) ?? row.types?.[0] ?? null);
+}
+
+// The type a visit found its card to have.
+function cardTypeOf(result: Visited['result']): string | undefined {
+  let ref = result?.parsedCardResource && result.definitions[0];
+  return ref && internalKeyOf(ref);
+}
+
+function superseded(reason: RowCheckReason): Outcome {
+  return { verdict: 'superseded', reason };
+}
+
+class RowVisitor {
+  #context: RowCheckContext;
+  #producer: NodeIndexVisitProducer;
+  #links: LinkedCardReader;
+  #realmPaths: RealmPaths;
+
+  constructor(
+    context: RowCheckContext,
+    definitions: VisitDefinitions,
+    links: LinkedCardReader,
+  ) {
+    let { virtualNetwork, nodeDefinitions, realmInfo, realmURL, settings } =
+      context;
+    this.#context = context;
+    this.#links = links;
+    this.#realmPaths = new RealmPaths(new URL(realmURL));
+    this.#producer = new NodeIndexVisitProducer({
+      ...settings,
+      version: nodeDefinitions.indexerVersion,
+      definitions,
+      realmInfo,
+      resolveURL: (reference, base) =>
+        virtualNetwork.resolveURL(reference, base),
+      unresolveURL: (url) => virtualNetwork.unresolveURL(url),
+    });
+  }
+
+  async visit(url: URL, committed: CommittedRows): Promise<Visited> {
+    let { dbAdapter, realmURL, reader, jobInfo, nodeDefinitions } =
+      this.#context;
+    let { instance, file } = committed;
+    if (
+      verdictCoversRow(instance?.diagnostics ?? undefined, 'instance') ||
+      verdictCoversRow(file?.diagnostics ?? undefined, 'file')
+    ) {
+      return { url, committed, outcome: superseded('older-row-kept') };
+    }
+    let claimedAt = Date.now();
+    let quiet = { logDebug() {}, logInfo() {}, logWarn() {} };
+    let fileRead: Awaited<ReturnType<typeof readFileForIndexing>>;
+    try {
+      fileRead = await readFileForIndexing({
+        url,
+        realmURL: new URL(realmURL),
+        ignoreMap: new Map(),
+        realmPaths: this.#realmPaths,
+        reader,
+        batch: {
+          // The time the row has. A pass records one for a file that has none,
+          // and a check writes nothing.
+          ensureFileCreatedAt: async () =>
+            (file?.resource_created_at ?? instance?.resource_created_at) || 0,
+          getContentMeta: (path) => getContentMeta(dbAdapter, realmURL, path),
+          recordedCreatedAt: async () => undefined,
+        },
+        jobInfo,
+        keepBytes: true,
+        ...quiet,
+      });
+    } catch (error) {
+      if (isCardError(error) && error.status === 404) {
+        return { url, committed, outcome: superseded('file-moved') };
+      }
+      throw error;
+    }
+    if (!fileRead || 'resumeRereads' in fileRead) {
+      throw new Error('it is not a file of the realm');
+    }
+    if (
+      [instance, file].some(
+        (row) => row && !isBuiltFrom(row, fileRead.lastModified),
+      )
+    ) {
+      return { url, committed, outcome: superseded('file-moved') };
+    }
+    let result = (await produceIndexVisit({
+      producer: this.#producer,
+      url,
+      realmURL: new URL(realmURL),
+      fileRead,
+      claimedAt,
+      definitions: nodeDefinitions.lookup,
+      links: this.#links,
+      jobInfo,
+      priority: jobInfo.priority,
+      logWarn() {},
+    })) as IndexVisitRenderResult & NodeIndexVisitOutput;
+    let outcome: Outcome | undefined;
+    if (result.timedOut) {
+      outcome = { verdict: 'timeout', reason: 'evaluation-time' };
+    } else if (result.rejected) {
+      outcome = { verdict: 'rejected', reason: 'definition-rejected' };
+    } else if (result.supersededReads?.length) {
+      outcome = superseded('linked-card-moved');
+    } else if (result.failedReads?.length) {
+      outcome = superseded('linked-card-unread');
+    }
+    return { url, committed, result, outcome };
+  }
+}
+
+// Whether a file modified at a time is the one a row was built from.
+function isBuiltFrom(
+  row: CommittedIndexRow,
+  lastModified: number | undefined,
+): boolean {
+  if (lastModified === undefined) {
+    return true;
+  }
+  if (!row.has_error) {
+    return row.last_modified === lastModified;
+  }
+  // An error row doesn't say what file it came from, only when. Modified times
+  // are in whole seconds. A visit that failed outright has no start.
+  let { visitStartedAt, indexedAt } = row.diagnostics ?? {};
+  let builtAt = visitStartedAt ?? indexedAt;
+  return builtAt === undefined || lastModified <= builtAt / 1000;
+}
+
+// The hash of the file a row was built from. An error row keeps an older one's.
+function contentHashOf(
+  row: Pick<IndexRow, 'has_error' | 'search_doc'> | undefined,
+): unknown {
+  let searchDoc = row?.search_doc as { contentHash?: string } | null;
+  return row?.has_error ? undefined : searchDoc?.contentHash;
+}
+
+class RowComparer {
+  #context: RowCheckContext;
+  #definitions: VisitDefinitions;
+  #links: LinkedCardReader;
+  #dependencyResolver: IndexRunnerDependencyManager;
+  #indexedHashes: (modules: string[]) => Promise<Map<string, string>>;
+  #graph: ModuleGraph;
+
+  constructor(
+    context: RowCheckContext,
+    definitions: VisitDefinitions,
+    links: LinkedCardReader,
+    dependencyResolver: IndexRunnerDependencyManager,
+    indexedHashes: (modules: string[]) => Promise<Map<string, string>>,
+  ) {
+    this.#context = context;
+    this.#definitions = definitions;
+    this.#links = links;
+    this.#dependencyResolver = dependencyResolver;
+    this.#indexedHashes = indexedHashes;
+    this.#graph = new ModuleGraph({
+      ...definitions,
+      iconsURL: context.settings.iconsURL,
+    });
+  }
+
+  async compare({ url, committed, result }: Visited): Promise<Outcome> {
+    if (!result) {
+      throw new Error('it was not visited');
+    }
+    let { virtualNetwork, realmURL, jobInfo } = this.#context;
+    let nodeRows = await rowsOfVisit(url, result, {
+      realmURL: new URL(realmURL),
+      jobInfo,
+      virtualNetwork,
+      dependencyResolver: this.#dependencyResolver,
+    });
+    let outcome = await this.#compareRows(committed, nodeRows, result);
+    if (outcome.verdict === 'match') {
+      return outcome;
+    }
+    // Only a mismatch is worth asking about every module the card reaches.
+    if (
+      outcome.verdict === 'mismatch' &&
+      (await this.#hasMovedModule(nodeRows))
+    ) {
+      return superseded('module-moved');
+    }
+    return { ...outcome, nodeRows };
+  }
+
+  async #compareRows(
+    committed: CommittedRows,
+    nodeRows: Partial<Record<RowType, IndexRow>>,
+    result: IndexVisitRenderResult & NodeIndexVisitOutput,
+  ): Promise<Outcome> {
+    let { virtualNetwork } = this.#context;
+    let verdict: IndexResultVerdict = 'match';
+    let differences: IndexResultDifference[] = [];
+    // A file written twice in a second can keep its modified time.
+    let [browserHash, nodeHash] = [committed.file, nodeRows.file].map(
+      contentHashOf,
+    );
+    if (browserHash && nodeHash && browserHash !== nodeHash) {
+      return superseded('file-moved');
+    }
+    if (committed.instance && nodeRows.instance) {
+      let { diagnostics, generation } = committed.instance;
+      let browser = {
+        ...cardResultOf(committed.instance, virtualNetwork),
+        visitStartedAt: diagnostics?.visitStartedAt,
+        indexedAt: diagnostics?.indexedAt,
+        generation,
+      };
+      let node = cardResultOf(nodeRows.instance, virtualNetwork);
+      ({ verdict, differences } = compareIndexResults(
+        browser,
+        { ...factsOf(result), ...node },
+        await this.#optionsFor(browser.deps, node, result),
+      ));
+    } else if (committed.instance || nodeRows.instance) {
+      verdict = 'mismatch';
+      differences = [{ column: 'pristine_doc', path: '' }];
+    }
+    if (verdict === 'superseded') {
+      let code = differences.find(({ code }) =>
+        supersedingCodes.has(code),
+      )?.code;
+      return { verdict, differences, reason: code ?? 'file-moved' };
+    }
+
+    let [browserFile, nodeFile] = [committed.file, nodeRows.file].map(
+      (row) => row && fileResultOf(row, virtualNetwork),
+    );
+    let fileDifferences = compareFileResults(browserFile, nodeFile);
+    if (fileDifferences.length > 0) {
+      if (!result.fileRejected) {
+        verdict = 'mismatch';
+        differences = [...differences, ...fileDifferences];
+      } else if (verdict === 'match') {
+        let [reason] = result.fileRejected.reasons;
+        return { verdict: 'rejected', reason, differences };
+      }
+    }
+    if (verdict !== 'mismatch') {
+      return { verdict, differences };
+    }
+    let { column } = differences.find(({ code }) => !code)!;
+    let isFailedFormula =
+      column === 'error_doc' &&
+      committed.instance?.has_error &&
+      !nodeRows.instance?.has_error &&
+      result.failedFields?.length;
+    return {
+      verdict,
+      differences,
+      reason: isFailedFormula ? 'failed-formula' : column,
+    };
+  }
+
+  async #optionsFor(
+    browserDeps: readonly string[],
+    { deps: nodeDeps, kind }: ComparedCardResult | ComparedCardError,
+    result: IndexVisitRenderResult & NodeIndexVisitOutput,
+  ): Promise<CompareIndexResultsOptions> {
+    let { virtualNetwork } = this.#context;
+    let { sources, linked, files } = await this.#cardsReachedBy(
+      result,
+      nodeDeps,
+    );
+    let staticGraph = new Set([
+      ...(await staticImportGraph([...sources, ...linked], files, this.#graph)),
+      // Its modules are all in the graph already, but for those of a card whose
+      // file has changed since the visit read it.
+      ...(result.renderEdgeModules ?? []),
+    ]);
+    // An error row has no values, so nothing in it comes from a linked card.
+    let schema = await schemaModulesOf(
+      kind === 'error' ? sources.slice(0, 1) : sources,
+      this.#graph,
+    );
+    let modules = new Set([...staticGraph, ...schema]);
+    let elsewhere: string[] = [];
+    for (let dep of browserDeps) {
+      if (modules.has(dep) || dep.endsWith('.json') || files.includes(dep)) {
+        continue;
+      }
+      // A card in another realm is spelled as a module is.
+      let found = await this.#definitions.lookupModule(rri(dep));
+      if (found === 'non-realm') {
+        elsewhere.push(dep);
+      } else if (found !== 'missing') {
+        modules.add(dep);
+      }
+    }
+    // What no realm here serves can be a package's module, or a file that a
+    // linked card links to.
+    if (elsewhere.length > 0) {
+      let imported = await this.#graph.importedModules(modules);
+      for (let dep of elsewhere) {
+        if (await this.#isPackageModule(dep, imported)) {
+          modules.add(dep);
+        }
+      }
+    }
+    return {
+      staticImportGraph: staticGraph,
+      isSchemaModule: (dep) => schema.has(dep),
+      isModule: (dep) => modules.has(dep),
+      unresolveURL: (url) => virtualNetwork.unresolveURL(url),
+      depFormsForReference: (reference) => {
+        let target = virtualNetwork.unresolveURL(reference);
+        return [target, `${target}.json`];
+      },
+    };
+  }
+
+  // Whether a dep that no realm here serves is a module of a package. The Node
+  // indexer doesn't read packages, so it knows one by its server: the host's, or
+  // one that a module among the `imported` comes from.
+  async #isPackageModule(
+    dep: string,
+    imported: ReadonlySet<string>,
+  ): Promise<boolean> {
+    // The host provides a package named without a URL.
+    if (!URL.canParse(dep)) {
+      return true;
+    }
+    let { origin } = new URL(dep);
+    let isFromOrigin = (url: string) =>
+      URL.canParse(url) && new URL(url).origin === origin;
+    if (
+      [PACKAGES_FAKE_ORIGIN, this.#context.settings.iconsURL].some(isFromOrigin)
+    ) {
+      return true;
+    }
+    for (let module of imported) {
+      if (
+        isFromOrigin(module) &&
+        (await this.#definitions.lookupModule(rri(module))) === 'non-realm'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The card with those whose stored fields its row was read from, the others
+  // it links to, and the files among the targets of its links.
+  async #cardsReachedBy(
+    { fileExtract, parsedCardResource }: IndexVisitRenderResult,
+    nodeDeps: readonly string[],
+  ): Promise<{ sources: CardSource[]; linked: CardSource[]; files: string[] }> {
+    let { virtualNetwork } = this.#context;
+    if (!parsedCardResource) {
+      return { sources: [], linked: [], files: [] };
+    }
+    let lookupDefinition: CardSource['lookupDefinition'] = async (codeRef) => {
+      let read = await this.#definitions.lookup(codeRef);
+      if ('error' in read) {
+        throw new Error(read.error.message);
+      }
+      return read.definition;
+    };
+    let sourceOf = (id: string, resource: LooseCardResource): CardSource => ({
+      id: rri(virtualNetwork.unresolveURL(id.replace(/\.json$/, ''))),
+      resource,
+      lookupDefinition,
+    });
+    let cardURL = fileExtract!.id;
+    let sources = [sourceOf(cardURL, parsedCardResource)];
+    let linked: CardSource[] = [];
+    let files: string[] = [];
+    let read = new Set(nodeDeps);
+    let targets = new Set(
+      Object.values(parsedCardResource.relationships ?? {})
+        .flat()
+        .flatMap(({ links }) => {
+          let url =
+            links?.self && virtualNetwork.resolveURL(links.self, cardURL);
+          return url ? [virtualNetwork.unresolveURL(url.href)] : [];
+        }),
+    );
+    for (let dep of nodeDeps) {
+      if (dep.endsWith('.json')) {
+        targets.add(rri(dep.replace(/\.json$/, '')));
+      }
+    }
+    for (let target of targets) {
+      let card = await this.#links.read(target);
+      if (card.status !== 'found') {
+        files.push(target);
+        continue;
+      }
+      let resource: unknown;
+      try {
+        resource = JSON.parse(card.content).data;
+      } catch {
+        continue;
+      }
+      if (isCardResource(resource)) {
+        let isRead = read.has(`${target.replace(/\.json$/, '')}.json`);
+        (isRead ? sources : linked).push(
+          sourceOf(target, resource as LooseCardResource),
+        );
+      }
+    }
+    return { sources, linked, files };
+  }
+
+  // Whether a module the Node rows depend on differs from the one its realm has
+  // indexed. The Node indexer reads modules as they are, and the browser's row
+  // was built from them as they were. An edited module's cards are indexed again
+  // by the pass that indexes the edit.
+  async #hasMovedModule(
+    nodeRows: Partial<Record<RowType, IndexRow>>,
+  ): Promise<boolean> {
+    let { virtualNetwork } = this.#context;
+    let byURL = new Map<string, string>();
+    for (let dep of Object.values(nodeRows).flatMap(({ deps }) => deps ?? [])) {
+      if (!dep.endsWith('.json')) {
+        try {
+          let url = virtualNetwork.toURL(dep);
+          byURL.set(
+            (virtualNetwork.mapURL(url, 'real-to-virtual') ?? url).href,
+            dep,
+          );
+        } catch {
+          // A package's module, which no realm holds.
+        }
+      }
+    }
+    for (let [url, hash] of await this.#indexedHashes([...byURL.keys()])) {
+      let found = await this.#definitions.lookupModule(rri(byURL.get(url)!));
+      if (
+        found === 'missing' ||
+        (typeof found !== 'string' && computeContentHash(found.source) !== hash)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+// What the comparison takes from the visit beside the rows.
+function factsOf({
+  renderEdgeModules,
+  nulledFields,
+  undefinedReads,
+  offSnapshotReads,
+  crossRealmReads,
+  sameRealmReads,
+  unreadableUnderPolicyReads,
+  errorRowReads,
+  linkChecks,
+  unexpandedLinks,
+}: NodeIndexVisitOutput) {
+  return {
+    renderEdgeModules,
+    nulledFields,
+    undefinedReads,
+    offSnapshotReads,
+    crossRealmReads,
+    sameRealmReads,
+    unreadableUnderPolicyReads,
+    errorRowReads,
+    linkChecks,
+    unexpandedLinks,
+  };
+}

@@ -73,6 +73,7 @@ import * as PublishRealmToolModule from './publish-realm';
 import * as ReadAutomationRunToolModule from './read-automation-run';
 import * as ReadBinaryFileToolModule from './read-binary-file';
 import * as ReadCardForAiAssistantToolModule from './read-card-for-ai-assistant';
+import * as ReadCodemodReportToolModule from './read-codemod-report';
 import * as ReadFileForAiAssistantToolModule from './read-file-for-ai-assistant';
 import * as ReadSourceToolModule from './read-source';
 import * as ReadTextFileToolModule from './read-text-file';
@@ -276,6 +277,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
     virtualNetwork,
     'read-automation-run',
     ReadAutomationRunToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
+    'read-codemod-report',
+    ReadCodemodReportToolModule,
   );
   shimHostToolModule(virtualNetwork, 'run-automation', RunAutomationToolModule);
   shimHostToolModule(virtualNetwork, 'patch-fields', PatchFieldsToolModule);
@@ -607,6 +613,7 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   OpenWorkspaceToolModule.default,
   GenerateThemeExampleToolModule.default,
   ReadAutomationRunToolModule.default,
+  ReadCodemodReportToolModule.default,
   RunAutomationToolModule.default,
   RunRealmCodeToolModule.default,
   PatchFieldsToolModule.default,

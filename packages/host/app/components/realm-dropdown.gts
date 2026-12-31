@@ -280,7 +280,7 @@ export default class RealmDropdown extends Component<Signature> {
     if (this.args.selectedRealmURL) {
       await this.realm.ensureRealmMeta(this.args.selectedRealmURL);
     }
-    return this.realm.allRealmsInfo;
+    return this.realm.allRealmsInfoWith(this.args.selectedRealmURL);
   });
 
   get realms(): RealmDropdownItem[] {

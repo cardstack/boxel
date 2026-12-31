@@ -1040,6 +1040,13 @@ export interface ModuleDefinitionResult {
   moduleURL: string; // node resolution w/o extension
   definition: Definition;
   types: string[];
+  // A Node entry's only: hashes of the sources its build read (the realms' and
+  // the base realm's apart) and of what
+  // definition parity compares, which a verdict records to tell what changed
+  // since the definition was checked (`node-definitions/definition-hashes.ts`).
+  sourceHash?: string;
+  platformHash?: string;
+  definitionHash?: string;
 }
 
 export interface ModulePrerenderModel {
@@ -1116,6 +1123,10 @@ export interface IndexVisitReadTimings {
   // HTTP requests the read made: one per URL tried plus one per retried
   // attempt.
   fetches?: number;
+  // Reading the file from the volume the realm's files sit on, inside
+  // `fileRead`, to a fraction of a millisecond. Absent for a file read over
+  // HTTP; `fetches` is then above 0.
+  disk?: number;
   // After a first read that found no file, the re-reads through the
   // realm's stale-view window (their waits included). Absent when the first
   // read served the file.
@@ -1195,7 +1206,13 @@ export interface NodeIndexVisitTimings {
   // indexer's per-card cost. The time the read then waited for its visit isn't
   // in it.
   totalMs: number;
+  // The whole read stage: the file's bytes, its created-at time and recorded
+  // hash from the database, and parsing its JSON.
   fileReadMs: number;
+  // The part of `fileReadMs` that read the file from the volume its realm's
+  // files sit on: opening it, its stats and its bytes. Absent when the file
+  // came over HTTP.
+  diskReadMs?: number;
   // Looking up definitions and the modules behind them.
   definitionsMs: number;
   // The definitions the visit used: those that were ready, in the definition
@@ -1458,6 +1475,11 @@ export interface Diagnostics
   // Omitted when nothing was measured (e.g. a resumed row promoted without a
   // fresh visit).
   indexVisitClientMs?: IndexVisitClientTimings;
+  // When the index visit that produced the row began, before it read the file or
+  // any linked card. `indexedAt` can't stand in for it: a buffered row is
+  // stamped when its buffer flushes, up to a hundred visits later. Absent on a
+  // row whose visit gave no output.
+  visitStartedAt?: number;
   // `indexVisitClientMs.read` split into its spans. See
   // `IndexVisitReadTimings`. Omitted when the visit made no read.
   indexVisitReadMs?: IndexVisitReadTimings;
@@ -2234,6 +2256,7 @@ export * from './infer-content-type.ts';
 export * from './index-query-engine.ts';
 export * from './index-writer.ts';
 export * from './index-structure.ts';
+export { fetchDefinitionIconFingerprint } from './definition-icons.ts';
 export * from './db.ts';
 export * from './tasks/index.ts';
 export * from './worker.ts';

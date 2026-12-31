@@ -230,6 +230,39 @@ await check(
   },
 );
 
+await check(
+  'a formula that goes over a limit says which one, and one that fails otherwise names none',
+  async () => {
+    const evaluate = async (source: string) =>
+      await createLinkedEvaluationPass(memoryReader({}).reader, {
+        runtimeLimits: { maxSteps: 5_000 },
+      }).evaluateField(
+        {
+          id: 'x/1',
+          type: {
+            fields: {
+              bad: { type: 'contains', computed: { mode: 'jq', source } },
+            },
+          },
+          fields: {},
+        },
+        'bad',
+      );
+    for (const [source, limit] of [
+      ['[range(100000)] | length', 'maxSteps'],
+      ['"x" * 1000000000 | length', 'maxAllocation'],
+      ['"a" | test("(?:a{0,1000}){0,1000}")', 'regexSize'],
+      ['"a" | test("(")', undefined],
+      ['"a" | tonumber', undefined],
+    ] as const) {
+      const result = await evaluate(source);
+      strictEqual(result.value, null, source);
+      strictEqual(result.reason, 'evaluation-error', source);
+      strictEqual(result.limit, limit, `${source}: ${result.error}`);
+    }
+  },
+);
+
 await check('one memo is shared across two cards in a pass', async () => {
   const { reader, reads } = memoryReader({ 'c/alice': alice, 'c/usa': usa });
   const p = createLinkedEvaluationPass(reader);
@@ -1031,6 +1064,91 @@ await check(
       'Venue',
       'https://r.example/images/hall.jpg',
     ]);
+  },
+);
+
+await check(
+  "realmName reads each card's own realm, once, and only when asked",
+  async () => {
+    const Person: LinkedCardType = {
+      fields: {
+        name: { type: 'contains' },
+        home: {
+          type: 'contains',
+          computed: { mode: 'fx', source: 'realmName()' },
+        },
+        title: { type: 'contains', computed: { mode: 'fx', source: 'Name' } },
+      },
+    };
+    const Invoice: LinkedCardType = {
+      fields: {
+        customer: { type: 'linksTo' },
+        own: {
+          type: 'contains',
+          computed: { mode: 'fx', source: 'realmName()' },
+        },
+        both: {
+          type: 'contains',
+          computed: {
+            mode: 'fx',
+            source: '[realmName(), (Customer | realmName()), Customer.Home]',
+          },
+        },
+        buyer: {
+          type: 'contains',
+          computed: { mode: 'fx', source: 'Customer.Title' },
+        },
+        part: { type: 'contains', fields: { of: { type: 'contains' } } },
+        within: {
+          type: 'contains',
+          computed: { mode: 'fx', source: 'Part | realmName()' },
+        },
+      },
+    };
+    const { reader } = memoryReader({
+      'people/c-1': found(Person, { name: 'Alice' }),
+    });
+    const asked: string[] = [];
+    const p = createLinkedEvaluationPass({
+      ...reader,
+      async readRealm(cardId) {
+        asked.push(cardId);
+        const [realm] = cardId.split('/');
+        return { name: `The ${realm}`, source: `${realm}/realm.json` };
+      },
+    });
+    const card = {
+      id: 'invoices/i-1',
+      type: Invoice,
+      fields: { customer: 'people/c-1', part: { of: 'x' } },
+    };
+    const buyer = await p.evaluateField(card, 'buyer');
+    strictEqual(buyer.value, 'Alice');
+    deepStrictEqual(buyer.cardsRead, ['people/c-1']);
+    deepStrictEqual(asked, []);
+
+    const both = await p.evaluateField(card, 'both');
+    deepStrictEqual(both.value, ['The invoices', 'The people', 'The people']);
+    deepStrictEqual([...both.cardsRead].sort(), [
+      'invoices/realm.json',
+      'people/c-1',
+      'people/realm.json',
+    ]);
+
+    const own = await p.evaluateField(card, 'own');
+    strictEqual(own.value, 'The invoices');
+    deepStrictEqual(own.cardsRead, ['invoices/realm.json']);
+    // The second read of the field comes from the pass's memo, with its reads.
+    deepStrictEqual(await p.evaluateField(card, 'own'), own);
+    deepStrictEqual(asked.sort(), ['invoices/i-1', 'people/c-1']);
+
+    strictEqual((await p.evaluateField(card, 'within')).value, null);
+    // A host that doesn't say has no name to give.
+    strictEqual(
+      (await createLinkedEvaluationPass(reader).evaluateField(card, 'own'))
+        .value,
+      null,
+    );
   },
 );
 

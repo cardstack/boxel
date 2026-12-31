@@ -2,16 +2,12 @@ import type Modifier from 'ember-modifier';
 import GlimmerComponent from '@glimmer/component';
 import { isEqual } from 'lodash-es';
 import { WatchedArray, rawArrayValues } from './watched-array';
-import { BoxelInput, CopyButton } from '@cardstack/boxel-ui/components';
-import BrokenLink, {
-  type BrokenLinkFormat,
-  type BrokenLinkItemType,
-} from '@cardstack/boxel-host/components/broken-link';
-import {
-  markdownEscape,
-  type MenuItemOptions,
-  not,
-} from '@cardstack/boxel-ui/helpers';
+import { CopyButton } from '@cardstack/pretui/components/copy-button';
+import { Input } from '@cardstack/pretui/components/input';
+import { Textarea } from '@cardstack/pretui/components/textarea';
+import { Tooltip } from '@cardstack/pretui/components/tooltip';
+import { not } from '@cardstack/pretui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import {
   getBoxComponent,
@@ -22,6 +18,10 @@ import {
 import { getContainsManyComponent } from './contains-many-component';
 import { LinksToEditor } from './links-to-editor';
 import { getLinksToManyComponent } from './links-to-many-component';
+import BrokenLink, {
+  type BrokenLinkFormat,
+  type BrokenLinkItemType,
+} from '@cardstack/boxel-host/components/broken-link';
 import {
   assertIsSerializerName,
   baseRef,
@@ -51,6 +51,7 @@ import {
   loadCardDocument,
   localId,
   meta,
+  moduleFrom,
   primitive,
   realmURL,
   relativeTo,
@@ -92,6 +93,7 @@ import {
   rri,
   resolveRRIReference,
   type RealmIdentifier,
+  type RealmInfo,
   type RealmResourceIdentifier,
   type VirtualNetwork,
   isDirectIndexedFieldKey,
@@ -200,6 +202,7 @@ import {
   isArrayOfCardOrField,
   isCard,
   isCardOrField,
+  isComputing,
   isLinkError,
   isLinkNotFound,
   isNonPresentLink,
@@ -221,7 +224,11 @@ import {
   type RelationshipState,
 } from './field-support';
 import { TextInputValidator } from './text-input-validator';
-import { type GetMenuItemParams, getDefaultCardMenuItems } from './menu-items';
+import {
+  type GetMenuItemParams,
+  type MenuItemOptions,
+  getDefaultCardMenuItems,
+} from './menu-items';
 import { getDefaultFileMenuItems } from './file-menu-items';
 import type {
   LinkableDocument,
@@ -281,6 +288,7 @@ export {
   type DeserializeOpts,
   type GetMenuItemParams,
   type JSONAPISingleResourceDocument,
+  type MenuItemOptions,
   type RelationshipStatus,
   type RelationshipState,
   type ResourceID,
@@ -412,8 +420,8 @@ export interface CardContext<T extends CardDef = CardDef> {
   getCardCollection: getCardCollection;
   // May this session invoke `operation` on `target`? A target is a saved card
   // or its URL, or a card class to ask whether a card of that type may be
-  // created (in `opts.realm`, or where a create names no realm, the realm it
-  // lands in). Answers synchronously from what the session already knows, and
+  // created in `opts.realm`; a class with no `opts.realm` answers `undefined`,
+  // as its create would be refused. Answers synchronously from what the session already knows, and
   // `undefined` while the realm is being asked — so a template reads it like
   // any other value and re-renders when the answer lands. The calls one render
   // pass makes are coalesced into one request per realm.
@@ -714,6 +722,10 @@ export interface CardStore {
   // hear about — answers false, and the edge loads for itself. Absent means
   // false, so a store with no opinion never serves a held instance to a link.
   canReuseResidentInstance?(url: string): boolean;
+  // What the realm of the card `id` says of itself, for a card whose document
+  // didn't carry it, as a linked card's stored source doesn't. Absent, or
+  // undefined, means the store doesn't know.
+  realmInfoFor?(id: string): RealmInfo | undefined;
   setCard(url: string, instance: CardDef): void;
   setFileMeta(url: string, instance: FileDef): void;
   setCardNonTracked(id: string, instance: CardDef): void;
@@ -3766,12 +3778,22 @@ export class StringField extends FieldDef {
   };
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        @value={{@model}}
-        @onInput={{@set}}
-        @disabled={{not @canEdit}}
-        {{ignoredByPasswordManagers}}
-      />
+      <div class='string-field-edit'>
+        <Input
+          @value={{if @model @model ''}}
+          @onInput={{@set}}
+          @disabled={{not @canEdit}}
+          {{ignoredByPasswordManagers}}
+          data-test-string-input
+        />
+      </div>
+      <style scoped>
+        .string-field-edit {
+          width: 100%;
+          --pretui-field-h: var(--boxel-form-control-height);
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+      </style>
     </template>
   };
   static atom = class Atom extends Component<typeof this> {
@@ -3828,13 +3850,29 @@ export class TextAreaField extends StringField {
   static icon = TextAreaIcon;
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        class='boxel-text-area'
-        @value={{@model}}
-        @onInput={{@set}}
-        @type='textarea'
-        @readonly={{not @canEdit}}
-      />
+      <div class='text-area-field-edit'>
+        <Textarea
+          class='text-area'
+          @value={{if @model @model ''}}
+          @onInput={{@set}}
+          @readonly={{not @canEdit}}
+          data-test-text-area-input
+        />
+      </div>
+      <style scoped>
+        .text-area-field-edit {
+          width: 100%;
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        .text-area {
+          min-height: 10rem;
+        }
+        /* Textarea looks the same read-only as editable, so fade it. It still
+           takes focus, and the fade would dim the focus ring too. */
+        .text-area:read-only:not(:focus-visible) {
+          opacity: 0.5;
+        }
+      </style>
     </template>
   };
   // CS-10785: escape the content and convert single `\n` to a CommonMark
@@ -3863,7 +3901,14 @@ export class CSSField extends TextAreaField {
     <template>
       <div class='css-field-container'>
         {{#if @model.length}}
-          <CopyButton class='css-field-copy-button' @textToCopy={{@model}} />
+          <Tooltip
+            class='css-field-copy-button'
+            @content='Copy to clipboard'
+            @labels={{true}}
+          >
+            {{! an empty title turns off the button's native tooltip }}
+            <CopyButton @text={{@model}} @appearance='plain' title='' />
+          </Tooltip>
         {{/if}}
         <pre class='css-field' data-test-css-field>{{if
             @model
@@ -3992,14 +4037,28 @@ export class MarkdownField extends StringField {
 
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        class='boxel-text-area'
-        @type='textarea'
-        @value={{@model}}
-        @onInput={{@set}}
-        @disabled={{not @canEdit}}
-        @readonly={{not @canEdit}}
-      />
+      <div class='markdown-field-edit'>
+        <Textarea
+          class='markdown-source'
+          @value={{if @model @model ''}}
+          @onInput={{@set}}
+          @disabled={{not @canEdit}}
+          @readonly={{not @canEdit}}
+          data-test-markdown-input
+        />
+      </div>
+      <style scoped>
+        .markdown-field-edit {
+          width: 100%;
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        .markdown-source {
+          min-height: 10rem;
+        }
+        .markdown-source:disabled {
+          opacity: 0.5;
+        }
+      </style>
     </template>
   };
   // CS-10785: raw markdown passthrough. Content is already authored as
@@ -4041,14 +4100,29 @@ export class NumberField extends FieldDef {
 
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        @value={{this.textInputValidator.asString}}
-        @onInput={{this.textInputValidator.onInput}}
-        @errorMessage={{this.textInputValidator.errorMessage}}
-        @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
-        @disabled={{not @canEdit}}
-        {{ignoredByPasswordManagers}}
-      />
+      <div class='number-field-edit'>
+        <Input
+          @value={{this.textInputValidator.asString}}
+          @onInput={{this.textInputValidator.onInput}}
+          @invalid={{this.textInputValidator.isInvalid}}
+          @errorMessage={{this.textInputValidator.errorMessage}}
+          @announceErrors={{true}}
+          @disabled={{not @canEdit}}
+          {{ignoredByPasswordManagers}}
+          data-test-number-input
+        />
+      </div>
+      <style scoped>
+        .number-field-edit {
+          width: 100%;
+          --pretui-field-h: var(--boxel-form-control-height);
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        /* an invalid entry stays red while focused */
+        .number-field-edit:has([aria-invalid='true']) {
+          --ring: var(--destructive-ink);
+        }
+      </style>
     </template>
 
     textInputValidator: TextInputValidator<number> = new TextInputValidator(
@@ -4420,8 +4494,22 @@ export class CardDef extends BaseDef {
     }
   }
 
+  // A computed field that reads this makes the card depend on its realm's
+  // `realm.json`, so that a change to the realm's name indexes the card again.
+  // A read from a template or a tool doesn't: what those show isn't indexed
+  // data, and a dependency there would index cards that take nothing from it.
   get [realmInfo]() {
-    return getCardMeta(this, 'realmInfo');
+    let info = getCardMeta(this, 'realmInfo');
+    if (!isComputing()) {
+      return info;
+    }
+    let realm = getCardMeta(this, 'realmURL');
+    if (realm) {
+      trackRuntimeInstanceDependency(`${realm}realm`);
+    }
+    return (
+      info ?? (this.id ? getStore(this).realmInfoFor?.(this.id) : undefined)
+    );
   }
 
   get [realmURL](): URL | undefined {
@@ -5214,10 +5302,38 @@ function trackRuntimeRelationshipModuleDependencies(
   }
 
   let identity = identify(ctor);
-  if (!identity) {
-    return;
+  if (identity) {
+    trackRuntimeModuleGraph(identity.module, dependencyTrackingContext);
   }
 
+  // The card's file can name its type, or that of a value in it, by a module
+  // that only re-exports the class, which the class's identity doesn't show.
+  // Loading the card records that module, but a card the store already holds
+  // isn't loaded again for the next one that links to it.
+  if (isCardInstance(value) && value.id) {
+    for (let module of modulesNamedIn(value[meta])) {
+      trackRuntimeModuleGraph(
+        resolveRRIReference(module, rri(value.id)),
+        dependencyTrackingContext,
+      );
+    }
+  }
+}
+
+function modulesNamedIn(resourceMeta: Partial<Meta> | undefined): string[] {
+  let { adoptsFrom, fields } = resourceMeta ?? {};
+  return [
+    ...(adoptsFrom ? [moduleFrom(adoptsFrom)] : []),
+    ...Object.values(fields ?? {})
+      .flat()
+      .flatMap((fieldMeta) => modulesNamedIn(fieldMeta)),
+  ];
+}
+
+function trackRuntimeModuleGraph(
+  module: string,
+  dependencyTrackingContext?: RuntimeDependencyTrackingContext,
+): void {
   // This walk repeats once per element of a linksToMany (and again on every
   // getter re-read), but records the identical node set every time, so it only
   // needs to run once per (context, type module) per tracking session. The
@@ -5228,7 +5344,7 @@ function trackRuntimeRelationshipModuleDependencies(
   if (
     !shouldTrackRuntimeModuleGraph(
       'relationship',
-      identity.module,
+      module,
       dependencyTrackingContext,
     )
   ) {
@@ -5237,7 +5353,7 @@ function trackRuntimeRelationshipModuleDependencies(
 
   // Loader identities and dependency lists are already in canonical RRI form,
   // which is what the tracker records — so they are passed through as they are.
-  trackRuntimeModuleDependency(identity.module, dependencyTrackingContext);
+  trackRuntimeModuleDependency(module, dependencyTrackingContext);
 
   // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
   let loader = import.meta.loader;
@@ -5245,7 +5361,7 @@ function trackRuntimeRelationshipModuleDependencies(
     return;
   }
 
-  for (let dep of loader.getKnownConsumedModules(identity.module)) {
+  for (let dep of loader.getKnownConsumedModules(module)) {
     trackRuntimeModuleDependency(dep, dependencyTrackingContext);
   }
 }

@@ -109,6 +109,7 @@ async function reportOn(
     declineReads(archived),
     noLimits,
     host,
+    { realm: () => REALM, admittedAs: () => 'allowed' },
   );
 }
 

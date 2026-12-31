@@ -26,7 +26,7 @@ Three decisions worth understanding.
 
 Where it earns its place:
 
-- **Keyboard resizing.** Arrow keys step, Shift steps four times as far, Home/End go to the limits and Enter restores the default, which SplitPanes' handle can't do.
+- **Keyboard resizing.** Arrow keys step, Shift steps four times as far, Home/End go to the limits and Enter restores the default.
 - **It says where it is.** `aria-valuenow`/`min`/`max` report the size, so a screen reader hears it.
 - **Absolute units.** px and rem bounds, not percentages of a group.
 - **Total travel, not frame deltas.** Each move applies the distance from where the drag started, so rounding never drifts over a long drag. The pointer that started a drag owns it: a second finger neither restarts nor steers it, and losing pointer capture ends it. A release the handle never sees can't leave it stuck: a move with no button held ends the drag, and a fresh press from the same pointer starts it over.

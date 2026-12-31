@@ -6,21 +6,34 @@ import {
   definitionProblems,
   type FormulaProblem,
 } from '../definition-resolver/definition-markers.ts';
-import { realmModule } from '../definition-resolver/class-graph.ts';
+import {
+  cardDefRef,
+  ClassGraph,
+  inBaseRealm,
+  realmModule,
+  type ClassNode,
+} from '../definition-resolver/class-graph.ts';
 import {
   importedTargets,
   type ImportedTargets,
 } from '../definition-resolver/imported-targets.ts';
 import { contains } from '../definition-resolver/reasons.ts';
-import { parseModuleIR } from '../module-ir/parse.ts';
-import type { ModuleIR, Span } from '../module-ir/types.ts';
+import { DefinitionInspector } from '../definition-resolver/resolve.ts';
+import { isNestedTooDeeply, parseModuleIR } from '../module-ir/parse.ts';
+import type { ClassIR, ModuleIR, Span } from '../module-ir/types.ts';
 import { HelperTranslator, type ModuleSource } from '../translator/helpers.ts';
 import {
   CODEMOD_MARKER,
   commentModule,
   type ModuleReason,
 } from './comment-module.ts';
-import { convertModules, type ModuleConversion } from './convert-module.ts';
+import {
+  convertModules,
+  type ConvertedField,
+  type ModuleConversion,
+} from './convert-module.ts';
+import { emptiedField } from './emptied-field.ts';
+import { MemberReads } from './member-read.ts';
 import type { ReasonCode } from './reason-messages.ts';
 import {
   byKey,
@@ -68,6 +81,10 @@ export interface ConvertedFile {
   // have to be written first.
   realm: string;
   source: string;
+  // The other files, of any realm, that its fields were converted from, as far
+  // as its imports lead: one can hold a constant whose value a formula now has.
+  // `contentHash` is the hash of the text each was read with.
+  reliesOn: { moduleURL: string; realm: string; contentHash: string }[];
 }
 
 export interface RealmConversion {
@@ -100,7 +117,7 @@ export async function convertRealm({
       if (module.current.source.includes(CODEMOD_MARKER)) {
         // What an earlier run said has no part in this one. A comment on a
         // function would keep the function from being replaced.
-        await module.rewrite(await commentModule(module.current, []));
+        await module.rewrite((await commentModule(module.current, [])).source);
       }
     } else {
       let unread: Unread = module === 'non-realm' ? { why: 'missing' } : module;
@@ -115,6 +132,9 @@ export async function convertRealm({
   let conversions: ModuleConversion[];
   let needs = new Map<string, Set<string>>();
   let rewritten = new Set<string>();
+  let mayBeUndefined: (Pick<ConvertedField, 'definition' | 'field'> &
+    Required<Pick<ConvertedField, 'undefinedWhen'>> & { module: string })[] =
+    [];
   do {
     let sources = [...own.values()].map(({ current }) => current);
     conversions = await convertModules(
@@ -128,6 +148,15 @@ export async function convertRealm({
         let other = modules.at(url).realm;
         return other !== realm && canWriteRealm(other);
       },
+      new MemberReads(
+        new ClassGraph(
+          {
+            lookupModule: (identifier) => modules.typeSource(identifier),
+            lookupIconModuleIR: async () => 'missing',
+          },
+          ...sources,
+        ),
+      ),
     );
     let earlier = [...rewritten];
     for (let { moduleURL, source, converted, needs: added } of conversions) {
@@ -144,11 +173,25 @@ export async function convertRealm({
           new Set([...(needs.get(moduleURL) ?? []), ...added, ...earlier]),
         );
       }
-      for (let { definition, field, constants, differences } of converted) {
+      for (let {
+        definition,
+        field,
+        constants,
+        differences,
+        undefinedWhen,
+      } of converted) {
         let report = definitions.field(moduleURL, definition, field);
         report.outcome = 'converted';
         report.inlined = sortBy(constants, ['module', 'name']);
         report.differsWhenEmpty = differences;
+        if (undefinedWhen) {
+          mayBeUndefined.push({
+            module: moduleURL,
+            definition,
+            field,
+            undefinedWhen,
+          });
+        }
       }
     }
   } while (conversions.some(({ converted }) => converted.length > 0));
@@ -188,7 +231,11 @@ export async function convertRealm({
         continue;
       }
       let places = [moduleURL];
-      if (field.why === 'import-cycle' || field.why === 'class-name-hidden') {
+      if (
+        field.why === 'import-cycle' ||
+        field.why === 'class-name-hidden' ||
+        field.why === 'reads-getter'
+      ) {
         comment(moduleURL, field.why, field.span);
       } else if (field.why === 'module-not-writable') {
         field.functions.forEach(needsHelper);
@@ -231,14 +278,49 @@ export async function convertRealm({
   }
   // A module with no reasons has no comments either: an earlier run's went when
   // it was read.
+  let commentCount = 0;
   for (let [url, reasons] of comments) {
     let module = modules.at(url);
-    await module.rewrite(await commentModule(module.current, reasons));
+    let commented = await commentModule(module.current, reasons);
+    commentCount += commented.comments;
+    await module.rewrite(commented.source);
   }
 
   let files = modules.files();
+  // From here on, the modules read aren't in `files`: they only say what type a
+  // field has.
+  let graph = new ClassGraph({
+    lookupModule: (identifier) => modules.source(identifier),
+    lookupIconModuleIR: async () => 'missing',
+  });
+  for (let { module, definition, field, undefinedWhen } of mayBeUndefined) {
+    let { ir } = modules.at(module).current;
+    let cls = ir.classes.find(({ local }) => local === definition)!;
+    let fieldIR = cls.fields.find(({ name }) => name === field)!;
+    let kind = await emptiedField(
+      graph,
+      { ir, cls },
+      fieldIR,
+      undefinedWhen,
+      async (specifier, from) => {
+        await modules.imported(specifier, from.moduleURL);
+      },
+    );
+    if (kind) {
+      let report = definitions.field(module, definition, field);
+      report.differsWhenEmpty = sortBy(
+        [...report.differsWhenEmpty, { kind }],
+        ['kind', 'module'],
+      );
+    }
+  }
   let reports = [...own].flatMap(([url, { current }]) =>
     definitions.inOrderOf(current.ir, url, (module) => own.has(module)),
+  );
+  let stopsWorking = await definitionsThatStop(
+    realm,
+    [...own.values()],
+    modules,
   );
   return {
     files: files.flatMap(({ module }) =>
@@ -248,14 +330,16 @@ export async function convertRealm({
               moduleURL: module.url,
               realm: module.realm,
               source: module.current.source,
+              reliesOn: modules.reliedOnBy(module.url),
             },
           ]
         : [],
     ),
     report: {
       realm,
-      summary: summaryOf(reports),
+      summary: { ...summaryOf(reports), comments: commentCount },
       definitions: reports,
+      ...(stopsWorking ? { stopsWorking } : {}),
       outsideDefinitions,
       skipped,
       convertFirst: [...convertFirst].sort(byKey).map(([realm, inRealm]) => ({
@@ -278,6 +362,77 @@ export async function convertRealm({
       })),
     },
   };
+}
+
+// See `RealmReport.stopsWorking`. A base realm's type that a field holds is
+// never followed: if Node can't read one, that is the platform's to change.
+async function definitionsThatStop(
+  realm: string,
+  own: ReadModule[],
+  modules: ModuleReader,
+): Promise<RealmReport['stopsWorking']> {
+  if (typeof (await modules.source(cardDefRef.module)) === 'string') {
+    return undefined;
+  }
+  let inspector = new DefinitionInspector(
+    own.map(({ current }) => current),
+    (identifier) => modules.source(identifier),
+  );
+  let inspected = new Map<ClassIR, ReturnType<typeof inspector.needsOf>>();
+  let needsOf = (node: ClassNode) => {
+    let needs = inspected.get(node.cls);
+    if (!needs) {
+      needs = inspector.needsOf(node);
+      inspected.set(node.cls, needs);
+    }
+    return needs;
+  };
+  let stopping: NonNullable<RealmReport['stopsWorking']> = [];
+  for (let { url, current } of own) {
+    let { ir } = current;
+    for (let cls of ir.classes) {
+      if (
+        ir.classes.some((c) => c !== cls && contains(c.span, cls.span)) ||
+        !(await needsOf({ ir, cls }))
+      ) {
+        continue;
+      }
+      let whole = new Map([[cls, { ir, cls }]]);
+      let read = new Map(whole);
+      let because = new Map<string, string | null>();
+      // A map's iterator goes on to what is added while it runs.
+      for (let node of whole.values()) {
+        for (let type of (await needsOf(node))?.types ?? []) {
+          if (!inBaseRealm(type.node.ir)) {
+            read.set(type.node.cls, type.node);
+            if (type.whole) {
+              whole.set(type.node.cls, type.node);
+            }
+          }
+        }
+      }
+      for (let node of read.values()) {
+        for (let { module } of (await needsOf(node))?.rejectedFor ?? []) {
+          let found = await modules.lookup(module);
+          if (found instanceof ReadModule) {
+            because.set(found.url, found.realm);
+          } else {
+            because.set(module, module.startsWith(realm) ? realm : null);
+          }
+        }
+      }
+      if (because.size > 0) {
+        stopping.push({
+          module: url,
+          definition: cls.local,
+          because: [...because]
+            .sort(byKey)
+            .map(([module, realm]) => ({ module, realm })),
+        });
+      }
+    }
+  }
+  return stopping;
 }
 
 // The module's markers and rejected names, but for the JavaScript bodies,
@@ -467,12 +622,23 @@ interface ReadFile {
 
 type Lookup = ReadModule | Unread | 'non-realm';
 
+function sourceOf(found: Lookup): ModuleSource | 'missing' | 'non-realm' {
+  if (found instanceof ReadModule) {
+    return found.current;
+  }
+  return found === 'non-realm' ? found : 'missing';
+}
+
 // The modules the codemod reads, each of them once.
 class ModuleReader {
   #lookupModule: RealmToConvert['lookupModule'];
-  #lookups = new Map<string, Promise<Lookup>>();
+  #lookups = new Map<string, Promise<{ url?: string; found: Lookup }>>();
+  // The files that anything but `typeSource` looked up.
+  #used = new Set<string>();
   #reading = new Map<string, Promise<ReadModule | Unread>>();
   #files = new Map<string, ReadFile>();
+  // The modules the translator got for each module's imports.
+  #imports = new Map<string, Set<string>>();
   // By module and specifier.
   #unreadImports = new Map<string, RealmReport['unreadImports'][number]>();
 
@@ -480,22 +646,30 @@ class ModuleReader {
     this.#lookupModule = lookupModule;
   }
 
-  lookup(identifier: string): Promise<Lookup> {
+  async lookup(identifier: string): Promise<Lookup> {
+    let { url, found } = await this.#lookup(identifier);
+    if (url !== undefined) {
+      this.#used.add(url);
+    }
+    return found;
+  }
+
+  #lookup(identifier: string): Promise<{ url?: string; found: Lookup }> {
     let lookup = this.#lookups.get(identifier);
     if (!lookup) {
-      lookup = this.#lookup(identifier);
+      lookup = this.#read(identifier);
       this.#lookups.set(identifier, lookup);
     }
     return lookup;
   }
 
-  async #lookup(identifier: string): Promise<Lookup> {
+  async #read(identifier: string): Promise<{ url?: string; found: Lookup }> {
     let found = await this.#lookupModule(identifier);
     if (found === 'missing' || found === 'unmapped') {
-      return { why: found };
+      return { found: { why: found } };
     }
     if (found === 'non-realm') {
-      return found;
+      return { found };
     }
     // An import names a module without its extension.
     let reading = this.#reading.get(found.moduleURL);
@@ -503,7 +677,7 @@ class ModuleReader {
       reading = this.#readModule(found);
       this.#reading.set(found.moduleURL, reading);
     }
-    return await reading;
+    return { url: found.moduleURL, found: await reading };
   }
 
   async #readModule({
@@ -517,15 +691,10 @@ class ModuleReader {
       contentHash: computeContentHash(source),
     };
     this.#files.set(url, file);
-    let ir: ModuleIR;
-    try {
-      ir = await parseModuleIR(url, source);
-    } catch (error) {
-      if (error instanceof RangeError) {
-        // Nested too deeply for the parser's stack, though it may be valid.
-        return { why: 'too-deep' };
-      }
-      throw error;
+    let ir = await parseModuleIR(url, source);
+    if (isNestedTooDeeply(ir)) {
+      // Nested past the parser's limit, though it may be valid.
+      return { why: 'too-deep' };
     }
     if (ir.parseError) {
       let { start } = ir.parseError.span;
@@ -536,7 +705,7 @@ class ModuleReader {
     return file.module;
   }
 
-  // What the translator gets for an import.
+  // The module an import names. One that can't be read goes in the report.
   async imported(
     specifier: string,
     from: string,
@@ -544,6 +713,8 @@ class ModuleReader {
     let identifier = realmModule(specifier, { moduleURL: from });
     let found = identifier ? await this.lookup(identifier) : 'non-realm';
     if (found instanceof ReadModule) {
+      let imports = this.#imports.get(from) ?? new Set();
+      this.#imports.set(from, imports.add(found.url));
       return found.current;
     }
     if (found !== 'non-realm') {
@@ -560,11 +731,15 @@ class ModuleReader {
   async source(
     identifier: string,
   ): Promise<ModuleSource | 'missing' | 'non-realm'> {
-    let found = await this.lookup(identifier);
-    if (found instanceof ReadModule) {
-      return found.current;
-    }
-    return found === 'non-realm' ? found : 'missing';
+    return sourceOf(await this.lookup(identifier));
+  }
+
+  // As `source`, for a module read only to learn what its classes declare,
+  // which isn't one of the conversion's `files`.
+  async typeSource(
+    identifier: string,
+  ): Promise<ModuleSource | 'missing' | 'non-realm'> {
+    return sourceOf((await this.#lookup(identifier)).found);
   }
 
   // A module read so far.
@@ -572,8 +747,24 @@ class ModuleReader {
     return this.#files.get(url)!.module!;
   }
 
+  // The other files the translator could reach from a module.
+  reliedOnBy(url: string): ConvertedFile['reliesOn'] {
+    let reached = new Set([url]);
+    for (let module of reached) {
+      this.#imports.get(module)?.forEach((other) => reached.add(other));
+    }
+    reached.delete(url);
+    return [...reached].sort().map((moduleURL) => {
+      let { realm, contentHash } = this.#files.get(moduleURL)!;
+      return { moduleURL, realm, contentHash };
+    });
+  }
+
   files(): ReadFile[] {
-    return [...this.#files].sort(byKey).map(([, file]) => file);
+    return [...this.#files]
+      .filter(([url]) => this.#used.has(url))
+      .sort(byKey)
+      .map(([, file]) => file);
   }
 
   unreadImports() {

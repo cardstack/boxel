@@ -38,6 +38,12 @@ const MAX_PROGRAM_SIZE = 20_000;
 // 50ns a unit.
 const COMPILE_WORK_PER_INSTRUCTION = 20;
 
+/**
+ * A pattern over `MAX_PROGRAM_SIZE`. A program can catch it, unlike a runtime
+ * limit: the pattern is refused before it costs anything.
+ */
+export class RegexSizeError extends JqEvaluateError {}
+
 const REPEAT = /\{(\d+)(?:,(\d*))?\}/y;
 
 /**
@@ -209,7 +215,7 @@ export function compileRegex(pattern: string, flags = ''): CompiledRegex {
   }
   const estimate = estimateProgramSize(pattern);
   if (estimate > MAX_PROGRAM_SIZE) {
-    throw new JqEvaluateError(
+    throw new RegexSizeError(
       `${pattern.length > 80 ? `${pattern.slice(0, 80)}…` : pattern} is too large a regex: its repeats and length would compile to more than ${MAX_PROGRAM_SIZE} instructions`,
     );
   }

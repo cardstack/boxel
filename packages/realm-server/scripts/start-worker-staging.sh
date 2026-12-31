@@ -35,12 +35,14 @@ NODE_NO_WARNINGS=1 \
   REALM_SERVER_MATRIX_USERNAME=realm_server \
   MATRIX_SERVER_NAME=stack.cards \
   LOW_CREDIT_THRESHOLD=2000 \
+  ICONS_URL='https://boxel-icons.boxel.ai' \
   OPENROUTER_REALM_URL='https://realms-staging.stack.cards/openrouter/' \
   exec node worker-manager.ts \
   --allPriorityCount="${WORKER_ALL_PRIORITY_COUNT:-1}" \
   --highPriorityCount="${WORKER_HIGH_PRIORITY_COUNT:-0}" \
   --automationCount="${WORKER_AUTOMATION_PRIORITY_COUNT:-0}" \
   --shadowIndexCount="${WORKER_SHADOW_INDEX_COUNT:-0}" \
+  --realmsRootPath='/persistent/realms' \
   ${TASK_MEMORY_MB:+--taskMemoryMb="$TASK_MEMORY_MB"} \
   --prerendererUrl='http://boxel-prerender-manager.boxel-staging-internal:4222' \
   --matrixURL='https://matrix-staging.stack.cards' \

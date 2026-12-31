@@ -6,12 +6,13 @@
 
 When a pull request changes a `.gts`, `.hbs` or `.css` file outside tests, open and read these files in full before reviewing it, and apply every rule in them to the lines the pull request wrote:
 
-- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.32/skills/boxel-ui-guidelines/references/ui-review-procedure.md
-- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.32/skills/boxel-ui-guidelines/references/checklist.md
-- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.32/skills/boxel-ui-guidelines/references/theme-token-contract.md
+- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.34/skills/boxel-ui-guidelines/references/ui-review-procedure.md
+- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.34/skills/boxel-ui-guidelines/references/checklist.md
+- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.34/skills/boxel-ui-guidelines/references/theme-token-contract.md
+- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.34/skills/boxel-ui-guidelines/references/prevent-content-overflow.md
 - `.claude/skills/pr-review/references/ui-lens.md`: its opening paragraphs, which say what is exempt, and the UI review procedure bullet in §2 with its repo-specific rules
 
-The first three are the `boxel-ui-guidelines` skill in `cardstack/boxel-skills`, at the tag `.claude-plugin/marketplace.json` pins (CI Lint checks that the two match). Report each break of a rule in these files as P1, unless the rule gives its own severity.
+The first four are the `boxel-ui-guidelines` skill in `cardstack/boxel-skills`, at the tag `.claude-plugin/marketplace.json` pins (CI Lint checks that the two match). Report each break of a rule in these files as P1, unless the rule gives its own severity.
 
 ## Type checking
 

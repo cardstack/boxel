@@ -1,40 +1,54 @@
-import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
+import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import X from '@cardstack/boxel-icons/x';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
-import { Input as PretInput } from '@cardstack/pretui/components/input';
+import { Dialog } from '@cardstack/pretui/components/dialog';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
-import { ToastStore, Toaster } from '@cardstack/pretui/components/toaster';
 import { Tooltip } from '@cardstack/pretui/components/tooltip';
-import { Link } from '@cardstack/pretui/components/typography';
+import {
+  Link,
+  Paragraph,
+  Title,
+} from '@cardstack/pretui/components/typography';
+import { not } from '@cardstack/pretui/helpers';
 import { restartableTask, task, timeout } from 'ember-concurrency';
-import perform from 'ember-concurrency/helpers/perform';
-import { modifier } from 'ember-modifier';
 
-import { ensureTrailingSlash } from '@cardstack/runtime-common';
+import {
+  ensureTrailingSlash,
+  legacyWorkspaceName,
+} from '@cardstack/runtime-common';
 import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/constants';
+import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
 import type {
   HostURL,
   HostURLHomePage,
-  HostURLKind,
+  LegacySite,
 } from '@cardstack/runtime-common/realm-operations';
 
-import ModalContainer from '@cardstack/host/components/modal-container';
 import DanglingRoutingWarning from '@cardstack/host/components/operator-mode/dangling-routing-warning';
-import HostURLVisitorAccess from '@cardstack/host/components/operator-mode/host-url-visitor-access';
+import HostURLHomePageProblem from '@cardstack/host/components/operator-mode/host-url-home-page-problem';
+import HostURLLegacySites from '@cardstack/host/components/operator-mode/host-url-legacy-sites';
+import HostURLMountTargets, {
+  type MountTarget,
+} from '@cardstack/host/components/operator-mode/host-url-mount-targets';
+import HostURLWizard from '@cardstack/host/components/operator-mode/host-url-wizard';
 import config from '@cardstack/host/config/environment';
+import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
+import returnFocusOnRemove from '@cardstack/host/modifiers/return-focus-on-remove';
 
-import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type HostURLService from '@cardstack/host/services/host-url-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
+import type MatrixService from '@cardstack/host/services/matrix-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import type { ClaimedDomain } from '@cardstack/host/services/realm-server';
@@ -43,7 +57,7 @@ import {
   findDanglingRoutingRules,
   type DanglingRoutingRule,
 } from '@cardstack/host/utils/dangling-routing-rules';
-import { hostAndPath } from '@cardstack/host/utils/host-urls';
+import { displayURL, hostAndPath } from '@cardstack/host/utils/host-urls';
 
 import type * as CardAPI from '@cardstack/base/card-api';
 
@@ -52,34 +66,39 @@ import type * as CardAPI from '@cardstack/base/card-api';
 const HOME_PAGE_RECHECK_INTERVAL_MS = 500;
 const HOME_PAGE_RECHECK_ATTEMPTS = 20;
 
-// Host Mode v2's publish dialog. It lists the addresses a realm is mounted at
-// (its host URLs), mounts it at more, marks one canonical and unmounts them
-// (ADR 033). A host URL serves the realm live, so there is nothing to publish
-// and no progress to show. Sites published with v1 are frozen copies: the
-// dialog lists them with one action, Remove.
+// Host Mode v2's publish dialog, for the addresses a realm is mounted at (its
+// host URLs, ADR 033). Its content is a wizard (`HostURLWizard`), whether or
+// not the realm is on the web yet. The wizard's last step holds what this
+// component renders: it mounts the realm at addresses, lists its host URLs,
+// marks one canonical and unmounts them. A host URL serves the realm live, so
+// there is nothing to publish and no progress to show. Sites published with v1
+// are copies: the dialog lists them with one action, Remove or Unpublish, and
+// offers to take over their address. Unpublishing a copy, or taking over its
+// address, keeps its files as a private workspace.
 
 interface ContentArgs {
   realmURL: string;
+  // Shown in the dialog, so the user can see which realm it changes.
+  realmName: string;
   // The realm's sites published with v1.
   v1SiteURLs: string[];
   removeV1Site: (url: string) => Promise<void>;
-  onClose: () => void;
 }
 
 interface Signature {
-  Element: HTMLElement;
   Args: ContentArgs & {
     isOpen: boolean;
     onClose: () => void;
-    // Shown in the dialog, so the user can see which realm it changes.
-    realmName: string;
+    // What gets focus when the dialog closes.
+    returnFocusTarget: () => HTMLElement | undefined;
   };
 }
 
-// A host URL as the manager shows it: without its scheme. Its link still goes
-// to the full URL.
-function displayURL(url: string): string {
-  return url.replace(/^https?:\/\//, '');
+// What a change that went through did, shown above the addresses.
+interface Notice {
+  tone: 'success' | 'warning';
+  title: string;
+  message: string;
 }
 
 const CANONICAL_EXPLANATION =
@@ -87,26 +106,14 @@ const CANONICAL_EXPLANATION =
 const MAKE_CANONICAL_EXPLANATION =
   'Make this the main address of this workspace. Search engines, link previews and the sitemap will use it.';
 
-// Moves focus to a confirmation when it opens, so a keyboard or screen
-// reader user is taken to the choice that waits there.
-const focusOnInsert = modifier((element: HTMLElement) => {
-  element.focus();
-});
-
-interface MountTarget {
-  kind: HostURLKind;
-  label: string;
-  url: string;
-}
-
 // The dialog's content. The modal renders it only while the dialog is open,
 // so each opening loads the host URLs and the home page check again. The
 // host URLs are kept in the host URL service, which the Open Site button
 // also reads, and each change goes through it.
 class HostURLs extends Component<{ Args: ContentArgs }> {
-  @service declare private actionFailures: ActionFailuresService;
   @service declare private hostUrlService: HostURLService;
   @service declare private loaderService: LoaderService;
+  @service declare private matrixService: MatrixService;
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
   @service declare private store: StoreService;
@@ -115,7 +122,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   @tracked private danglingRules: DanglingRoutingRule[] = [];
   @tracked private homePage: HostURLHomePage | undefined;
   @tracked private claimedDomain: ClaimedDomain | null = null;
-  @tracked private siteName = '';
   @tracked private loadError: string | undefined;
   // The reason the last change was refused, keyed by the URL it was for.
   @tracked private errors = new Map<string, string>();
@@ -127,14 +133,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   // The new canonical host URL the user picked, when the canonical one is
   // unmounted and more than one other remains.
   @tracked private newCanonicalId: string | undefined;
-  // The v1 site whose removal waits for the user to confirm it.
-  @tracked private removingV1Site: string | undefined;
-  private hasOneToastArea = Boolean(config.featureFlags?.oneToastArea);
-  private ownToasts = new ToastStore();
-  // Shown in the app's one toast area, or, without it, in one of its own.
-  private get toasts() {
-    return this.hasOneToastArea ? this.actionFailures.toasts : this.ownToasts;
-  }
+  // What the last change did, until the next one starts.
+  @tracked private notice: Notice | undefined;
 
   constructor(owner: Owner, args: ContentArgs) {
     super(owner, args);
@@ -184,19 +184,11 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     return this.homePage?.anonymousCanView ?? false;
   }
 
-  // Whether the user can choose what visitors who aren't signed in can see. A
-  // root that redirects serves no home page, so there is nothing to open.
-  private get canChooseVisitorAccess() {
-    return (
-      !this.homePage?.redirectTo && this.realm.canWrite(this.args.realmURL)
-    );
-  }
-
   private get hostURLs(): HostURL[] {
     return this.hostUrlService.hostURLsFor(this.args.realmURL);
   }
 
-  private get hasHostURLs(): boolean {
+  private get isMountedAnywhere() {
     return this.hostURLs.length > 0;
   }
 
@@ -214,6 +206,66 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       config.publishedRealmDomainOverrides,
     )[ensureTrailingSlash(this.args.realmURL)];
     return domain ? `https://${domain}/` : undefined;
+  }
+
+  private get legacySites(): LegacySite[] {
+    return this.hostUrlService.stateFor(this.args.realmURL)?.legacySites ?? [];
+  }
+
+  private legacySiteAt(url: string): LegacySite | undefined {
+    let address = hostAndPath(url);
+    return this.legacySites.find((site) => hostAndPath(site.url) === address);
+  }
+
+  // The v1 sites to list with a Remove button: all but those whose address
+  // the mount form offers to take over.
+  private get removableV1Sites(): string[] {
+    let offered = this.mountTargets
+      .filter(({ legacySite }) => legacySite?.canTakeOver)
+      .map(({ url }) => hostAndPath(url));
+    return this.args.v1SiteURLs.filter(
+      (url) => !offered.includes(hostAndPath(url)),
+    );
+  }
+
+  // Whether the realm already serves the v1 site's address, so visitors never
+  // get the copy. A takeover that stopped partway leaves it so, and taking the
+  // address over again finishes it.
+  private isReplaced = (url: string) =>
+    this.isMounted(url) && Boolean(this.legacySiteAt(url)?.canTakeOver);
+
+  private removeV1Site = async (url: string) => {
+    this.notice = undefined;
+    if (this.isReplaced(url)) {
+      let keptBy = await this.hostUrlService.takeOverLegacyAddress(
+        this.args.realmURL,
+        url,
+      );
+      this.notice = {
+        tone: 'success',
+        title: `The legacy workspace at ${displayURL(url)} was unpublished`,
+        message: this.keptCopyMessage(keptBy),
+      };
+    } else {
+      await this.args.removeV1Site(url);
+      this.notice = {
+        tone: 'success',
+        title: `The legacy workspace at ${displayURL(url)} was removed`,
+        message: 'Its address no longer serves anything.',
+      };
+    }
+  };
+
+  // The files go to whoever started the takeover, who can be another
+  // administrator when one that failed is finished here.
+  private keptCopyMessage(keptBy: string | undefined) {
+    let name = legacyWorkspaceName(this.args.realmName);
+    if (!keptBy) {
+      return 'The old published site no longer uses this address.';
+    }
+    return keptBy === this.matrixService.userId
+      ? `Your old published site was kept as a private workspace, “${name}”.`
+      : `The old published site was kept as “${name}”, a private workspace only ${getMatrixUsername(keptBy)} can open.`;
   }
 
   // The addresses the realm can be mounted at, and isn't yet.
@@ -240,7 +292,12 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         url: this.customDomainURL,
       });
     }
-    return targets.filter(({ url }) => !this.isMounted(url));
+    return targets
+      .filter(({ url }) => !this.isMounted(url))
+      .map((target) => ({
+        ...target,
+        legacySite: this.legacySiteAt(target.url),
+      }));
   }
 
   private get hasMountTargets() {
@@ -249,10 +306,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   private get showsSiteNameClaim() {
     return !this.claimedDomain;
-  }
-
-  private get siteNameURL() {
-    return `https://${this.siteName.trim()}.${this.siteDomain}/`;
   }
 
   private isMounted(url: string) {
@@ -282,6 +335,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   // Runs a change to `url`, and marks that URL busy while it runs.
   private async changing(url: string, change: () => Promise<void>) {
+    this.notice = undefined;
     this.pendingURL = url;
     try {
       await change();
@@ -299,6 +353,36 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     await this.changing(url, async () => {
       try {
         await this.hostUrlService.mount(this.args.realmURL, url);
+        this.notice = {
+          tone: 'success',
+          title: `${this.args.realmName} is live`,
+          message: `Visitors can open it at ${displayURL(url)}.`,
+        };
+      } catch (error) {
+        this.setError(url, error);
+      }
+    });
+  });
+
+  // Serves the realm at the address of a site it published with v1, and
+  // unpublishes that copy, whose files are kept as a private workspace. The
+  // address keeps working meanwhile.
+  private takeOverTask = task(async ({ url, legacySite }: MountTarget) => {
+    if (!legacySite) {
+      return;
+    }
+    this.setError(url, undefined);
+    await this.changing(url, async () => {
+      try {
+        let keptBy = await this.hostUrlService.takeOverLegacyAddress(
+          this.args.realmURL,
+          legacySite.url,
+        );
+        this.notice = {
+          tone: 'success',
+          title: `${this.args.realmName} is live`,
+          message: `Visitors can open it at ${displayURL(url)}. ${this.keptCopyMessage(keptBy)}`,
+        };
       } catch (error) {
         this.setError(url, error);
       }
@@ -306,8 +390,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   });
 
   // Claims the site name, then mounts the realm there.
-  private claimSiteNameTask = task(async () => {
-    let url = this.siteNameURL;
+  private claimSiteNameTask = task(async (url: string) => {
     this.setError(url, undefined);
     let claimed = false;
     await this.changing(url, async () => {
@@ -321,7 +404,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         this.claimedDomain = await this.realmServer.fetchBoxelClaimedDomain(
           this.args.realmURL,
         );
-        this.siteName = '';
         claimed = true;
       } catch (error) {
         this.setError(url, error);
@@ -337,6 +419,12 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     await this.changing(hostURL.url, async () => {
       try {
         await this.hostUrlService.setCanonical(this.args.realmURL, hostURL.id);
+        this.notice = {
+          tone: 'success',
+          title: `${displayURL(hostURL.url)} is now the canonical host URL`,
+          message:
+            'Search engines, link previews and the sitemap use it from now on.',
+        };
       } catch (error) {
         this.setError(hostURL.url, error);
       }
@@ -393,7 +481,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   @action
   private askToUnmount(hostURL: HostURL) {
-    this.removingV1Site = undefined;
     this.unmounting = hostURL;
     this.newCanonicalId = undefined;
   }
@@ -403,8 +490,18 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     this.newCanonicalId = id;
   }
 
+  // The confirmation closes with the button that had focus, so focus goes back
+  // to the button that opened it.
   @action
-  private cancelUnmount() {
+  private cancelUnmount(event: Event) {
+    let row = (event.currentTarget as HTMLElement).closest('li');
+    this.closeUnmount();
+    schedule('afterRender', () => {
+      row?.querySelector<HTMLElement>('[data-unmount]')?.focus();
+    });
+  }
+
+  private closeUnmount() {
     this.unmounting = undefined;
     this.newCanonicalId = undefined;
   }
@@ -418,7 +515,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   }
 
   // Makes `newCanonical` canonical when it is given, then unmounts `hostURL`.
-  // A toast says when the canonical host URL moved, including when the
+  // A notice says when the canonical host URL moved, including when the
   // unmount is then refused.
   private unmountTask = task(
     async (hostURL: HostURL, newCanonical: HostURL | undefined) => {
@@ -439,10 +536,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
             refresh: false,
           });
           unmounted = true;
-          this.cancelUnmount();
+          this.closeUnmount();
           await this.afterUnmount(hostURL);
         } catch (error) {
-          this.cancelUnmount();
+          this.closeUnmount();
           this.setError(hostURL.url, error);
           if (movedCanonical) {
             await this.refreshAfterRefusal();
@@ -450,13 +547,24 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         }
       });
       if (newCanonical && movedCanonical) {
-        this.toasts.show({
+        this.notice = {
+          tone: unmounted ? 'success' : 'warning',
           title: `${displayURL(newCanonical.url)} is now the canonical host URL`,
           message: unmounted
             ? `It took over from ${displayURL(hostURL.url)}, which was unmounted.`
             : `It took over from ${displayURL(hostURL.url)}, which was not unmounted.`,
-          tone: unmounted ? 'success' : 'warning',
-        });
+        };
+      } else if (unmounted) {
+        let canonical = this.hostURLs.find(
+          ({ id, isCanonical }) => isCanonical && id !== hostURL.id,
+        );
+        this.notice = {
+          tone: 'success',
+          title: `${displayURL(hostURL.url)} was unmounted`,
+          message: canonical
+            ? `Visitors can still open ${this.args.realmName} at ${displayURL(canonical.url)}.`
+            : `${this.args.realmName} is no longer on the web.`,
+        };
       }
     },
   );
@@ -483,64 +591,20 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     }
   }
 
-  // ── Removing a v1 site, after the user confirms it ──
-
-  private isConfirmingRemoval = (url: string) => this.removingV1Site === url;
-
-  @action
-  private askToRemoveV1Site(url: string) {
-    this.cancelUnmount();
-    this.removingV1Site = url;
-  }
-
-  @action
-  private cancelRemoveV1Site() {
-    this.removingV1Site = undefined;
-  }
-
-  @action
-  private confirmRemoveV1Site() {
-    let url = this.removingV1Site;
-    if (url) {
-      this.removeV1SiteTask.perform(url);
-    }
-  }
-
-  private removeV1SiteTask = task(async (url: string) => {
-    this.setError(url, undefined);
-    await this.changing(url, async () => {
-      try {
-        await this.args.removeV1Site(url);
-      } catch (error) {
-        this.setError(url, error);
-      } finally {
-        this.removingV1Site = undefined;
+  // Runs the home page check again after the wizard made it public. A saved
+  // policy takes effect only once the realm has indexed it, so the first check
+  // can still answer for the old rules, and the check runs again for a short
+  // while until visitors can view the page.
+  private recheckHomePage = async () => {
+    for (let attempt = 0; ; attempt++) {
+      this.homePage = await this.realmServer.checkHomePage(this.args.realmURL);
+      if (
+        this.homePage.anonymousCanView ||
+        attempt >= HOME_PAGE_RECHECK_ATTEMPTS
+      ) {
+        return;
       }
-    });
-  });
-
-  // Runs the home page check again, after the visitor access section changed
-  // what visitors can see. A saved policy takes effect only once the realm
-  // has indexed it, so the first check can still answer for the old rules.
-  // When the section says what the saved choice should do, the check runs
-  // again for a short while until it agrees.
-  private recheckHomePage = async (opensHomePage?: boolean) => {
-    try {
-      for (let attempt = 0; ; attempt++) {
-        this.homePage = await this.realmServer.checkHomePage(
-          this.args.realmURL,
-        );
-        if (
-          opensHomePage === undefined ||
-          this.homePage.anonymousCanView === opensHomePage ||
-          attempt >= HOME_PAGE_RECHECK_ATTEMPTS
-        ) {
-          return;
-        }
-        await timeout(HOME_PAGE_RECHECK_INTERVAL_MS);
-      }
-    } catch (error) {
-      this.loadError = messageOf(error);
+      await timeout(HOME_PAGE_RECHECK_INTERVAL_MS);
     }
   };
 
@@ -560,23 +624,31 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   }
 
   @action
-  private updateSiteName(value: string) {
-    this.siteName = value;
+  private claimSiteName(url: string) {
+    this.claimSiteNameTask.perform(url);
   }
 
-  private get isMountDisabled() {
-    return !this.canMount || this.pendingURL !== undefined;
+  @action
+  private async takeOver(target: MountTarget) {
+    await this.takeOverTask.perform(target);
   }
 
-  private get isClaimDisabled() {
-    return (
-      !this.canMount || !this.siteName.trim() || this.pendingURL !== undefined
-    );
+  // The workspace's main address, or one it can have.
+  private get address() {
+    let site =
+      this.hostURLs.find(({ isCanonical }) => isCanonical) ??
+      this.mountTargets[0];
+    return site ? displayURL(site.url) : undefined;
   }
 
   <template>
     {{#if this.isLoading}}
-      <p class='muted' data-test-host-urls-loading>Loading…</p>
+      <Paragraph
+        @tone='muted'
+        @size='md'
+        role='status'
+        data-test-host-urls-loading
+      >Loading…</Paragraph>
     {{else if this.loadError}}
       <Alert
         @tone='danger'
@@ -586,6 +658,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         <:default>{{this.loadError}}</:default>
         <:action>
           <Button
+            class='retry'
             @tone='neutral'
             @appearance='outlined'
             @size='sm'
@@ -595,373 +668,231 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         </:action>
       </Alert>
     {{else}}
-      <DanglingRoutingWarning @rules={{this.danglingRules}} />
-      <section class='section' aria-labelledby='host-urls-mounted'>
-        <h3 id='host-urls-mounted' class='section-title'>Mounted at</h3>
-        {{#if this.hostURLs.length}}
-          <p class='muted' data-test-canonical-note>
-            The canonical host URL is the workspace’s main address. Search
-            engines, link previews and the sitemap use it, whichever address a
-            visitor opens.
-          </p>
-          <ul class='rows'>
-            {{#each this.hostURLs as |hostURL|}}
-              <li class='row' data-test-host-url={{hostURL.url}}>
-                <div class='row-main'>
-                  <Link
-                    class='url'
-                    @href={{hostURL.url}}
-                    @external={{true}}
-                    @variant='quiet'
-                  >{{displayURL hostURL.url}}</Link>
-                  {{#if hostURL.isCanonical}}
-                    <Tooltip class='explain' @content={{CANONICAL_EXPLANATION}}>
-                      <Chip
-                        @label='Canonical'
-                        @tone='success'
-                        @dot={{false}}
-                        data-test-host-url-canonical
-                      />
-                    </Tooltip>
-                  {{/if}}
-                </div>
-                <div class='row-actions'>
-                  {{#unless hostURL.isCanonical}}
-                    <Tooltip
-                      class='explain'
-                      @content={{MAKE_CANONICAL_EXPLANATION}}
-                    >
+      <HostURLWizard
+        @realmURL={{@realmURL}}
+        @realmName={{@realmName}}
+        @homePage={{this.homePage}}
+        @isMounted={{this.isMountedAnywhere}}
+        @address={{this.address}}
+        @recheckHomePage={{this.recheckHomePage}}
+      >
+        <:address>
+          {{! The button that made the change goes away with it, so focus moves
+              to what the change did. }}
+          {{#if this.notice}}
+            <Alert
+              @tone={{this.notice.tone}}
+              @title={{this.notice.title}}
+              tabindex='-1'
+              {{focusOnInsert}}
+              data-test-host-url-notice
+            >{{this.notice.message}}</Alert>
+          {{/if}}
+          <DanglingRoutingWarning @rules={{this.danglingRules}} />
+          {{#if this.homePage}}
+            {{#unless this.canMount}}
+              <HostURLHomePageProblem @homePage={{this.homePage}}>
+                Go back a step to make it public.
+              </HostURLHomePageProblem>
+            {{/unless}}
+          {{/if}}
+          {{#if this.isMountedAnywhere}}
+            <section
+              class='section'
+              aria-labelledby='host-urls-mounted'
+              data-test-mounted-at
+            >
+              <Title
+                id='host-urls-mounted'
+                class='section-title'
+                @level={{4}}
+              >Mounted at</Title>
+              <Paragraph @tone='muted' @size='md' data-test-canonical-note>
+                The canonical host URL is the workspace’s main address. Search
+                engines, link previews and the sitemap use it, whichever address
+                a visitor opens.
+              </Paragraph>
+              <ul class='rows'>
+                {{#each this.hostURLs as |hostURL|}}
+                  <li class='row' data-test-host-url={{hostURL.url}}>
+                    <div class='row-main'>
+                      <Link
+                        class='url'
+                        @href={{hostURL.url}}
+                        @external={{true}}
+                        @variant='quiet'
+                      >{{displayURL hostURL.url}}</Link>
+                      {{#if hostURL.isCanonical}}
+                        <Tooltip
+                          class='explain'
+                          @content={{CANONICAL_EXPLANATION}}
+                        >
+                          <Chip
+                            @label='Canonical'
+                            @tone='success'
+                            @dot={{false}}
+                            data-test-host-url-canonical
+                          />
+                        </Tooltip>
+                      {{/if}}
+                    </div>
+                    <div class='row-actions'>
+                      {{#unless hostURL.isCanonical}}
+                        <Tooltip
+                          class='explain'
+                          @content={{MAKE_CANONICAL_EXPLANATION}}
+                        >
+                          <Button
+                            @tone='neutral'
+                            @appearance='plain'
+                            @size='sm'
+                            @busy={{this.isPending hostURL.url}}
+                            @disabled={{this.waitsForOther hostURL.url}}
+                            {{on 'click' (fn this.setCanonical hostURL)}}
+                            data-test-make-canonical={{hostURL.url}}
+                          >Make canonical</Button>
+                        </Tooltip>
+                      {{/unless}}
                       <Button
                         @tone='neutral'
-                        @appearance='plain'
+                        @appearance='outlined'
                         @size='sm'
                         @busy={{this.isPending hostURL.url}}
                         @disabled={{this.waitsForOther hostURL.url}}
-                        {{on 'click' (fn this.setCanonical hostURL)}}
-                        data-test-make-canonical={{hostURL.url}}
-                      >Make canonical</Button>
-                    </Tooltip>
-                  {{/unless}}
-                  <Button
-                    @tone='neutral'
-                    @appearance='outlined'
-                    @size='sm'
-                    @busy={{this.isPending hostURL.url}}
-                    @disabled={{this.waitsForOther hostURL.url}}
-                    {{on 'click' (fn this.askToUnmount hostURL)}}
-                    data-test-unmount-host-url={{hostURL.url}}
-                  >Unmount</Button>
-                </div>
-                {{#let (this.errorFor hostURL.url) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-host-url-error={{hostURL.url}}
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-                {{#if (this.isConfirmingUnmount hostURL)}}
-                  <Alert
-                    class='confirm'
-                    @tone='warning'
-                    @title='Unmount this host URL?'
-                    role='group'
-                    aria-label={{concat 'Unmount ' (displayURL hostURL.url)}}
-                    tabindex='-1'
-                    {{focusOnInsert}}
-                    data-test-confirm-unmount={{hostURL.url}}
-                  >
-                    <:default>
-                      <p class='confirm-text'>
-                        {{displayURL hostURL.url}}
-                        stops serving this workspace at once, and visitors who
-                        open it get a not-found page.
-                        {{#if (this.isSiteName hostURL)}}
-                          Its site name is freed, and anyone can claim it.
-                        {{/if}}
-                      </p>
-                      {{#if this.choosesNewCanonical}}
-                        <p id='host-urls-new-canonical' class='confirm-text'>
-                          It is canonical. Choose which host URL takes over.
-                        </p>
-                        <RadioGroup
-                          @options={{this.newCanonicalOptions}}
-                          @value={{this.newCanonicalId}}
-                          @onValueChange={{this.chooseNewCanonical}}
-                          aria-labelledby='host-urls-new-canonical'
-                          data-test-new-canonical
-                        />
-                      {{else if this.newCanonical}}
-                        <p class='confirm-text' data-test-new-canonical-note>
-                          It is canonical, so
-                          {{displayURL this.newCanonical.url}}
-                          becomes the canonical host URL.
-                        </p>
-                      {{/if}}
-                    </:default>
-                    <:action>
-                      <Button
-                        @tone='neutral'
-                        @appearance='plain'
-                        @size='sm'
-                        {{on 'click' this.cancelUnmount}}
-                        data-test-cancel-unmount
-                      >Cancel</Button>
-                      <Button
-                        @tone='danger'
-                        @appearance='accent'
-                        @size='sm'
-                        @disabled={{this.isConfirmUnmountDisabled}}
-                        @busy={{this.isPending hostURL.url}}
-                        {{on 'click' this.confirmUnmount}}
-                        data-test-confirm-unmount-button
+                        data-unmount
+                        {{on 'click' (fn this.askToUnmount hostURL)}}
+                        data-test-unmount-host-url={{hostURL.url}}
                       >Unmount</Button>
-                    </:action>
-                  </Alert>
-                {{/if}}
-              </li>
-            {{/each}}
-          </ul>
-        {{else}}
-          <p class='muted' data-test-no-host-urls>
-            This workspace is not mounted at a host URL yet.
-          </p>
-        {{/if}}
-      </section>
-
-      <section class='section' aria-labelledby='host-urls-home-page'>
-        <h3 id='host-urls-home-page' class='section-title'>Who can see it</h3>
-        {{#if this.homePage}}
-          {{#if this.homePage.anonymousCanView}}
-            <p data-test-home-page-viewable>
-              Visitors who are not signed in can view the home page.
-            </p>
-          {{else}}
-            <Alert
-              @tone='warning'
-              @title='The workspace can’t be mounted yet'
-              data-test-home-page-not-viewable
-            >
-              {{#if this.homePage.redirectTo}}
-                Its home page redirects to
-                {{this.homePage.redirectTo}}, so there is no home page to show.
-              {{else}}
-                Visitors who are not signed in can’t view its home page.
-                {{#unless this.homePage.homeCardReadable}}
-                  They can’t read the home card,
-                  {{this.homePage.homeCardId}}.
-                {{/unless}}
-                {{#if this.homePage.unloadableModules.length}}
-                  They can’t load this code, which needs a
-                  <code>readSource</code>
-                  grant:
-                  <ul class='modules' data-test-unloadable-modules>
-                    {{#each this.homePage.unloadableModules as |module|}}
-                      <li><code>{{module.url}}</code></li>
-                    {{/each}}
-                  </ul>
-                {{/if}}
-              {{/if}}
-            </Alert>
+                    </div>
+                    {{#let (this.errorFor hostURL.url) as |error|}}
+                      {{#if error}}
+                        <Alert
+                          class='wide'
+                          @tone='danger'
+                          data-test-host-url-error={{hostURL.url}}
+                        >{{error}}</Alert>
+                      {{/if}}
+                    {{/let}}
+                    {{#if (this.isConfirmingUnmount hostURL)}}
+                      <Alert
+                        class='wide'
+                        @tone='warning'
+                        @title='Unmount this host URL?'
+                        role='group'
+                        aria-label={{concat
+                          'Unmount '
+                          (displayURL hostURL.url)
+                        }}
+                        tabindex='-1'
+                        {{focusOnInsert}}
+                        data-test-confirm-unmount={{hostURL.url}}
+                      >
+                        <:default>
+                          <p class='confirm-text'>
+                            {{displayURL hostURL.url}}
+                            stops serving this workspace at once, and visitors
+                            who open it get a not-found page.
+                            {{#if (this.isSiteName hostURL)}}
+                              Its site name is freed, and anyone can claim it.
+                            {{/if}}
+                          </p>
+                          {{#if this.choosesNewCanonical}}
+                            <p
+                              id='host-urls-new-canonical'
+                              class='confirm-text'
+                            >
+                              It is canonical. Choose which host URL takes over.
+                            </p>
+                            <RadioGroup
+                              @options={{this.newCanonicalOptions}}
+                              @value={{this.newCanonicalId}}
+                              @onValueChange={{this.chooseNewCanonical}}
+                              aria-labelledby='host-urls-new-canonical'
+                              data-test-new-canonical
+                            />
+                          {{else if this.newCanonical}}
+                            <p
+                              class='confirm-text'
+                              data-test-new-canonical-note
+                            >
+                              It is canonical, so
+                              {{displayURL this.newCanonical.url}}
+                              becomes the canonical host URL.
+                            </p>
+                          {{/if}}
+                        </:default>
+                        <:action>
+                          <Button
+                            @tone='neutral'
+                            @appearance='plain'
+                            @size='sm'
+                            {{on 'click' this.cancelUnmount}}
+                            data-test-cancel-unmount
+                          >Cancel</Button>
+                          <Button
+                            @tone='danger'
+                            @appearance='accent'
+                            @size='sm'
+                            @disabled={{this.isConfirmUnmountDisabled}}
+                            @busy={{this.isPending hostURL.url}}
+                            {{on 'click' this.confirmUnmount}}
+                            data-test-confirm-unmount-button
+                          >Unmount</Button>
+                        </:action>
+                      </Alert>
+                    {{/if}}
+                  </li>
+                {{/each}}
+              </ul>
+            </section>
           {{/if}}
-        {{/if}}
-        {{#if this.canChooseVisitorAccess}}
-          <HostURLVisitorAccess
-            @realmURL={{@realmURL}}
-            @mounted={{this.hasHostURLs}}
-            @onChange={{this.recheckHomePage}}
-            @onLeave={{@onClose}}
-          />
-        {{/if}}
-        <p class='muted' data-test-visibility-note>
-          Visitors who are not signed in can read the cards and run the actions
-          that this workspace’s permissions and policy open to everyone. A page
-          they may read is served as the workspace’s owner rendered it, so it
-          can include content from other workspaces that the owner can read and
-          visitors can’t.
-        </p>
-      </section>
-
-      {{#if this.hasMountTargets}}
-        <section
-          class='section'
-          aria-labelledby='host-urls-add'
-          data-test-mount-targets
-        >
-          <h3 id='host-urls-add' class='section-title'>Mount at</h3>
-          <ul class='rows'>
-            {{#each this.mountTargets as |target|}}
-              <li class='row' data-test-mount-target={{target.kind}}>
-                <div class='row-main'>
-                  <span class='target-label'>{{target.label}}</span>
-                  <span class='url'>{{displayURL target.url}}</span>
-                </div>
-                <div class='row-actions'>
-                  <Button
-                    @tone='primary'
-                    @appearance='accent'
-                    @size='sm'
-                    @disabled={{this.isMountDisabled}}
-                    @busy={{this.isPending target.url}}
-                    {{on 'click' (fn this.mount target.url)}}
-                    data-test-mount={{target.kind}}
-                  >Mount</Button>
-                </div>
-                {{#let (this.errorFor target.url) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-mount-error={{target.kind}}
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-              </li>
-            {{/each}}
-            {{#if this.showsSiteNameClaim}}
-              <li class='row' data-test-mount-target='site-name-claim'>
-                <div class='row-main'>
-                  <label class='target-label' for='host-url-site-name'>Site name</label>
-                  <div class='site-name'>
-                    <PretInput
-                      @controlId='host-url-site-name'
-                      @value={{this.siteName}}
-                      placeholder='your-site'
-                      @onInput={{this.updateSiteName}}
-                      data-test-site-name-input
-                    />
-                    <span class='muted'>.{{this.siteDomain}}</span>
-                  </div>
-                </div>
-                <div class='row-actions'>
-                  <Button
-                    @tone='primary'
-                    @appearance='accent'
-                    @size='sm'
-                    @disabled={{this.isClaimDisabled}}
-                    @busy={{this.claimSiteNameTask.isRunning}}
-                    {{on 'click' (perform this.claimSiteNameTask)}}
-                    data-test-claim-site-name
-                  >Claim and mount</Button>
-                </div>
-                {{#let (this.errorFor this.siteNameURL) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-mount-error='site-name-claim'
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-              </li>
-            {{/if}}
-          </ul>
-        </section>
-      {{/if}}
-
-      {{#if @v1SiteURLs.length}}
-        <section class='section' aria-labelledby='host-urls-v1'>
-          <h3 id='host-urls-v1' class='section-title'>Published with the old
-            publishing</h3>
-          <p class='muted'>
-            These sites are frozen copies. They don’t show changes to the
-            workspace.
-          </p>
-          <ul class='rows'>
-            {{#each @v1SiteURLs as |url|}}
-              <li class='row' data-test-v1-site={{url}}>
-                <div class='row-main'>
-                  <Link
-                    class='url'
-                    @href={{url}}
-                    @external={{true}}
-                    @variant='quiet'
-                  >{{displayURL url}}</Link>
-                </div>
-                <div class='row-actions'>
-                  <Button
-                    @tone='neutral'
-                    @appearance='outlined'
-                    @size='sm'
-                    @busy={{this.isPending url}}
-                    @disabled={{this.waitsForOther url}}
-                    {{on 'click' (fn this.askToRemoveV1Site url)}}
-                    data-test-remove-v1-site={{url}}
-                  >Remove</Button>
-                </div>
-                {{#let (this.errorFor url) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-v1-site-error={{url}}
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-                {{#if (this.isConfirmingRemoval url)}}
-                  <Alert
-                    class='confirm'
-                    @tone='warning'
-                    @title='Remove this site?'
-                    role='group'
-                    aria-label={{concat 'Remove ' (displayURL url)}}
-                    tabindex='-1'
-                    {{focusOnInsert}}
-                    data-test-confirm-remove-v1-site={{url}}
-                  >
-                    <:default>
-                      <p class='confirm-text'>
-                        The copy published at
-                        {{displayURL url}}
-                        is deleted, and the address stops serving it.
-                      </p>
-                    </:default>
-                    <:action>
-                      <Button
-                        @tone='neutral'
-                        @appearance='plain'
-                        @size='sm'
-                        {{on 'click' this.cancelRemoveV1Site}}
-                        data-test-cancel-remove-v1-site
-                      >Cancel</Button>
-                      <Button
-                        @tone='danger'
-                        @appearance='accent'
-                        @size='sm'
-                        @busy={{this.isPending url}}
-                        {{on 'click' this.confirmRemoveV1Site}}
-                        data-test-confirm-remove-v1-site-button
-                      >Remove</Button>
-                    </:action>
-                  </Alert>
-                {{/if}}
-              </li>
-            {{/each}}
-          </ul>
-        </section>
-      {{/if}}
+          {{#if this.hasMountTargets}}
+            <section
+              class='section'
+              aria-labelledby={{if this.isMountedAnywhere 'host-urls-add'}}
+            >
+              {{#if this.isMountedAnywhere}}
+                <Title id='host-urls-add' class='section-title' @level={{4}}>Add
+                  another address</Title>
+              {{/if}}
+              <HostURLMountTargets
+                @realmName={{@realmName}}
+                @targets={{this.mountTargets}}
+                @offersSiteName={{this.showsSiteNameClaim}}
+                @siteDomain={{this.siteDomain}}
+                @isDisabled={{not this.canMount}}
+                @pendingURL={{this.pendingURL}}
+                @errorFor={{this.errorFor}}
+                @onMount={{this.mount}}
+                @onClaim={{this.claimSiteName}}
+                @onTakeOver={{this.takeOver}}
+              />
+            </section>
+          {{/if}}
+          {{#if this.removableV1Sites.length}}
+            <HostURLLegacySites
+              @urls={{this.removableV1Sites}}
+              @isReplaced={{this.isReplaced}}
+              @keptName={{legacyWorkspaceName @realmName}}
+              @remove={{this.removeV1Site}}
+            />
+          {{/if}}
+        </:address>
+      </HostURLWizard>
     {{/if}}
-    {{#unless this.hasOneToastArea}}
-      <Toaster @store={{this.toasts}} data-test-host-url-toaster />
-    {{/unless}}
 
     <style scoped>
-      .muted {
-        color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
+      /* Stands out from the alert's tint. */
+      .retry {
+        --pretui-button-secondary-bg: var(--background);
       }
       .section {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);
-        margin-bottom: var(--boxel-sp-lg);
       }
       .section-title {
-        font-size: var(--boxel-font-size);
-        font-weight: 600;
-        line-height: var(--boxel-line-height);
+        font-size: var(--boxel-font-size-sm);
       }
       .rows {
         display: flex;
@@ -971,9 +902,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         padding: 0;
         list-style: none;
       }
+      /* In a narrow dialog the buttons go under the address. */
       .row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
+        display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--boxel-sp-xs) var(--boxel-sp);
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
@@ -982,6 +914,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       }
       .row-main {
         display: flex;
+        flex: 1 1 14rem;
         flex-wrap: wrap;
         align-items: center;
         gap: var(--boxel-sp-xs);
@@ -989,39 +922,20 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       }
       .row-actions {
         display: flex;
+        flex-wrap: wrap;
         gap: var(--boxel-sp-xs);
-        justify-content: flex-end;
       }
-      .row-error {
-        grid-column: 1 / -1;
-        color: var(--destructive-ink);
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
+      .wide {
+        flex: 1 1 100%;
+        min-width: 0;
       }
       .url {
         --pretui-link-ink: var(--foreground);
-        overflow-wrap: anywhere;
-      }
-      .target-label {
-        font-weight: 600;
-      }
-      .site-name {
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-xxs);
-      }
-      .modules {
-        margin: var(--boxel-sp-xxs) 0 0;
-        padding-inline-start: var(--boxel-sp);
-      }
-      .modules code {
+        min-width: 0;
         overflow-wrap: break-word;
       }
       .explain {
-        --pretui-tooltip-measure: 20rem;
-      }
-      .confirm {
-        grid-column: 1 / -1;
+        --pretui-tooltip-measure: 16rem;
       }
       .confirm-text {
         margin: 0 0 var(--boxel-sp-xs);
@@ -1031,60 +945,71 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   </template>
 }
 
-const HostURLManager: TemplateOnlyComponent<Signature> = <template>
-  <ModalContainer
-    class='host-url-manager'
-    @cardContainerClass='host-url-manager-box'
-    @title='Host URLs'
-    @size='medium'
-    @isOpen={{@isOpen}}
-    @onClose={{@onClose}}
-    data-test-host-url-manager
-    ...attributes
-  >
-    <:header>
-      <p class='subtitle' data-test-host-url-manager-realm>
-        The addresses
-        <strong class='realm-name'>{{@realmName}}</strong>
-        is served at. Each one shows the workspace live: a change in the
-        workspace shows on its pages at once.
-      </p>
-    </:header>
-    <:content>
-      <HostURLs
-        @realmURL={{@realmURL}}
-        @v1SiteURLs={{@v1SiteURLs}}
-        @removeV1Site={{@removeV1Site}}
+export default class HostURLManager extends Component<Signature> {
+  @service declare private hostUrlService: HostURLService;
+
+  private get title() {
+    let state = this.hostUrlService.stateFor(this.args.realmURL);
+    let isOffTheWeb = state && !state.loadError && state.hostURLs.length === 0;
+    return isOffTheWeb
+      ? `Put ${this.args.realmName} on the web`
+      : `Host URLs for ${this.args.realmName}`;
+  }
+
+  <template>
+    {{#if @isOpen}}
+      <Dialog
+        @open={{true}}
         @onClose={{@onClose}}
-      />
-    </:content>
-  </ModalContainer>
+        @label={{concat 'Host URLs for ' @realmName}}
+        @size='l'
+        {{returnFocusOnRemove @returnFocusTarget}}
+        data-test-host-url-manager
+      >
+        <:title>
+          <div class='header'>
+            <h2 class='title'>{{this.title}}</h2>
+            <IconButton
+              class='close'
+              @label='Close'
+              @icon={{X}}
+              @appearance='plain'
+              {{on 'click' @onClose}}
+              data-test-close-modal
+            />
+          </div>
+        </:title>
+        <:default>
+          <HostURLs
+            @realmURL={{@realmURL}}
+            @realmName={{@realmName}}
+            @v1SiteURLs={{@v1SiteURLs}}
+            @removeV1Site={{@removeV1Site}}
+          />
+        </:default>
+      </Dialog>
+    {{/if}}
 
-  <style scoped>
-    /* The dialog is as tall as its content, and scrolls its content when
-       that is taller than the window. Operator mode makes the modal's inner
-       wrapper a block, so the wrapper is made a flex box again to centre the
-       dialog, as the other dialogs sized to their content do. */
-    .host-url-manager > :deep(.boxel-modal__inner) {
-      display: flex;
-    }
-    :deep(.host-url-manager-box) {
-      height: auto;
-      max-height: 100%;
-    }
-    .realm-name {
-      color: var(--foreground);
-      font-weight: 600;
-    }
-    .subtitle {
-      color: var(--muted-foreground);
-      font-size: var(--boxel-font-size-sm);
-      line-height: var(--boxel-line-height-sm);
-    }
-  </style>
-</template>;
-
-export default HostURLManager;
+    <style scoped>
+      .header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: var(--boxel-sp-sm);
+      }
+      /* Lines the icon up with the edge of the content below it. */
+      .close {
+        flex: none;
+        margin-inline-end: calc(-1 * var(--boxel-sp-3xs));
+      }
+      .title {
+        min-width: 0;
+        margin: 0;
+        font: inherit;
+      }
+    </style>
+  </template>
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

@@ -990,6 +990,7 @@ module(basename(import.meta.filename), function () {
         incomingRelativeTo: undefined,
         outgoingRelativeTo: undefined,
         outgoingRealmURL: undefined,
+        // @js-compute-fixture: addField writes the function it is given
         computedFieldFunctionSourceCode: `
           function() {
             return [this.firstName, this.lastName].filter(Boolean).join(' ');
