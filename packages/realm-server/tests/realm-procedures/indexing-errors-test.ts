@@ -79,6 +79,7 @@ async function reportOn(
     touchedBy = TOUCHED_BY as string | string[],
     waitMs = 30_000,
     waitsOut = false,
+    readWaits = [] as number[],
     indexingErrorRows = async () => [],
   }: {
     archived?: boolean;
@@ -87,6 +88,8 @@ async function reportOn(
     // Each read that waits on indexing takes its whole wait, as one that a
     // write still indexing keeps waiting does.
     waitsOut?: boolean;
+    // Collects the wait each read of the write outcomes is given, in turn.
+    readWaits?: number[];
     indexingErrorRows?: ProcedureHost<
       typeof indexingErrors
     >['indexingErrorRows'];
@@ -97,6 +100,7 @@ async function reportOn(
     runHasStaged: unexpected('runHasStaged'),
     drainForIndexReport: unexpected('drainForIndexReport'),
     writeIndexOutcomes: async (ids, wait, opts) => {
+      readWaits.push(wait);
       if (waitsOut && !opts?.untilQueued) {
         await new Promise((resolve) => setTimeout(resolve, wait));
       }
@@ -219,6 +223,29 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       ],
     );
     assert.ok(elapsed < 1_200, `it answered within its wait (${elapsed} ms)`);
+  });
+
+  test('the read of whose a write is may take the whole wait', async function (assert) {
+    // A read a slow database answers after the time a job takes to be queued
+    // still learns the writer, while the wait has time left.
+    let readWaits: number[] = [];
+    let executed = await reportOn(
+      [
+        { kind: 'pending', jobIds: [1], writers: [ME] },
+        { kind: 'index-failed', jobId: 1, message: 'boom', writers: [ME] },
+      ],
+      { waitMs: 29_000, readWaits },
+    );
+    if (isRefusal(executed)) {
+      throw new Error(`the call was refused: ${executed.message}`);
+    }
+    // The wait less the second the findings' read keeps.
+    assert.strictEqual(
+      readWaits[0],
+      28_000,
+      'the first read has the whole wait for indexing',
+    );
+    assert.strictEqual(executed.result.meta.write?.outcome, 'index-failed');
   });
 
   test("a write the wait ran out before reading is pending, not refused as another's", async function (assert) {

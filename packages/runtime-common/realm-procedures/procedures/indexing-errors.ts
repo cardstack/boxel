@@ -56,7 +56,6 @@ import { transientRenderRetriesExhausted } from '../../error.ts';
 import {
   byDeadline,
   isUnreadWrite,
-  WRITE_ENQUEUE_GRACE_MS,
   type WriteIndexOutcome,
 } from '../../jobs/indexing.ts';
 import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
@@ -498,11 +497,12 @@ async function ownWriteOutcomes(
   host: Reads,
 ): Promise<WriteIndexOutcome[] | 'not-theirs' | Refusal> {
   let started = Date.now();
-  let outcomes = await host.writeIndexOutcomes(
-    touchedBy,
-    Math.min(WRITE_ENQUEUE_GRACE_MS, waitMs),
-    { untilQueued: true },
-  );
+  // The whole wait bounds the read, so a slow database read still learns
+  // whose the writes are while time is left; the time a job takes to be
+  // queued is looked for only within its own grace.
+  let outcomes = await host.writeIndexOutcomes(touchedBy, waitMs, {
+    untilQueued: true,
+  });
   let me = clearance.effectiveUser;
   // A write not read before the wait ran out has no writer to check yet. It
   // answers `pending` whoever made it, so it tells the caller nothing about
