@@ -76,8 +76,8 @@ export default function handleRemoveRealmUserPermission({
       return;
     }
     let isEveryone = user === '*';
-    // A row stored under a name that is no Matrix id belongs to no account:
-    // no one is in the realm's event room or has a workspace list under it.
+    // A row stored under a name that is no Matrix id belongs to no account, so
+    // there is no workspace list to edit under it.
     let isAccount = isMatrixUserId(user);
 
     // realm_user_permissions is keyed by the exact `realm_url` string, and
@@ -143,7 +143,7 @@ export default function handleRemoveRealmUserPermission({
         dbAdapter,
         dispatcher: realmEventDispatcher(),
       });
-    } else if (hadPermissionRow && isAccount) {
+    } else if (hadPermissionRow) {
       await retireRealmEventRoom({
         realmURL: normalizedRealmHref,
         matrixClient,
