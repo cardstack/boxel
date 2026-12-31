@@ -1110,6 +1110,23 @@ ${'f(1);'.repeat(150_000)}`,
     assert.deepEqual(unserved?.deps, []);
   });
 
+  test('a type in a realm on another server is one Node can’t compute, not one that is missing', async function (assert) {
+    let { lookup } = nodeDefinitions.definitionsFor(clinicOwner);
+    let elsewhere = await lookup({
+      module: rri('https://elsewhere.example/clinic/patient'),
+      name: 'Patient',
+    });
+    assert.deepEqual(elsewhere, {
+      built: false,
+      unsupported: 'non-realm-definition',
+    });
+    let here = await lookup({
+      module: rri(new URL('/no-such-realm/patient', clinic).href),
+      name: 'Patient',
+    });
+    assert.strictEqual('error' in here ? here.error.status : 'found', 404);
+  });
+
   test('a read that gets no answer is tried once more, and stores nothing if it still gets none', async function (assert) {
     let answers = 0;
     let noAnswer = () => new Response('', { status: 503 });
