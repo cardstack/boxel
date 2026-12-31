@@ -532,8 +532,10 @@ class DefinitionResolver {
       },
       identifyCard: (def) => classes.get(def),
     });
-    // An operation can be invalid only because it names a field that Node had
-    // to leave out of another definition.
+    // When an operation is invalid, it may be because it names a field that
+    // Node left out of another definition, so that definition's reasons for
+    // leaving fields out are passed on. This also rejects some definitions
+    // whose operations a tab finds invalid too.
     if (Object.values(operations).some(({ invalid }) => invalid)) {
       for (let [other, codeRef] of others) {
         let own = new ReasonList();
