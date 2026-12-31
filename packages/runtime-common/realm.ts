@@ -134,8 +134,12 @@ import type {
   EntryCollectionDocument,
   EntrySingleDocument,
 } from './document-types.ts';
-import type { CardResource, HtmlResource } from './resource-types.ts';
-import { HtmlResourceType } from './resource-types.ts';
+import type {
+  CardResource,
+  HtmlResource,
+  IconResource,
+} from './resource-types.ts';
+import { HtmlResourceType, IconResourceType } from './resource-types.ts';
 import type { HostRoutingRule } from './host-routing-validation.ts';
 import {
   hostRouteTypeRefs,
@@ -245,6 +249,7 @@ import {
   fetchDirectWriters,
   isDirectWriter,
 } from './db-queries/realm-permission-queries.ts';
+import { isHostURLOf } from './db-queries/realm-host-url-queries.ts';
 import {
   RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
@@ -2934,8 +2939,8 @@ function renderChannelEtagFingerprint({
 // rename / icon / publish) and so advances neither generation. So fold the
 // realm-info hash in for item-bearing responses, exactly as the card+json GET
 // does, or a validator would pin the stale realmInfo across such a change. A
-// pure-html response carries no realmInfo, so its validator stays the clean
-// index:html composite.
+// pure-html response carries no realmInfo, so its validator stays the
+// index:html composite, with the stored icon's version when it shows one.
 // An item whose links were answered but not side-loaded is a different
 // serialization at the same two generations, so it takes its own validator for
 // the same reason the card+json variant does: without one, turning the setting
@@ -2961,6 +2966,17 @@ function buildEntryHtmlEtag(
     htmlGeneration = htmlResource?.meta?.generation;
   }
   let base = `${indexGeneration}:${htmlGeneration ?? 'none'}`;
+  // The icon stored for the card's type can change while both generations
+  // stand still, so it is named by its version. A row's own icon moves only
+  // with the index generation and isn't named.
+  let iconId = doc.data.relationships.icon?.data.id;
+  let iconVersion = doc.included?.find(
+    (resource): resource is IconResource =>
+      resource.type === IconResourceType && resource.id === iconId,
+  )?.meta?.version;
+  if (iconVersion !== undefined) {
+    base = `${base}:icon-${iconVersion}`;
+  }
   if (doc.data.relationships.item && realmInfoHash) {
     base = `${base}:${realmInfoHash}`;
   }
@@ -16753,6 +16769,7 @@ export class Realm {
       sameRealmSpelling: (realm) => this.#sameRealmSpelling(realm),
       isSessionRevoked: (user, iat) =>
         isSessionRevoked(this.#dbAdapter, user, iat),
+      isHostURL: (url) => isHostURLOf(this.#dbAdapter, this.url, url),
       permissions: (rows) =>
         new RealmPermissionChecker(
           rows,
@@ -27949,8 +27966,9 @@ export class Realm {
 
   // Advance `realm_registry.updated_at` when this realm's content changes, so
   // the workspace chooser's "Updated" footer tracks real activity. Scoped to
-  // `kind = 'source'`: source rows are the only ones a user writes to, while
-  // published rows carry publish-time semantics via `last_published_at` and
+  // `kind = 'source'`: a published row's `updated_at` is the time of its last
+  // publish, which a publish compares the copy's files with to tell whether
+  // the copy was edited since (`editedSincePublish` in the realm server), and
   // bootstrap rows never change. Called from the incremental-index invalidation
   // hook — once per write batch, not once per file — so the cost is one cheap
   // single-row UPDATE per write. Best-effort: a failed touch must not fail the
@@ -28505,7 +28523,11 @@ export class Realm {
       instanceTypesUnder: (codeRef) =>
         this.#realmIndexQueryEngine.instanceTypesUnder(codeRef),
       instanceTypeKeys: async () =>
-        (await this.#realmIndexQueryEngine.fetchCardTypeSummary()).instances
+        (
+          await this.#realmIndexQueryEngine.fetchCardTypeSummary({
+            withStoredIcons: false,
+          })
+        ).instances
           .map((summary) => summary.code_ref)
           .sort(),
       realmSettings: () => this.getRealmConfig(),

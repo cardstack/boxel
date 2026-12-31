@@ -45,6 +45,8 @@ import WithLoadedRealm from '@cardstack/host/components/with-loaded-realm';
 
 import config from '@cardstack/host/config/environment';
 
+import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
+
 import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -97,6 +99,10 @@ interface Signature {
     onClose: () => void;
     handlePublish: (publishedRealmURLs: string[]) => void;
     publishError?: PublishError | null;
+    // Sites a publish left alone because someone edited them after they were
+    // last published, and the publish that replaces those edits.
+    editedSiteURLs: string[];
+    replaceEdits: () => void;
     handleUnpublish: (publishedRealmURL: string) => void;
   };
 }
@@ -1002,6 +1008,16 @@ export default class PublishRealmModal extends Component<Signature> {
     this.args.onClose();
   }
 
+  // The warning goes away with the button that answered it, so focus moves to
+  // the dialog.
+  private replaceEdits = (event: Event) => {
+    (event.currentTarget as HTMLElement)
+      .closest('[data-edited-sites]')
+      ?.parentElement?.closest<HTMLElement>('[tabindex="-1"]')
+      ?.focus();
+    this.args.replaceEdits();
+  };
+
   isUnpublishingRealm = (publishedRealmURL: string) => {
     return this.realm.isUnpublishingRealm(
       this.currentRealmURL,
@@ -1113,6 +1129,44 @@ export default class PublishRealmModal extends Component<Signature> {
         </div>
       </:header>
       <:content>
+        {{#if @editedSiteURLs.length}}
+          <div
+            class='publish-warning warning'
+            role='group'
+            aria-label='Replace edits?'
+            tabindex='-1'
+            {{focusOnInsert}}
+            data-edited-sites
+            data-test-edited-sites
+          >
+            <WarningIcon
+              class='publish-warning-icon'
+              width='20'
+              height='20'
+              role='presentation'
+            />
+            <div class='publish-warning-body'>
+              <div>
+                Not published, because someone edited the published copy. If you
+                publish anyway, those edits are lost.
+              </div>
+              <ul class='violation-list'>
+                {{#each @editedSiteURLs as |url|}}
+                  <li>{{url}}</li>
+                {{/each}}
+              </ul>
+              <BoxelButton
+                @kind='secondary-light'
+                @size='extra-small'
+                class='index-pending-recheck'
+                {{on 'click' this.replaceEdits}}
+                data-test-replace-edits
+              >
+                Replace edits and publish
+              </BoxelButton>
+            </div>
+          </div>
+        {{/if}}
         {{#if this.isRealmFlaggedUnpublishable}}
           <div
             class='publish-warning warning'

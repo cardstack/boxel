@@ -6,11 +6,7 @@ import {
 import { smallBackgroundURL } from '@cardstack/runtime-common/realm-display-defaults';
 
 import config from '@cardstack/host/config/environment';
-import {
-  catalogRealmURL,
-  leadWith,
-  publishedRealmURLsFromInfo,
-} from '@cardstack/host/lib/utils';
+import { catalogRealmURL, leadWith } from '@cardstack/host/lib/utils';
 
 // How the dashboard lists workspaces and catalogs and navigates their tiles.
 
@@ -21,20 +17,18 @@ interface RealmDates {
 
 interface RealmSites {
   hostURLs?: RealmHostURL[];
-  lastPublishedAt?: string | Record<string, string> | null;
 }
 
 // Where a workspace is on the web (ADR 033 §1.9): its host URLs, the
-// canonical one first, then its published copies, most recently published
-// first. A copy at the same address as a host URL is listed once.
+// canonical one first. Its published copies aren't among them: each is listed
+// as a workspace of its own, at its own address.
 export function siteURLs(info: RealmSites): string[] {
-  let hostURLs = [...(info.hostURLs ?? [])]
+  return [...(info.hostURLs ?? [])]
     .sort((a, b) => Number(b.isCanonical) - Number(a.isCanonical))
     .map(({ url }) => url);
-  return [...new Set([...hostURLs, ...publishedRealmURLsFromInfo(info)])];
 }
 
-// Hosted: mounted at a host URL, or published.
+// Hosted: mounted at a host URL.
 export function isHostedRealm(info: RealmSites): boolean {
   return siteURLs(info).length > 0;
 }

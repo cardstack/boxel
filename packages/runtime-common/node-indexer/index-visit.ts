@@ -43,6 +43,7 @@ import {
   ModuleGraph,
   SEARCHABLE_MODULE,
   type CardSource,
+  type KnownSchemas,
 } from './index-deps.ts';
 import { readStoredFields } from './stored-fields.ts';
 import { VisitClock } from './visit-clock.ts';
@@ -66,6 +67,7 @@ export interface VisitDefinitions extends Pick<
   // The definition a code ref names. Its module is absolute, in URL or prefix
   // form.
   lookup(codeRef: CodeRef): Promise<DefinitionRead>;
+  knownSchemas?: KnownSchemas;
 }
 
 export interface NodeIndexVisitOptions extends Pick<
@@ -101,7 +103,7 @@ export interface NodeIndexVisitOutput
   // such as `#DIV/0!`, and for any other fails to index the card.
   failedFields?: FailedField[];
   // The exported definitions the visit used, those of the linked cards it
-  // read and of the file's own type included.
+  // read and of the file's own type included. A card's own type is the first.
   definitions: ResolvedCodeRef[];
   // Set when the file's extract lacks something that takes running realm code
   // or a browser to make, with what: `skill-tool-definitions` for a skill that
@@ -169,7 +171,8 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   }
 
   async #visit(input: IndexVisitInput): Promise<NodeIndexVisitOutput> {
-    let { fileRead } = input;
+    let { fileRead, claimedAt } = input;
+    let readWaitMs = Math.max(0, Date.now() - claimedAt);
     let startedAt = performance.now();
     this.#clock.take();
     this.#lookups.clear();
@@ -208,7 +211,8 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     let built = [...this.#lookups.values()].filter(Boolean).length;
     let readMs = fileRead.endedAt - fileRead.startedAt;
     let nodeVisit: NodeIndexVisitTimings = {
-      totalMs: round(readMs + endedAt - startedAt),
+      totalMs: round(readWaitMs + endedAt - startedAt),
+      readWaitMs: round(readWaitMs),
       fileReadMs: round(readMs),
       ...(fileRead.readSteps.disk !== undefined
         ? { diskReadMs: round(fileRead.readSteps.disk) }

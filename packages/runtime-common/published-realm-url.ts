@@ -57,6 +57,13 @@ export function deriveRealmName(realmURL: string): string {
   return lastSegment.toLowerCase();
 }
 
+// The name of the workspace that keeps a published copy's files once the
+// workspace it was published from takes over the copy's address. The app names
+// it before the realm server makes it.
+export function legacyWorkspaceName(sourceName: string): string {
+  return `${sourceName} (legacy published site)`;
+}
+
 // Parses a custom-domain target's name into a bare host (with port when
 // present). A custom target maps to `https://<host>/`, so anything beyond a
 // hostname — credentials, a path, a query, or a fragment — means the caller

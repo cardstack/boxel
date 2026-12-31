@@ -18,9 +18,11 @@ import {
   ModuleGraph,
   staticImportGraph,
   type CardSource,
+  type KnownSchemas,
   type LinkedRead,
 } from '@cardstack/runtime-common/node-indexer/index-deps';
 import { transpileJS } from '@cardstack/runtime-common/transpile';
+import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import type { PgAdapter } from '@cardstack/postgres';
 import { contextFor } from './helpers/definition-resolver.ts';
 import { setupPermissionedRealmCached } from './helpers/index.ts';
@@ -724,6 +726,84 @@ export class A extends ${body}
     assert.deepEqual([...(await graph.schemaModules(person))].sort(), [
       CARD_API,
       `${REALM}city`,
+      `${REALM}person`,
+    ]);
+  });
+
+  test('a graph that shares what another found follows the modules as they are now', async function (assert) {
+    let modules: Record<string, string> = { ...MODULES };
+    let context = contextFor(REALM, modules);
+    let knownSchemas: KnownSchemas = new Map();
+    // One source gives one IR, as `RealmModules` does.
+    let read = new Map<string, ModuleSource>();
+    let unreadable: string | undefined;
+    let schemaOf = async (name: string, type: string) => {
+      let graph = new ModuleGraph({
+        ...context,
+        iconsURL: ICONS_URL,
+        knownSchemas,
+        async lookupModule(identifier) {
+          if (identifier === unreadable) {
+            throw new Error(`could not read ${identifier}`);
+          }
+          let found = await context.lookupModule(identifier);
+          if (typeof found === 'string') {
+            return found;
+          }
+          let key = `${identifier} ${found.source}`;
+          read.set(key, read.get(key) ?? found);
+          return read.get(key)!;
+        },
+      });
+      let found = await graph.schemaModules([ref(`${REALM}${name}`, type)]);
+      return [...found].sort();
+    };
+    let before = [CARD_API, `${REALM}city`, `${REALM}person`];
+    assert.deepEqual(await schemaOf('person', 'Person'), before);
+    let [known] = knownSchemas.values();
+    assert.deepEqual(await schemaOf('person', 'Person'), before);
+    assert.strictEqual(
+      [...knownSchemas.values()][0],
+      known,
+      'it is used again',
+    );
+
+    // An edit to a module that the type only leads to.
+    modules['city.gts'] = `
+import { CardDef, field, linksTo } from '@cardstack/base/card-api';
+import { Country } from './country';
+export class City extends CardDef {
+  @field country = linksTo(() => Country);
+}
+`;
+    assert.deepEqual(await schemaOf('person', 'Person'), [
+      CARD_API,
+      `${REALM}city`,
+      `${REALM}country`,
+      `${REALM}person`,
+    ]);
+
+    // A module that didn't exist.
+    modules['country.gts'] = `
+import { CardDef, field, contains } from '@cardstack/base/card-api';
+import { Money } from './money';
+export class Country extends CardDef {
+  @field debt = contains(Money);
+}
+`;
+    assert.true(
+      (await schemaOf('person', 'Person')).includes(`${REALM}money`),
+      'what a module created since leads to',
+    );
+
+    // A module the type no longer leads to, which can't be read.
+    modules['person.gts'] = `
+import { CardDef } from '@cardstack/base/card-api';
+export class Person extends CardDef {}
+`;
+    unreadable = `${REALM}city`;
+    assert.deepEqual(await schemaOf('person', 'Person'), [
+      CARD_API,
       `${REALM}person`,
     ]);
   });

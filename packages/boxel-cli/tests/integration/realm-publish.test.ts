@@ -147,7 +147,7 @@ describe('realm publish (integration)', () => {
     expect(first.ok, first.stderr).toBe(true);
 
     // Republishing the same URL must succeed via the command's auto-recovery
-    // path (unpublish-then-retry on 400/409). This mirrors what
+    // path (unpublish-then-retry on 409). This mirrors what
     // boxel-home's PR preview flow needs across successive PR pushes.
     let res = await runBoxel(
       [

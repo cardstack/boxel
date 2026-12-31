@@ -238,7 +238,9 @@ markdown (the FTS `matches` predicate reads `ph.markdown`), the deps carrying
 scoped-CSS URLs, and the rendering generation. A row with no `ph` row reads
 them as NULL: no rendering exists yet, so it has no full-text membership
 either. `icon_html` stays on `boxel_index` (the icon renders in the index
-visit). The effective error state spans both channels (`effectiveHasError`).
+visit), and a search of renderings replaces it with the icon stored for the
+row's type in `definition_icons` where the read may show that one (ADR 079).
+The lookup is a second query over the page's types, never a join. The effective error state spans both channels (`effectiveHasError`).
 A search of renderings uses it to flag an error card's renderings (or, without
 `includeErrors`, to keep the row out); a data-only search checks an instance row's
 index channel alone (`INDEX_HAS_ERROR`), since a failed render leaves the data

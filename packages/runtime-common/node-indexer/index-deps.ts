@@ -30,7 +30,34 @@ export interface ModuleGraphContext extends Pick<
 > {
   // Where the host's icon modules are served, without a trailing slash.
   iconsURL: string;
+  // Shared by graphs made one after another, which spares each working out what
+  // a type depends on when none of the modules that decide it has changed.
+  knownSchemas?: KnownSchemas;
 }
+
+// By type, the modules that decide what it is, and what stands for the IR of
+// each module that was read to find them (`markOf`).
+export type KnownSchemas = Map<
+  string,
+  { modules: Set<string>; read: Map<string, IRMark> }
+>;
+
+// Undefined for a module there was no IR of.
+type IRMark = object | undefined;
+
+const irMarks = new WeakMap<ModuleIR, object>();
+
+// Stands for an IR without keeping it in memory.
+function markOf(ir: ModuleIR | undefined): IRMark {
+  if (!ir) {
+    return undefined;
+  }
+  let mark = irMarks.get(ir) ?? {};
+  irMarks.set(ir, mark);
+  return mark;
+}
+
+const MAX_KNOWN_SCHEMAS = 1_000;
 
 export interface CardSource extends CardContext {
   // The card's own resource, as its file holds it.
@@ -113,7 +140,7 @@ export async function staticImportGraph(
   // Identifiers of files that exist.
   files: readonly string[],
   graph: ModuleGraph,
-): Promise<Set<string>> {
+): Promise<ReadonlySet<string>> {
   return await graph.importedModules([
     ...(await schemaModulesOf(cards, graph)),
     ...fileTypeModules(files),
@@ -195,12 +222,15 @@ interface FoundModule {
 //
 // It keeps what it finds, so the cards of one type share the work of their
 // modules, but not a lookup that failed. It must not outlive the versions of
-// the modules it read.
+// the modules it read. The `knownSchemas` can: one is used again only while
+// every module it was found from has the IR it had, and `RealmModules` gives
+// the same IR for the same source.
 export class ModuleGraph {
   #context: ModuleGraphContext;
   #modules = new Map<string, Promise<FoundModule>>();
   #schemas = new Map<string, Promise<Set<string>>>();
   #imports = new Map<string, Promise<string[]>>();
+  #importGraphs = new Map<string, Promise<ReadonlySet<string>>>();
 
   constructor(context: ModuleGraphContext) {
     this.#context = context;
@@ -220,20 +250,57 @@ export class ModuleGraph {
       }
       let { module, name } = ref;
       return remember(this.#schemas, `${canonical(module)} ${name}`, () =>
-        this.#schemaOf({ module, name }),
+        this.#knownOrNewSchemaOf({ module, name }),
       );
     });
     return new Set((await Promise.all(schemas)).flatMap((s) => [...s]));
   }
 
-  async #schemaOf(ref: {
+  async #knownOrNewSchemaOf(ref: {
     module: RealmResourceIdentifier;
     name: string;
   }): Promise<Set<string>> {
+    let { knownSchemas } = this.#context;
+    let key = `${canonical(ref.module)} ${ref.name}`;
+    let known = knownSchemas?.get(key);
+    if (known && (await this.#isCurrent(known.read))) {
+      return known.modules;
+    }
+    let read = new Map<string, IRMark>();
+    let modules = await this.#schemaOf(ref, read);
+    if (knownSchemas) {
+      // Moved to the end, so that the first key is the oldest.
+      knownSchemas.delete(key);
+      knownSchemas.set(key, { modules, read });
+      if (knownSchemas.size > MAX_KNOWN_SCHEMAS) {
+        knownSchemas.delete(knownSchemas.keys().next().value!);
+      }
+    }
+    return modules;
+  }
+
+  async #isCurrent(read: ReadonlyMap<string, IRMark>): Promise<boolean> {
+    let same = await Promise.all(
+      [...read].map(
+        async ([identifier, mark]) =>
+          markOf((await this.#module(identifier)).module?.ir) === mark,
+      ),
+      // The type may no longer need a module that can't be read. If it does,
+      // finding its schema again fails.
+    ).catch(() => [false]);
+    return same.every(Boolean);
+  }
+
+  // Adds each module it looks up to `read`.
+  async #schemaOf(
+    ref: { module: RealmResourceIdentifier; name: string },
+    read: Map<string, IRMark>,
+  ): Promise<Set<string>> {
     let modules = new Set<string>();
     let classes = new ClassGraph({
       lookupModule: async (identifier) => {
         let { id, module } = await this.#module(identifier);
+        read.set(identifier, markOf(module?.ir));
         modules.add(id);
         return module ?? 'non-realm';
       },
@@ -293,8 +360,16 @@ export class ModuleGraph {
   }
 
   // The given modules and every one they import, directly or not, whatever the
-  // import is for.
-  async importedModules(modules: Iterable<string>): Promise<Set<string>> {
+  // import is for. Cards of one type mostly start from the same modules, so they
+  // share the walk.
+  importedModules(modules: Iterable<string>): Promise<ReadonlySet<string>> {
+    let start = [...new Set(modules)].sort();
+    return remember(this.#importGraphs, start.join(' '), () =>
+      this.#importGraphOf(start),
+    );
+  }
+
+  async #importGraphOf(modules: string[]): Promise<Set<string>> {
     let found = new Set(modules);
     // A set's iterator goes on to what is added while it runs.
     for (let module of found) {

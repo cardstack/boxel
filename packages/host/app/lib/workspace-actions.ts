@@ -239,14 +239,22 @@ export class WorkspaceActions {
     return this.matrixService.workspaceFavorites.includes(this.realmIdentifier);
   }
 
+  // A published copy of a workspace, which the user may edit. It is listed
+  // under Hosted alone, so it can't be a favorite, and the realm server
+  // neither archives nor deletes it on its own.
+  get isLegacyPublished() {
+    return this.realmServer.isLegacyPublishedRealm(this.realmIdentifier);
+  }
+
   get menuItems(): MenuEntry[] {
-    let items: MenuEntry[] = [
-      {
+    let items: MenuEntry[] = [];
+    if (!this.isLegacyPublished) {
+      items.push({
         label: this.isFavorited ? 'Unfavorite' : 'Favorite',
         icon: this.isFavorited ? 'star-off' : 'star',
         onSelect: this.toggleFavorite,
-      },
-    ];
+      });
+    }
     // Only the skills realm duplicates: its contents are all relative
     // references, which a file-by-file copy keeps intact.
     if (this.canDuplicateWorkspace) {
@@ -262,15 +270,17 @@ export class WorkspaceActions {
       onSelect: this.openRealmConfig,
     });
     if (this.canAdminister) {
+      items.push({
+        label: 'Re-index',
+        icon: 'refresh-cw',
+        onSelect: this.reindexWorkspaceTask.perform,
+        // The live indexing flag, not the task, which resolves as soon as
+        // the server accepts the request.
+        disabled: this.realmInfo.isIndexing,
+      });
+    }
+    if (this.canAdminister && !this.isLegacyPublished) {
       items.push(
-        {
-          label: 'Re-index',
-          icon: 'refresh-cw',
-          onSelect: this.reindexWorkspaceTask.perform,
-          // The live indexing flag, not the task, which resolves as soon as
-          // the server accepts the request.
-          disabled: this.realmInfo.isIndexing,
-        },
         {
           label: 'Archive Workspace',
           icon: 'archive',
@@ -309,9 +319,11 @@ export class WorkspaceActions {
   }
 
   // Where the workspace is on the web: its host URLs, the canonical one
-  // first, then its published copies.
+  // first. A legacy published workspace's own URL is its site's address.
   get siteURLs() {
-    return siteURLs(this.realmInfo);
+    return this.isLegacyPublished
+      ? [this.network.virtualNetwork.toURL(this.realmIdentifier).href]
+      : siteURLs(this.realmInfo);
   }
 
   get isHosted() {

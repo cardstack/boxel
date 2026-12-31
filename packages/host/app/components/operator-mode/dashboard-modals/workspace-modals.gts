@@ -1,6 +1,5 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { on } from '@ember/modifier';
-import { scheduleOnce } from '@ember/runloop';
 
 import ArchiveIcon from '@cardstack/boxel-icons/archive';
 import CopyIcon from '@cardstack/boxel-icons/copy';
@@ -16,6 +15,7 @@ import { Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
 import type { RealmIdentifier } from '@cardstack/runtime-common';
 
 import RealmIcon from '@cardstack/host/components/realm-icon';
+import returnFocusOnRemove from '@cardstack/host/modifiers/return-focus-on-remove';
 import type { EnhancedRealmInfo } from '@cardstack/host/services/realm';
 
 // The tile's Delete, Archive, and Duplicate modals. Each is a Pret UI Dialog on
@@ -25,19 +25,6 @@ import type { EnhancedRealmInfo } from '@cardstack/host/services/realm';
 // Each opens with focus on Cancel, its first control, and hands focus to
 // `returnFocusTarget` on close. The confirm button turns busy rather than
 // being replaced while its task runs, so it keeps focus.
-
-// The dialog is removed without being closed, and the menu item that opened
-// it is gone, so the browser has nowhere to return focus. Once the render
-// that removed it finishes, focus goes to `returnFocusTarget`.
-const returnFocusOnRemove = modifier(
-  (_element: HTMLElement, [target]: [() => HTMLElement | undefined]) =>
-    () =>
-      scheduleOnce('afterRender', null, focusTarget, target),
-);
-
-function focusTarget(target: () => HTMLElement | undefined) {
-  target()?.focus();
-}
 
 // A page may refuse only one Escape per user activation. A later Escape fires
 // a `cancel` that can't be refused, and the browser closes the dialog even
