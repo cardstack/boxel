@@ -138,6 +138,9 @@ export interface RowCheckContext {
   // Fetches as the realm's user.
   fetch: typeof globalThis.fetch;
   reader: Reader;
+  // What `startReading` gave for these files, whose reads can be older than the
+  // snapshot of the index.
+  earlyReader?: Reader;
   realmInfo: Record<string, unknown>;
   nodeDefinitions: NodeDefinitions;
   settings: NodeVisitSettings;
@@ -200,22 +203,47 @@ interface Visited {
 }
 
 // Starts reading the first of the files that a later `checkRows` is given, and
-// gives the reader to give it. A file it has read is given as it was then, once.
-export function startReading(urls: readonly string[], reader: Reader): Reader {
-  let reads = new Map(
-    urls.slice(0, FIRST_READS).map((url) => {
-      let timings: ReadFileTimings = {
-        requests: 0,
-        headersMs: 0,
-        bodyMs: 0,
-        metadataMs: 0,
-      };
-      let read = reader.readFile(new URL(url), { timings });
-      // Its visit hears of it.
-      read.catch(() => {});
-      return [url, { read, timings }];
-    }),
+// gives the `earlyReader` to give it. A file it has read is given as it was
+// then, once. The files it reads are bounded as `readAhead` bounds them, by the
+// sizes the realm recorded.
+export async function startReading(
+  urls: readonly string[],
+  {
+    dbAdapter,
+    realmURL,
+    reader,
+  }: Pick<RowCheckContext, 'dbAdapter' | 'realmURL' | 'reader'>,
+): Promise<Reader> {
+  let paths = new RealmPaths(new URL(realmURL));
+  let first = urls
+    .slice(0, FIRST_READS)
+    .map((url) => ({ url, path: paths.local(new URL(url)) }));
+  let recorded = await getFileMetaForPaths(
+    dbAdapter,
+    realmURL,
+    first.map(({ path }) => path),
   );
+  let reads = new Map<
+    string,
+    { read: ReturnType<Reader['readFile']>; timings: ReadFileTimings }
+  >();
+  let bytes = 0;
+  for (let { url, path } of first) {
+    if (bytes >= READ_AHEAD_BYTES) {
+      break;
+    }
+    bytes += recorded.get(path)?.contentSize ?? 0;
+    let timings: ReadFileTimings = {
+      requests: 0,
+      headersMs: 0,
+      bodyMs: 0,
+      metadataMs: 0,
+    };
+    let read = reader.readFile(new URL(url), { timings });
+    // Its visit hears of it.
+    read.catch(() => {});
+    reads.set(url, { read, timings });
+  }
   return {
     ...reader,
     async readFile(url, opts) {
@@ -514,7 +542,12 @@ class RowVisitor {
     ) {
       return { outcome: superseded('older-row-kept') };
     }
-    let { realmURL, reader, jobInfo } = this.#context;
+    let { realmURL, reader, earlyReader, jobInfo } = this.#context;
+    // An error row doesn't say which version of the file it was built from
+    // (`isBuiltFrom`), so a read from before the row was can't be told apart.
+    if (earlyReader && !instance?.has_error && !file?.has_error) {
+      reader = earlyReader;
+    }
     try {
       let fileRead = await readFileForIndexing({
         url,

@@ -891,12 +891,12 @@ module(basename(import.meta.filename), function (hooks) {
     test('files are read ahead of their visits, whose cost has only the wait', async function (assert) {
       await giveWorkerTheVolume();
       let readMs = 200;
-      let reading = 0;
-      let mostReading = 0;
+      let started = 0;
+      let startedBeforeFirstEnded: number | undefined;
       onDiskRead = async () => {
-        mostReading = Math.max(mostReading, ++reading);
+        started++;
         await new Promise((resolve) => setTimeout(resolve, readMs));
-        reading--;
+        startedBeforeFirstEnded ??= started;
       };
       let files = await copyMango(20);
       let rows = await checkRowsOf(...files);
@@ -905,7 +905,7 @@ module(basename(import.meta.filename), function (hooks) {
         [...files].sort(),
         'every file is checked',
       );
-      assert.strictEqual(mostReading, 12);
+      assert.strictEqual(startedBeforeFirstEnded, 12);
       let visits = rows.flatMap(({ node_visit }) => node_visit ?? []);
       let sum = (key: 'fileReadMs' | 'readWaitMs') =>
         visits.reduce((sum, visit) => sum + visit[key], 0);
@@ -955,6 +955,53 @@ module(basename(import.meta.filename), function (hooks) {
       assert.true(rows.every(({ node_visit }) => node_visit!.diskReadMs! >= 0));
       assert.strictEqual(started, 70, 'each file is read once');
       assert.strictEqual(startedBeforeRecording, 62);
+    });
+
+    test('a file with an error row is read again after its batch begins', async function (assert) {
+      await giveWorkerTheVolume();
+      let files = await copyMango(70);
+      let edited = files[50];
+      let reads = 0;
+      onDiskRead = async () => {
+        reads++;
+      };
+      let moduleReads = 0;
+      onFetch = async (url) => {
+        // The second is made while the first batch is compared.
+        if (url !== `${testRealm}person.gts` || ++moduleReads !== 2) {
+          return;
+        }
+        let deadline = Date.now() + 5_000;
+        while (reads < 62 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        // An edit that breaks the card, and the rows its index pass writes.
+        let source = join(realmPath, 'gone.json');
+        let { mtime } = statSync(source);
+        let path = join(realmPath, 'mango-50.json');
+        copyFileSync(source, path);
+        utimesSync(path, mtime, mtime);
+        await dbAdapter.execute(`delete from boxel_index where url = $1`, {
+          bind: [edited],
+        });
+        await dbAdapter.execute(
+          `insert into boxel_index
+           select (jsonb_populate_record(
+                    null::boxel_index,
+                    replace(to_jsonb(b)::text, 'gone', 'mango-50')::jsonb)).*
+             from boxel_index b where b.url = $1`,
+          { bind: [`${testRealm}gone.json`] },
+        );
+      };
+      let rows = await checkRowsOf(...files);
+      let row = rows.find(({ url }) => url === edited)!;
+      assert.deepEqual(
+        [row.verdict, row.reason],
+        ['match', null],
+        JSON.stringify(row.differences),
+      );
+      assert.strictEqual(reads, 71, 'no other file is read twice');
     });
 
     test('a module edited since it was indexed supersedes the rows that differ for it', async function (assert) {

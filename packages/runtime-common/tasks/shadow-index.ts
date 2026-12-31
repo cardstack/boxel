@@ -13,7 +13,6 @@ import {
   type DBAdapter,
   type Expression,
   type JobInfo,
-  type Reader,
 } from '../index.ts';
 import type { ResolvedCodeRef } from '../code-ref.ts';
 import {
@@ -514,25 +513,30 @@ async function checkAndRecordRows(
       ),
   };
   let chunks = chunksOf(urls, CHECK_CHUNK_SIZE);
-  let nextReader: Promise<Reader> | undefined;
+  let nextReaders:
+    | Promise<Pick<RowCheckContext, 'reader' | 'earlyReader'>>
+    | undefined;
   for (let [i, chunk] of chunks.entries()) {
     if (!beforeEach()) {
       break;
     }
     let startedAt = Date.now();
-    let reader = await (nextReader ?? makeReader());
-    nextReader = undefined;
+    let readers = await (nextReaders ?? { reader: await makeReader() });
+    nextReaders = undefined;
     let { checks, failed } = await checkRows(chunk, {
       ...context,
-      reader,
+      ...readers,
       // The next chunk's first files are read while this one's rows are
       // compared, so that its first visit doesn't wait for a whole read.
       onFilesRead() {
         let next = chunks[i + 1];
         if (next) {
-          nextReader = makeReader().then((made) => startReading(next, made));
+          nextReaders = makeReader().then(async (reader) => ({
+            reader,
+            earlyReader: await startReading(next, { ...context, reader }),
+          }));
           // The next chunk hears of it.
-          nextReader.catch(() => {});
+          nextReaders.catch(() => {});
         }
       },
     });

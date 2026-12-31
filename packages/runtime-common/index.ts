@@ -1211,12 +1211,13 @@ export interface NodeIndexVisitTimings {
   // other files' reads meanwhile, such as parsing them. So over a pass, the
   // work of reading is counted, though it can be in another file's row.
   readWaitMs: number;
-  // The whole read stage, waited for or not: the file's bytes and parsing its
-  // JSON. It can be more than `totalMs`.
+  // The read stage, waited for or not: the file's bytes and parsing its JSON. It
+  // can be more than `totalMs`. For a file whose bytes were read before its
+  // batch began, it has only what was left of that read, and can be less than
+  // `diskReadMs`.
   fileReadMs: number;
-  // The part of `fileReadMs` that read the file from the volume its realm's
-  // files sit on: opening it, its stats and its bytes. Absent when the file
-  // came over HTTP.
+  // Reading the file from the volume its realm's files sit on: opening it, its
+  // stats and its bytes. Absent when the file came over HTTP.
   diskReadMs?: number;
   // Looking up definitions and the modules behind them. One read ahead is in it
   // only for as long as the visit waited for it.
