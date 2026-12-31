@@ -1040,6 +1040,56 @@ module('Acceptance | prerender | meta', function (hooks) {
     );
   });
 
+  // A card that another one links to is loaded from its index row, which can
+  // hold values that its file no longer has.
+  test('a card an earlier render loaded is indexed as its file has it', async function (assert) {
+    let url = `${testRealmURL}Person/hassan.json`;
+    let source = JSON.stringify({
+      data: {
+        relationships: { friend: { links: { self: './second' } } },
+        meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+      },
+    });
+    let metaOf = async (
+      card: string,
+      renderOptions: RenderRouteOptions,
+      nonce: number,
+    ): Promise<PrerenderMeta> => {
+      (globalThis as any).__boxelCardRenderData = {
+        url,
+        source,
+        realmURL: testRealmURL,
+        lastModified: Date.parse('2026-01-02T03:04:05Z'),
+      };
+      await visit(
+        customRenderPath(card, { ...renderOptions, cardRender: true }, nonce) +
+          '/meta',
+      );
+      let { value } = await capturePrerenderResult('textContent');
+      return JSON.parse(value);
+    };
+
+    let fresh = await metaOf(url, { clearCache: true }, 1);
+    let jade = await metaOf(
+      `${testRealmURL}Person/jade.json`,
+      { clearCache: true },
+      2,
+    );
+    assert.strictEqual(
+      jade.searchDoc?.friend?.name,
+      'Hassan',
+      'the earlier render loads the card from its row',
+    );
+    let loaded = await metaOf(url, {}, 3);
+
+    assert.strictEqual(loaded.diagnostics?.cardSourceFrom, 'stash');
+    assert.strictEqual(loaded.searchDoc?.name, undefined);
+    assert.strictEqual(loaded.searchDoc?.pets, null);
+    assert.strictEqual(loaded.searchDoc?.friend?.name, 'second');
+    assert.deepEqual(loaded.searchDoc, fresh.searchDoc);
+    assert.deepEqual(loaded.serialized, fresh.serialized);
+  });
+
   test('a stash naming a different card is ignored and the render fetches', async function (assert) {
     let url = `${testRealmURL}Person/hassan.json`;
     // A prerender tab serves many cards. A stash left over from another card's

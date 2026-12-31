@@ -307,12 +307,16 @@ type DependencyTrackingOptions = {
 type HydrateTimingOptions = {
   hydrateFieldsMs?: Record<string, number>;
 };
+// See `DeserializeOpts.fromFile`.
+type FromFileOptions = { fromFile?: true };
 type TrackedCreateOptions = CreateOptions &
   DependencyTrackingOptions &
-  HydrateTimingOptions;
+  HydrateTimingOptions &
+  FromFileOptions;
 type TrackedAddOptions = AddOptions &
   DependencyTrackingOptions &
-  HydrateTimingOptions & { clientRequestId?: string };
+  HydrateTimingOptions &
+  FromFileOptions & { clientRequestId?: string };
 
 // How many times a search the realm-server shed (a 429 from its search
 // admission gate) is retried before the shed surfaces as an error. Three
@@ -1216,6 +1220,7 @@ export default class StoreService extends Service implements StoreInterface {
         opts?.relativeTo,
         opts?.dependencyTrackingContext,
         opts?.hydrateFieldsMs,
+        opts?.fromFile,
       );
     } else {
       instance = instanceOrDoc;
@@ -2801,6 +2806,7 @@ export default class StoreService extends Service implements StoreInterface {
     relativeTo?: RealmResourceIdentifier | URL | undefined,
     dependencyTrackingContext?: RuntimeDependencyTrackingContext,
     hydrateFieldsMs?: Record<string, number>,
+    fromFile?: true,
   ): Promise<T> {
     let api = await this.cardService.getAPI();
     let shouldStubTimers =
@@ -2810,6 +2816,7 @@ export default class StoreService extends Service implements StoreInterface {
         store: this.store,
         dependencyTrackingContext,
         ...(hydrateFieldsMs ? { hydrateFieldsMs } : {}),
+        ...(fromFile ? { fromFile } : {}),
       })) as T;
     // Time the deserialize and report it (no-op when telemetry is disabled).
     let telemetry = this.#clientTelemetry();

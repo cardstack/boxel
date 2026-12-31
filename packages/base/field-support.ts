@@ -477,18 +477,34 @@ export function getFieldOverrides<T extends BaseDef>(
   return overrides;
 }
 
+// Drops the types an instance's data gave its fields.
+export function clearFieldOverrides(instance: BaseDef) {
+  fieldOverrides.get(instance)?.clear();
+  renderFieldsCache.delete(instance);
+}
+
+// Drops the values an instance holds for the named fields.
+export function clearFieldValues(instance: BaseDef, names: string[]) {
+  let values = getDataBucket(instance);
+  for (let name of names) {
+    values.delete(name);
+  }
+  renderFieldsCache.delete(instance);
+}
+
 // A render/indexing pass reads the same instances' field maps over and over —
 // per serialize, per searchDoc, per getDeps/findInstances recursion — and
 // `computeFields` walks the prototype chain and resolves every field on each
 // call. The result is determined by the prototype chain plus, for an instance,
 // its polymorphic field overrides and — under `usedLinksToFieldsOnly` — the set
 // of links it has (authored or set): a link joins the map as its data-bucket
-// entry appears. A read-only render only ever GROWS both, so their sizes are a
-// sound validity token: an unchanged token means an identical result. Gated to
-// the render context so the live app — where
-// instances mutate freely (same-size override swaps, field clears) — is never
-// served a memoized map. Keyed on the instance/class via a WeakMap so entries
-// fall away with their subjects; the token guards reuse across passes.
+// entry appears. A read-only render only ever GROWS both, except through
+// `clearFieldOverrides` and `clearFieldValues`, which drop the memoized maps, so
+// their sizes are a sound validity token: an unchanged token means an identical
+// result. Gated to the render context so the live app — where instances mutate
+// freely (same-size override swaps, field clears) — is never served a memoized
+// map. Keyed on the instance/class via a WeakMap so entries fall away with
+// their subjects; the token guards reuse across passes.
 const renderFieldsCache = new WeakMap<
   object,
   Map<

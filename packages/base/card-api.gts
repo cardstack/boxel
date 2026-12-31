@@ -186,6 +186,8 @@ import {
 import {
   assertScalar,
   beginComputePass,
+  clearFieldOverrides,
+  clearFieldValues,
   endComputePass,
   entangleWithCardTracking,
   getBrokenLinks,
@@ -5707,6 +5709,11 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       store.setCardNonTracked(resource.id, instance as CardDef);
     }
   }
+  // Only the document's own card is in the file, not a value or a link in it.
+  let isWholeCard = opts?.fromFile === true && doc.data === resource;
+  if (isWholeCard) {
+    clearFieldOverrides(instance);
+  }
   let deferred = new Deferred<BaseDef>();
   let nonNestedRelationships = Object.fromEntries(
     Object.entries(resource.relationships ?? {}).filter(
@@ -5957,7 +5964,7 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
           : undefined) ?? instance[relativeTo];
       let deserializedValue = await getDeserializedValue({
         card,
-        loadedValue: loadedValues.get(fieldName),
+        loadedValue: isWholeCard ? undefined : loadedValues.get(fieldName),
         fieldName,
         value,
         resource,
@@ -5998,6 +6005,23 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       instance[isSavedInstance] = false;
     }
     let deserialized = getDataBucket(instance);
+    if (isWholeCard) {
+      let inFile = new Set(values.map(([field]) => field?.name as string));
+      // The realm decides an `ownRealm` link, and a search a query field.
+      let leftOut = Object.entries(
+        getFields(instance, { includeComputeds: true }),
+      ).filter(
+        ([name, field]) =>
+          name !== 'id' &&
+          !inFile.has(name) &&
+          !field?.ownRealm &&
+          !field?.queryDefinition,
+      );
+      clearFieldValues(
+        instance,
+        leftOut.map(([name]) => name),
+      );
+    }
 
     for (let [field, value] of values) {
       if (!field) {
