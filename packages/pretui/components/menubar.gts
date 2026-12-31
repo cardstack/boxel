@@ -1067,7 +1067,12 @@ export class Menubar extends Component<MenubarSignature> {
             data-test-pretui-menubar-title={{i}}
           >
             {{#if row.icon}}
-              <row.icon class='pretui-menubar-icon' role='presentation' />
+              <row.icon
+                class='pretui-menubar-icon'
+                width='0.875rem'
+                height='0.875rem'
+                aria-hidden='true'
+              />
             {{/if}}
             <span class='pretui-menubar-label'>{{row.label}}</span>
             {{#if row.shortcut}}
@@ -1181,8 +1186,6 @@ export class Menubar extends Component<MenubarSignature> {
         }
         .pretui-menubar-icon {
           --icon-color: currentColor;
-          width: 14px;
-          height: 14px;
         }
         .pretui-menubar-kbd {
           font-family: var(--font-mono);

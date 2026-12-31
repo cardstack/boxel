@@ -64,7 +64,7 @@ Where Pretui improves on all of them:
 
 ## Theming
 
-Panel surface, text, border, and shadow come from the popover tokens; row highlights from `--hover`; the destructive tone from the theme's destructive ramp. Icons take the label's color. `description` and `meta` use `--muted-foreground`, and the panel's text color on the highlighted row. Check and submenu indicators are glyph-plus-position, not color alone, so state survives grayscale and the screenshot test. No fixed dimensions — the panel sizes to its widest row, with shortcuts at the end of the label's line, before any check mark or submenu arrow.
+Panel surface, text, border, and shadow come from the popover tokens; row highlights from `--hover`; the destructive tone from the theme's destructive ramp. Icons take the label's color. `description` and `meta` use `--muted-foreground`. Check and submenu indicators are glyph-plus-position, not color alone, so state survives grayscale and the screenshot test. No fixed dimensions — the panel sizes to its widest row, with shortcuts at the end of the label's line, before any check mark or submenu arrow.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

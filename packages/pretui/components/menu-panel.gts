@@ -404,7 +404,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menulabel {
           flex: 1;
           min-width: 0;
-          overflow-wrap: break-word;
+          overflow-wrap: anywhere;
         }
         .pretui-menumeta {
           flex: none;
@@ -429,17 +429,13 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menuitem[data-active='true'] .pretui-menukbd {
           color: inherit;
         }
-        .pretui-menuitem[data-active='true']
-          :is(.pretui-menumeta, .pretui-menudesc) {
-          color: var(--popover-foreground);
-        }
 
         /* The checkmark is drawn, not typed: a glyph inherits whatever the
            reader's emoji font does to it and ignores currentColor. */
         .pretui-menucheck {
           position: relative;
           grid-column: end;
-          --_mark-size: 15px;
+          --_mark-size: 0.9375rem;
           width: var(--_mark-size);
           height: var(--_mark-size);
           margin-block-start: calc((1lh - var(--_mark-size)) / 2);
@@ -448,10 +444,10 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menuitem[data-check='on'] .pretui-menucheck::after {
           content: '';
           position: absolute;
-          inset-block-start: 2px;
-          inset-inline-start: 4px;
-          width: 5px;
-          height: 9px;
+          inset-block-start: 0.125rem;
+          inset-inline-start: 0.25rem;
+          width: 0.3125rem;
+          height: 0.5625rem;
           border: solid currentColor;
           border-width: 0 1.75px 1.75px 0;
           transform: rotate(43deg);
@@ -461,9 +457,9 @@ export class MenuPanel extends Component<MenuPanelSignature> {
              aria-checked='mixed' carrying it to assistive tech */
           content: '';
           position: absolute;
-          inset-block-start: 6px;
-          inset-inline-start: 2px;
-          width: 9px;
+          inset-block-start: 0.375rem;
+          inset-inline-start: 0.125rem;
+          width: 0.5625rem;
           height: 1.75px;
           background: currentColor;
           border-radius: 1px;
@@ -471,7 +467,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menuchevron {
           position: relative;
           grid-column: end;
-          --_mark-size: 10px;
+          --_mark-size: 0.625rem;
           width: var(--_mark-size);
           height: var(--_mark-size);
           margin-block-start: calc((1lh - var(--_mark-size)) / 2);
@@ -480,10 +476,10 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menuchevron::after {
           content: '';
           position: absolute;
-          inset-block-start: 2px;
-          inset-inline-start: 2px;
-          width: 5px;
-          height: 5px;
+          inset-block-start: 0.125rem;
+          inset-inline-start: 0.125rem;
+          width: 0.3125rem;
+          height: 0.3125rem;
           border: solid currentColor;
           border-width: 1.5px 1.5px 0 0;
           transform: rotate(45deg);

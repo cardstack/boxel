@@ -83,7 +83,7 @@ export interface MenuNodeBase {
   label: string;
   /** shortcut spec — `'Mod+B'`, `'Shift+Alt+D'`, or a literal `'⌘B'`.
    * `Mod` is ⌘ on Apple platforms and Ctrl everywhere else, so one token
-   * renders both: the platform mapping lives here, not in every caller. */
+   * renders both. `./shortcut` does the mapping, so callers never do. */
   kbd?: string;
   /** drawn before the label: an icon component, or an icon-registry name.
    * The menu sets its size and color and hides it from assistive tech. Not

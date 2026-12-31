@@ -19,7 +19,7 @@ If you want a monospace pill for a machine-readable value that is not a shortcut
 
 **Platform detection is defensive.** `detectShortcutPlatform` prefers `navigator.userAgentData.platform`, falls back to `navigator.platform` and then the user-agent string, and answers `other` when there is no `navigator` at all — because this module is evaluated by the indexer as well as the browser.
 
-`formatShortcut` and `ariaKeyShortcuts` are exported beside the component, so a caller that needs the string rather than the element (a `title`, a tooltip, a plain-text export) gets it from the same logic.
+`formatShortcut` and `ariaKeyShortcuts` are exported from `internal/shortcut`, so a caller that needs the string rather than the element (a `title`, a tooltip, a plain-text export) gets it from the same logic.
 
 ## Prior art
 
