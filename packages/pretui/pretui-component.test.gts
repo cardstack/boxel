@@ -134,7 +134,6 @@ module('Pretui | PretUISpec', function (hooks) {
       'Label',
       'CopyButton',
       'Stepper',
-      'InputGroup',
       'EmailInput',
       'PhoneInput',
       'NumberInput',
