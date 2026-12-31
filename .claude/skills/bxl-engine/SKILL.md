@@ -908,8 +908,9 @@ to call them.
 - `js_eq` is `===`, which converts nothing, so it is the exception to the rule
   above. jq's `==` agrees with it except on bigints, no two of which `==` finds
   equal, and on two objects, which JavaScript compares by identity and `js_eq`
-  refuses. The translator uses it only where neither side can be an object,
-  and `==` where one side is a literal.
+  refuses. An object, a list or a date against anything else is `false`. The
+  translator uses it only where one side can never be an object, and `==` where
+  one side is a literal.
 - `js_spread` gives the list a `for…of` goes through. jq's `v[]` fails on a
   string and goes through an object's values, where JavaScript goes through a
   string's characters and refuses an object. It charges the allocation limit

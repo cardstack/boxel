@@ -1593,6 +1593,65 @@ const translates: Record<string, Translates> = {
       },
     ],
   },
+  '=== where one side is always text, a number or a boolean': {
+    source: `function() {
+      return [
+        String(this.name) === this.a,
+        this.a !== this.n * 2,
+        this.a === !this.off,
+        this.a === (this.off ? 'on' : 0),
+        [this.a] === String(this.a),
+        new Date(this.at ?? 0) === String(this.a),
+        this.xs?.[0] === String(this.a),
+        this.xs?.find((x) => x) === String(this.a),
+        this.a?.length === Number(this.n),
+        (this.off ? null : this.a) === String(this.a),
+        this.name?.trim() === [this.a],
+      ];
+    }`,
+    bxl: '[js_eq(js_string(.name); .a), (js_eq(.a; js_mul(.n; 2)) | not), js_eq(.a; (js_truthy(.off) | not)), js_eq(.a; if js_truthy(.off) then "on" else 0 end), js_eq([.a]; js_string(.a)), js_eq(js_date(if .at == null then 0 else .at end); js_string(.a)), js_eq(js_index(.xs; 0); js_string(.a)), js_eq(if .xs == null then null else first((.xs[] as $x | if js_truthy($x) then $x else empty end), null) end; js_string(.a)), js_eq(js_length(.a); js_number(.n)), js_eq(if js_truthy(.off) then null else .a end; js_string(.a)), js_eq(js_trim(.name); [.a])]',
+    inputs: [
+      { name: 'x', a: 'x', n: 1, off: false, at: 0, xs: ['x'] },
+      { name: null, a: null, n: null, off: true, at: null, xs: null },
+      { name: 'null', a: 4, n: 2, off: true, xs: [null, 4] },
+      { name: 'true', a: true, n: 1, off: null, xs: [] },
+      { name: '', a: 0, n: 0, off: 1, xs: ['0'] },
+      { name: 'x', a: 'on', n: 2, off: true, xs: [[], 'on'] },
+      { name: '[object Object]', a: {}, n: 0, off: '', xs: [{}] },
+      { name: 'x', a: ['x'], n: 1, off: false, xs: [['x']] },
+      {
+        name: '2026-12-31T00:00:00.000Z',
+        a: new Date('2026-12-31'),
+        n: Date.UTC(2026, 11, 31) / 2,
+        off: false,
+        xs: [new Date('2026-12-31')],
+      },
+      { name: 'x', a: 10n, n: 5, off: false, xs: [10n] },
+      { name: 'x', n: 1, off: false },
+    ],
+  },
+  'a switch where one side is always text or a number': {
+    source: `function() {
+      switch (this.a) {
+        case String(this.name): return 'name';
+        case this.n * 2: return 'double';
+      }
+      switch (String(this.name)) {
+        case this.b: return 'b';
+        case this.xs?.[0]: return 'first';
+        default: return 'other';
+      }
+    }`,
+    bxl: 'if js_eq(.a; js_string(.name)) then "name" else if js_eq(.a; js_mul(.n; 2)) then "double" else (js_string(.name)) as $value | if js_eq($value; .b) then "b" else if js_eq($value; js_index(.xs; 0)) then "first" else "other" end end end end',
+    inputs: [
+      { a: 'x', name: 'x', n: 1 },
+      { a: 4, name: 'x', n: 2 },
+      { a: ['x'], name: 'x', n: 1, b: 'x' },
+      { a: { x: 1 }, name: 'x', n: 1, b: ['x'], xs: ['x'] },
+      { a: new Date(4), name: 'null', n: 2, b: null, xs: [null] },
+      { name: 'y', n: 1, xs: [] },
+    ],
+  },
   '=== between the results of string methods': {
     source: `function() {
       return [
@@ -3141,6 +3200,58 @@ const translatesConstants: Record<
       { k: 'gone', j: 'a', n: 0 },
     ],
   },
+  "a constant list searched for an item whose property is a field's value": {
+    modules: {
+      card: `const KINDS = [{ value: 'a', rank: 1, on: true, label: 'Alpha' }, { value: '5', rank: 5, on: false, label: 'Five' }];
+        const labelOf = (kind) => KINDS.find((k) => k.value === kind)?.label;`,
+    },
+    source: `function () {
+      return [
+        KINDS.find((k) => k.value === this.kind)?.label ?? '',
+        KINDS.find(({ rank }) => this.kind === rank)?.label ?? '',
+        KINDS.filter((k) => k.on !== this.kind).map((k) => k.label),
+        KINDS.some((k) => k.value === this.link?.kind),
+        KINDS.every((k) => k.value !== this.kinds?.[0]),
+        this.kinds?.filter((kind) => kind === KINDS[1].value).length,
+        labelOf(this.kind) ?? '-',
+      ];
+    }`,
+    bxl: '[{"value": "a", "rank": 1, "on": true, "label": "Alpha"}, {"value": "5", "rank": 5, "on": false, "label": "Five"}] as $KINDS | [(((first(($KINDS[] as $k | if js_eq($k.value; .kind) then $k else empty end), null)).label) as $value | if $value == null then "" else $value end), (((first(($KINDS[] as $item | if $item.rank as $rank | js_eq(.kind; $rank) then $item else empty end), null)).label) as $value_2 | if $value_2 == null then "" else $value_2 end), [[$KINDS[] as $k_2 | if (js_eq($k_2.on; .kind) | not) then $k_2 else empty end][] as $k_3 | $k_3.label], any($KINDS[] as $k_4 | js_eq($k_4.value; .link.kind); .), all($KINDS[] as $k_5 | (js_eq($k_5.value; js_index(.kinds; 0)) | not); .), js_length(if .kinds == null then null else [.kinds[] as $kind | if ($kind == "5") then $kind else empty end] end), ((helper_labelOf(.kind)) as $value_3 | if $value_3 == null then "-" else $value_3 end)]',
+    helpers: {
+      helper_labelOf: {
+        from: 'card labelOf',
+        bxl: 'def helper_labelOf($kind): [{"value": "a", "rank": 1, "on": true, "label": "Alpha"}, {"value": "5", "rank": 5, "on": false, "label": "Five"}] as $KINDS | (first(($KINDS[] as $k | if js_eq($k.value; $kind) then $k else empty end), null)).label;',
+      },
+    },
+    inputs: [
+      { kind: 'a', link: { kind: '5' }, kinds: ['5', 'a', '5'] },
+      { kind: '5', link: { kind: null }, kinds: ['a'] },
+      { kind: 5, link: null, kinds: [5] },
+      { kind: true, link: {}, kinds: [] },
+      { kind: null, kinds: null },
+      { kind: { value: 'a' }, link: { kind: ['a'] }, kinds: [['5']] },
+      { kind: ['a'], kinds: [null, '5'] },
+      { kind: new Date(5), link: { kind: new Date(5) }, kinds: [new Date(5)] },
+      { kind: 5n },
+      {},
+    ],
+  },
+  'a constant that is not always text or a number, against one that is': {
+    modules: {
+      card: "const ROWS = [{ k: 'a' }, { k: null }, { k: ['a'] }, {}]; const NOTES = { a: null, b: 'b' };",
+    },
+    source: `function () {
+      return [ROWS.filter((row) => row.k === String(this.a)).length, NOTES[this.a] === String(this.b)];
+    }`,
+    bxl: '[{"k": "a"}, {"k": null}, {"k": ["a"]}, {}] as $ROWS | {"a": null, "b": "b"} as $NOTES | [js_length([$ROWS[] as $row | if js_eq($row.k; js_string(.a)) then $row else empty end]), js_eq(js_index($NOTES; .a); js_string(.b))]',
+    inputs: [
+      { a: 'a', b: null },
+      { a: null, b: 'b' },
+      { a: 'b', b: 'b' },
+      { a: 'gone', b: 'null' },
+      { b: 'undefined' },
+    ],
+  },
   'constants searched, sorted and flattened, and lists sorted by a lookup': {
     modules: {
       card: `const RANK = { high: 1, low: 2 }; const ORDER = ['b', 'a']; const GROUPS = [['x', 'y'], ['z']];
@@ -3871,6 +3982,25 @@ const rejectsHelpers: Record<
       [
         'try-catch',
         "try { return 'Type ' + (TYPES[this.k].label ?? '-'); } catch (e) { return 'None'; }",
+      ],
+    ],
+  },
+  'a constant that may be null or missing compared with a value that may be': {
+    modules: {
+      card: "const RANK = { a: 1 }; const ROWS = [{ k: 'a' }, { k: null }]; const PART = [{ k: 'a' }, {}]; const MIX = [{ k: 'a' }, { k: ['a'] }];",
+    },
+    source: `function () {
+      return [RANK[this.k] === this.n, ROWS.some((row) => row.k === this.k), PART.some((row) => row.k === this.k),
+        MIX.some((row) => row.k === this.k), ROWS.find((row) => row.k === 'a')?.k === this.k];
+    }`,
+    reasons: [
+      ['equality-without-literal', 'RANK[this.k] === this.n'],
+      ['equality-without-literal', 'row.k === this.k'],
+      ['equality-without-literal', 'row.k === this.k'],
+      ['equality-without-literal', 'row.k === this.k'],
+      [
+        'equality-without-literal',
+        "ROWS.find((row) => row.k === 'a')?.k === this.k",
       ],
     ],
   },
@@ -5924,31 +6054,34 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['callback-reference', 'this.byName'],
     ],
   },
-  'a comparison where one side may be an object, or null rather than undefined':
+  'a comparison where both sides may be objects, or null in one and undefined in the other':
     {
       source:
-        'function() { return [this.a + 1 === this.b, [this.a] === [this.a], (this.a ? this.a + 1 : null) === this.xs?.join(), this.xs[0] === String(this.a)]; }',
+        'function() { return [this.a === this.b, [this.a] === [this.a], (this.a ? this.a + 1 : null) === this.xs?.join(), this.xs?.[0] === this.s?.trim(), (this.a ? "a" : null) === this.b]; }',
       reasons: [
-        ['equality-without-literal', 'this.a + 1 === this.b'],
+        ['equality-without-literal', 'this.a === this.b'],
         ['equality-without-literal', '[this.a] === [this.a]'],
         [
           'equality-without-literal',
           '(this.a ? this.a + 1 : null) === this.xs?.join()',
         ],
-        ['equality-without-literal', 'this.xs[0] === String(this.a)'],
+        ['equality-without-literal', 'this.xs?.[0] === this.s?.trim()'],
+        ['equality-without-literal', '(this.a ? "a" : null) === this.b'],
       ],
     },
-  'a switch over null, or over a value that may be an object': {
-    source:
-      'function() { switch (null) { case this.a: return 1; case 1: return 2; } switch (undefined) { case helper(): return 3; } switch (this.a) { case this.b + 1: return 4; } }',
-    reasons: [
-      ['strict-nullish-equality', 'this.a'],
-      ['strict-nullish-equality', '1'],
-      ['helper-call', 'helper()'],
-      ['strict-nullish-equality', 'helper()'],
-      ['equality-without-literal', 'this.b + 1'],
-    ],
-  },
+  'a switch over null, or over a value that may be an object or null, as its case may':
+    {
+      source:
+        'function() { switch (null) { case this.a: return 1; case 1: return 2; } switch (undefined) { case helper(): return 3; } switch (this.a) { case this.b: return 4; case this.s?.trim(): return 5; } }',
+      reasons: [
+        ['strict-nullish-equality', 'this.a'],
+        ['strict-nullish-equality', '1'],
+        ['helper-call', 'helper()'],
+        ['strict-nullish-equality', 'helper()'],
+        ['equality-without-literal', 'this.b'],
+        ['equality-without-literal', 'this.s?.trim()'],
+      ],
+    },
   'a try with a read that is null in BXL and goes on to another value': {
     source: `function() {
       if (this.k === 1) { try { return 'Hi ' + this.a.b; } catch { return 'x'; } }
@@ -6155,21 +6288,18 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
   },
   '=== with a slice, a split or a length, which may be a list or an object': {
     source:
-      'function() { return [this.a?.slice(1) === String(this.b), this.a?.split(1) === String(this.b), this.a?.length === Number(this.b)]; }',
+      'function() { return [this.a?.slice(1) === this.b, this.a?.split(1) === this.b, this.a?.length === this.b]; }',
     reasons: [
-      ['equality-without-literal', 'this.a?.slice(1) === String(this.b)'],
-      ['equality-without-literal', 'this.a?.split(1) === String(this.b)'],
-      ['equality-without-literal', 'this.a?.length === Number(this.b)'],
+      ['equality-without-literal', 'this.a?.slice(1) === this.b'],
+      ['equality-without-literal', 'this.a?.split(1) === this.b'],
+      ['equality-without-literal', 'this.a?.length === this.b'],
     ],
   },
   '=== with what find gives, or a list the body builds': {
     source:
-      'function() { return [this.a?.find((x) => x.ok) === String(this.b), [...(this.a ?? [])] === this.a?.flat()]; }',
+      'function() { return [this.a?.find((x) => x.ok) === this.b, [...(this.a ?? [])] === this.a?.flat()]; }',
     reasons: [
-      [
-        'equality-without-literal',
-        'this.a?.find((x) => x.ok) === String(this.b)',
-      ],
+      ['equality-without-literal', 'this.a?.find((x) => x.ok) === this.b'],
       ['equality-without-literal', '[...(this.a ?? [])] === this.a?.flat()'],
     ],
   },
