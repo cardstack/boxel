@@ -103,7 +103,9 @@ export default class FileChooser extends Component<Signature> {
   private dropZoneDragDepth = 0;
 
   private get knownRealms(): FileChooserRealm[] {
-    return Object.entries(this.realm.allRealmsInfo).map((entry) => ({
+    return Object.entries(
+      this.realm.allRealmsInfoWith(this.args.initialRealmURL),
+    ).map((entry) => ({
       id: ri(entry[0]),
       info: entry[1].info,
     }));

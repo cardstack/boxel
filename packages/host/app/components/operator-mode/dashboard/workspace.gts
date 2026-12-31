@@ -118,6 +118,7 @@ export default class Workspace extends Component<Signature> {
         class={{cn
           'workspace'
           (concat 'is-' @variant)
+          is-legacy=this.workspace.isLegacyPublished
           is-open=this.isHostDropdownOpen
           is-selected=this.showSelectionRing
         }}
@@ -368,36 +369,38 @@ export default class Workspace extends Component<Signature> {
           </ItemContainer>
         {{/if}}
 
-        <div
-          class={{cn 'favorite-btn' is-favorited=this.workspace.isFavorited}}
-        >
-          {{! The star's fill already shows the state, so it takes no
+        {{#unless this.workspace.isLegacyPublished}}
+          <div
+            class={{cn 'favorite-btn' is-favorited=this.workspace.isFavorited}}
+          >
+            {{! The star's fill already shows the state, so it takes no
               pressed tint, which would show as a gray square on the chip.
               Its tip opens into the workspace, away from the edge the star
               sits on: right from a tile's top-left corner, left from a row's
               right end. Centered, or opened the other way, it would run
               past the workspace. }}
-          <IconButton
-            @label='Favorite'
-            @appearance='plain'
-            @pressed={{this.workspace.isFavorited}}
-            @pressedTint={{false}}
-            @tooltip={{if
-              this.workspace.isFavorited
-              'Remove from Favorites'
-              'Add to Favorites'
-            }}
-            @tooltipSide={{if (eq @variant 'row') 'left' 'right'}}
-            {{on 'click' this.workspace.toggleFavorite}}
-            data-test-workspace-favorite-btn={{@realmIdentifier}}
-          >
-            {{#if this.workspace.isFavorited}}
-              <StarFilled class='control-icon' width='16' height='16' />
-            {{else}}
-              <Star class='control-icon' width='16' height='16' />
-            {{/if}}
-          </IconButton>
-        </div>
+            <IconButton
+              @label='Favorite'
+              @appearance='plain'
+              @pressed={{this.workspace.isFavorited}}
+              @pressedTint={{false}}
+              @tooltip={{if
+                this.workspace.isFavorited
+                'Remove from Favorites'
+                'Add to Favorites'
+              }}
+              @tooltipSide={{if (eq @variant 'row') 'left' 'right'}}
+              {{on 'click' this.workspace.toggleFavorite}}
+              data-test-workspace-favorite-btn={{@realmIdentifier}}
+            >
+              {{#if this.workspace.isFavorited}}
+                <StarFilled class='control-icon' width='16' height='16' />
+              {{else}}
+                <Star class='control-icon' width='16' height='16' />
+              {{/if}}
+            </IconButton>
+          </div>
+        {{/unless}}
         <div class='menu-btn'>
           <PretMenu
             @items={{this.workspace.menuItems}}
@@ -510,21 +513,36 @@ export default class Workspace extends Component<Signature> {
               >{{this.workspace.name}}</span>
             {{/if}}
             {{! Hidden, as the button reads the chip and the time in its
-                description. }}
-            <Chip
-              @hue={{this.visibilityHue}}
-              class='visibility-chip'
-              aria-hidden='true'
-              data-test-workspace-visibility
-            >
-              <span
-                data-test-workspace-visibility-word
-              >{{this.workspace.visibility}}</span>
-              <span
-                id={{this.visibilityDescriptionId}}
-                class='boxel-sr-only'
-              >{{this.workspace.visibilityLabel}}</span>
-            </Chip>
+                description. A published copy is always public, so its tag
+                stands in for who can see it. }}
+            {{#if this.workspace.isLegacyPublished}}
+              <Chip
+                @hue='var(--boxel-lime)'
+                class='legacy-chip'
+                aria-hidden='true'
+                data-test-workspace-legacy-published
+              >
+                <span
+                  id={{this.visibilityDescriptionId}}
+                  class='legacy-chip-label'
+                >Legacy published workspace</span>
+              </Chip>
+            {{else}}
+              <Chip
+                @hue={{this.visibilityHue}}
+                class='visibility-chip'
+                aria-hidden='true'
+                data-test-workspace-visibility
+              >
+                <span
+                  data-test-workspace-visibility-word
+                >{{this.workspace.visibility}}</span>
+                <span
+                  id={{this.visibilityDescriptionId}}
+                  class='boxel-sr-only'
+                >{{this.workspace.visibilityLabel}}</span>
+              </Chip>
+            {{/if}}
             {{#if this.showsUpdatedTime}}
               <span
                 class='updated'
@@ -765,6 +783,14 @@ export default class Workspace extends Component<Signature> {
       .visibility-chip {
         flex: none;
         text-transform: capitalize;
+      }
+      .legacy-chip {
+        max-width: 100%;
+      }
+      .legacy-chip-label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       /* Desk. */
@@ -1235,6 +1261,22 @@ export default class Workspace extends Component<Signature> {
         opacity: 0;
         transition: opacity var(--boxel-transition);
       }
+      /* With no star, the globe sits beside the menu. The tag runs on under
+         the controls, where another row shows its time, so it reads whole in
+         the narrowest row. */
+      .workspace.is-row.is-legacy {
+        --_workspace-controls: 2;
+      }
+      .is-row.is-legacy .host-menu {
+        right: calc(
+          var(--_workspace-control-inset) + var(--_workspace-control-step)
+        );
+      }
+      .is-row .legacy-chip {
+        max-width: calc(
+          100% + var(--_workspace-controls) * var(--_workspace-control-step)
+        );
+      }
       .is-row .host-trigger {
         justify-content: center;
         padding: 0;
@@ -1368,7 +1410,11 @@ export default class Workspace extends Component<Signature> {
   }
 
   private get showsUpdatedTime() {
-    return this.args.variant === 'row' && !!this.workspace.updatedAtLabel;
+    return (
+      this.args.variant === 'row' &&
+      !this.workspace.isLegacyPublished &&
+      !!this.workspace.updatedAtLabel
+    );
   }
 
   // What the workspace's button says after its name. The chip and the row's

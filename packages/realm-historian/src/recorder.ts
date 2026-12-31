@@ -104,8 +104,8 @@
 // over the realm's shard, and reads the realm's events again from its
 // cursor. A lost lease or a failed query ends the task through `onFatal`.
 //
-// Background work on the realm, such as a reconcile pass or maintenance,
-// runs in the same queue as the events (`runBackground`), so it never runs
+// Background work on the realm, such as a reconcile pass, runs in the same
+// queue as the events (`runBackground`), so it never runs
 // between a commit and its cursor update, and never while the realm has
 // events in hand: a job asked for while the realm has events captured, being
 // handled or queued is skipped at once, and one that reaches the front of
@@ -117,12 +117,16 @@
 // since a full queue holds up every realm the task records; either way the
 // job counts as not having run. A job in the queue is skipped the same way
 // while a sweep is under way: the sweep's objects are loose and no revision
-// reaches them until it commits, so maintenance would prune them. An initial
-// snapshot's walk writes its objects to a pack instead (`pack-writer.ts`),
-// which goes into the repo just before HEAD moves to the snapshot. A job can
+// reaches them until it commits. An initial snapshot's walk writes its
+// objects to a pack instead (`pack-writer.ts`), which goes into the repo just
+// before HEAD moves to the snapshot. A job can
 // run outside the queue instead (`BackgroundJob.outsideQueue`): it runs
 // whether or not the realm has events in hand, and reaches the queue only
-// through a sweep it asks for.
+// through a sweep it asks for. A job that removes objects, such as
+// maintenance (`BackgroundJob.removesObjects`), waits in the queue as any
+// job does, so it starts only once the realm is loaded and holds nothing
+// uncommitted, and is skipped on a stalled realm. It then runs outside the
+// queue, so the realm records on through a repack.
 
 import { performance } from 'node:perf_hooks';
 import {
@@ -139,8 +143,10 @@ import {
   type Querier,
 } from '@cardstack/runtime-common';
 import {
+  beginObjectRemoval,
   BLOB_MODE,
   ObjectStore,
+  type ObjectRemoval,
   TREE_MODE,
   type Identity,
 } from './git-objects.ts';
@@ -252,6 +258,9 @@ export interface BackgroundContext {
   gitDir: string;
   head: string | undefined;
   signal: AbortSignal;
+  // For a job that removes objects (`BackgroundJob.removesObjects`), the
+  // only way it may remove a loose object.
+  removal?: ObjectRemoval;
   // Walks the realm directory, and leaves the differences it finds to be
   // recorded once the clock has passed the walk. Resolves once the walk has
   // ended, or at once when the realm has a sweep under way already. Only a
@@ -287,6 +296,14 @@ export interface BackgroundJob {
   // reads, or asks for a sweep. Its signal fires only when the recorder
   // stops.
   outsideQueue?: boolean;
+  // Whether the job may remove loose objects that HEAD doesn't reach, as
+  // maintenance does. It waits in the queue as any job does, so it starts
+  // only once the realm is loaded and holds nothing uncommitted. It then
+  // runs outside the queue, so the realm records on while it runs, and
+  // removes objects only through its context's `removal`, which keeps every
+  // object a revision written meanwhile uses. Its signal fires only when the
+  // recorder stops.
+  removesObjects?: boolean;
   run(context: BackgroundContext): Promise<void>;
 }
 
@@ -697,6 +714,23 @@ export class Recorder implements ManagedRecorder {
       work.resolve('skipped');
       return;
     }
+    if (work.job.removesObjects) {
+      // Begun once the realm is loaded and holds nothing uncommitted, so
+      // every object a later revision uses is reachable from HEAD now or
+      // written from now on, which the removal leaves alone. The job then
+      // runs outside the queue, so the realm records on while it runs.
+      let removal: ObjectRemoval;
+      try {
+        removal = beginObjectRemoval(this.#gitDir);
+      } catch (error) {
+        work.reject(error);
+        return;
+      }
+      this.#runOutsideQueue(work.job, removal)
+        .finally(() => removal.end())
+        .then(work.resolve, work.reject);
+      return;
+    }
     let abort = new AbortController();
     this.#backgroundAbort = abort;
     try {
@@ -736,19 +770,26 @@ export class Recorder implements ManagedRecorder {
 
   // Runs a job outside the queue. The recorder waits for it when it stops,
   // and for the stall its failure can make.
-  #runOutsideQueue(job: BackgroundJob): Promise<BackgroundOutcome> {
-    let outcome = this.#outsideJob(job);
+  #runOutsideQueue(
+    job: BackgroundJob,
+    removal?: ObjectRemoval,
+  ): Promise<BackgroundOutcome> {
+    let outcome = this.#outsideJob(job, removal);
     this.#track(outcome);
     return outcome;
   }
 
-  async #outsideJob(job: BackgroundJob): Promise<BackgroundOutcome> {
+  async #outsideJob(
+    job: BackgroundJob,
+    removal?: ObjectRemoval,
+  ): Promise<BackgroundOutcome> {
     let signal = this.#outsideAbort.signal;
     try {
       await job.run({
         gitDir: this.#gitDir,
         head: this.#head,
         signal,
+        removal,
         sweep: () => this.#sweepForJob(),
         recordUnattributed: () =>
           Promise.reject(

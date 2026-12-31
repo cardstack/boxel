@@ -58,6 +58,7 @@ function ensureRealmServerMockState(
       realmPermissions,
       publicReadableRealms: new Map<string, { name: string | null }>(),
       archivedRealms: new Map<string, { archivedAt: string }>(),
+      editablePublishedRealms: new Map<string, { sourceRealmURL: string }>(),
       realmsNamingPolicy: new Set<string>(),
       realmEventRooms: new Map<string, string>(),
       handler,
@@ -131,6 +132,22 @@ export function setRealmArchived(realmURL: string, archived: boolean) {
   } else {
     state.archivedRealms.delete(normalizedRealmURL);
   }
+}
+
+// Makes a realm a published copy of `sourceRealmURL` that the test user may
+// edit: `/_editable-published-realms` lists it, and `/_realm-auth` doesn't.
+export function setEditablePublishedRealm(
+  realmURL: string,
+  sourceRealmURL: string,
+) {
+  let network = getService('network') as NetworkService;
+  let state = ensureRealmServerMockState(network);
+  let url = ensureTrailingSlash(realmURL);
+  state.realmPermissions.delete(url);
+  state.publicReadableRealms.set(url, { name: null });
+  state.editablePublishedRealms.set(url, {
+    sourceRealmURL: ensureTrailingSlash(sourceRealmURL),
+  });
 }
 
 // Whether the sessions `_realm-auth` hands out for `realmURL` carry the

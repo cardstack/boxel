@@ -535,6 +535,48 @@ test('the boxel-mcp skill lists no runner call as having no tool when a tool rep
   }
 });
 
+// The runner's calls, read as text from the host's `METHOD_REACH` rather than
+// imported, so the package takes no dependency on the host (ADR 053 §1.2).
+function runnerCalls(): string[] {
+  let source = readFileSync(
+    resolve(import.meta.dirname, '../../host/app/lib/realm-runner/surfaces.ts'),
+    'utf8',
+  );
+  let start = source.indexOf('export const METHOD_REACH');
+  let body = source.slice(start, source.indexOf('\n};', start));
+  let calls = [...body.matchAll(/^\s+'?([\w.$]+)'?:\s*'/gm)].map((m) => m[1]!);
+  assert.ok(calls.length > 40, 'METHOD_REACH lists the runner calls');
+  return calls;
+}
+
+test('the boxel-mcp skill maps every runner call or names it as having no tool', () => {
+  let calls = runnerCalls();
+  let replaced = new Set(MCP_TOOLS.flatMap((tool) => tool.replaces ?? []));
+  for (let call of replaced) {
+    assert.ok(calls.includes(call), `realm.${call} is a runner call`);
+  }
+  let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');
+  let section =
+    /^### Runner calls with no tool\n([\s\S]*?)(?=^#|(?![\s\S]))/m.exec(
+      text,
+    )?.[1];
+  assert.ok(section, 'the skill has a "Runner calls with no tool" section');
+  // As `realm.x.y`, `room.y`, `console.*` or a family such as `realm.web.*`.
+  let named = [...section.matchAll(/`((?:realm\.)?[\w.$]+\*?)`/g)].map((m) =>
+    m[1]!.replace(/^realm\./, ''),
+  );
+  let missing = calls.filter(
+    (call) =>
+      !replaced.has(call) &&
+      !named.some((name) =>
+        name.endsWith('.*')
+          ? call.startsWith(name.slice(0, -1))
+          : name === call,
+      ),
+  );
+  assert.deepEqual(missing, [], 'runner calls neither mapped nor named');
+});
+
 test('every tool that writes points to topic boxel-mcp', () => {
   for (let tool of MCP_TOOLS) {
     if (tool.definition.annotations?.readOnlyHint !== true) {

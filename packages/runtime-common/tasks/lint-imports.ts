@@ -24,7 +24,9 @@ export class ImportLookup {
   #virtualNetwork: TaskArgs['virtualNetwork'];
 
   constructor(taskArgs: TaskArgs) {
-    this.#modules = new RealmModules(taskArgs, MAX_CACHED_IRS);
+    this.#modules = new RealmModules(taskArgs, {
+      maxCachedIRs: MAX_CACHED_IRS,
+    });
     this.#virtualNetwork = taskArgs.virtualNetwork;
   }
 

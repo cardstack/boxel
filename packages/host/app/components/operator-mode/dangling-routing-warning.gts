@@ -1,6 +1,7 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import { Alert } from '@cardstack/pretui/components/alert';
+import { Code } from '@cardstack/pretui/components/typography';
 
 import type { DanglingRoutingRule } from '@cardstack/host/utils/dangling-routing-rules';
 
@@ -22,7 +23,7 @@ const DanglingRoutingWarning: TemplateOnlyComponent<Signature> = <template>
         <ul class='rules'>
           {{#each @rules as |rule|}}
             <li data-test-dangling-routing-rule={{rule.path}}>
-              <code>{{rule.path}}</code>
+              <Code>{{rule.path}}</Code>
               <span aria-hidden='true'>→</span>
               {{rule.reference}}
             </li>

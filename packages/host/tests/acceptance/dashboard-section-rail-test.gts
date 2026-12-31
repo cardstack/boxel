@@ -19,6 +19,7 @@ import {
   clickScopeOption,
   markHosted,
   markMounted,
+  markPublished,
   railOrder,
   setupDashboardTest,
   operatorModeState,
@@ -224,17 +225,15 @@ module('Acceptance | dashboard section rail', function (hooks) {
     );
     await click(ENTRY);
 
-    markHosted(realmURL, {});
-    markMounted(realmURL, [
-      { url: 'https://workspace-a.boxel.site/', isCanonical: true },
-    ]);
+    markMounted(realmURL, []);
+    markPublished(realmURL);
     await settled();
 
     await click(ENTRY);
     assert.deepEqual(
       flyoutNames(FLYOUT),
-      ['Workspace A'],
-      'a workspace mounted at a host URL, and never published, is listed',
+      [],
+      'a workspace with only published copies is not listed',
     );
   });
 

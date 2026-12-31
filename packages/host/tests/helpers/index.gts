@@ -103,6 +103,7 @@ export { createJWT, testRealmSecretSeed } from './test-auth';
 export {
   registerRealmAuthSessionRoomEnsurer,
   resetCatalogRealmURL,
+  setEditablePublishedRealm,
   setRealmArchived,
   setRealmAuthFailure,
   setRealmAuthNamesPolicy,

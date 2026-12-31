@@ -4,7 +4,7 @@ interface Signature {
   Element: HTMLSpanElement;
 }
 
-// Marks a workspace with published sites: lime, with its dot. A caller sets
+// Marks a workspace that is on the web: lime, with its dot. A caller sets
 // `--hosted-pill-background` to match the surface it sits on.
 const HostedPill: TemplateOnlyComponent<Signature> = <template>
   <span class='hosted-pill' ...attributes>Hosted</span>
