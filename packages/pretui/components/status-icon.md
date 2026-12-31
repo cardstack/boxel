@@ -1,6 +1,6 @@
 ## What it is
 
-The icon for a **status**: info, success, warning or danger. It comes in two sets, filled and outline, so the same status looks the same everywhere.
+The icon for a **status**: info, success, warning or danger, or a state with no outcome yet (running, pending, skipped or unknown). The first four come in two sets, filled and outline, so the same status looks the same everywhere.
 
 Reach for a neighbor when the mark is something else:
 

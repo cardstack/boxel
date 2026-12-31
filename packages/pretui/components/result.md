@@ -22,7 +22,7 @@ Reach for a neighbour when the situation is different:
 Element: HTMLElement (a <section>)
 ```
 
-**A code is a status, and it still gets a hue.** `404` is information, `403` a warning and `500` danger. Each code renders as its numerals, set large in the serif, because "404" is the most recognisable thing that can be said about a missing page. The tone statuses draw their filled **StatusIcon**, the one **Alert** uses.
+**A code is a status, and it still gets a hue.** `404` is information, `403` a warning and `500` danger. Each code renders as its numerals, set large in the serif, because "404" is the most recognizable thing that can be said about a missing page. The tone statuses draw their filled **StatusIcon**, the one **Alert** uses.
 
 **Codes come with a title.** A bare `<Result @status='404' />` reads "This page does not exist". `403` and `500` have their own defaults. Any `@title` wins. A tone status without a `@title` renders no heading, because there is no honest default for "success".
 

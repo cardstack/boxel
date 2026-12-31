@@ -88,7 +88,8 @@ export interface StateGlyphSignature {
 
 /**
  * One state mark, as an icon in the current color (a warning or error keeps
- * its status's), so every part draws ✓ ✕ ◐ ○ ↻ the same way and a theme recolours them all.
+ * its status's), so every part draws ✓ ✕ ◐ ○ ↻ the same way and a theme
+ * recolors them all.
  * Decorative: the state is always said in words beside it.
  */
 export class StateGlyph extends Component<StateGlyphSignature> {

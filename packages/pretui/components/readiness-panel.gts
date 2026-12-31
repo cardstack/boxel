@@ -718,8 +718,6 @@ export class ReadinessPanel extends Component<ReadinessPanelSignature> {
         }
         .pretui-verdict-icon {
           --pretui-status-icon-size: 1.25rem;
-
-          margin-block-start: 1px;
         }
         .pretui-verdict-head {
           display: grid;

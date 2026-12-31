@@ -518,6 +518,11 @@ export class AmountInput extends Component<AmountInputSignature> {
         .pretui-amount[data-invalid='true'] .pretui-amount-shell {
           box-shadow: 0 0 0 1px var(--destructive-ink);
         }
+        .pretui-amount[data-invalid='true'] .pretui-amount-shell:focus-within {
+          box-shadow:
+            0 0 0 1px var(--destructive-ink),
+            0 0 0 2px var(--ring);
+        }
         /* The mark reserves its own width so swapping USD → EUR moves nothing
            but the glyph. Icon-swaps-in-place, applied to a symbol. */
         .pretui-amount-mark {
