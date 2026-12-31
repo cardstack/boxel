@@ -149,6 +149,7 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
       import { contains, containsMany, field, linksTo, linksToMany, CardDef, FieldDef, Component } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
       import { operation, params, actor, instance, realmConfig, bxl, linkTo } from "@cardstack/base/operations";
+      import { RealmConfig } from "@cardstack/base/realm-config";
       import { Person } from "./person";
       import { bxl as formula, jq } from "@cardstack/bxl";
 
@@ -165,6 +166,8 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         @field reviewers = linksToMany(() => Person);
         @field owner = linksTo(() => Person, { searchable: true });
         @field auditor = linksTo(() => Person);
+        // Shares its name with the builtin the programs below call.
+        @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
         @field slug = contains(StringField, {
           computeVia: formula(jq\`js_join(js_split(js_lower(if .headline == null then "" else .headline end); " "); "-")\`),
         });
@@ -2043,6 +2046,13 @@ module(basename(import.meta.filename), function (hooks) {
       storedCard('report-realm-program').attributes?.headline,
       'escalated to @mae:localhost',
       'the builtin read the same configuration a declared value does',
+    );
+    assert.deepEqual(
+      Object.keys(
+        storedCard('report-realm-program').relationships ?? {},
+      ).sort(),
+      ['auditor', 'owner'],
+      "and the write stores no link to the realm's config",
     );
   });
 

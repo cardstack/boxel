@@ -255,7 +255,7 @@ export class SearchEntriesResource extends Resource<Args> {
 
   // The store whose readiness signal the active render context awaits. During a
   // prerender the render route settles on the *render* store's `loaded()` /
-  // `loadGeneration` (`routes/render.ts` `#waitForRenderLoadStability`), while a
+  // `loadGeneration` (`utils/render-load-stability.ts`), while a
   // component's injected `store` service is the live SPA store — so the search
   // fetch and its load-tracking must run against the render store for the
   // prerender to wait for results before HTML capture. Outside a prerender

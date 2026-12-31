@@ -307,6 +307,7 @@ export type PrerenderRetryPolicy = 'any-failure' | 'only-when-undelivered';
 // everything", which is the single outcome this table exists to prevent.
 export type PrerenderEndpoint =
   | 'prerender-module'
+  | 'prerender-definition-icon'
   | 'prerender-visit'
   | 'prerender-capture'
   | 'run-command';
@@ -318,6 +319,7 @@ export type PrerenderEndpoint =
 // half in silence; naming it once is what makes that impossible.
 const RETRY_POLICY_BY_PATH: Record<PrerenderEndpoint, PrerenderRetryPolicy> = {
   'prerender-module': 'any-failure',
+  'prerender-definition-icon': 'any-failure',
   'prerender-visit': 'any-failure',
   'prerender-capture': 'any-failure',
   'run-command': 'only-when-undelivered',

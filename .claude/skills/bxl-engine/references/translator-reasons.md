@@ -43,12 +43,14 @@ constants made of literals, and lookups in them by a computed key; local
 `const`s, `let`s, and `var`s declared at the top of the function, assigned
 again or not; `for…of` and `forEach` loops that build up a value (see
 [below](#loops-and-variables-that-change)); object destructuring of `this` or
-a value; `??`, `&&`,
+a value, and list destructuring of a value, such as `const [y, , d] = parts`
+(see [below](#constants-and-lookup-tables)); `??`, `&&`,
 `||`, `!` and ternaries; `if` chains, including branches that fall through
 to the statements after them; `switch`, with cases held to the same rule as
 `===`; `try` with a `catch` that returns a value (see
 [below](#try-and-catch)); `+ - * / %` and unary `-`; `< > <= >=`; `===` and
-`!==` against a literal, or between two values that are always primitives;
+`!==` against a literal, or where one side is always a primitive (see
+[below](#-between-two-values));
 `== null` and `!= null`; `Number()`, `String()`, `Boolean()`, and
 `Math.round`, `floor`, `ceil`, `trunc`, `abs`, `pow`, `max` and `min`;
 `parseFloat`, `isNaN`, `isFinite`, `Number.isNaN`, `Number.isFinite` and
@@ -74,11 +76,10 @@ name read straight from `this.constructor` translates: a class held in a
 constant, destructured or passed to a function, its `name`, and the class of a
 value the card holds don't.
 
-`this[realmInfo]?.name`, the name of the card's realm, becomes `realmName`. The
-symbol counts under any name the module imports it by from
-`@cardstack/base/card-api`, or through a namespace, and not when a realm module
-re-exports it. Nothing else of the realm's info translates, and neither does
-`this[realmInfo]` held in a constant.
+`this[realmInfo]` doesn't translate. A formula reads the realm's name, and the
+other settings in `realm.json`, through a link the card declares,
+`@field realmConfig = linksTo(() => RealmConfig, { ownRealm: true })`,
+which a translation can't add.
 
 The output is plain jq, so a field name never resolves against a label, and
 JavaScript's coercions come from the js-semantics builtins: `js_truthy` for
@@ -132,8 +133,7 @@ leave out the test for a list that may be `null`:
 
 In a `reduce` body jq's `.` is the accumulator, so a body that reads the
 card's fields reads them through `$card`, bound before the `reduce`, and the
-type name is `($card | cardDisplayName)` and the realm's name
-`($card | realmName)`. A list that may be `null` gives
+type name is `($card | cardDisplayName)`. A list that may be `null` gives
 `null` for the whole chain, as `?.` does.
 
 `find`, `some` and `every` stop at the element that decides them, so a later
@@ -219,7 +219,9 @@ that return, each in either direction and joined with `||`. Both sides must
 be the same expression of their element, so `a.n - b.m` is a `comparator`, and so
 is `a.n > b.n ? 1 : -1`, whose order for equal elements depends on the
 engine's algorithm. A comparator that is a helper is read the same way, and
-the formula holds its keys rather than a call to it.
+the formula holds its keys rather than a call to it. JavaScript never calls a
+comparator for a list of one item, so when one takes list patterns, whose keys are
+an error for an item that isn't a list, the formula tests the list's length first.
 
 A comparator can name its keys, or its result, in variables it declares first,
 as in `let at = a.n ?? 0; let bt = b.n ?? 0; return bt - at;`. One it declares
@@ -227,19 +229,45 @@ and doesn't use, or uses inside a larger expression, leaves it a `comparator`.
 
 ### `===` between two values
 
-JavaScript compares two objects by identity, which a BXL value doesn't have, so
-`===` without a literal translates only when neither side can be an object.
-That is so for arithmetic, a comparison, `!`, string building, `Number()`,
-`String()`, `Boolean()`, `Math`, `join`, `some`, `every`, `indexOf`, a
-callback's index, the number tests and formats, every date method, and every
-string method but `slice` and `split`, which may give a list, and for a
-constant, ternary, `??`, `&&` or `||` of nothing else. A field read can be an
-object, so `this.a === this.b` and `this.a + 1 === this.b` are
-`equality-without-literal`. So can what `find` gives, and a `.length`, when the
-value is an object with a field of that name. A date is an object too:
-`getTime()` gives a number to compare. `PRIMITIVE_BUILTINS` in `translate.ts`
-lists the builtins that always give a primitive; add a new one there only if it
-can never give a list or an object.
+JavaScript compares two objects by identity, which a BXL value doesn't have, and
+never finds an object equal to anything else. So `===` without a literal
+translates to `js_eq` when one side is always text, a number or a boolean,
+whatever the other holds: `String(this.a) === this.b` and
+`this.a + 1 === this.b` translate, and are `false` when `b` is an object, a list
+or a date. `!==` and a `switch` case follow the same rule.
+
+These are always a primitive: arithmetic, a comparison, `!`, string building,
+`Number()`, `String()`, `Boolean()`, `Math`, `join`, `some`, `every`,
+`indexOf`, a callback's index, the number tests and formats, every date method,
+and every string method but `slice` and `split`, which may give a list. So is a
+property read from a constant, or from an item of a constant list in `find`,
+`filter`, `some` and the like, when every value it can reach is one, and a
+ternary, `??`, `&&` or `||` of nothing else. A field read can be an object, so
+`this.a === this.b` is `equality-without-literal`. So can what `find` gives, and
+a `.length`, when the value is an object with a field of that name. A date is an
+object too: `getTime()` gives a number to compare. `PRIMITIVE_BUILTINS` in
+`translate.ts` lists the builtins that always give a primitive; add a new one
+there only if it can never give a list or an object.
+
+`null` is the exception. BXL holds `null` and `undefined` alike, so it finds an
+empty value on each side equal where JavaScript may not (ADR 069 §1.2). When
+only one side is known to be a primitive, one of the two must also never be
+empty. When both are, each can only be empty where JavaScript has `undefined`,
+which it finds equal too.
+
+| JavaScript                                 | Translates | Why                                                   |
+| ------------------------------------------ | ---------- | ----------------------------------------------------- |
+| `KINDS.find((k) => k.value === this.kind)` | yes        | when every item of `KINDS` has a `value` that is text |
+| `KINDS.find((k) => k.value === this.kind)` | no         | when an item's `value` is `null`, missing or a list   |
+| `RANK[this.k] === this.n`                  | no         | the key may not be in `RANK`, and `n` may be `null`   |
+| `(RANK[this.k] ?? -1) === this.n`          | yes        | the fallback leaves nothing empty                     |
+| `RANK[this.k] === RANK[this.j]`            | yes        | a key that isn't there is `undefined` on both sides   |
+| `this.a?.trim() === this.b`                | no         | `a` and `b` may both be empty                         |
+
+A fallback added to make a comparison translate must be a value the other side
+never holds. For a key that isn't in `RANK` and an `n` of `0`,
+`RANK[this.k] === this.n` is `false` and `(RANK[this.k] ?? 0) === this.n` is
+`true`.
 
 ### `try` and `catch`
 
@@ -459,6 +487,19 @@ or an array or object of literals, nested to any depth. `+`, `-`, `*`, `/` and
   items are read.
   `find` on a constant list may find nothing, so it is such a lookup too, and
   so is a key in a `sort` comparator.
+- **A name in a list pattern may be past the end of the list,** so it is such a
+  lookup too, unless the list is a constant or an array literal that is long
+  enough. Each name reads
+  `js_index` on `js_spread` of the value, which gives a string's characters and
+  is an error for `null`, as in JavaScript. Where the list's items are never
+  `null`, as with `split` and `map(Number)`, a `null` can only be a name past the
+  end, so arithmetic, `<`, `Number()`, `Math` and dates get the `NaN` that
+  JavaScript gives. `+` does only when its other side is known to be a number,
+  since it may join text: `m + Number(this.n)` translates, and `m + this.n` is a
+  `computed-member`. Text still needs a fallback, and so does any conversion of
+  an item of a list the card holds, whose `null` may be stored. A property of a
+  name, such as `first.name`, needs none, since JavaScript throws where `first`
+  is missing, but `first?.name` does.
 - **A list of lookups that may find nothing can't be sorted.** JavaScript puts
   an `undefined` element last without comparing it, and BXL holds it as `null`.
 
@@ -479,8 +520,8 @@ again.
 | `not-a-function`               | isn't a function, arrow function or method, such as a reference to a function defined elsewhere                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Inline the body, or make it a BXL helper                                                                                                                                    |
 | `async-or-generator`           | is `async` or a generator, or has a callback that is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | None: a computed value is synchronous                                                                                                                                       |
 | `has-parameters`               | declares parameters (a TypeScript `this:` annotation isn't one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Remove them; `computeVia` receives none                                                                                                                                     |
-| `this-escape`                  | uses `this` other than to read a field, `this.constructor.displayName` or `this[realmInfo]?.name`: alone, passed on, its class any other way, a private name, or where `this` isn't the card: in an arrow `computeVia` or a `function` callback                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Read `this.constructor.displayName` and `this[realmInfo]?.name` directly, not through a constant; the rest are rewrites                                                     |
-| `computed-member`              | reads a computed key from a value that isn't a constant or a lookup table of literals; reads a key that may be `null` from a table that has a `null` or `undefined` key; or converts a lookup that may have found nothing, as arithmetic and string building do                                                                                                                                                                                                                                                                                                                                                                                                                                          | Look it up in a table of literals, and give the key or the result a fallback                                                                                                |
+| `this-escape`                  | uses `this` other than to read a field or `this.constructor.displayName`: alone, passed on, its class any other way, a private name, or where `this` isn't the card: in an arrow `computeVia` or a `function` callback                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Read `this.constructor.displayName` directly, not through a constant. For `this[realmInfo]`, link to the realm's config with `ownRealm`; the rest are rewrites              |
+| `computed-member`              | reads a computed key from a value that isn't a constant or a lookup table of literals; reads a key that may be `null` from a table that has a `null` or `undefined` key; or converts a lookup that may have found nothing, or a name in a list pattern that may be past the end of the list, as arithmetic and string building do                                                                                                                                                                                                                                                                                                                                                                        | Look it up in a table of literals, and give the key or the result a fallback                                                                                                |
 | `builtin-property`             | reads a JavaScript builtin property such as `.constructor`, or one a constant inherits, such as `.toString`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | A new mapping, when the backlog shows it is worth one                                                                                                                       |
 | `method-call`                  | calls a method the translator doesn't map on a value: `toPrecision`, `findIndex`, `localeCompare` outside a comparator; calls one without an argument it needs; or calls one with `?.()`, which asks whether the value has the method                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | A new mapping, when the backlog shows it is worth one                                                                                                                       |
 | `helper-call`                  | calls a function the author wrote that can't be read as a helper: one from a package or the host, one that another function built, one held by an object, or a method of the card or another class                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Make it a function at the top level of a realm module                                                                                                                       |
@@ -500,7 +541,7 @@ again.
 | `regex-literal`                | uses a regular expression                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | A new mapping, when the backlog shows it is worth one                                                                                                                       |
 | `unsupported-literal`          | uses a bigint literal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | A rewrite                                                                                                                                                                   |
 | `loose-equality`               | uses `==` or `!=` with something other than `null` or `undefined`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Use `===` against a literal                                                                                                                                                 |
-| `equality-without-literal`     | compares two values, neither a literal nor a constant that holds one, with `===`, `!==` or a `switch` case, either of which may be an object, which JavaScript compares by identity                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | A rewrite, such as `Number(a) === Number(b)`                                                                                                                                |
+| `equality-without-literal`     | compares two values, neither a literal nor a constant that holds one, with `===`, `!==` or a `switch` case, that may both be objects, which JavaScript compares by identity, or may both be empty                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Make one side always text or a number, never empty, with a fallback the other side never holds: `(RANK[k] ?? -1) === this.n`, where `n` is never negative                   |
 | `strict-nullish-equality`      | compares with `null` or `undefined` using `===`, `!==` or a `switch`, as its value or a case, or looks for one with `includes` or `indexOf`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Use `== null`: JavaScript tells an omitted field from a stored `null`, and BXL holds both as `null`                                                                         |
 | `unsupported-operator`         | uses `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator. Unary `+` throws on a bigint where `js_number` converts it, and `**` takes two bigints where `js_pow` refuses them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | A rewrite                                                                                                                                                                   |
 | `new-expression`               | constructs an object with `new`, other than a `Date`, that isn't the field's value or isn't of its declared type; see [Compound values](#compound-values)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Return it from the body itself; URL patterns                                                                                                                                |
@@ -514,7 +555,7 @@ again.
 | `loop`                         | has a loop other than `for…of` or `forEach`, leaves one early with `return` or `break`, or uses `break` or a labeled `continue` elsewhere than at the end of a `switch` case                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | A list `map`, `filter` or `reduce`                                                                                                                                          |
 | `try-catch`                    | has a `finally` or a `catch` that does more than return a value, or a `try` block that can throw and either wouldn't give `null` there or has a `catch` that returns something other than text or `null`; see [`try` and `catch`](#try-and-catch)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Drop the `try`: the Node indexer turns an evaluation error into `null`, so a fallback the `catch` returned becomes a blank field                                            |
 | `throw`                        | throws                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | None: a formula can't raise an error                                                                                                                                        |
-| `destructuring`                | destructures with defaults, rest, nesting or computed keys, has a callback or helper parameter that is a list pattern or rest, or has a callback parameter with a default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | A rewrite                                                                                                                                                                   |
+| `destructuring`                | destructures with defaults, rest, nesting or computed keys, has a callback or helper parameter that is a rest parameter, or has a callback parameter with a default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | A rewrite                                                                                                                                                                   |
 | `unsupported-statement`        | holds a statement the translator doesn't map, such as a labeled statement or a `switch` case that falls through into the next                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | A rewrite                                                                                                                                                                   |
 | `unsupported-expression`       | holds an expression the translator doesn't map: `await`, a spread argument other than to `Math.max` or `Math.min`, a tagged template                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | A rewrite                                                                                                                                                                   |
 | `too-large`                    | translates past 50,000 characters, from branches that each repeat the statements after them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | A rewrite with fewer fall-through branches                                                                                                                                  |

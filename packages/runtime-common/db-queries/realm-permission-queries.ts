@@ -20,7 +20,7 @@ import {
 } from '../realm-permission-checker.ts';
 
 async function insertPermission(
-  dbAdapter: DBAdapter,
+  q: Querier,
   realmURL: URL,
   username: string,
   permissions: {
@@ -41,8 +41,7 @@ async function insertPermission(
     realm_owner,
   });
 
-  await query(
-    dbAdapter,
+  await q(
     upsert(
       'realm_user_permissions',
       'realm_user_permissions_pkey',
@@ -51,7 +50,7 @@ async function insertPermission(
     ),
   );
   if (!write) {
-    await removeCopyEditor(dbAdapter, realmURL, username);
+    await removeCopyEditor(q, realmURL, username);
   }
 }
 
@@ -59,12 +58,8 @@ async function insertPermission(
 // write the realm: `admitPublishedRealmEditor` gave it to them as one of the
 // realm's administrators. The copy's first publisher, whose row is
 // `realm-owner` too, stays its editor.
-async function removeCopyEditor(
-  dbAdapter: DBAdapter,
-  realmURL: URL,
-  username: string,
-) {
-  await query(dbAdapter, [
+async function removeCopyEditor(q: Querier, realmURL: URL, username: string) {
+  await q([
     'DELETE from realm_user_permissions WHERE username =',
     param(username),
     `AND write = true AND realm_owner = false
@@ -74,18 +69,14 @@ async function removeCopyEditor(
   ]);
 }
 
-async function removePermissions(
-  dbAdapter: DBAdapter,
-  realmURL: URL,
-  username: string,
-) {
-  await query(dbAdapter, [
+async function removePermissions(q: Querier, realmURL: URL, username: string) {
+  await q([
     'DELETE from realm_user_permissions WHERE username =',
     param(username),
     'and realm_url =',
     param(realmURL.href),
   ]);
-  await removeCopyEditor(dbAdapter, realmURL, username);
+  await removeCopyEditor(q, realmURL, username);
 }
 
 export async function removeRealmPermissions(
@@ -100,18 +91,49 @@ export async function removeRealmPermissions(
   ]);
 }
 
+// Prefixed onto the realm URL to form the key of the lock a change to the
+// realm's permission rows holds, so the key cannot coincide with any other
+// advisory lock taken on a realm.
+const PERMISSIONS_LOCK_NAMESPACE = 'realm-permissions:';
+
+// Runs `change` in one transaction holding a lock on the realm's permission
+// rows, so every change that reads the rows and writes them through here runs
+// one at a time per realm, across replicas: each reads the rows the previous
+// one wrote. The lock is a transaction-scoped advisory lock rather than row
+// locks, which would let a change that inserts a row run alongside one that
+// reads the others. SQLite runs every transaction on its one connection, so
+// there is nothing to lock there.
+export async function withRealmPermissionsLock<T>(
+  dbAdapter: DBAdapter,
+  realmURL: URL,
+  change: (q: Querier) => Promise<T>,
+): Promise<T> {
+  return await dbAdapter.withTransaction(async (q) => {
+    if (dbAdapter.kind === 'pg') {
+      await q([
+        'SELECT pg_advisory_xact_lock(hashtextextended(',
+        param(`${PERMISSIONS_LOCK_NAMESPACE}${realmURL.href}`),
+        ', 0))',
+      ] as Expression);
+    }
+    return await change(q);
+  });
+}
+
 export async function insertPermissions(
   dbAdapter: DBAdapter,
   realmURL: URL,
   permissions: RealmPermissions,
+  querier?: Querier,
 ) {
+  let q = querier ?? dbAdapterQuerier(dbAdapter);
   let insertPromises = Object.entries(permissions).map(
     ([user, userPermissions]) => {
       if (userPermissions == null || userPermissions.length === 0) {
-        return removePermissions(dbAdapter, realmURL, user);
+        return removePermissions(q, realmURL, user);
       }
 
-      return insertPermission(dbAdapter, realmURL, user, {
+      return insertPermission(q, realmURL, user, {
         read: userPermissions.includes('read'),
         write: userPermissions.includes('write'),
         realmOwner: userPermissions.includes('realm-owner'),
@@ -135,8 +157,10 @@ export async function permissionsExist(dbAdapter: DBAdapter, realmURL: URL) {
 export async function fetchRealmPermissions(
   dbAdapter: DBAdapter,
   realmURL: URL,
+  querier?: Querier,
 ): Promise<RealmPermissions> {
-  let permissions = (await query(dbAdapter, [
+  let q = querier ?? dbAdapterQuerier(dbAdapter);
+  let permissions = (await q([
     `SELECT username, read, write, realm_owner FROM realm_user_permissions WHERE realm_url =`,
     param(realmURL.href),
   ])) as {
@@ -194,6 +218,14 @@ export async function fetchEffectiveRealmPermissions(
 // Boxel account or not) and `users` (any user of the paired homeserver with a
 // Boxel account).
 const wildcardUsernames = new Set(['*', 'users']);
+
+// Whether a permission row may be stored under `username`: `*`, `users`, or
+// one user by their full Matrix id (ADR 006 §1.1). A row under any other
+// name, such as a bare `mary` or an email address, names an account no one
+// can sign in as, so it grants nothing.
+export function isPermissionSubject(username: string): boolean {
+  return wildcardUsernames.has(username) || isMatrixUserId(username);
+}
 
 // The platform's service accounts, by matrix localpart. `realm_server` is the
 // account a deployed realm server signs in as.
@@ -316,6 +348,13 @@ function isInOwnNamespace(
  * a realm takes on in a person's name is taken on in a service account's.
  * `realm-owner` plays no part: it names the user the realm is indexed as, not
  * an authority (ADR 006 §1.2).
+ *
+ * A person counts by any well-formed Matrix id, whether or not it names an
+ * account. So a mistyped id with `write` counts too, and the realm's last
+ * real administrator may drop their own `write` and leave only it. That is
+ * accepted (ADR 006 §1.2): requiring a Boxel account (a `users` row) would
+ * also refuse handing a realm to a collaborator who has not signed in yet,
+ * and an id on another homeserver (ADR 004) can't be checked that way at all.
  */
 export function isRealmAdministrator(
   permissions: RealmPermissions,

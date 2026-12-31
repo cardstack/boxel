@@ -2,11 +2,12 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import type { Test, SuperTest } from 'supertest';
 import { basename } from 'path';
-import type { Realm } from '@cardstack/runtime-common';
+import type { Realm, RealmPermissions } from '@cardstack/runtime-common';
 import {
   fetchRealmPermissions,
   insertPermissions,
   REALM_INDEX_UPDATED_CHANNEL,
+  withRealmPermissionsLock,
 } from '@cardstack/runtime-common';
 import {
   setupPermissionedRealmCached,
@@ -16,6 +17,7 @@ import {
   waitUntil,
   realmServerTestMatrix,
   realmSecretSeed,
+  grafanaSecret,
 } from '../helpers/index.ts';
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -953,6 +955,105 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             ],
             ['read', 'write'],
             'the last administrator keeps write',
+          );
+        });
+
+        test("two administrators who remove each other's write at once leave the realm an administrator", async function (assert) {
+          let rows: RealmPermissions = {
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
+          };
+          let patchAs = (user: string, other: string) =>
+            request
+              .patch('/_permissions')
+              .set('Accept', 'application/vnd.api+json')
+              .set(
+                'Authorization',
+                `Bearer ${createJWT(testRealm, user, rows[user])}`,
+              )
+              .send({
+                data: {
+                  id: testRealmHref,
+                  type: 'permissions',
+                  attributes: { permissions: { [other]: ['read'] } },
+                },
+              });
+          // One crossed pair can happen to run one after the other, so the
+          // test runs several.
+          for (let round = 0; round < 10; round++) {
+            await insertPermissions(dbAdapter, testRealmURL, rows);
+            let responses = await Promise.all([
+              patchAs('@mary:localhost', '@bob:localhost'),
+              patchAs('@bob:localhost', '@mary:localhost'),
+            ]);
+            let permissions = await fetchRealmPermissions(
+              dbAdapter,
+              testRealmURL,
+            );
+            assert.strictEqual(
+              responses.filter((r) => r.status === 200).length,
+              1,
+              `round ${round}: one PATCH succeeds`,
+            );
+            assert.true(
+              Boolean(
+                permissions['@mary:localhost']?.includes('write') ||
+                permissions['@bob:localhost']?.includes('write'),
+              ),
+              `round ${round}: an administrator remains`,
+            );
+          }
+        });
+
+        // An administrator's change holds this lock from its read to its
+        // write, so an operator's change that waits for it can't land in
+        // between and undo the check the administrator's change passed.
+        test("an operator's removal waits for a change to the realm's permissions in progress", async function (assert) {
+          await insertPermissions(dbAdapter, testRealmURL, {
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
+          });
+          let removal: Promise<{ status: number }> | undefined;
+          await withRealmPermissionsLock(dbAdapter, testRealmURL, async () => {
+            removal = request
+              .post(
+                `/_grafana-remove-realm-user-permission` +
+                  `?realm=${encodeURIComponent(testRealmHref)}` +
+                  `&user=${encodeURIComponent('@bob:localhost')}`,
+              )
+              .set('Authorization', `Bearer ${grafanaSecret}`)
+              .set('Content-Type', 'application/json')
+              .then((response) => response);
+            let outcome = await Promise.race([
+              removal.then(() => 'answered'),
+              new Promise((resolve) =>
+                setTimeout(() => resolve('waiting'), 1000),
+              ),
+            ]);
+            assert.strictEqual(
+              outcome,
+              'waiting',
+              'the removal waits while the lock is held',
+            );
+            assert.deepEqual(
+              (await fetchRealmPermissions(dbAdapter, testRealmURL))[
+                '@bob:localhost'
+              ],
+              ['read', 'write'],
+              "bob's row is still there",
+            );
+          });
+          assert.strictEqual(
+            (await removal!).status,
+            200,
+            'the removal answers once the lock is released',
+          );
+          assert.strictEqual(
+            (await fetchRealmPermissions(dbAdapter, testRealmURL))[
+              '@bob:localhost'
+            ],
+            undefined,
+            "bob's row is gone",
           );
         });
 

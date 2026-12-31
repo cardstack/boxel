@@ -6,7 +6,7 @@ import { CLIENT_IP_HEADER, DBRateLimitStore } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { fullRequestURL } from '../../middleware/index.ts';
 import { sizeLimitsFromEnv } from '../size-limits.ts';
-import { checksItself } from '../route-guards.ts';
+import { checksItself, nameRoute } from '../route-guards.ts';
 import {
   handleMCPMethodNotAllowed,
   mcpHandler,
@@ -42,7 +42,7 @@ import {
   type ConsentRouteDeps,
   type OAuthProviderService,
 } from './provider.ts';
-import { MCP_RESOURCE_PATH } from './registry.ts';
+import { MCP_RESOURCE_PATH, MCP_ROUTE_NAME } from './registry.ts';
 
 // What the provider's routes need of the realm server beyond the provider
 // itself: the consent and connections pages' deps, and what the connector's
@@ -191,11 +191,14 @@ export function registerOAuthProviderRoutes(
     });
     router.post(
       MCP_RESOURCE_PATH,
-      checksItself(
-        'OAuth access token',
-        onIssuerHost((ctxt) =>
-          Promise.resolve(controller(ctxt, () => handleMCP(ctxt))),
+      nameRoute(
+        checksItself(
+          'OAuth access token',
+          onIssuerHost((ctxt) =>
+            Promise.resolve(controller(ctxt, () => handleMCP(ctxt))),
+          ),
         ),
+        { name: MCP_ROUTE_NAME },
       ),
     );
     router.get(
@@ -219,51 +222,54 @@ export function registerOAuthProviderRoutes(
     );
     // A resource a test adds has no route of its own, so each server route
     // its scopes map is served here, behind its controller, answering the
-    // verified caller and whether the token reached it in any header. So is
-    // one route no scope maps, `<resource path>/unmapped`, which the
-    // controller refuses. Nothing in production adds a test resource
-    // (`registry.ts`).
+    // verified caller and whether the token reached it in any header. A test
+    // resource names each of its routes by the method and path it is served
+    // at (`GET /_test-resource`). So is one route no scope maps,
+    // `<resource path>/unmapped`, which the controller refuses. Nothing in
+    // production adds a test resource (`registry.ts`).
     if (!resource.testOnly) {
       continue;
     }
     let controller = resourceController(resource);
-    let routes = new Map<string, { method: string; path: string }>();
+    let names = new Set<string>();
     for (let scope of resource.scopes) {
       for (let route of scope.routes) {
         if (route.on === 'server') {
-          routes.set(`${route.method} ${route.path}`, route);
+          names.add(route.name);
         }
       }
     }
-    let unmapped = `${resourcePath(resource)}/unmapped`;
-    routes.set(`GET ${unmapped}`, { method: 'GET', path: unmapped });
-    for (let { method, path } of routes.values()) {
+    let registerTestRoute = (name: string, mapped: boolean) => {
+      let [method, path] = name.split(' ');
+      let handler = checksItself(
+        'OAuth access token',
+        onIssuerHost((ctxt) =>
+          Promise.resolve(
+            controller(ctxt, async () => {
+              ctxt.status = 200;
+              ctxt.body = {
+                caller: ctxt.state.oauthCaller,
+                authorization: ctxt.get('Authorization') || null,
+                rawAuthorization: ctxt.req.rawHeaders.filter(
+                  (_value, i, raw) =>
+                    i % 2 === 1 && raw[i - 1].toLowerCase() === 'authorization',
+                ),
+              };
+            }),
+          ),
+        ),
+      );
+      // The unmapped route has no name, as a route no scope maps.
       router.register(
         path,
         [method],
-        [
-          checksItself(
-            'OAuth access token',
-            onIssuerHost((ctxt) =>
-              Promise.resolve(
-                controller(ctxt, async () => {
-                  ctxt.status = 200;
-                  ctxt.body = {
-                    caller: ctxt.state.oauthCaller,
-                    authorization: ctxt.get('Authorization') || null,
-                    rawAuthorization: ctxt.req.rawHeaders.filter(
-                      (_value, i, raw) =>
-                        i % 2 === 1 &&
-                        raw[i - 1].toLowerCase() === 'authorization',
-                    ),
-                  };
-                }),
-              ),
-            ),
-          ),
-        ],
+        [mapped ? nameRoute(handler, { name }) : handler],
       );
+    };
+    for (let name of names) {
+      registerTestRoute(name, true);
     }
+    registerTestRoute(`GET ${resourcePath(resource)}/unmapped`, false);
   }
   // Only where open registration is on: elsewhere the path goes on to the
   // realm server's own routing, as an unknown route.

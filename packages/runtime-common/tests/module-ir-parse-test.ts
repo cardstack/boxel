@@ -1,6 +1,7 @@
 import { computeContentHash } from '../content-hash.ts';
 import type { SharedTests } from '../helpers/index.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
+import { isPastLimit } from '../syntax-nesting.ts';
 import type {
   ClassIR,
   FieldIR,
@@ -1811,6 +1812,33 @@ export class Team extends CardDef {
     assert.deepEqual(ir.unread, []);
   },
 
+  "reads ownRealm on a linksTo, and not beside another option that decides the link's target":
+    async (assert) => {
+      let source = `import { CardDef, field, linksTo, linksToMany } from '@cardstack/base/card-api';
+import { RealmConfig } from '@cardstack/base/realm-config';
+
+export class Office extends CardDef {
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+  @field queried = linksTo(() => RealmConfig, { ownRealm: true, query: { page: { size: 1 } } });
+  @field many = linksToMany(() => RealmConfig, { ownRealm: true });
+  @field off = linksTo(() => RealmConfig, { ownRealm: false });
+}
+`;
+      let ir = await parseModuleIR('https://realm/office.gts', source);
+      let [realmConfig, queried, many, off] = ir.classes[0].fields;
+      assert.deepEqual(realmConfig.options, { ownRealm: true });
+      assert.deepEqual(realmConfig.unknownOptions, []);
+      assert.deepEqual(queried.options, { query: { page: { size: 1 } } });
+      assert.strictEqual(queried.unknownOptions.length, 1);
+      assert.deepEqual(many.options, {});
+      assert.strictEqual(many.unknownOptions.length, 1);
+      assert.deepEqual(off.options, {});
+      assert.deepEqual(
+        ir.unread.map(({ reason }) => reason),
+        ['unknown-option', 'unknown-option', 'non-literal-option'],
+      );
+    },
+
   'reads the formula forms by their import bindings': async (assert) => {
     let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
 import { bxl as b, fx as formula, jq } from '@cardstack/bxl';
@@ -2541,6 +2569,54 @@ export class Marked extends Mixin(CardDef) {
         ],
       );
     },
+
+  'reads only the imports of a module past the size limit': async (assert) => {
+    let imports = `import { a } from './a';
+import './side-effect';
+export * from "../b";
+const load = () => import('./lazy');
+const named = () => import(/* webpackChunkName: "chunk" */ './chunk');
+const all = { ...import('./spread') };
+import /* a */ { b } from // b
+  './comments';
+import qr from 'https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm';
+import dom from 'https://esm.sh/react-dom@18.2.0?deps=react@18.2.0,scheduler@0.23.0';
+import spaced from './my%20module';
+import internal from '#internal';
+const text = "nothing can be imported from '//'";
+export class Invoice extends CardDef {}
+`;
+    let small = await parseModuleIR('https://realm/bundle.ts', imports);
+    assert.strictEqual(small.parseError, undefined);
+
+    // One is past the limit by its text. In the other each `!` is a node of
+    // its own that the text doesn't show, so only parsing it tells.
+    for (let [what, filler] of [
+      ['many words', 'f(1);'.repeat(150_000)],
+      ['many operators', '!!!!!!!!a;'.repeat(30_000)],
+    ]) {
+      let ir = await parseModuleIR('https://realm/bundle.ts', imports + filler);
+      assert.true(isPastLimit(ir), what);
+      assert.deepEqual(ir.classes, [], what);
+      assert.deepEqual(ir.loads, small.loads, what);
+    }
+  },
+
+  'reads a module that is large only for the text in it': async (assert) => {
+    let data = 'q83vEjRWeJCrze8SNFZ4kKvN+/'.repeat(100_000);
+    let ir = await parseModuleIR(
+      'https://realm/texture.gts',
+      `import { CardDef } from '@cardstack/base/card-api';
+const texture = '${data}';
+export class Texture extends CardDef {}
+`,
+    );
+    assert.strictEqual(ir.parseError, undefined);
+    assert.deepEqual(
+      ir.classes.map(({ local }) => local),
+      ['Texture'],
+    );
+  },
 
   'gives the same bytes the same IR': async (assert) => {
     for (let [url, source] of [

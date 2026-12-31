@@ -465,8 +465,8 @@ export function runTests() {
         assert
           .dom('[data-test-dashboard-title]')
           .hasText(
-            'Unnamed Workspace',
-            'a dashboard whose name was cleared is titled with the realm name',
+            'Overview',
+            'a dashboard with no name, in a realm with none, is titled with its type',
           );
         assert
           .dom('[data-test-setup-steps]')

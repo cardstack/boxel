@@ -1591,12 +1591,12 @@ export function getDeps(
   api: typeof CardAPI,
   instance: CardDef,
 ): Array<CardDef | FileDef> {
-  let fields = api.getFields(
+  let fields = fieldsHoldingValues(
+    api,
     Reflect.getPrototypeOf(instance)!.constructor as typeof CardDef,
-    { includeComputeds: false },
   );
   let deps: Array<CardDef | FileDef> = [];
-  for (let [fieldName, field] of Object.entries(fields)) {
+  for (let [fieldName, field] of fields) {
     let value = api.peekAtField(instance, fieldName);
     if (isPrimitive(field.card) || !value || typeof value !== 'object') {
       continue;
@@ -1604,6 +1604,17 @@ export function getDeps(
     deps.push(...findInstances(api, value));
   }
   return deps;
+}
+
+// The fields that hold a value of their own, rather than one computed from
+// other fields. An `ownRealm` link is computed, and holds the realm's config.
+function fieldsHoldingValues(
+  api: typeof CardAPI,
+  cardOrField: BaseDef | typeof BaseDef,
+) {
+  return Object.entries(
+    api.getFields(cardOrField as BaseDef, { includeComputeds: true }),
+  ).filter(([, field]) => !field.computeVia || field.ownRealm);
 }
 
 function findInstances(
@@ -1632,8 +1643,7 @@ function findInstances(
   }
   if (isBaseDefInstance(obj)) {
     let deps: Array<CardDef | FileDef> = [];
-    let fields = api.getFields(obj, { includeComputeds: false });
-    for (let [fieldName, field] of Object.entries(fields)) {
+    for (let [fieldName, field] of fieldsHoldingValues(api, obj)) {
       let value = api.peekAtField(obj, fieldName);
       if (isPrimitive(field.card) || !value || typeof value !== 'object') {
         continue;
@@ -1684,7 +1694,7 @@ export function stashedLinkedCardDocument(
   url: string,
   virtualNetwork: VirtualNetwork,
 ): Promise<SingleCardDocument> | undefined {
-  let linked = (globalThis as any).__boxelCardRenderData?.linked;
+  let { linked, realmURL } = (globalThis as any).__boxelCardRenderData ?? {};
   if (!linked) {
     return undefined;
   }
@@ -1711,5 +1721,7 @@ export function stashedLinkedCardDocument(
     return undefined;
   }
   doc.data.id ??= id as SingleCardDocument['data']['id'];
+  // The caller hands over only cards in the realm it renders.
+  doc.data.meta.realmURL ??= realmURL;
   return Promise.resolve(doc);
 }
