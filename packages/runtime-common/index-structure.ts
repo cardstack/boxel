@@ -195,6 +195,9 @@ export interface RealmGenerationsTable {
   // from the one the tab last cleared for. '0' is the no-epoch-yet
   // sentinel (a realm no pass with executables has committed against).
   loader_epoch: string;
+  // Whether a from-scratch pass has ever committed for the realm. Set by
+  // that commit and never cleared; an incremental pass leaves it alone.
+  full_index_built: boolean;
 }
 
 // One row per committed index pass: the ledger of which pass took each

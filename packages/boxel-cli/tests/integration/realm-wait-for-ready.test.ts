@@ -58,11 +58,11 @@ describe('realm wait-for-ready (integration)', () => {
   });
 
   it('stops at once with the reason when the realm index failed', async () => {
-    // The state the realm server reports as `index-failed`: no index built
-    // and the realm's newest boot index job rejected.
+    // The state the realm server reports as `index-failed`: no full index
+    // built and the realm's newest boot index job rejected.
     let db = getTestDbAdapter()!;
     await db.execute(
-      `UPDATE realm_generations SET current_generation = 0 WHERE realm_url = $1`,
+      `UPDATE realm_generations SET full_index_built = false WHERE realm_url = $1`,
       { bind: [failedRealmUrl] },
     );
     await db.execute(

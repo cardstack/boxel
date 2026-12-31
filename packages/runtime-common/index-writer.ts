@@ -4581,6 +4581,8 @@ export class Batch {
       ...(this.#mintedLoaderEpoch === undefined
         ? {}
         : { loader_epoch: loaderEpoch }),
+      // Only a full pass writes it, so an incremental commit cannot reset it.
+      ...(this.#fullRealm ? { full_index_built: true } : {}),
     } as RealmGenerationsTable);
     await this.#query([
       ...upsert(
