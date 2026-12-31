@@ -3427,7 +3427,6 @@ export default class RoomMessageTool extends Component<Signature> {
                   >
                     <:trigger as |_open toggle|>
                       <IconButton
-                        class='tool-result-options'
                         @label='Result options'
                         @icon={{Ellipsis}}
                         @appearance='plain'
@@ -3741,11 +3740,6 @@ export default class RoomMessageTool extends Component<Signature> {
         align-items: center;
         gap: var(--step-4, 4px);
         min-width: 0;
-      }
-      .room-message-tool:hover .tool-result-meta,
-      .tool-result-options {
-        border-radius: 0;
-        color: var(--boxel-450);
       }
       /* one line until the reader asks for the rest */
       .tool-failure-message:not([data-open]) {

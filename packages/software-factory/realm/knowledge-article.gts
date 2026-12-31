@@ -23,6 +23,7 @@ import { eq } from '@cardstack/boxel-ui/helpers';
 import BookOpen from '@cardstack/boxel-icons/book-open';
 
 import { AgentProfile } from './agent-profile.gts';
+import { bxl, jq } from '@cardstack/bxl';
 
 export const KnowledgeTypeField = enumField(StringField, {
   options: [
@@ -171,11 +172,9 @@ export class KnowledgeArticle extends CardDef {
   @field updatedAt = contains(DateTimeField);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: KnowledgeArticle) {
-      return this.cardInfo.name?.trim()?.length
-        ? this.cardInfo.name
-        : (this.articleTitle ?? 'Untitled Article');
-    },
+    computeVia: bxl(
+      jq`if js_truthy(js_length(js_trim(.cardInfo.name))) then .cardInfo.name else if .articleTitle == null then "Untitled Article" else .articleTitle end end`,
+    ),
   });
 
   static edit = KnowledgeArticleEdit;

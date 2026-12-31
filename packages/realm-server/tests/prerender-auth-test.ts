@@ -375,7 +375,6 @@ module(basename(import.meta.filename), function (hooks) {
           files.includes(url.href)
             ? { content: 'text', lastModified: 1, path: url.href }
             : undefined,
-        readStream: async () => undefined,
         mtimes: async () => Object.fromEntries(files.map((url) => [url, 1])),
       };
       let args: TaskArgs = {

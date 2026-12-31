@@ -12,6 +12,13 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`realmName()`.** A card-input builtin that gives the name of the realm the
+  card is in, or, after a path, of the card the path reached. It reads
+  card-api's `[realmInfo]`, which makes the card depend on its realm's
+  `realm.json`. `createLinkedEvaluationPass` answers it from the reader's
+  optional `readRealm(cardId)`, and lists the `source` it returns in
+  `cardsRead`.
+
 - **`analyzeBxlFormula`.** Takes a formula's source and mode (`tag`, `fx` or
   `jq`), its `with` helpers' sources and the labels it compiles with, and returns
   the dotted field paths it reads, directly or through its helpers'
@@ -200,6 +207,10 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Changed
 
+- **A date's text is JavaScript's in the `js_…` builtins.** `js_string`, `js_add`, `js_join` and the
+  other `js_…` builtins that make text of a value print a `Date` as `String(date)`
+  does, in the host's time zone, where they threw. `js_date` reads that text back.
+
 - **`derive` accepts non-recursive `def` helpers.** `bxl()` / `expression()`
   and any `derive` profile check accept a helper whose body passes the
   profile's checks, including one that calls another helper. A helper that
@@ -253,6 +264,14 @@ versions may change syntax behavior until `1.0.0`.
   reads as no links.
 
 ### Fixed
+
+- `analyzeBxlFormula` follows `js_index` to the element it picks, so
+  `js_index(.items; 0).price` reads `items.price`. It gave only `items`.
+
+- `js_spread`, `js_sort` and the other list builtins keep a query-backed
+  list's cards readable. Such a field returns a tracked array, whose iterator
+  handed the builtins raw cards, so every field a formula then read from one
+  was `null`: sorting a query's cards by date left them in the query's order.
 
 - A mutation program runs on a card whose source holds `null` for an item of
   a list of compound values. The item reads as an object with no values, as a

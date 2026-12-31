@@ -734,12 +734,8 @@
       ]
     },
     "shared.css": {
-      "bytes": 23522,
+      "bytes": 24521,
       "sources": [
-        {
-          "package": "@cardstack/pretui@0.0.0",
-          "module": "components/1ab8de25c1.css"
-        },
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/c19257535b.css"
@@ -751,6 +747,10 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/cdc35e37af.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "components/ed1fa02cd0.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -804,7 +804,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/button.gts",
-          "sha256": "88b84b4b9cc6404972a286d1d4379d7e184d74113d50c039c616fe43e73ea731",
+          "sha256": "b7d64b1ea58b5b0068348fad3d6e442976f76db3fdefc00ca17b145c32021d9e",
           "size": 7009
         },
         {

@@ -64,7 +64,11 @@ export function mountableRealmDiskPath(
   return diskPath;
 }
 
-function safeJoinUnderRoot(root: string, segment: string): string | null {
+// Null for a path that leads out of `root`.
+export function safeJoinUnderRoot(
+  root: string,
+  segment: string,
+): string | null {
   if (isAbsolute(segment)) {
     return null;
   }
