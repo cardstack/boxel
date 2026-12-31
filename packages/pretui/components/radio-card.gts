@@ -3,7 +3,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
-import { emit, firstDefined } from '../pretui-primitives';
+import { emit, firstDefined, restoreRadios } from '../pretui-primitives';
 import { ChoiceGrid, OptionCard } from '../internal/choice-cards';
 import type {
   ChoiceCardOption,
@@ -31,6 +31,13 @@ export interface RadioCardSignature {
   Element: HTMLDivElement;
 }
 
+// A disabled option's radio is natively disabled, so the browser skips it
+// with the arrows and ignores a click on it. The one exception is a disabled
+// option that is the selection, which only the owner can make: its radio is
+// checked and aria-disabled instead, so a screen reader hears what is
+// selected and Tab still lands on it. Safari keeps Tab out of a group whose
+// checked radio is natively disabled. `pick` ignores a disabled option, so
+// clicking it or pressing Space on it changes nothing.
 export class RadioCard extends Component<RadioCardSignature> {
   @tracked internal = this.args.defaultValue;
   generatedName = `${guidFor(this)}-rc`;
@@ -50,6 +57,9 @@ export class RadioCard extends Component<RadioCardSignature> {
     return this.args.orientation ?? 'vertical';
   }
   pick = (option: ChoiceCardOption, ev: Event) => {
+    if (option.disabled) {
+      return;
+    }
     if (this.args.value === undefined) {
       this.internal = option.value;
     }
@@ -57,16 +67,17 @@ export class RadioCard extends Component<RadioCardSignature> {
     if (this.args.value !== undefined) {
       // controlled: the platform already moved the radios; put them back until
       // the owner moves @value, so the checked input matches the painted card
-      let group = (ev.target as HTMLElement).closest('.pretui-choicecards');
-      group
-        ?.querySelectorAll<HTMLInputElement>('input[type="radio"]')
-        .forEach((input) => (input.checked = input.value === this.value));
+      restoreRadios(ev, this.value);
     }
   };
   isOn = (option: ChoiceCardOption) => this.value === option.value;
   isDisabled = (option: ChoiceCardOption) =>
-    this.groupDisabled || Boolean(option.disabled);
+    Boolean(this.groupDisabled || (option.disabled && !this.isOn(option)));
+  // @disabled already disables every radio natively
+  isAriaDisabled = (option: ChoiceCardOption) =>
+    Boolean(option.disabled) && this.isOn(option) && !this.groupDisabled;
   <template>
+    {{! data-pretui-radios comes last so a caller can't replace it; restoreRadios needs it }}
     <ChoiceGrid
       role='radiogroup'
       aria-label={{@label}}
@@ -75,14 +86,16 @@ export class RadioCard extends Component<RadioCardSignature> {
       data-variant={{@variant}}
       data-test-pretui-radio-card
       ...attributes
+      data-pretui-radios
     >
-      {{#each this.options as |option|}}
+      {{#each this.options key='value' as |option|}}
         <OptionCard
           @kind='radio'
           @name={{this.name}}
           @option={{option}}
           @selected={{this.isOn option}}
           @disabled={{this.isDisabled option}}
+          @ariaDisabled={{this.isAriaDisabled option}}
           @onChange={{fn this.pick option}}
           @custom={{has-block}}
           @hasMedia={{has-block 'media'}}

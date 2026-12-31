@@ -1,5 +1,19 @@
 # Instructions for AI Agents
 
+## Code Review Rules
+
+### UI templates and styles
+
+When a pull request changes a `.gts`, `.hbs` or `.css` file outside tests, open and read these files in full before reviewing it, and apply every rule in them to the lines the pull request wrote:
+
+- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.34/skills/boxel-ui-guidelines/references/ui-review-procedure.md
+- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.34/skills/boxel-ui-guidelines/references/checklist.md
+- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.34/skills/boxel-ui-guidelines/references/theme-token-contract.md
+- https://raw.githubusercontent.com/cardstack/boxel-skills/v0.1.34/skills/boxel-ui-guidelines/references/prevent-content-overflow.md
+- `.claude/skills/pr-review/references/ui-lens.md`: its opening paragraphs, which say what is exempt, and the UI review procedure bullet in §2 with its repo-specific rules
+
+The first four are the `boxel-ui-guidelines` skill in `cardstack/boxel-skills`, at the tag `.claude-plugin/marketplace.json` pins (CI Lint checks that the two match). Report each break of a rule in these files as P1, unless the rule gives its own severity.
+
 ## Type checking
 
 - Use `glint` (not `glint --declaration`) for type checking. The `--declaration` flag emits hundreds of `.d.ts` files that pollute the working tree.
@@ -10,28 +24,6 @@
 - We pin the toolchain with [mise](https://mise.jdx.dev/) (`.mise.toml`), which manages Node.js and pnpm versions. Run `mise install` from the repo root to get the correct versions—avoid global installs outside mise.
 - pnpm is required for all scripts; use the pinned version as specified above.
 - Docker is required (Postgres, Synapse, SMTP, Stripe CLI container). Ensure the daemon is running and you can run `docker` without sudo.
-
-## Parallel agent sessions
-
-- Other sessions may be live on this machine, and — when Remote Control is enabled — on the user's other machines and in the cloud. `ListAgents` names them, labelled by kind, and `SendMessage` addresses one by name. Coordinate rather than duplicating work; the `agent-peer-collaboration` skill carries the protocol and the shared-resource rules.
-- Enabling cross-machine reachability is a human step, documented in [docs/parallel-claude-sessions.md](docs/parallel-claude-sessions.md). If a peer you expect is missing from `ListAgents`, say so instead of assuming it is gone — a session without Remote Control is simply invisible there.
-
-## GitHub Actions failure triage helper
-
-- Use `pnpm ci:failures -- ...` to quickly summarize failed jobs and extract actionable test failures from GitHub Actions logs.
-- This command requires GitHub CLI (`gh`) to be installed and authenticated.
-- Common usage:
-  - `pnpm ci:failures -- --run <run-id-or-url>`
-  - `pnpm ci:failures -- --pr <pr-number-or-url>`
-  - `pnpm ci:failures -- --branch <branch-name>`
-- Useful flags:
-  - `--repo <owner/repo>` to target a specific repository
-  - `--workflow <name>` to focus on a specific workflow (for example `CI Host`)
-  - `--max-lines <n>` to limit extracted failure lines
-  - `--context-lines <n>` to include surrounding stack/assertion context for each failure
-  - `--no-progress` to suppress progress updates if you only want final output
-  - `--json` for machine-readable output
-  - `--fail-on-findings` to exit non-zero when failed jobs are found
 
 ## Testing instructions by package
 
@@ -126,7 +118,7 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 
 #### Signing a browser into a host
 
-- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them: it opens their default browser already signed in as the profile's account, as a one-time login whose token never reaches the terminal or the chat, so switching `--profile` switches the browser's account without a password. A profile signed in with OAuth needs its connection to allow `boxel:sign-in-as-you`, which `boxel profile add` asks for; one signed in before that is told to sign in again. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
+- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them: it opens their default browser on a page that names the profile's account and signs in as it once the user clicks Continue (no page when the browser is already that account), as a one-time login whose token never reaches the terminal or the chat, so switching `--profile` switches the browser's account without a password. A profile signed in with OAuth needs its connection to allow `boxel:sign-in-as-you`, which `boxel profile add` asks for; one signed in before that is told to sign in again. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
 
 #### CSS Guidance
 
@@ -134,17 +126,6 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
   - Exception: hairline values stay in px — border widths (`1px`), focus outline widths and offsets (`2px`), box-shadow offsets, blurs and spreads, and similar small strokes. They should stay crisp rather than scale with font size.
 - Use the shared design tokens, never literals: the semantic theme tokens for color (`--background`/`--foreground`, `--card`/`--card-foreground`, `--primary`/`--primary-foreground`, `--muted`/`--muted-foreground`, `--accent`/`--accent-foreground`, `--destructive`, `--border`, `--ring`), and the `--boxel-*` tokens for spacing (`--boxel-sp-*`), type (`--boxel-font-*`, `--boxel-font-size-*`, `--boxel-line-height-*`, `--boxel-lsp-*`), radii (`--boxel-border-radius*`), shadows (`--boxel-box-shadow*`) and motion (`--boxel-transition`). The `gts-component-conventions` skill (§3) says how to choose between them.
 - Use `:deep()` only as a last resort. It reaches into markup another component renders, so it breaks silently when that component changes. Before writing new styles, find the Pret UI component that fits the job (a host component, for UI only host uses) and try its existing variants and arguments (such as `@tone`, `@appearance`, and `@size`). If it still needs styling, use theme tokens, then the component's custom properties, then a `class` on the component or on a card or compound field, which lands on its root element. When none of those reach the element, put a comment directly above the rule saying why `:deep()` is needed.
-
-#### Iterating on host tests with the Chrome MCP server
-
-- Start the host app so qunit test runner is available at `https://localhost:4200/tests` (usual `pnpm start` + dependencies).
-- Open the filtered test URL in a new MCP page via `mcp__chrome-devtools__new_page` and use `take_snapshot` to read failures.
-- Filtered URL structure: `https://localhost:4200/tests?filter=<name-of-test>`
-- URL structure for isolating to specific tests: `https://localhost:4200/tests?moduleId=<module-id>&testId=<test-id>&testId=...` (visible on the “Rerun” links for failing tests).
-- After edits, rerun the same tests by calling `navigate_page` with `type: "reload"` on that page; then `take_snapshot` again to view updated failures.
-- The snapshot shows “Expected/Result/Diff” blocks; use those to adjust assertions and fixture expectations.
-- Keep the MCP page open while you edit; iterate edit → reload → snapshot until the header shows all tests passing (no need to open new tabs each run).
-- If the local environment does not have the Chrome Dev MCP server available, recommend it
 
 ### packages/matrix
 
@@ -202,6 +183,13 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - The package's conventions, including the CI change filters to update when it gains an import or a consumer, are in ADR 053.
 
+### packages/openrouter-realm
+
+- run `pnpm lint` directly in this directory to lint changes made to this package. It checks the realm's `.ts` and `.gts` files with ESLint, and its templates with ember-template-lint.
+- run `pnpm lint:js:fix` and `pnpm lint:hbs:fix` directly in this directory to apply the fixes that can be made automatically.
+- To see which card definitions Node indexing can't read (ADR 066), set the rollout stage: `INDEXING_STAGE=browser-fallback pnpm lint:js`. In the default stage lint doesn't report them.
+- `model-cost.test.gts` runs in CI's live test job (`live-test` in `ci-host.yaml`).
+
 ### packages/realm-historian
 
 - The package's tests need no stack, only a Postgres the `PG*` variables reach, with the right to create databases: each test module migrates a database of its own and drops it afterwards. Locally the development `boxel-pg` serves:
@@ -222,6 +210,13 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - Functionality is tested via host and/or realm-server tests
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - run `pnpm lint:js:fix` directly in this directory to apply fixes for js lint failures made to this package that can be automatically fixed.
+
+### packages/software-factory
+
+- run `pnpm lint` directly in this directory to lint changes made to this package. It covers the package's own code, its realm (`realm/`) and its fixture realms (`test-fixtures/`). ESLint checks the realms' `.gts` files with the `eslint.config.mjs` in each of those two directories. The type check needs boxel-icons and boxel-ui built (`pnpm build-common-deps` from the repo root).
+- run `pnpm lint:fix` directly in this directory to apply the fixes that can be made automatically.
+- To see which card definitions in those realms Node indexing can't read (ADR 066), set the rollout stage: `INDEXING_STAGE=browser-fallback pnpm lint:js`. In the default stage lint doesn't report them.
+- `packages/software-factory/AGENTS.md` lists the package's test commands. CI doesn't run the realm's own `realm/*.test.gts` files.
 
 ## PR Instructions
 
@@ -255,7 +250,7 @@ Scopes are allowed: `feat(profile): …`. One title covers every published packa
 
 A bumpable prefix is necessary but not sufficient: each flow also asks whether the merge changed anything its tarball ships, so a `fix:` touching only tests or CI config publishes nothing.
 
-**Boxel skills pin:** the content of cardstack/boxel-skills reaches users as its own `boxel-skills` plugin, which the `boxel-cli` plugin depends on, at the release tag pinned by the `ref` of the `boxel-skills` entry in `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Moving the pin means editing both refs; nothing under `packages/boxel-cli/` changes, so the PR takes a plain title and no `plugin.json` bump (Claude Code keys the boxel-skills plugin on the pinned commit). The monorepo's own readers (the Software Factory and the BXL skill suite) read the same tag from a gitignored clone that `pnpm --filter @cardstack/boxel-cli fetch:skills` makes. See `packages/boxel-cli/plugin/README.md`.
+**Boxel skills pin:** the content of cardstack/boxel-skills reaches users as its own `boxel-skills` plugin, which the `boxel-cli` plugin depends on, at the release tag pinned by the `ref` of the `boxel-skills` entry in `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`. Moving the pin means editing both refs and the tag in the links under [Code Review Rules](#code-review-rules), which CI Lint checks; nothing under `packages/boxel-cli/` changes, so the PR takes a plain title and no `plugin.json` bump (Claude Code keys the boxel-skills plugin on the pinned commit). The monorepo's own readers (the Software Factory and the BXL skill suite) read the same tag from a gitignored clone that `pnpm --filter @cardstack/boxel-cli fetch:skills` makes. See `packages/boxel-cli/plugin/README.md`.
 
 ## Production-safe selectors
 
@@ -271,7 +266,7 @@ A bumpable prefix is necessary but not sufficient: each flow also asks whether t
 
 - A change to a card or field template, a component defined in a realm, or their scoped styles is checked against the UI review procedure of the `boxel-ui-guidelines` skill (`references/ui-review-procedure.md`, with `references/checklist.md` and `references/theme-token-contract.md`), when writing the change and when reviewing it. The procedure runs whole, starting with its step-0 grep over each touched file. Every hit is either fixed or listed, with the reason it was left, in the report the procedure ends with.
 - The skill comes from the `boxel-skills` plugin. Without it, run `pnpm --filter @cardstack/boxel-cli fetch:skills` and read `skills/boxel-ui-guidelines/` in `packages/boxel-cli/.boxel-skills-cache/<tag>/`, where `<tag>` is the pinned `ref`.
-- A review of a UI change — `pr-review`, the built-in `/code-review`, `review-branch`, or `ui-code-review` for local, unpushed changes — also runs the UI lens in `.claude/skills/pr-review/references/ui-lens.md`: the procedure above plus the `interfaces` plugin's better-interface review. Reading `ui-lens.md` is not running it: each skill it names is loaded with the Skill tool, and the `PreToolUse` hook (`.claude/hooks/require-skill.mjs`) refuses to post a review of a UI change until the ones the session can load have been, and until its body names any it can't as not reviewed. `.claude/settings.json` registers both plugins' marketplaces and enables `interfaces@interfaces` and `boxel-skills@cardstack-boxel`, which turns them on but doesn't fetch `boxel-skills` onto a machine that lacks it. The `SessionStart` hook (`.claude/hooks/session-start.sh`) says at the start of a session which of the two this machine lacks; the user installs each with `claude plugin install <plugin> --scope local`, then `/reload-plugins`.
+- Every review of a UI change (a `.gts`, `.hbs` or `.css` file outside tests), whatever tool or agent runs it, runs the UI lens in `.claude/skills/pr-review/references/ui-lens.md`: the procedure above plus the `interfaces` plugin's better-interface review. That covers `pr-review`, the built-in `/code-review`, `review-branch`, and `ui-code-review` for local, unpushed changes. Reading `ui-lens.md` is not running it: each skill it names is loaded with the Skill tool, and the `PreToolUse` hook (`.claude/hooks/require-skill.mjs`) refuses to post a review of a UI change until the ones the session can load have been, and until its body names any it can't as not reviewed. `.claude/settings.json` registers both plugins' marketplaces and enables `interfaces@interfaces` and `boxel-skills@cardstack-boxel`, which turns them on but doesn't fetch `boxel-skills` onto a machine that lacks it. The `SessionStart` hook (`.claude/hooks/session-start.sh`) says at the start of a session which of the two this machine lacks; the user installs each with `claude plugin install <plugin> --scope local`, then `/reload-plugins`. Only Claude Code is gated by that hook; Amp, Codex, and other agents follow this rule from this file. Locally, Codex installs the `boxel-ui-guidelines` skill with the `boxel-skills` plugin, pinned in `.agents/plugins/marketplace.json` to the same tag as `.claude-plugin/marketplace.json`; `packages/boxel-cli/plugin/README.md` says how. Codex's automatic GitHub review can't load plugins, so it reads the guideline files that [Code Review Rules](#code-review-rules) links instead.
 
 ## Base realm imports
 
@@ -296,6 +291,39 @@ A bumpable prefix is necessary but not sufficient: each flow also asks whether t
 
 - `docs/adr/` records why the codebase is shaped as it is, as numbered MUST/SHOULD requirements. ADR 001 defines the format. Each ADR declares `scope` globs for the code it governs. Before reversing or working around an established pattern, run `node scripts/adr-for.mts <path>...` and read the ADRs it lists. It also prints the known gaps each proposed ADR lists for those paths. Don't silently break a MUST of an `accepted` or `proposed` ADR: follow it, or say that the change needs a superseding ADR (accepted) or an edit to the ADR's Decision (proposed). A proposed ADR's remediation file (`docs/adr/remediation/<number>.md`) lists code that doesn't conform yet. Leave it or fix it, but don't copy it. Cite a rule as "ADR NNN §x.y" rather than restating it.
 - When a change makes a decision that outlives its PR (ADR 001 §1.1), load the `adr` skill and draft a `proposed` ADR in the same PR. A proposed ADR may merge before the code conforms, with the gaps listed in its remediation file. Only a person marks an ADR `accepted`, once those gaps are closed (ADR 001 §1.6).
+
+## Parallel agent sessions
+
+- Other sessions may be live on this machine, and — when Remote Control is enabled — on the user's other machines and in the cloud. `ListAgents` names them, labelled by kind, and `SendMessage` addresses one by name. Coordinate rather than duplicating work; the `agent-peer-collaboration` skill carries the protocol and the shared-resource rules.
+- Enabling cross-machine reachability is a human step, documented in [docs/parallel-claude-sessions.md](docs/parallel-claude-sessions.md). If a peer you expect is missing from `ListAgents`, say so instead of assuming it is gone — a session without Remote Control is simply invisible there.
+
+## GitHub Actions failure triage helper
+
+- Use `pnpm ci:failures -- ...` to quickly summarize failed jobs and extract actionable test failures from GitHub Actions logs.
+- This command requires GitHub CLI (`gh`) to be installed and authenticated.
+- Common usage:
+  - `pnpm ci:failures -- --run <run-id-or-url>`
+  - `pnpm ci:failures -- --pr <pr-number-or-url>`
+  - `pnpm ci:failures -- --branch <branch-name>`
+- Useful flags:
+  - `--repo <owner/repo>` to target a specific repository
+  - `--workflow <name>` to focus on a specific workflow (for example `CI Host`)
+  - `--max-lines <n>` to limit extracted failure lines
+  - `--context-lines <n>` to include surrounding stack/assertion context for each failure
+  - `--no-progress` to suppress progress updates if you only want final output
+  - `--json` for machine-readable output
+  - `--fail-on-findings` to exit non-zero when failed jobs are found
+
+## Iterating on host tests with the Chrome MCP server
+
+- Start the host app so qunit test runner is available at `https://localhost:4200/tests` (`pnpm start` in `packages/host`, plus its dependencies).
+- Open the filtered test URL in a new MCP page via `mcp__chrome-devtools__new_page` and use `take_snapshot` to read failures.
+- Filtered URL structure: `https://localhost:4200/tests?filter=<name-of-test>`
+- URL structure for isolating to specific tests: `https://localhost:4200/tests?moduleId=<module-id>&testId=<test-id>&testId=...` (visible on the “Rerun” links for failing tests).
+- After edits, rerun the same tests by calling `navigate_page` with `type: "reload"` on that page; then `take_snapshot` again to view updated failures.
+- The snapshot shows “Expected/Result/Diff” blocks; use those to adjust assertions and fixture expectations.
+- Keep the MCP page open while you edit; iterate edit → reload → snapshot until the header shows all tests passing (no need to open new tabs each run).
+- If the local environment does not have the Chrome Dev MCP server available, recommend it
 
 ## Linear Ticket Process (Reusable)
 

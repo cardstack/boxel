@@ -8,6 +8,7 @@ import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type { DefinitionReadScope } from './definition-lookup.ts';
 import type { CrossRealmReader } from './realm-index-query-engine.ts';
+import type { AnonymousCaller } from './anonymous-admission.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 
 export type SearchRequestErrorCode =
@@ -192,6 +193,10 @@ export type SearchOpts = {
   // search, which keeps every format's markup. Absent or empty, every format's
   // markup is served.
   unshareableFormats?: PrerenderedHtmlFormat[];
+  // The caller isn't signed in, so a realm with a host URL serves each row's
+  // markup from the copy rendered as such a visitor (see
+  // `publicly-readable-prerender.ts`).
+  publiclyReadablePrerender?: boolean;
   priority?: number;
   // Correlation id minted by the client — a prerendering host stamps
   // `x-boxel-logging-correlation-id` on its `_federated-search` fetch, and so
@@ -227,6 +232,13 @@ export type SearchOpts = {
   // `Realm.searchEntries` alone (see `CrossRealmReader`).
   crossRealmReader?: CrossRealmReader;
   onCrossRealmRead?: () => void;
+  // The caller isn't signed in and reaches this realm only through its
+  // policy, which admitted their search as this caller. The results then
+  // side-load only the linked cards of this realm they may read and whose
+  // code they may load, and a query field is answered with their own search's
+  // rows (ADR 062 §1.5). Read by `Realm.searchEntries` alone, for the one
+  // realm it admitted them to.
+  anonymousVisitor?: AnonymousCaller;
 };
 
 // Indirection so a host integration test can deterministically capture

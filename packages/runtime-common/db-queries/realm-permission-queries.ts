@@ -12,7 +12,7 @@ import {
   upsert,
 } from '../expression.ts';
 import { aiBotUsername, submissionBotUsername } from '../constants.ts';
-import { getMatrixUsername } from '../matrix-client.ts';
+import { getMatrixUsername, isMatrixUserId } from '../matrix-client.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import {
   accountCheck,
@@ -50,6 +50,28 @@ async function insertPermission(
       valueExpressions,
     ),
   );
+  if (!write) {
+    await removeCopyEditor(dbAdapter, realmURL, username);
+  }
+}
+
+// Takes `write` on a realm's published copies from a user who can no longer
+// write the realm: `admitPublishedRealmEditor` gave it to them as one of the
+// realm's administrators. The copy's first publisher, whose row is
+// `realm-owner` too, stays its editor.
+async function removeCopyEditor(
+  dbAdapter: DBAdapter,
+  realmURL: URL,
+  username: string,
+) {
+  await query(dbAdapter, [
+    'DELETE from realm_user_permissions WHERE username =',
+    param(username),
+    `AND write = true AND realm_owner = false
+     AND realm_url IN (SELECT url FROM realm_registry WHERE kind = 'published' AND source_url =`,
+    param(realmURL.href),
+    ')',
+  ]);
 }
 
 async function removePermissions(
@@ -63,6 +85,7 @@ async function removePermissions(
     'and realm_url =',
     param(realmURL.href),
   ]);
+  await removeCopyEditor(dbAdapter, realmURL, username);
 }
 
 export async function removeRealmPermissions(
@@ -237,6 +260,10 @@ export function isBotAccount(
   );
 }
 
+// Whether a permission row makes `username` a direct writer: the row grants
+// `write` and names a person by their full Matrix id. The `*` and `users`
+// rows name no one, and a row stored under any other name, such as a bare
+// `mary`, names an account no one can sign in as.
 function isDirectWriterRow(
   username: string,
   write: boolean,
@@ -244,7 +271,7 @@ function isDirectWriterRow(
 ): boolean {
   return (
     write &&
-    !wildcardUsernames.has(username) &&
+    isMatrixUserId(username) &&
     !isBotAccount(username, matrixServerName)
   );
 }
@@ -586,7 +613,7 @@ export async function fetchUserPermissions(
 // a session for that realm has to claim, since the realm refuses a session
 // whose claim differs. A realm with no row that grants the user anything, or
 // a published snapshot, gets an empty list.
-export async function fetchEffectiveUserPermissions(
+export async function fetchEffectivePermissionsByRealm(
   dbAdapter: DBAdapter,
   {
     userId,
@@ -665,6 +692,110 @@ function accountCheckOnce(
   let checkAccount = accountCheck(dbAdapter, userId);
   let account: Promise<boolean> | undefined;
   return () => (account ??= checkAccount());
+}
+
+export interface EditablePublishedRealm {
+  url: string;
+  sourceRealmURL: string;
+  // The editor's own permissions there, `write` among them.
+  permissions: RealmAction[];
+  // Whether this call gave the editor `write`.
+  granted: boolean;
+}
+
+/**
+ * The published copies `userId` may edit, most recently published first, each
+ * one a realm they can write once this returns: one they published first (the
+ * row `realm-owner` names them in), and one whose source realm they
+ * administer. The publish gives none of them `write` on the copy, and people
+ * become administrators of a source long after it, so an editor without
+ * `write` on a copy is given it here. Someone who stops administering the
+ * source loses it with that permission (`removeCopyEditor`).
+ *
+ * Editors are people. A service account is given nothing, the copy's own
+ * among them, whose row is `realm-owner` too, and nor is a `*` or `users` row.
+ * Reading a copy or its source makes nobody an editor. Archived copies are
+ * left out.
+ */
+export async function admitPublishedRealmEditor(
+  dbAdapter: DBAdapter,
+  userId: string,
+  matrixServerName: string,
+): Promise<EditablePublishedRealm[]> {
+  if (wildcardUsernames.has(userId) || isBotAccount(userId, matrixServerName)) {
+    return [];
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT rr.url, rr.source_url,
+            COALESCE(own.write, false) AS write,
+            COALESCE(own.realm_owner, false) AS realm_owner
+     FROM realm_registry rr
+     LEFT JOIN realm_user_permissions own
+       ON own.realm_url = rr.url AND own.username =`,
+    param(userId),
+    `LEFT JOIN realm_user_permissions source
+       ON source.realm_url = rr.source_url AND source.username =`,
+    param(userId),
+    `WHERE rr.kind = 'published'
+       AND (own.realm_owner OR source.write)
+       AND rr.url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)
+     ORDER BY rr.last_published_at DESC, rr.url`,
+  ])) as {
+    url: string;
+    source_url: string;
+    write: boolean;
+    realm_owner: boolean;
+  }[];
+
+  // What makes the user an editor may have been taken away since the read, so
+  // each grant is made only where it still holds.
+  let granted = new Set<string>();
+  let ungranted = rows.filter(({ write }) => !write);
+  let owned = ungranted.filter(({ realm_owner }) => realm_owner);
+  if (owned.length > 0) {
+    let grantedRows = (await query(dbAdapter, [
+      `UPDATE realm_user_permissions SET read = true, write = true
+       WHERE realm_owner = true AND username =`,
+      param(userId),
+      `AND realm_url IN (`,
+      ...separatedByCommas(owned.map(({ url }) => [param(url)])),
+      `) RETURNING realm_url`,
+    ] as Expression)) as { realm_url: string }[];
+    grantedRows.forEach(({ realm_url }) => granted.add(realm_url));
+  }
+  let administered = ungranted.filter(({ realm_owner }) => !realm_owner);
+  if (administered.length > 0) {
+    // Both rows are locked while the grant is written. An unpublish, or a
+    // removal of the user's `write` on the source, that runs meanwhile either
+    // waits and then removes the grant (`removeCopyEditor`), or has already
+    // happened, and then nothing is granted.
+    let grantedRows = (await query(dbAdapter, [
+      `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+       SELECT rr.url, source.username, true, true, false
+       FROM realm_registry rr
+       JOIN realm_user_permissions source ON source.realm_url = rr.source_url
+       WHERE rr.kind = 'published' AND source.write = true AND source.username =`,
+      param(userId),
+      `AND rr.url IN (`,
+      ...separatedByCommas(administered.map(({ url }) => [param(url)])),
+      `) FOR SHARE OF rr, source
+       ON CONFLICT ON CONSTRAINT realm_user_permissions_pkey
+       DO UPDATE SET read = true, write = true
+       RETURNING realm_url`,
+    ] as Expression)) as { realm_url: string }[];
+    grantedRows.forEach(({ realm_url }) => granted.add(realm_url));
+  }
+
+  return rows
+    .filter(({ url, write }) => write || granted.has(url))
+    .map(({ url, source_url, realm_owner }) => ({
+      url,
+      sourceRealmURL: source_url,
+      permissions: realm_owner
+        ? ['read', 'write', 'realm-owner']
+        : ['read', 'write'],
+      granted: granted.has(url),
+    }));
 }
 
 export interface ReachableRealm {
@@ -751,6 +882,38 @@ export async function fetchRealmsNamingPolicy(
        AND realms.realm_url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)`,
   ])) as { realm_url: string }[];
   return rows.map(({ realm_url }) => realm_url);
+}
+
+// The permissions a render as `userId` carries sessions for, by realm, so the
+// cross-realm modules and cards it loads resolve: every realm the user may
+// read, the world-readable ones included, and each realm that names a policy,
+// with the user's effective permissions there, possibly none. A render tab
+// never signs in to a realm on its own, so a policy realm's session is the one
+// the realm's own sign-in would hand the user, and its ACL and policy judge
+// the render's requests as the user's own. The realm being rendered carries
+// `target.permissions`, the effective set the realm itself enforces: the
+// per-user enumeration reads each realm's own row and its `*` row without
+// unioning them, and never consults `users` rows.
+export async function fetchRenderPermissions(
+  dbAdapter: DBAdapter,
+  userId: string,
+  matrixServerName: string,
+  target: { realm: string; permissions: RealmAction[] },
+): Promise<RealmPermissions> {
+  let permissions: RealmPermissions = await fetchUserPermissions(dbAdapter, {
+    userId,
+    includePublicRealms: true,
+  });
+  for (let realm of await fetchRealmsNamingPolicy(dbAdapter)) {
+    permissions[realm] = await fetchEffectiveRealmPermissions(
+      dbAdapter,
+      new URL(realm),
+      userId,
+      matrixServerName,
+    );
+  }
+  permissions[target.realm] = target.permissions;
+  return permissions;
 }
 
 export async function fetchCatalogRealms(dbAdapter: DBAdapter) {

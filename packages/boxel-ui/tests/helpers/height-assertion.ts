@@ -10,7 +10,7 @@ export default function (assert: Assert) {
       (allowedDifference
         ? `within ${allowedDifference} of ${expectedValue}`
         : `of ${expectedValue}`);
-    let el: Element | null = null;
+    let el: Element | null;
     if (typeof target === 'string') {
       el =
         document.querySelector('#ember-testing')?.querySelector(target) || null;

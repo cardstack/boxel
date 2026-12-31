@@ -18,7 +18,12 @@ import {
   type ObjectStore,
   type TreeEntry,
 } from './git-objects.ts';
-import { runGit, SIZE_ONLY_MARKER_NAME } from './repo-format.ts';
+import { computeContentHash } from '@cardstack/runtime-common';
+import {
+  parseSizeOnlyMarker,
+  runGit,
+  SIZE_ONLY_MARKER_NAME,
+} from './repo-format.ts';
 
 // The tree with no entries, which a revision of a realm with no files uses.
 export const EMPTY_TREE_ID = hashObject('tree', new Uint8Array());
@@ -310,4 +315,46 @@ function selfAndAncestors(path: string): string[] {
 
 function depthOf(path: string): number {
   return path === '' ? 0 : path.split('/').length;
+}
+
+// What `realm_history_path_state` holds for a file of a HEAD: its content
+// hash, size and object id. A size-only entry's hash and size come from its
+// marker; a file's are computed from its blob.
+export interface PathState {
+  path: string;
+  contentHash: string;
+  size: number;
+  objectId: string;
+}
+
+export async function pathStateAt(
+  gitDir: string,
+  tree: HeadTree,
+  path: string,
+  entry: FileEntry,
+): Promise<PathState> {
+  if (entry.mode === TREE_MODE) {
+    let marker = tree.marker(path);
+    let sizeOnly = marker
+      ? parseSizeOnlyMarker(await runGit(gitDir, ['cat-file', 'blob', marker]))
+      : undefined;
+    if (!sizeOnly) {
+      throw new Error(
+        `${path} at HEAD is neither a file nor a size-only entry`,
+      );
+    }
+    return {
+      path,
+      contentHash: sizeOnly.fingerprint,
+      size: sizeOnly.size,
+      objectId: entry.id,
+    };
+  }
+  let bytes = await runGit(gitDir, ['cat-file', 'blob', entry.id]);
+  return {
+    path,
+    contentHash: computeContentHash(bytes),
+    size: bytes.byteLength,
+    objectId: entry.id,
+  };
 }

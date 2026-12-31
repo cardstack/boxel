@@ -205,21 +205,7 @@ export type FileMetaResourceResourceMeta = Meta & {
   captures?: CapturesMeta;
 };
 
-// The single home for how a file's timestamps land in `meta`: the card key
-// names (`resourceCreatedAt`, not the legacy `attributes.createdAt` spelling),
-// mapped once. Every producer of a file-meta resource — the two indexed
-// builders, the filesystem fallback, and the extract-time builder the
-// prerender hydrates its FileDef from (host `buildFileResource`) — spreads
-// this so a hydrated FileDef exposes them through `getCardMeta` / its getters,
-// and another producer can't silently reintroduce the mapping omission.
-// Callers resolve their own defaults (the source values differ per path) and
-// pass the two resolved values here.
-export function fileMetaTimestamps(
-  lastModified: number | undefined,
-  createdAt: number | undefined,
-): Pick<FileMetaResourceResourceMeta, 'lastModified' | 'resourceCreatedAt'> {
-  return { lastModified, resourceCreatedAt: createdAt };
-}
+export { fileMetaTimestamps } from './file-meta-timestamps.ts';
 
 export interface CardResource<Identity extends Unsaved = Saved> {
   id?: Identity;
@@ -283,6 +269,11 @@ export interface IconResource {
     // `<module>/<name>` the `id` encodes, so consumers needn't re-parse it.
     codeRef: ResolvedCodeRef;
   };
+  // Present when the icon is the one stored for the definition rather than the
+  // row's own. `version` changes exactly when the markup does, and the
+  // card+html validator names it, because storing an icon moves neither of the
+  // entry's generations.
+  meta?: { version: string };
 }
 
 // The synthesized rendering-selection query bound on an `entry` (the
@@ -328,7 +319,7 @@ export interface EntryResource {
       };
     };
     // The result's card-type icon, deduped across entries of the same type.
-    // Present whenever the row carries an `icon_html`; reached here (not on
+    // Present whenever the type has an icon; reached here (not on
     // `html`) so item-only / no-HTML rows resolve it too.
     icon?: {
       data: { type: typeof IconResourceType; id: string };

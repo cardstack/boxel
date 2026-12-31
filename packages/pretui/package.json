@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@floating-ui/dom": "catalog:",
+    "awesome-phonenumber": "catalog:",
     "ember-modifier": "^4.1.0",
     "ember-modify-based-class-resource": "catalog:",
     "glimmer-motion": "workspace:*"

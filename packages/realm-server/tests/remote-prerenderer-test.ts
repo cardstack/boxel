@@ -98,6 +98,7 @@ module(basename(import.meta.filename), function (hooks) {
           realm: 'realm-1',
           url: 'https://example.com/module',
           auth: '{"token":"x"}',
+          separateTab: true,
         });
 
         assert.strictEqual(
@@ -119,6 +120,7 @@ module(basename(import.meta.filename), function (hooks) {
             url: 'https://example.com/module',
             auth: '{"token":"x"}',
             renderOptions: {},
+            separateTab: true,
           },
           'sends expected attributes',
         );

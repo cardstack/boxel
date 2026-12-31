@@ -149,10 +149,10 @@ export interface AutomationAdmissionChecks {
   // Ends the waits for credits of `payer`'s `automations`, which come oldest
   // wait first: under the payer's cost lock, it calls `end` for each in
   // order while the payer's available credits (balance less what their runs
-  // in flight and unsettled batches hold) cover that automation's minimum
-  // balance on top of the ones it already ended. The tick asks it each
-  // minute (`endCoveredCreditWaits`). Absent, each wait ends only at its
-  // automation's next admitted run.
+  // in flight, unsettled batches and uncharged file traffic hold) cover that
+  // automation's minimum balance on top of the ones it already ended. The
+  // tick asks it each minute (`endCoveredCreditWaits`). Absent, each wait
+  // ends only at its automation's next admitted run.
   endCreditWaits?(
     payer: string,
     automations: AutomationRow[],
@@ -181,8 +181,8 @@ export interface AdmissionRefusal {
 // prices back.
 //
 // - `insufficient-credits`: the run's identity holds less than the run's
-//   minimum balance, after what their other runs in flight and their
-//   unsettled batches hold.
+//   minimum balance, after what their other runs in flight, their unsettled
+//   batches and their uncharged file traffic hold.
 // - `daily-credit-cap-reached`, `monthly-credit-cap-reached`: what the
 //   automation was charged this UTC day or month, plus what its other runs
 //   in flight and its unsettled batches hold, has reached the cap.

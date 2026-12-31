@@ -4,7 +4,10 @@ import type { RenderingTestContext } from '@ember/test-helpers';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import { ReadinessTimeoutError } from '@cardstack/runtime-common';
+import {
+  PUBLISHED_COPY_EDITED,
+  ReadinessTimeoutError,
+} from '@cardstack/runtime-common';
 import type { Loader } from '@cardstack/runtime-common';
 
 import RealmService from '@cardstack/host/services/realm';
@@ -39,6 +42,7 @@ let publishabilityResponse: {
   violations: unknown[];
 };
 let publishShouldFail: boolean;
+let editedCopyURL: string | undefined;
 let publishabilityRequested: boolean;
 let publishedURLs: string[];
 let loader: Loader;
@@ -77,7 +81,16 @@ module('Integration | tools | publish-realm', function (hooks) {
     {
       route: '_publish-realm',
       getResponse: async (req: Request) => {
-        let body = (await req.json()) as { publishedRealmURL: string };
+        let body = (await req.json()) as {
+          publishedRealmURL: string;
+          refuseIfEdited?: boolean;
+        };
+        if (body.refuseIfEdited && body.publishedRealmURL === editedCopyURL) {
+          return new Response(
+            JSON.stringify({ errors: [{ code: PUBLISHED_COPY_EDITED }] }),
+            { status: 409 },
+          );
+        }
         publishedURLs.push(body.publishedRealmURL);
         if (publishShouldFail) {
           return new Response('boom', { status: 500 });
@@ -120,6 +133,7 @@ module('Integration | tools | publish-realm', function (hooks) {
     ).PublishTarget;
     publishabilityResponse = { publishable: true, violations: [] };
     publishShouldFail = false;
+    editedCopyURL = undefined;
     publishabilityRequested = false;
     publishedURLs = [];
 
@@ -281,6 +295,39 @@ module('Integration | tools | publish-realm', function (hooks) {
     });
 
     assert.strictEqual(result.results[0].status, 'published-pending');
+  });
+
+  test('publishes over an edited copy only when told to overwrite its edits', async function (assert) {
+    let realmServer = getService('realm-server');
+    let realmURL = new URL('test/', realmServer.url).href;
+    let publishedRealmURLs = [
+      'https://mysite.example.com/',
+      'https://other.example.com/',
+    ];
+    editedCopyURL = publishedRealmURLs[0];
+
+    let refused = await makeCommand().execute({ realmURL, publishedRealmURLs });
+
+    assert.deepEqual(
+      refused.results.map((r) => r.status),
+      ['error', 'published'],
+      'only the edited copy is refused',
+    );
+    assert.ok(refused.results[0].error?.includes('was edited after'));
+    assert.ok(refused.results[0].error?.includes('overwriteEdits=true'));
+    assert.deepEqual(publishedURLs, ['https://other.example.com/']);
+
+    let overwritten = await makeCommand().execute({
+      realmURL,
+      publishedRealmURLs: [editedCopyURL],
+      overwriteEdits: true,
+    });
+
+    assert.strictEqual(overwritten.results[0].status, 'published');
+    assert.deepEqual(publishedURLs, [
+      'https://other.example.com/',
+      'https://mysite.example.com/',
+    ]);
   });
 
   test('reports an error when the publish request fails', async function (assert) {

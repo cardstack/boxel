@@ -790,7 +790,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
             ? ('true' as const)
             : ('false' as const)
           : undefined,
-        selectedFlag: selected ? 'true' : undefined,
+        selectedFlag: this.selectable && selected ? 'true' : undefined,
         expansion: this.expansion.viewFor(key, index, label),
         label,
         cells: cols.map((col) => {
@@ -849,7 +849,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
     return this.table.selectedKeys.length;
   }
   get hasSelection(): boolean {
-    return this.selectedCount > 0;
+    return this.selectable && this.selectedCount > 0;
   }
   get selectAllLabel(): string {
     let verb = this.allSelected ? 'Deselect all ' : 'Select all ';
@@ -1028,7 +1028,10 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           <span class='pretui-dt-bar-gap'></span>
 
           {{#if this.hasSelection}}
-            <span class='pretui-dt-selcount'>{{this.selectionSummary}}</span>
+            <span
+              class='pretui-dt-selcount'
+              data-test-pretui-dt-selcount
+            >{{this.selectionSummary}}</span>
             <Button
               @appearance='plain'
               @size='s'
@@ -1321,9 +1324,27 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
             var(--pretui-dt-pick-eff) + var(--pretui-dt-exp-eff)
           );
           --pretui-dt-tail: var(--pretui-dt-act-eff);
+          /* the selection column fits its box, the cell's start padding and
+             an end gap that keeps the box's edge and focus ring clear of a
+             sticky neighbor */
+          --_pretui-dt-box-size: 0.9375rem;
+          --_pretui-dt-pick-end: 4px;
+          --_pretui-dt-cell-px: 0.8em;
+          /* the start padding of a row's first cell, which @flush trims */
+          --_pretui-dt-edge-px: var(--_pretui-dt-cell-px);
+          --_pretui-dt-pick-fit: calc(
+            var(--_pretui-dt-edge-px) + var(--_pretui-dt-box-size) +
+              var(--_pretui-dt-pick-end)
+          );
+        }
+        .pretui-dt[data-flush] {
+          --_pretui-dt-edge-px: 4px;
         }
         .pretui-dt[data-pick='true'] {
-          --pretui-dt-pick-eff: var(--pretui-dt-pick-w, 2.6em);
+          --pretui-dt-pick-eff: var(
+            --pretui-dt-pick-w,
+            var(--_pretui-dt-pick-fit)
+          );
         }
         .pretui-dt[data-detail='true'] {
           --pretui-dt-exp-eff: var(--pretui-dt-exp-w, 2.2em);
@@ -1515,14 +1536,14 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           padding-inline: 4px;
         }
         .pretui-dt[data-flush] .pretui-dt-table :is(th, td):first-child {
-          padding-inline-start: 4px;
+          padding-inline-start: var(--_pretui-dt-edge-px);
         }
         .pretui-dt[data-flush] .pretui-dt-table :is(th, td):last-child {
           padding-inline-end: 4px;
         }
         .pretui-dt-table td {
           height: 2.56em;
-          padding: 0.4em 0.8em;
+          padding: 0.4em var(--_pretui-dt-cell-px);
           vertical-align: middle;
           box-shadow: inset 0 -1px 0 var(--border);
           background: var(--card);
@@ -1554,14 +1575,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           outline-offset: -2px;
         }
         .pretui-dt-row[data-selected='true'] td {
-          background: var(--pretui-selected, var(--boxel-100));
-        }
-        /* Selection reads without colour too (Law 8): a rule down the inline
-           start of the row. */
-        .pretui-dt-row[data-selected='true'] td:first-child {
-          box-shadow:
-            inset 2px 0 0 var(--primary),
-            inset 0 -1px 0 var(--border);
+          background: var(--pretui-selected, var(--selected));
         }
         /* Pinned cells inherit the row's computed background, so zebra,
            hover and selection all survive the pin. */
@@ -1586,9 +1600,10 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt[data-sticky] .pretui-dt-table th[data-pin] {
           z-index: var(--pretui-z-sticky-header, 11);
         }
-        .pretui-dt-pick-h,
-        .pretui-dt-pick {
-          inline-size: var(--pretui-dt-pick-w, 2.6em);
+        .pretui-dt-table .pretui-dt-pick-h,
+        .pretui-dt-table .pretui-dt-pick {
+          inline-size: var(--pretui-dt-pick-w, var(--_pretui-dt-pick-fit));
+          padding-inline-end: var(--_pretui-dt-pick-end);
           inset-inline-start: 0;
         }
         .pretui-dt-exp-h,
@@ -1604,10 +1619,10 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         }
         .pretui-dt-box {
           appearance: none;
-          width: 0.9375rem;
-          height: 0.9375rem;
+          width: var(--_pretui-dt-box-size);
+          height: var(--_pretui-dt-box-size);
           margin: 0;
-          border-radius: var(--boxel-border-radius-xs);
+          border-radius: 0.1875rem;
           background: var(
             --pretui-control-rest,
             var(--field, var(--boxel-light))
@@ -1621,41 +1636,48 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-radio {
           border-radius: 50%;
         }
-        .pretui-dt-box:checked {
+        .pretui-dt-box:checked,
+        .pretui-dt-box:indeterminate {
           background: var(--primary);
           box-shadow:
             0 0 0 1px color-mix(in oklch, var(--primary) 70%, var(--border)),
             var(--pretui-edge-highlight, inset 0 1px 0 rgb(255 255 255 / 0.14));
         }
-        .pretui-dt-box:checked::before {
+        /* the mark box is declared once, so the states below only paint it
+           and forced colors can drop it in one rule */
+        .pretui-dt-box::before {
           content: '';
           width: 0.5625rem;
           height: 0.5625rem;
+        }
+        .pretui-dt-box:checked::before {
           background: var(--primary-foreground);
           clip-path: polygon(
-            14% 47%,
-            38% 70%,
-            86% 18%,
-            96% 30%,
-            39% 89%,
-            4% 58%
+            15% 46%,
+            38% 68%,
+            83% 0%,
+            99% 11%,
+            41% 100%,
+            1% 60%
           );
         }
         .pretui-dt-radio:checked::before {
-          clip-path: circle(50%);
-          width: 0.4375rem;
-          height: 0.4375rem;
+          clip-path: circle(0.21875rem);
         }
         /* The mixed state gets a non-colour channel too — a dash, not a tint. */
-        .pretui-dt-box:indeterminate {
-          background: var(--primary);
-        }
         .pretui-dt-box:indeterminate::before {
-          content: '';
-          width: 0.5625rem;
-          height: 0.125rem;
-          border-radius: var(--boxel-border-radius-2xs);
           background: var(--primary-foreground);
+          clip-path: inset(0.21875rem 0.03125rem);
+        }
+        /* forced colors drop the painted edge and mark, so the platform's
+           checkbox or radio, drawn in the system colors, stands in there */
+        @media (forced-colors: active) {
+          .pretui-dt-box {
+            appearance: auto;
+          }
+          .pretui-dt-box::before {
+            content: none;
+          }
         }
         .pretui-dt-box:focus-visible {
           outline: 2px solid var(--ring);
@@ -1721,9 +1743,8 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           .pretui-dt-table td {
             height: 2.75rem;
           }
-          .pretui-dt-box {
-            width: 1.25rem;
-            height: 1.25rem;
+          .pretui-dt {
+            --_pretui-dt-box-size: 1.25rem;
           }
           .pretui-dt-expbtn {
             inline-size: 2.4em;

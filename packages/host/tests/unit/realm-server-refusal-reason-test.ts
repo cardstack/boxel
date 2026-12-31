@@ -1,6 +1,6 @@
 import { module, test } from 'qunit';
 
-import { refusalReason } from '@cardstack/host/services/realm-server';
+import { refusalReason } from '@cardstack/runtime-common/realm-operations';
 
 module('Unit | realm-server refusal reason', function () {
   test('a string error is the reason', function (assert) {
@@ -20,7 +20,7 @@ module('Unit | realm-server refusal reason', function () {
           ],
         }),
       ),
-      'The name is taken The host is not allowed',
+      'The name is taken; The host is not allowed',
     );
   });
 

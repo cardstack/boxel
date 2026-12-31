@@ -16,12 +16,14 @@ import {
   BoxelInput,
   Button,
   Menu,
-  RealmIcon,
 } from '@cardstack/boxel-ui/components';
+
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { DropdownArrowDown } from '@cardstack/boxel-ui/icons';
 
 import { RealmPaths, ri } from '@cardstack/runtime-common';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import type { EnhancedRealmInfo } from '@cardstack/host/services/realm';
 
@@ -278,7 +280,7 @@ export default class RealmDropdown extends Component<Signature> {
     if (this.args.selectedRealmURL) {
       await this.realm.ensureRealmMeta(this.args.selectedRealmURL);
     }
-    return this.realm.allRealmsInfo;
+    return this.realm.allRealmsInfoWith(this.args.selectedRealmURL);
   });
 
   get realms(): RealmDropdownItem[] {

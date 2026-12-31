@@ -11,8 +11,9 @@ interface Signature {
   };
 }
 
-// Shown when a `?loginToken` account switch fails before any teardown (the token
-// was expired or already spent). The current session is untouched, so this is a
+// Shown when an account switch fails before any teardown: the sign-in with the
+// other account was refused, whether its token had expired or the homeserver
+// turned it down. The current session is untouched, so this is a
 // non-destructive dead end with a single recovery action. Mirrors the auth
 // status screens (login "signing you in", register "setting up") — same dark
 // AuthContainer shell, centered title + message — ending in a text link rather
@@ -21,9 +22,8 @@ const AccountSwitchFailed: TemplateOnlyComponent<Signature> = <template>
   <AuthContainer>
     <div class='centered' data-test-account-switch-failed>
       <h1 class='title'>Couldn't switch accounts</h1>
-      <p class='message'>The sign-in link has expired or was already used. You
-        haven't been signed out — return home to keep using your current
-        account.</p>
+      <p class='message'>Boxel couldn't sign in to the other account. You're
+        still signed in — return home to keep using your current account.</p>
       <Button
         @kind='link-primary'
         @size='extra-small'

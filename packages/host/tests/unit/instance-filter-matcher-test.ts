@@ -1,3 +1,4 @@
+import { bxl, jq } from '@cardstack/bxl';
 import { module, test } from 'qunit';
 
 import {
@@ -17,6 +18,7 @@ import {
 } from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
+import { shimBundledPretui } from '@cardstack/host/lib/bundled-pretui';
 import { shimExternals } from '@cardstack/host/lib/externals';
 
 import { testRealmURL, p } from '../helpers';
@@ -51,10 +53,15 @@ module('Unit | instance-filter-matcher', function (hooks) {
       new URL(resolvedBaseRealmURL),
     );
     virtualNetwork.addRealmMapping('@cardstack/base/', resolvedBaseRealmURL);
+    virtualNetwork.addRealmMapping(
+      '@cardstack/pretui/',
+      ENV.resolvedPretuiRealmURL,
+    );
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${ENV.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });
     shimExternals(virtualNetwork);
+    shimBundledPretui(virtualNetwork);
     let fetch = fetcher(virtualNetwork.fetch, [
       async (req, next) => {
         return (await maybeHandleScopedCSSRequest(req)) || next(req);
@@ -116,9 +123,7 @@ module('Unit | instance-filter-matcher', function (hooks) {
       // stubbed `isQueryTaintedField` (the real taint recording needs a live
       // query resolution the unit environment has no store for).
       @field ageDoubled = contains(NumberField, {
-        computeVia: function (this: Person) {
-          return (this.age ?? 0) * 2;
-        },
+        computeVia: bxl(jq`js_mul(if .age == null then 0 else .age end; 2)`),
       });
     }
     class FancyPerson extends Person {

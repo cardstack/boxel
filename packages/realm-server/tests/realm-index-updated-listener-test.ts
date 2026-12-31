@@ -11,6 +11,7 @@ import {
   setupDB,
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import { RealmIndexUpdatedListener } from '../lib/realm-index-updated-listener.ts';
 import { stubPolicyCache } from './helpers/policy-cache-stub.ts';
 
@@ -352,6 +353,8 @@ module(basename(import.meta.filename), function () {
         request = args.request;
       },
     });
+
+    testRowParity(() => ({ realm: testRealm, dbAdapter }));
 
     async function withListener(
       opts: { registered: boolean },

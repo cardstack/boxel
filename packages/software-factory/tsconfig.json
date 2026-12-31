@@ -37,6 +37,11 @@
         "../base/*.ts",
         "../base/*.d.ts",
         "../base/*"
+      ],
+      "@cardstack/pretui/*": [
+        "../pretui/*.gts",
+        "../pretui/*.ts",
+        "../pretui/*"
       ]
     },
     "types": ["@cardstack/local-types", "node"]

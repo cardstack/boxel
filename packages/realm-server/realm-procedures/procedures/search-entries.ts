@@ -59,6 +59,7 @@ import {
   type PrerenderedHtmlFormat,
   type Query,
   type SearchEntryQuery,
+  type SearchOpts,
   type SearchShapeDescriptor,
 } from '@cardstack/runtime-common';
 import {
@@ -288,6 +289,12 @@ interface SearchReach {
   scoped: Map<string, Filter[]>;
   // The realms whose policy could not be judged.
   failed: Set<string>;
+  // Of the realms reached through their policy, the ones that admitted a
+  // caller who isn't signed in, with the caller each admitted and the ids of
+  // its grants that let the caller's address read, load code or search. Each
+  // sends that caller only the linked cards they may read (ADR 062 §1.5),
+  // which those grants decide.
+  visitors?: Map<string, { caller: AnonymousCaller; grants: string[] }>;
 }
 
 // What a named query whose refusal is hidden from the caller is cached under:
@@ -543,6 +550,7 @@ async function searchEntriesRun(
     unshareableFormats,
     refusal,
     oauthCaller: requester.kind === 'user' && requester.oauth !== undefined,
+    anonymousCaller: !principal || principal.kind === 'anonymous',
     principal,
     input,
     clearance,
@@ -764,6 +772,12 @@ async function policyAccess(
           return;
         }
         access.scoped.set(url, scope.filters);
+        if (caller) {
+          (access.visitors ??= new Map()).set(url, {
+            caller,
+            grants: await realm.anonymousVisitorGrants(caller),
+          });
+        }
       } catch (e) {
         // Not a policy that could not be judged but a principal no policy
         // may be asked about, which only broken wiring gets here with. It
@@ -797,6 +811,7 @@ async function prepare(
     unshareableFormats,
     refusal,
     oauthCaller,
+    anonymousCaller,
     principal,
     input,
     clearance,
@@ -814,6 +829,8 @@ async function prepare(
     // The caller was judged as an OAuth caller, by an access token or a tab
     // token.
     oauthCaller: boolean;
+    // The caller presented no credential.
+    anonymousCaller: boolean;
     // Who the request authenticated as, which a card a result reaches in
     // another realm is read as. Absent for a caller who presented none.
     principal: SearchPrincipal | undefined;
@@ -948,6 +965,7 @@ async function prepare(
     omitIncluded?: true;
     links?: LinkStrategy;
     unshareableFormats?: PrerenderedHtmlFormat[];
+    publiclyReadablePrerender?: true;
     priority?: number;
   } = {};
   if (cacheOnlyDefinitions) searchOpts.cacheOnlyDefinitions = true;
@@ -966,6 +984,11 @@ async function prepare(
     searchOpts.unshareableFormats = unshareableFormats;
   }
   if (jobPriority !== null) searchOpts.priority = jobPriority;
+  // A caller who presented no credential is served the markup rendered as one,
+  // by each realm that has a host URL (see `publicly-readable-prerender.ts`).
+  if (anonymousCaller) {
+    searchOpts.publiclyReadablePrerender = true;
+  }
 
   // The inner cache key: the membership query is the key's `query` member
   // (canonicalized by the cache), and every other body-changing request
@@ -1011,18 +1034,23 @@ async function prepare(
   // policy reaches decide the body, so two callers asking the same question
   // of the same realms share one entry only where each realm answered both
   // of them the same way — which, for a grant reading `actor()`, it never
-  // does. Folded only when some realm is one the caller does not read, so
-  // a search of realms the caller reads keys the way it would with no
-  // policy anywhere.
+  // does. A caller who isn't signed in is sent only the linked cards and
+  // query-field rows the grants their address passes let them have, so those
+  // grants key the realm too. Folded only when some realm is one the caller
+  // does not read, so a search of realms the caller reads keys the way it
+  // would with no policy anywhere.
   if (unread.length > 0) {
     cacheKeyOpts.policyScope = Object.fromEntries(
-      [...new Set(unread)]
-        .sort()
-        .map((realm) => [
+      [...new Set(unread)].sort().map((realm) => {
+        let filters = access.scoped.get(realm);
+        let visitor = access.visitors?.get(realm);
+        return [
           realm,
-          access.scoped.get(realm) ??
-            (access.failed.has(realm) ? 'failed' : 'none'),
-        ]),
+          filters && visitor
+            ? { filters, visitorGrants: visitor.grants }
+            : (filters ?? (access.failed.has(realm) ? 'failed' : 'none')),
+        ];
+      }),
     );
   }
 
@@ -1188,8 +1216,20 @@ function realmInstancesFor(
   let byURL = new Map<string, FederatedRealm | null | undefined>();
   working.forEach((url, index) => byURL.set(url, workingInstances[index]));
   return realmURLs.map((url) => {
+    let realm = byURL.get(url);
+    let visitor = access.visitors?.get(url);
+    if (realm && visitor) {
+      return {
+        url: realm.url,
+        searchEntries: (query: SearchEntryQuery, opts?: SearchOpts) =>
+          realm.searchEntries(query, {
+            ...opts,
+            anonymousVisitor: visitor.caller,
+          }),
+      };
+    }
     if (access.readable.has(url) || access.scoped.has(url)) {
-      return byURL.get(url);
+      return realm;
     }
     if (access.failed.has(url)) {
       return undefined;

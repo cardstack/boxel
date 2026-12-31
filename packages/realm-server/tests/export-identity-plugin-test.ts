@@ -98,6 +98,10 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(exportIdentityPluginTests, assert, {});
     });
 
+    test('tags an exported enumField call without markDefinition, and leaves one no export holds alone', async function (assert) {
+      await runSharedTest(exportIdentityPluginTests, assert, {});
+    });
+
     test('leaves a call to an unmarked function alone', async function (assert) {
       await runSharedTest(exportIdentityPluginTests, assert, {});
     });

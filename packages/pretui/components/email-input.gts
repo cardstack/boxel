@@ -1,65 +1,83 @@
-// Pretui — EmailInput: boxel-ui's validated email field in Pretui cloth.
-import Component from '@glimmer/component';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import { EmailInput as BoxelEmailInput } from '@cardstack/boxel-ui/components';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import type { EmailFormatValidationError } from '@cardstack/boxel-ui/helpers';
-import { emit, firstDefined } from '../pretui-primitives';
-import type { ControlAliasArgs } from '../pretui-primitives';
-import { TYPED_FONT } from '../internal/extras';
+// Pretui — EmailInput: an email field that checks the address's format.
 import { FieldDress } from '../internal/field-dress';
+import { TextControl } from '../internal/text-control';
+import { ValidatedControl } from '../internal/validated-control';
+import type { ValidatedControlSignature } from '../internal/validated-control';
 
-// boxel-ui's validation engine (format checks, debounced feedback,
-// blur-gated error surfacing) is the value; only the cloth changes. The
-// shared FieldDress wrapper carries the re-skin through the semantic-token +
-// --boxel-* custom-property channel — no CSS reaches into boxel-ui markup. Surface
-// adaptation: boxel's 3-arg onChange(value, validationError, ev) splits
-// into Pretui's @onInput(value) + @onValidation(errorMessage | null).
+export type EmailInputSignature = ValidatedControlSignature;
 
-export interface EmailInputSignature {
-  Args: ControlAliasArgs & {
-    value?: string;
-    placeholder?: string;
-    disabled?: boolean;
-    required?: boolean;
-    controlId?: string;
-    onInput?: (value: string) => void;
-    onValidation?: (error: string | null) => void;
-  };
-  Element: HTMLDivElement;
+// Format feedback while filling in a form, not proof that the address exists.
+function emailError(email: string): string | null {
+  if (!email) {
+    return 'Enter an email address';
+  }
+  let [local, domain, ...rest] = email.split('@');
+  if (domain === undefined) {
+    return 'Email must include an "@" symbol';
+  }
+  if (rest.length) {
+    return 'Email must contain only one "@" symbol';
+  }
+  if (!local) {
+    return 'Enter a value before "@"';
+  }
+  if (!domain) {
+    return 'Enter a domain after "@"';
+  }
+  if (/[\s"(),:;<>[\]\\]/.test(local)) {
+    return 'Remove spaces, commas, and other punctuation before "@"';
+  }
+  if (local.split('.').includes('')) {
+    return 'The part before "@" cannot start or end with "." or contain consecutive dots';
+  }
+  if (/\s/.test(domain)) {
+    return 'Remove spaces after "@"';
+  }
+  let labels = domain.split('.');
+  if (labels.length < 2) {
+    return 'Domain must include a period, like "example.com"';
+  }
+  if (labels.includes('')) {
+    return 'The domain cannot start or end with "." or contain consecutive dots';
+  }
+  if (labels.some((label) => label.startsWith('-') || label.endsWith('-'))) {
+    return 'No part of the domain can start or end with a hyphen';
+  }
+  return null;
 }
 
-export class EmailInput extends Component<EmailInputSignature> {
-  get boxelValue() {
-    return this.args.value ?? null;
+export class EmailInput extends ValidatedControl {
+  protected check(entry: string) {
+    let value = entry.trim();
+    return {
+      value,
+      display: value,
+      error: value || this.required ? emailError(value) : null,
+    };
   }
-  get disabled() {
-    return firstDefined(this.args.disabled, this.args.isDisabled);
-  }
-  get required() {
-    return firstDefined(this.args.required, this.args.isRequired);
-  }
-  handleChange = (
-    value: string | null,
-    validation: EmailFormatValidationError | null,
-    _ev: Event,
-  ) => {
-    emit(
-      [this.args.onInput, this.args.onChange, this.args.onValueChange],
-      value ?? '',
-    );
-    this.args.onValidation?.(validation ? validation.message : null);
-  };
   <template>
-    <FieldDress data-test-pretui-email-input ...attributes>
-      <BoxelEmailInput
-        @value={{this.boxelValue}}
-        @onChange={{this.handleChange}}
-        @placeholder={{@placeholder}}
+    <FieldDress
+      @invalid={{this.invalid}}
+      @disabled={{this.disabled}}
+      @errorMessage={{this.errorMessage}}
+      @announceErrors={{true}}
+      data-state={{this.state}}
+      data-test-pretui-email-input
+      as |field|
+    >
+      <TextControl
+        @id={{@controlId}}
+        @type='email'
+        @value={{this.entry}}
+        @placeholder={{if @placeholder @placeholder 'Enter email'}}
         @disabled={{this.disabled}}
         @required={{this.required}}
-        id={{@controlId}}
-        style={{TYPED_FONT}}
+        @field={{field}}
+        @describedBy={{@describedBy}}
+        @onInput={{this.handleInput}}
+        @onBlur={{this.handleBlur}}
+        {{this.followValue @value}}
+        ...attributes
       />
     </FieldDress>
   </template>

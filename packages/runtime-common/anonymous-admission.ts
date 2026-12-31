@@ -165,6 +165,15 @@ export const ANONYMOUS_AUTOMATION_VIEW: AnonymousDispatch = {
   operations: ['read', 'query'],
   counted: 'never',
 };
+// The realm's info: its name, icon and background, which a view of any card
+// the realm serves a caller who isn't signed in shows, by a read or in a
+// search's results. So it answers such a caller wherever the policy opens
+// `read` or `query` to them, on any type. It reads nothing a grant guards, so
+// it counts for nothing.
+export const ANONYMOUS_REALM_INFO: AnonymousDispatch = {
+  operations: ['read', 'query'],
+  counted: 'never',
+};
 // A capability check asks what the caller could invoke and invokes nothing, so
 // it answers an anonymous caller in any realm whose policy opens anything to
 // one. The `checkCapabilities` procedure counts it, one unit for each pair it

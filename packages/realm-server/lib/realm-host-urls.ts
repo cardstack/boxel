@@ -88,6 +88,19 @@ export function hostKey(url: URL): string {
   return domainHostOf(url).host;
 }
 
+// Whether a stored host URL serves `url`, read from the table rather than a
+// process's cache.
+export async function isServedAtHostURL(
+  dbAdapter: DBAdapter,
+  url: URL,
+): Promise<boolean> {
+  let rows = (await query(dbAdapter, [
+    `SELECT path_prefix FROM realm_host_urls WHERE host =`,
+    param(hostKey(url)),
+  ])) as { path_prefix: string }[];
+  return rows.some(({ path_prefix }) => url.pathname.startsWith(path_prefix));
+}
+
 export class HostURLResolver {
   #dbAdapter: DBAdapter;
   #ttlMs: number;
@@ -127,6 +140,12 @@ export class HostURLResolver {
     this.#maxHosts = opts.maxHosts ?? DEFAULT_MAX_HOSTS;
     this.#mayHaveHostURLs = opts.mayHaveHostURLs;
     this.#now = opts.now ?? Date.now;
+  }
+
+  // How long a process trusts a host's cached entries without hearing of a
+  // change to them.
+  get ttlMs(): number {
+    return this.#ttlMs;
   }
 
   // The host URL the request falls under, the one with the longest path
@@ -233,6 +252,10 @@ export class HostURLResolver {
       }
     }
     let invalidationsBefore = this.#invalidations;
+    // The entry's lifetime starts when the read starts, so a read that began
+    // before a change committed is never trusted past the change by more than
+    // `ttlMs`, however long the read took.
+    let readStartedAt = this.#now();
     // A host's entries name its realms' canonical host URLs, which can be on
     // other hosts. So a change to which host URL is canonical changes the
     // entries of every host the realm has, and is announced for each of them.
@@ -259,7 +282,7 @@ export class HostURLResolver {
       this.#entries.delete(host);
       this.#entries.set(host, {
         entries,
-        expiresAt: this.#now() + this.#ttlMs,
+        expiresAt: readStartedAt + this.#ttlMs,
       });
       for (let oldest of this.#entries.keys()) {
         if (this.#entries.size <= this.#maxHosts) {
@@ -303,15 +326,35 @@ export class HostURLResolver {
 }
 
 // Reads, for every realm, the distinct URLs other than its own that its live
-// stored HTML was rendered against. The predicate is the one of the partial
-// index `prerendered_html_rendered_against_url_index`, so the read touches
-// only those rows. A null `rendered_against_url` is the realm's URL.
+// stored HTML was rendered against. A null `rendered_against_url` is the
+// realm's URL.
+//
+// The read walks the partial index `prerendered_html_rendered_against_url_index`
+// one distinct pair at a time (a loose index scan): each step asks for the
+// next pair after the last one, in the index's order, with `LIMIT 1`. It costs
+// one index descent per pair, however many rows each pair has. A plain
+// `SELECT DISTINCT` with the same predicate reads the whole table instead:
+// the planner can't estimate `rendered_against_url <> realm_url`, a comparison
+// of two columns, so it assumes nearly every row matches and costs the partial
+// index as if it held them all.
 async function loadRenderedAgainstURLs(
   dbAdapter: DBAdapter,
 ): Promise<RenderedAgainstURLs> {
   let rows = (await query(dbAdapter, [
-    `SELECT DISTINCT realm_url, rendered_against_url FROM prerendered_html`,
-    `WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `WITH RECURSIVE pairs AS (`,
+    `  (SELECT realm_url, rendered_against_url FROM prerendered_html`,
+    `    WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `    ORDER BY realm_url, rendered_against_url LIMIT 1)`,
+    `  UNION ALL`,
+    `  SELECT next.realm_url, next.rendered_against_url`,
+    `  FROM pairs CROSS JOIN LATERAL (`,
+    `    SELECT realm_url, rendered_against_url FROM prerendered_html`,
+    `    WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `      AND (realm_url, rendered_against_url)`,
+    `        > (pairs.realm_url, pairs.rendered_against_url)`,
+    `    ORDER BY realm_url, rendered_against_url LIMIT 1) next`,
+    `)`,
+    `SELECT realm_url, rendered_against_url FROM pairs`,
     `ORDER BY realm_url, rendered_against_url`,
   ])) as { realm_url: string; rendered_against_url: string }[];
   let urls = new Map<string, string[]>();
@@ -355,6 +398,35 @@ export function toRealmURL(requestURL: URL, match: HostURLMatch): URL {
     rest === undefined
       ? realmURL.pathname.replace(/\/$/, '')
       : `${realmURL.pathname}${rest}`;
+  target.search = requestURL.search;
+  return target;
+}
+
+// The same address as `requestURL` on the realm's canonical host URL: the
+// same path below it, and the same query. `requestURL` names the realm's URL,
+// as `resolveHostURLs` leaves it. A path that names the realm's URL without
+// its trailing slash names the canonical host URL with one. Undefined when
+// the request came in on the canonical host URL, when the realm has none, or
+// when `requestURL` is not below the realm's URL.
+export function canonicalHostAddress(
+  requestURL: URL,
+  match: HostURLMatch,
+): URL | undefined {
+  if (match.isCanonical || !match.canonicalHostURL) {
+    return undefined;
+  }
+  let realmPath = new URL(match.realmURL).pathname;
+  let path = requestURL.pathname;
+  let rest = path.startsWith(realmPath)
+    ? path.slice(realmPath.length)
+    : `${path}/` === realmPath
+      ? ''
+      : undefined;
+  if (rest === undefined) {
+    return undefined;
+  }
+  let target = new URL(match.canonicalHostURL);
+  target.pathname = `${target.pathname}${rest}`;
   target.search = requestURL.search;
   return target;
 }

@@ -2,18 +2,18 @@
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
-import { Accordion } from './accordion';
+import { Accordion, type AccordionHeadingLevel } from './accordion';
 
 // ── Accordion ← accordion/usage.gts ──────────────────────────────────────
-// Dropped knobs: the --boxel-accordion-* cssVars rows (the CSS knob layer
-// is not ported; the wrapper pins that channel to Pretui tokens). Item
-// @className/@contentClass pass through untyped (the contextual Item is
-// boxel's own). The demo keeps upstream's single-open policy: clicking an
-// open item closes it, clicking another moves the open state.
+// The demo keeps one item open at a time: clicking an open item closes it,
+// clicking another moves the open state.
 class AccordionUsage extends Component {
   @tracked displayContainer = true;
+  @tracked headingLevel: AccordionHeadingLevel = 3;
   @tracked openId: string | null = 'schema';
   setDisplayContainer = (v: boolean) => (this.displayContainer = v);
+  setHeadingLevel = (v: number | null) =>
+    (this.headingLevel = Math.min(6, Math.max(1, Math.round(v ?? 3))) as AccordionHeadingLevel);
   toggle = (id: string) => {
     this.openId = this.openId === id ? null : id;
   };
@@ -31,16 +31,21 @@ class AccordionUsage extends Component {
   }
   get usage() {
     let bit = this.displayContainer ? ' @displayContainer={{true}}' : '';
+    if (this.headingLevel !== 3) bit += ` @headingLevel={{${this.headingLevel}}}`;
     return `<Accordion${bit} as |A|>\n  <A.Item @id='schema' @isOpen={{this.schemaOpen}} @onClick={{this.toggleSchema}}>\n    <:title>Schema editor</:title>\n    <:content>…</:content>\n  </A.Item>\n</Accordion>`;
   }
   <template>
     <FreestyleUsage
       @name='Accordion'
-      @description="Collapsible disclosure panels with a clickable header and animated expand/collapse — group several to build FAQ entries, settings groups, or any progressive-disclosure UI. Wraps boxel-ui's Accordion engine (grid-rows height transition, ARIA region wiring) in the Pretui cloth; open state is controlled per item, so single- or multi-open policy is yours."
+      @description="Collapsible disclosure panels with a clickable header and animated expand/collapse — group several to build FAQ entries, settings groups, or any progressive-disclosure UI. Open state is controlled per item, so single- or multi-open policy is yours."
       @source={{this.usage}}
     >
       <:example>
-        <Accordion @displayContainer={{this.displayContainer}} as |A|>
+        <Accordion
+          @displayContainer={{this.displayContainer}}
+          @headingLevel={{this.headingLevel}}
+          as |A|
+        >
           <A.Item
             @id='schema'
             @isOpen={{this.schemaOpen}}
@@ -87,8 +92,15 @@ class AccordionUsage extends Component {
           @description='Draws the rounded container border around the group.'
           @onInput={{this.setDisplayContainer}}
         />
+        <Args.Number
+          @name='headingLevel'
+          @defaultValue={{3}}
+          @value={{this.headingLevel}}
+          @description='The heading level of every item title. Set it to one below the heading the accordion sits under.'
+          @onInput={{this.setHeadingLevel}}
+        />
         <Args.Yield
-          @description='Yields { Item } — boxel-ui AccordionItem passed through. Item args: @id (string, wires ARIA), @isOpen (controlled), @onClick, @disabled; blocks <:title> and <:content>.'
+          @description='Yields { Item }. Item args: @id (string, wires ARIA), @isOpen (controlled), @onClick, @disabled, @headingLevel; blocks <:title> and <:content>.'
           @hideControls={{true}}
         />
         <Args.String
@@ -115,10 +127,12 @@ class AccordionUsage extends Component {
     </FreestyleUsage>
     <style scoped>
       .accordion-copy {
-        margin: 0 0 6px;
-        font-size: var(--text-ui-md, 12.5px);
+        margin: 0;
         color: var(--muted-foreground);
         max-width: 52ch;
+      }
+      .accordion-copy + .accordion-copy {
+        margin-block-start: var(--boxel-sp-2xs);
       }
     </style>
   </template>

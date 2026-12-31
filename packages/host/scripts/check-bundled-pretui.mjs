@@ -11,6 +11,14 @@ import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isBundledModule } from '@cardstack/runtime-common/node-indexer/bundled-modules';
+
+import {
+  loaderOnlyUses,
+  runtimeImports,
+  withoutComments,
+} from '../lib/source-scanner.mjs';
+
 const hostDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const packagesDir = join(hostDir, '..');
 const pretuiDir = join(packagesDir, 'pretui');
@@ -54,52 +62,6 @@ const REALM_ONLY = [
     reason: 'merges the demo and example registries',
   },
 ];
-
-function withoutComments(code) {
-  let out = '';
-  let i = 0;
-  while (i < code.length) {
-    let c = code[i];
-    let next = code[i + 1];
-    if (c === '/' && next === '/') {
-      while (i < code.length && code[i] !== '\n') {
-        out += ' ';
-        i++;
-      }
-      continue;
-    }
-    if (c === '/' && next === '*') {
-      let close = code.indexOf('*/', i + 2);
-      let stop = close === -1 ? code.length : close + 2;
-      for (; i < stop; i++) {
-        out += code[i] === '\n' ? '\n' : ' ';
-      }
-      continue;
-    }
-    if (c === '"' || c === "'" || c === '`') {
-      let quote = c;
-      out += c;
-      i++;
-      while (i < code.length) {
-        if (code[i] === '\\') {
-          out += code.slice(i, i + 2);
-          i += 2;
-          continue;
-        }
-        out += code[i];
-        if (code[i] === quote) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    out += c;
-    i++;
-  }
-  return out;
-}
 
 const nameOf = (path) => path.replace(/\.(gts|ts|js)$/, '');
 
@@ -197,25 +159,6 @@ function pretuiTargetOf(specifier, fromFile) {
   return nameOf(target);
 }
 
-// Static imports and re-exports that survive to runtime, and dynamic imports
-// of a literal specifier.
-const RUNTIME_IMPORT =
-  /(?:^|\n)\s*(?:import|export)\s+(?!type\s)(?:[^;'"]*?\sfrom\s*)?['"]([^'"]+)['"]/g;
-const DYNAMIC_IMPORT = /(?:^|[^.\w$])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
-
-function runtimeImports(code) {
-  return [
-    ...[...code.matchAll(RUNTIME_IMPORT)].map((m) => m[1]),
-    ...[...code.matchAll(DYNAMIC_IMPORT)].map((m) => m[1]),
-  ];
-}
-
-const LOADER_ONLY = {
-  'bare fetch': /(^|[^.\w$])fetch\s*\(/g,
-  'dynamic import': /(^|[^.\w$])import\s*\(/g,
-  'import.meta.url': /import\.meta[^;\n]{0,24}\.url\b/g,
-};
-
 // Uses of a loader-only construct a bundled module keeps, each with its
 // reason: one ADR 010 §1.4.2 allows, a gap its remediation file lists, or a
 // match that isn't a runtime use. Keyed by module, then construct.
@@ -290,6 +233,10 @@ function main() {
   let wronglyBundled = globbed
     .filter((path) => realmOnlyReason(path))
     .map((path) => `${path} — ${realmOnlyReason(path)}`);
+  // The Node indexer decides which modules are bundled by rules of its own.
+  let indexerDisagrees = modules.filter(
+    (path) => isBundledModule(PREFIX + nameOf(path)) !== globbedSet.has(path),
+  );
 
   let closureViolations = [];
   let prefixedViolations = [];
@@ -300,8 +247,8 @@ function main() {
     if (!file) {
       continue;
     }
-    let code = withoutComments(readFileSync(file, 'utf8'));
-    for (let specifier of runtimeImports(code)) {
+    let code = readFileSync(file, 'utf8');
+    for (let specifier of runtimeImports(code, file)) {
       if (specifier.startsWith(PREFIX)) {
         prefixedViolations.push(`${name} imports ${specifier}`);
       }
@@ -310,18 +257,10 @@ function main() {
         closureViolations.push(`${name} imports ${target}`);
       }
     }
-    let lines = code.split('\n');
-    for (let [construct, pattern] of Object.entries(LOADER_ONLY)) {
-      if (LOADER_ONLY_ALLOWED[name]?.[construct]) {
-        continue;
-      }
-      for (let match of code.matchAll(pattern)) {
-        let offset = match.index + (match[1]?.length ?? 0);
-        let line = code.slice(0, offset).split('\n').length;
+    for (let { construct, line, source } of loaderOnlyUses(code, file)) {
+      if (!LOADER_ONLY_ALLOWED[name]?.[construct]) {
         loaderOnlyViolations.push(
-          `${name}:${line} uses ${construct}: ${lines[line - 1]
-            .trim()
-            .slice(0, 120)}`,
+          `${name}:${line} uses ${construct}: ${source.slice(0, 120)}`,
         );
       }
     }
@@ -334,8 +273,8 @@ function main() {
     ['host', join(hostDir, 'app')],
   ]) {
     for (let file of sourceFiles(dir, /\.(gts|ts)$/)) {
-      let code = withoutComments(readFileSync(file, 'utf8'));
-      for (let specifier of runtimeImports(code)) {
+      let code = readFileSync(file, 'utf8');
+      for (let specifier of runtimeImports(code, file)) {
         let target = pretuiTargetOf(specifier, file);
         if (target && !bundled.has(target)) {
           closureViolations.push(
@@ -353,6 +292,7 @@ function main() {
   if (
     unaccounted.length === 0 &&
     wronglyBundled.length === 0 &&
+    indexerDisagrees.length === 0 &&
     closure.length === 0 &&
     prefixed.length === 0 &&
     loaderOnly.length === 0
@@ -386,6 +326,18 @@ function main() {
     );
     for (let line of wronglyBundled) {
       console.error(`  ${line}`);
+    }
+  }
+
+  if (indexerDisagrees.length > 0) {
+    console.error(
+      `\n${indexerDisagrees.length} Pret UI module(s) the Node indexer takes for ` +
+        `bundled when they aren't, or the reverse.\n` +
+        `It would record the wrong dependencies for cards that use them.\n` +
+        `Change the rules in runtime-common/node-indexer/bundled-modules.ts.\n`,
+    );
+    for (let path of indexerDisagrees) {
+      console.error(`  ${path}`);
     }
   }
 

@@ -10,7 +10,7 @@ import { cached, tracked } from '@glimmer/tracking';
 
 import { and, bool } from '@cardstack/pretui/helpers';
 
-import { ContextButton } from '@cardstack/boxel-ui/components';
+import ContextButton from '@cardstack/host/components/context-button';
 
 import { getCard } from '@cardstack/host/resources/card-resource';
 
@@ -169,7 +169,7 @@ export default class HostModeStackItem extends Component<Signature> {
           <div class='close-button-container'>
             <ContextButton
               @icon='close'
-              @label='close'
+              @label='Close'
               @variant='primary-dark'
               {{on 'click' this.handleClose}}
               data-test-host-stack-item-close-button

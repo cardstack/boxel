@@ -1,0 +1,15 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "cardIds": [],
+      "cardDescription": "A search that matched nothing"
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "@cardstack/base/commands/search-card-result",
+        "name": "SearchCardsResult"
+      }
+    }
+  }
+}

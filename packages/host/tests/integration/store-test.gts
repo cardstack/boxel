@@ -289,6 +289,7 @@ module('Integration | Store', function (hooks) {
       @field bestFriend = linksTo(() => Person);
       @field friends = linksToMany(() => Person);
       @field boom = contains(StringField, {
+        // @js-compute-fixture: it throws, and a formula gives null instead of an error
         computeVia: function (this: Person) {
           if (this.hasError) {
             throw new Error('intentional error thrown');
@@ -5284,6 +5285,115 @@ module('Integration | Store', function (hooks) {
       refusal?.responseHeaders?.get('Retry-After'),
       '0',
       'with the interval the realm named',
+    );
+  });
+
+  test('a save the realm turns away for now is sent again after the interval it names', async function (assert) {
+    // The realm turns a write away this way when it wrote nothing, such as a
+    // save that waited past its limit for a module pass already in progress.
+    // It holds each save for that whole limit, which is longer than the
+    // window retries must start in; the clock moves on by that much here.
+    await writePerson('Person/save-turned-away.json', 'Before');
+    let url = `${testRealmURL}Person/save-turned-away`;
+    let card = (await storeService.get(url)) as CardDef;
+    let routePath = `${new URL(testRealmURL).pathname}Person/save-turned-away`;
+    let turnedAway = 0;
+    let realNow = Date.now;
+    let heldMs = 0;
+    registerRealmServerRoute({
+      path: routePath,
+      handler: async (req) => {
+        if (req.method !== 'PATCH' || turnedAway >= 2) {
+          return null;
+        }
+        heldMs += 31_000;
+        Date.now = () => realNow() + heldMs;
+        turnedAway++;
+        return new Response(
+          JSON.stringify({
+            errors: [{ status: 503, title: 'Indexing in progress' }],
+          }),
+          {
+            status: 503,
+            headers: { 'content-type': 'application/json', 'Retry-After': '0' },
+          },
+        );
+      },
+    });
+    try {
+      (card as any).name = 'After';
+      storeService.save(url);
+      await settled();
+    } finally {
+      Date.now = realNow;
+      unregisterRealmServerRoute(routePath);
+    }
+
+    assert.strictEqual(turnedAway, 2, 'the realm turned two saves away');
+    assert.strictEqual(
+      storeService.getSaveState(card[localId])?.lastSaveError,
+      undefined,
+      'the save after them is not reported as failed',
+    );
+    let file = await testRealmAdapter.openFile('Person/save-turned-away.json');
+    assert.strictEqual(
+      JSON.parse(file!.content as string).data.attributes.name,
+      'After',
+      'and the edit landed',
+    );
+  });
+
+  test('an atomic write the realm turned away after writing part of it is not sent again', async function (assert) {
+    // The realm answers this way when a batch's modules landed and its cards
+    // were refused; sending it again could overwrite a module changed since.
+    let routePath = `${new URL(testRealmURL).pathname}_atomic`;
+    let sent = 0;
+    registerRealmServerRoute({
+      path: routePath,
+      handler: async (req) => {
+        if (req.method !== 'POST') {
+          return null;
+        }
+        sent++;
+        return new Response(
+          JSON.stringify({
+            errors: [
+              {
+                status: 503,
+                title: 'Definition not ready',
+                meta: { retryAfterSeconds: 0, modulesWritten: true },
+              },
+            ],
+          }),
+          {
+            status: 503,
+            headers: { 'content-type': 'application/json', 'Retry-After': '0' },
+          },
+        );
+      },
+    });
+    let answer: any;
+    try {
+      answer = await getService('card-service').executeAtomicOperations(
+        [
+          {
+            op: 'add',
+            href: './partly-written.gts',
+            data: {
+              type: 'source',
+              attributes: { content: 'export const x = 1;' },
+            },
+          } as any,
+        ],
+        new URL(testRealmURL),
+      );
+    } finally {
+      unregisterRealmServerRoute(routePath);
+    }
+    assert.strictEqual(sent, 1, 'the batch was sent once');
+    assert.true(
+      answer?.errors?.[0]?.meta?.modulesWritten,
+      'and the caller got the refusal that says part of it was written',
     );
   });
 

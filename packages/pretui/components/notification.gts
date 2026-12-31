@@ -95,6 +95,7 @@ export class Notification extends Component<NotificationSignature> {
         {{else if this.toneIcon}}
           {{#let this.toneIcon as |Icon|}}
             <span class='pretui-notification-icon' aria-hidden='true' data-test-pretui-notification-icon><Icon
+                class='pretui-notification-glyph'
                 width='1.25rem'
                 height='1.25rem'
               /></span>
@@ -206,6 +207,10 @@ export class Notification extends Component<NotificationSignature> {
           min-inline-size: 1.25rem;
           min-block-size: var(--_notification-row);
           color: var(--_notification-ink);
+        }
+        /* the filled triangle takes the tone itself, as in Alert */
+        .pretui-notification[data-tone='warning'] .pretui-notification-glyph {
+          color: var(--warning);
         }
         .pretui-notification-title {
           flex: 1;

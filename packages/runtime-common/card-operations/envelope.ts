@@ -222,6 +222,33 @@ export function parseOperationsEnvelope(
   return parseMembers(operations, undefined, 0, paths, opts);
 }
 
+// Whether the batch asks for its entries' base versions to be enforced, read
+// from the body's `boxel:enforceBaseVersions`. With it, an entry whose
+// `baseVersion` its target has moved from refuses the whole batch before
+// anything is written (see `CommitBatchOptions.enforceBaseVersions`); without
+// it, such an entry is applied and answers `baseMatched: false`.
+//
+// A value that is not a boolean is refused rather than read as off: a caller
+// that asked for enforcement with a value of the wrong type would otherwise get
+// the writes it was protecting against, with nothing to say so. (A misspelled
+// member name is not caught: the envelope tolerates top-level members it does
+// not read.)
+export function enforcesBaseVersions(body: unknown): boolean {
+  let enforce = isPlainRecord(body)
+    ? body['boxel:enforceBaseVersions']
+    : undefined;
+  if (enforce === undefined) {
+    return false;
+  }
+  if (typeof enforce !== 'boolean') {
+    throw refuse(
+      `the request body carries a "boxel:enforceBaseVersions" that is not a ` +
+        `boolean`,
+    );
+  }
+  return enforce;
+}
+
 // How deep the groups in one batch may nest.
 //
 // The grammar itself is unbounded, and so is anything a caller would compose:
@@ -1166,6 +1193,17 @@ export function writeResult(
         ...(result.meta.baseMatched === undefined
           ? {}
           : { baseMatched: result.meta.baseMatched }),
+        // So a caller learns of a misspelled field from the write itself
+        // rather than from a card that is missing a value.
+        ...(result.meta.droppedAttributes
+          ? { droppedAttributes: result.meta.droppedAttributes }
+          : {}),
+        ...(result.meta.droppedRelationships
+          ? { droppedRelationships: result.meta.droppedRelationships }
+          : {}),
+        ...(result.meta.droppedFieldsTruncated
+          ? { droppedFieldsTruncated: result.meta.droppedFieldsTruncated }
+          : {}),
       },
     },
   };
@@ -1326,7 +1364,7 @@ export function atEntry(err: unknown, position: EntryPosition): unknown {
   if (err.error.meta?.entry !== undefined) {
     return err;
   }
-  return new OperationFailure({
+  return err.withError({
     ...err.error,
     meta: { ...err.error.meta, entry: position },
   });

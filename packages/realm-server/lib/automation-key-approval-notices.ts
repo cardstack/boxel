@@ -187,7 +187,7 @@ export async function followKeyApprovalNotices(
     awaiting: AwaitedKeyApproval[] | undefined;
   },
 ): Promise<void> {
-  let told: string[] = [];
+  let told: string[];
   try {
     told = await dbAdapter.withTransaction(async (txQuery) => {
       let [row] = await txQuery([

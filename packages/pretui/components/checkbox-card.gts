@@ -62,7 +62,7 @@ export class CheckboxCard extends Component<CheckboxCardSignature> {
       data-test-pretui-checkbox-card
       ...attributes
     >
-      {{#each this.options as |option|}}
+      {{#each this.options key='value' as |option|}}
         <OptionCard
           @kind='checkbox'
           @name={{@name}}

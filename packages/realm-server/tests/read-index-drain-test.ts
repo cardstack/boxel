@@ -10,6 +10,7 @@ import {
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import type { PgAdapter } from '@cardstack/postgres';
 import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
@@ -241,6 +242,7 @@ module(basename(import.meta.filename), function () {
         scopes: lookup.caller.scopes,
         oauthCaller: lookup.caller,
         requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        callId: 'test-call',
       };
       let access = inProcessRealmAccess(
         inProcessHostFor(dbAdapter, origin, async () => testRealm),
@@ -561,6 +563,7 @@ module(basename(import.meta.filename), function () {
     let testRealm: Realm;
     let testRealmHttpServer: Server;
     let request: RealmRequest;
+    let dbAdapter: PgAdapter;
 
     hooks.afterEach(async function () {
       await closeServer(testRealmHttpServer);
@@ -580,11 +583,17 @@ module(basename(import.meta.filename), function () {
         testRealm: Realm;
         testRealmHttpServer: Server;
         request: any;
+        dbAdapter: PgAdapter;
       }) {
         testRealm = args.testRealm;
         testRealmHttpServer = args.testRealmHttpServer;
         request = withRealmPath(args.request, realmURL);
+        dbAdapter = args.dbAdapter;
       },
+    });
+
+    testRowParity(() => ({ realm: testRealm, dbAdapter }), {
+      expectedCodes: { 'missing-link.json': ['extra-broken-links'] },
     });
 
     test('an anonymous reader never waits on pending indexing', async function (assert) {

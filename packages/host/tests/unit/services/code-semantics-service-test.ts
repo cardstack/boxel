@@ -17,6 +17,8 @@ const mockFile: Ready = {
   name: 'example.ts',
   realmURL: '',
   size: 0,
+  version: { etag: undefined },
+  loadNewerVersion: async () => {},
   write: function (
     _content: string,
     _opts?:

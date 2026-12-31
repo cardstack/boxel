@@ -19,6 +19,8 @@ import type {
   McpCaller,
   McpCallReport,
   McpHandler,
+  McpResource,
+  McpResourceReadRecord,
   McpScopeRefusal,
   McpTool,
   McpToolCallRecord,
@@ -28,14 +30,25 @@ import type {
 import { DEFAULT_LIMITS } from '../src/limits.ts';
 import { NO_DOCS } from '../src/docs.ts';
 import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
+import { saveThenCheck } from '../src/write-core.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { LIST_FILES_TOOL_NAME } from '../src/tools/list-files.ts';
 import { CARD_SCHEMA_TOOL_NAME } from '../src/tools/card-schema.ts';
+import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
+import { CREATE_CARDS_TOOL_NAME } from '../src/tools/create-cards.ts';
+import { EDIT_FILE_TOOL_NAME } from '../src/tools/edit-file.ts';
+import { INVOKE_OPERATION_TOOL_NAME } from '../src/tools/invoke-operation.ts';
+import { UPDATE_CARDS_TOOL_NAME } from '../src/tools/update-cards.ts';
+import { DELETE_TOOL_NAME } from '../src/tools/delete.ts';
+import { FETCH_TOOL_NAME } from '../src/tools/fetch.ts';
+import { READ_CARD_TOOL_NAME } from '../src/tools/read-card.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
 import { VIEW_TOOL_NAME } from '../src/tools/view.ts';
 import { DOCS_TOOL_NAME } from '../src/tools/docs.ts';
-import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
+import { CREATE_WORKSPACE_TOOL_NAME } from '../src/tools/create-workspace.ts';
+import { CREATE_FILES_TOOL_NAME } from '../src/tools/create-files.ts';
+import { UPLOAD_FILE_TOOL_NAME } from '../src/tools/upload-file.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -64,13 +77,26 @@ const TEST_TOOLS = [
 
 const NO_TELEMETRY: Telemetry = { toolCall() {}, toolThrew() {} };
 
+// The handler records a call after it answers, so its answers here come once
+// the record is made.
+function handlerOf(
+  options: Parameters<typeof createMcpHandler>[0],
+): McpHandler {
+  let handler = createMcpHandler(options);
+  return async (request, caller) => {
+    let result = await handler(request, caller);
+    await new Promise((resolve) => setImmediate(resolve));
+    return result;
+  };
+}
+
 function buildHandler(
   tools?: McpTool[],
   telemetry: Telemetry = NO_TELEMETRY,
   scopeIncludes?: Record<string, string[]>,
   limits: Limits = DEFAULT_LIMITS,
 ): McpHandler {
-  return createMcpHandler({
+  return handlerOf({
     realmAccess: realmAccessWith({}),
     outcomes: {},
     limits,
@@ -181,7 +207,17 @@ test("tools/list lists the server's own tools", async () => {
     CARD_SCHEMA_TOOL_NAME,
     VIEW_TOOL_NAME,
     DOCS_TOOL_NAME,
+    READ_CARD_TOOL_NAME,
+    FETCH_TOOL_NAME,
     CHECK_TOOL_NAME,
+    CREATE_WORKSPACE_TOOL_NAME,
+    CREATE_FILES_TOOL_NAME,
+    CREATE_CARDS_TOOL_NAME,
+    UPLOAD_FILE_TOOL_NAME,
+    EDIT_FILE_TOOL_NAME,
+    INVOKE_OPERATION_TOOL_NAME,
+    UPDATE_CARDS_TOOL_NAME,
+    DELETE_TOOL_NAME,
   ]);
 });
 
@@ -195,7 +231,7 @@ test('a tool is handed the realm access the handler was built with', async () =>
       return { content: [{ type: 'text', text: 'ok' }] };
     },
   };
-  let handler = createMcpHandler({
+  let handler = handlerOf({
     realmAccess,
     outcomes: {},
     limits: DEFAULT_LIMITS,
@@ -889,6 +925,115 @@ test('a reported writeId or refusal code not shaped like an id is left off the r
   assert.ok(!JSON.stringify(calls).includes('secret plans'));
 });
 
+test('a write report is recorded with only its counts, times, codes and flags', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering('test_reports_write', async (_args, report) => {
+        report.write = {
+          files: 3,
+          saved: 'saved',
+          checkBudgetMs: 5000,
+          indexWaitMs: 5001,
+          checks: 'pending',
+          budgetRanOut: true,
+        };
+        return { content: [{ type: 'text', text: 'saved' }] };
+      }),
+      toolAnswering('test_reports_bad_write', async (_args, report) => {
+        report.write = {
+          files: -1,
+          saved: 'card says: secret plans',
+          checkBudgetMs: 1.5,
+          indexWaitMs: '12',
+          checks: 'secret plans',
+          cause: 'secret plans',
+          budgetRanOut: 'yes',
+        } as unknown as McpCallReport['write'];
+        return { content: [{ type: 'text', text: 'saved' }] };
+      }),
+    ],
+    telemetry,
+  );
+  for (let name of ['test_reports_write', 'test_reports_bad_write']) {
+    await rpc(handler, 'tools/call', { name, arguments: {} });
+  }
+  assert.deepEqual(
+    calls.map(({ record }) => record.write),
+    [
+      {
+        files: 3,
+        saved: 'saved',
+        checkBudgetMs: 5000,
+        indexWaitMs: 5001,
+        checks: 'pending',
+        budgetRanOut: true,
+      },
+      undefined,
+    ],
+  );
+  assert.ok(!JSON.stringify(calls).includes('secret plans'));
+});
+
+test("a tool that may write has its input recorded only as the mounting server's hash, alike in any key order", async () => {
+  let { calls, telemetry } = recording();
+  let hashed: { tool: string; input: string }[] = [];
+  let reader = toolAnswering('test_reads', async () => ({
+    content: [{ type: 'text', text: 'read' }],
+  }));
+  reader.definition.annotations = { readOnlyHint: true };
+  let handler = handlerOf({
+    realmAccess: realmAccessWith({}),
+    outcomes: {},
+    limits: DEFAULT_LIMITS,
+    telemetry,
+    docs: NO_DOCS,
+    tools: [
+      toolAnswering('test_writes', async () => ({
+        content: [{ type: 'text', text: 'saved' }],
+      })),
+      reader,
+    ],
+    hashInput(_caller, tool, input) {
+      hashed.push({ tool, input });
+      return sha256Prefix(`key:${input}`);
+    },
+  });
+  let call = (name: string, args: Record<string, unknown>) =>
+    rpc(handler, 'tools/call', { name, arguments: args });
+  await call('test_writes', { path: 'a.gts', content: { b: 1, a: 'secret' } });
+  await call('test_writes', { content: { a: 'secret', b: 1 }, path: 'a.gts' });
+  await call('test_writes', { path: 'a.gts', content: { a: 'other', b: 1 } });
+  await call('test_reads', { path: 'a.gts' });
+  // A notification is refused before it reaches the tool.
+  await handler(
+    post({
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'test_writes', arguments: { path: 'a.gts' } },
+    }),
+    WRITER,
+  );
+  let canonical = '{"content":{"a":"secret","b":1},"path":"a.gts"}';
+  assert.deepEqual(hashed.slice(0, 2), [
+    { tool: 'test_writes', input: canonical },
+    { tool: 'test_writes', input: canonical },
+  ]);
+  assert.equal(
+    hashed.length,
+    3,
+    'a read-only tool, or a refused call, is not hashed',
+  );
+  let hashes = calls.map(({ record }) => record.inputHash);
+  assert.equal(hashes[0], sha256Prefix(`key:${canonical}`));
+  assert.equal(hashes[1], hashes[0], 'the same input in another key order');
+  assert.notEqual(hashes[2], hashes[0], 'another input');
+  assert.equal(hashes[3], undefined, 'a read-only tool');
+  assert.equal(calls[4]!.record.outcome, 'invalid-request');
+  assert.equal(hashes[4], undefined, 'a call that never reached the tool');
+  assert.ok(!JSON.stringify(calls).includes('secret'));
+});
+
 test('a notification is accepted with 202 and no body', async () => {
   let response = await buildHandler()(
     post({ jsonrpc: '2.0', method: 'notifications/initialized' }),
@@ -979,6 +1124,57 @@ test('a tool still running at the time limit answers with what it knows, when it
     saved: 'unknown',
     writeId: 'w-1',
   });
+});
+
+test('a write is not sent once its call is answered at the time limit, though the clock has a millisecond left', async (t) => {
+  let start!: () => void;
+  let started = new Promise<void>((resolve) => (start = resolve));
+  let proceed!: () => void;
+  let ready = new Promise<void>((resolve) => (proceed = resolve));
+  let end!: (result: CallToolResult) => void;
+  let ended = new Promise<CallToolResult>((resolve) => (end = resolve));
+  let saves = 0;
+  let handler = buildHandler(
+    [
+      {
+        ...testTool('test_slow_write', 'boxel:write'),
+        async call(_args, caller, report, context) {
+          start();
+          await ready;
+          let result = await saveThenCheck(context, caller, report, {
+            workspace: 'https://boxel.example/u/notes/',
+            kind: 'source',
+            files: [{ path: 'a.md', bytes: 1 }],
+            async save() {
+              saves++;
+              return [{ path: 'a.md' }];
+            },
+          });
+          end(result);
+          return result;
+        },
+      },
+    ],
+    NO_TELEMETRY,
+    undefined,
+    { ...DEFAULT_LIMITS, callTimeoutMs: 20 },
+  );
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let answer = rpc(handler, 'tools/call', {
+    name: 'test_slow_write',
+    arguments: {},
+  });
+  await started;
+  // The timer fires with the clock at 19 of the call's 20 ms.
+  let now = t.mock.method(Date, 'now', () => 19);
+  t.mock.timers.tick(20);
+  let { body } = await answer;
+  assert.equal(body.result.structuredContent.refused, 'timed-out');
+  proceed();
+  let late = await ended;
+  now.mock.restore();
+  assert.equal(saves, 0, 'nothing is written after the answer');
+  assert.equal(late.isError, true);
 });
 
 test('a result over the size limit is refused result-too-large, and recorded as truncated', async () => {
@@ -1148,7 +1344,7 @@ function rateLimited(
   telemetry: Telemetry = NO_TELEMETRY,
 ) {
   let runs = 0;
-  let handler = createMcpHandler({
+  let handler = handlerOf({
     realmAccess: realmAccessWith({}),
     outcomes: {},
     limits: DEFAULT_LIMITS,
@@ -1237,3 +1433,172 @@ test('a call its connection is over the rate for is answered with the refusal, i
     ],
   );
 });
+
+// A resource needing `scope`, whose read answers `text` with `_meta`, or
+// throws when `text` is an Error.
+function testResource(
+  uri: string,
+  scope: string,
+  text: string | Error = `the text of ${uri}`,
+): McpResource {
+  return {
+    scope,
+    definition: { uri, name: uri, mimeType: 'text/html;profile=mcp-app' },
+    async read() {
+      if (text instanceof Error) {
+        throw text;
+      }
+      return { text, _meta: { ui: { csp: { connectDomains: [uri] } } } };
+    },
+  };
+}
+
+function resourceHandler(
+  resources: McpResource[],
+  telemetry: Telemetry = NO_TELEMETRY,
+): McpHandler {
+  return handlerOf({
+    realmAccess: realmAccessWith({}),
+    outcomes: {},
+    limits: DEFAULT_LIMITS,
+    telemetry,
+    docs: NO_DOCS,
+    tools: TEST_TOOLS,
+    resources,
+  });
+}
+
+const TEST_RESOURCES = [
+  testResource('ui://test/read', 'boxel:read'),
+  testResource('ui://test/write', 'boxel:write'),
+  testResource('ui://test/unscoped', ''),
+];
+
+test('a handler built without resources answers resources/list as a method it does not have', async () => {
+  let { body } = await rpc(buildHandler(TEST_TOOLS), 'resources/list');
+  assert.equal(body.error?.code, ErrorCode.MethodNotFound);
+});
+
+test('a handler built with resources declares the resources capability, and lists those whose scope the caller holds', async () => {
+  let handler = resourceHandler(TEST_RESOURCES);
+  let { body: init } = await rpc(handler, 'initialize', {
+    protocolVersion: LATEST_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: 'test-client', version: '1.0.0' },
+  });
+  assert.deepEqual(init.result.capabilities, { tools: {}, resources: {} });
+  let { body: read } = await rpc(handler, 'resources/list', {}, READER);
+  assert.deepEqual(
+    read.result.resources.map((resource: { uri: string }) => resource.uri),
+    ['ui://test/read'],
+  );
+  let { body: write } = await rpc(handler, 'resources/list', {}, WRITER);
+  assert.deepEqual(
+    write.result.resources.map((resource: { uri: string }) => resource.uri),
+    ['ui://test/read', 'ui://test/write'],
+  );
+});
+
+test('resources/read answers with the text, MIME type and _meta of a resource the caller holds, and records the read', async () => {
+  let { telemetry, reads } = recordingReads();
+  let handler = resourceHandler(TEST_RESOURCES, telemetry);
+  let { body } = await rpc(
+    handler,
+    'resources/read',
+    { uri: 'ui://test/read' },
+    READER,
+  );
+  assert.deepEqual(body.result.contents, [
+    {
+      uri: 'ui://test/read',
+      mimeType: 'text/html;profile=mcp-app',
+      text: 'the text of ui://test/read',
+      _meta: { ui: { csp: { connectDomains: ['ui://test/read'] } } },
+    },
+  ]);
+  assert.equal(reads.length, 1);
+  let { latencyMs, ...record } = reads[0]!;
+  assert.ok(latencyMs >= 0);
+  assert.deepEqual(record, {
+    uri: 'ui://test/read',
+    outcome: 'ok',
+    scopes: ['boxel:read'],
+  });
+});
+
+test("a read of a resource outside the caller's scopes, unknown, or naming no scope is answered not found and recorded so, naming only a URI the handler serves", async () => {
+  let { telemetry, reads } = recordingReads();
+  let handler = resourceHandler(TEST_RESOURCES, telemetry);
+  for (let uri of [
+    'ui://test/write',
+    'ui://test/nothing',
+    'ui://test/unscoped',
+  ]) {
+    let { body } = await rpc(handler, 'resources/read', { uri }, READER);
+    assert.equal(body.error?.code, -32002, uri);
+    assert.equal(body.result, undefined, uri);
+  }
+  assert.deepEqual(
+    reads.map(({ uri, outcome }) => ({ uri, outcome })),
+    [
+      { uri: 'ui://test/write', outcome: 'unknown-resource' },
+      { uri: undefined, outcome: 'unknown-resource' },
+      { uri: undefined, outcome: 'unknown-resource' },
+    ],
+  );
+});
+
+test('a read that throws is answered as an internal error, with nothing it threw, which goes to toolThrew under its URI', async () => {
+  let { telemetry, reads, thrown } = recordingReads();
+  let handler = resourceHandler(
+    [testResource('ui://test/broken', 'boxel:read', new Error('secret'))],
+    telemetry,
+  );
+  let { body } = await rpc(
+    handler,
+    'resources/read',
+    { uri: 'ui://test/broken' },
+    READER,
+  );
+  assert.equal(body.error?.code, ErrorCode.InternalError);
+  assert.doesNotMatch(JSON.stringify(body), /secret/);
+  assert.deepEqual(
+    thrown.map(({ tool, error }) => [tool, (error as Error).message]),
+    [['ui://test/broken', 'secret']],
+  );
+  assert.deepEqual(
+    reads.map(({ uri, outcome }) => ({ uri, outcome })),
+    [{ uri: 'ui://test/broken', outcome: 'error' }],
+  );
+});
+
+test('no other request is recorded as a read, and a read is not recorded as a tool call', async () => {
+  let { telemetry, reads, calls } = recordingReads();
+  let handler = resourceHandler(TEST_RESOURCES, telemetry);
+  await rpc(handler, 'resources/list', {}, READER);
+  await rpc(handler, 'tools/call', { name: 'test_read', arguments: {} });
+  await rpc(handler, 'resources/read', { uri: 'ui://test/read' }, READER);
+  assert.equal(reads.length, 1);
+  assert.deepEqual(
+    calls.map(({ tool }) => tool),
+    ['test_read'],
+  );
+});
+
+function recordingReads() {
+  let reads: McpResourceReadRecord[] = [];
+  let calls: McpToolCallRecord[] = [];
+  let thrown: { tool: string; error: unknown }[] = [];
+  let telemetry: Telemetry = {
+    toolCall(record) {
+      calls.push(record);
+    },
+    toolThrew(tool, error) {
+      thrown.push({ tool, error });
+    },
+    resourceRead(record) {
+      reads.push(record);
+    },
+  };
+  return { telemetry, reads, calls, thrown };
+}

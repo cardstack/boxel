@@ -385,6 +385,40 @@ module('factory-agent-claude-code', function () {
       assert.deepEqual(result.toolCalls, []);
     });
 
+    test('sends validation warnings after the prompt the turn takes without them', async function (assert) {
+      let prompts: unknown[] = [];
+      let templates: string[] = [];
+      let agent = new ClaudeCodeFactoryAgent(
+        {},
+        {
+          promptLoader: {
+            load: (template) => {
+              templates.push(template);
+              return `[${template}]`;
+            },
+          },
+          queryFn: ({ prompt }) => {
+            prompts.push(prompt);
+            return emptyQueryIterator() as never;
+          },
+        },
+      );
+      let context = makeContext();
+      context.issue.issueType = 'hardening';
+
+      await agent.run(context, []);
+      await agent.run(
+        { ...context, validationWarnings: 'card.gts:4 use a BXL formula' },
+        [],
+      );
+
+      assert.strictEqual(prompts[0], '[issue-harden]');
+      assert.strictEqual(
+        prompts[1],
+        '[issue-harden]\n\n# Validation Warnings\n\ncard.gts:4 use a BXL formula\n',
+      );
+    });
+
     test('wires the factory MCP server into Options.mcpServers', async function (assert) {
       let capturedOptions: Options | undefined;
       let agent = new ClaudeCodeFactoryAgent(

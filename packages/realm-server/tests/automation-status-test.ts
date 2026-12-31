@@ -35,6 +35,7 @@ import {
   readAutomationDeclaration,
   type AutomationDeclaration,
 } from '@cardstack/runtime-common/automation-declaration';
+import { recordAutomationFiles } from '@cardstack/runtime-common/automation-files';
 import { zonedDateTimeToUnixSeconds } from '@cardstack/runtime-common/automation-schedule';
 import type { AutomationStatusDocument } from '@cardstack/runtime-common/automation-status';
 import type { AutomationListDocument } from '@cardstack/runtime-common/automation-list';
@@ -2735,6 +2736,46 @@ module(basename(import.meta.filename), function (hooks) {
         assert.true((await noticeOf(ADMIN))?.forViewer);
       });
 
+      test('a pause for too many files names the folder holding the most files the runs created', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await setState('paused', 'too-many-files');
+        let created = async (realmURL: string, paths: string[]) =>
+          await recordAutomationFiles(
+            dbAdapterQuerier(dbAdapter),
+            realmURL,
+            { runId: randomUUID(), automationId: rri(automationURL()) },
+            paths,
+          );
+        await created(testRealm.url, ['a/1.txt', 'b/1.txt', 'b/2.txt']);
+        let notice = await noticeOf(PAYER);
+        assert.strictEqual(notice?.reason, 'too-many-files');
+        assert.deepEqual(notice?.folder, { path: 'b/', files: 2 });
+
+        let other = 'http://127.0.0.1:4444/another-realm/';
+        await created(other, ['1.txt', '2.txt', '3.txt', 'a/1.txt']);
+        assert.deepEqual(
+          (await noticeOf(PAYER))?.folder,
+          { path: '', files: 3, realm: other },
+          'a folder of another realm says which',
+        );
+
+        // A realm with a prefix records its files under its URL and its
+        // automations under the prefix.
+        let virtualNetwork = createVirtualNetwork();
+        virtualNetwork.addRealmMapping('@test/prefixed/', other);
+        let row = (await getAutomation(dbAdapter, rri(automationURL())))!;
+        let notices = await automationNotices(
+          dbAdapter,
+          [{ ...row, realm: ri('@test/prefixed/') }],
+          { viewer: PAYER, virtualNetwork },
+        );
+        assert.deepEqual(notices.get(row.automationId)?.folder, {
+          path: '',
+          files: 3,
+        });
+      });
+
       test('waiting for key approval names the operation a refused run needs, and ends once the automation is active again', async function (assert) {
         await writeAutomation();
         await switchOn();
@@ -2839,6 +2880,7 @@ module(basename(import.meta.filename), function (hooks) {
           (
             await automationNotices(dbAdapter, [row], {
               viewer: PAYER,
+              virtualNetwork: createVirtualNetwork(),
               credentialNotices,
             })
           ).get(row.automationId)?.reason,
@@ -2854,6 +2896,7 @@ module(basename(import.meta.filename), function (hooks) {
           (
             await automationNotices(dbAdapter, [row], {
               viewer: PAYER,
+              virtualNetwork: createVirtualNetwork(),
               credentialNotices,
             })
           ).get(row.automationId),
@@ -2898,6 +2941,7 @@ module(basename(import.meta.filename), function (hooks) {
         let notice = (
           await automationNotices(dbAdapter, [row], {
             viewer: PAYER,
+            virtualNetwork: createVirtualNetwork(),
             credentialNotices,
           })
         ).get(row.automationId);
@@ -2913,6 +2957,7 @@ module(basename(import.meta.filename), function (hooks) {
           (
             await automationNotices(dbAdapter, [row], {
               viewer: ADMIN,
+              virtualNetwork: createVirtualNetwork(),
               credentialNotices,
             })
           ).get(row.automationId)?.forViewer,
@@ -2924,6 +2969,7 @@ module(basename(import.meta.filename), function (hooks) {
           (
             await automationNotices(dbAdapter, [row], {
               viewer: PAYER,
+              virtualNetwork: createVirtualNetwork(),
               credentialNotices,
             })
           ).get(row.automationId),
@@ -2938,6 +2984,7 @@ module(basename(import.meta.filename), function (hooks) {
           (
             await automationNotices(dbAdapter, [row], {
               viewer: ADMIN,
+              virtualNetwork: createVirtualNetwork(),
               credentialNotices,
             })
           ).get(row.automationId)?.forViewer,
@@ -2949,6 +2996,7 @@ module(basename(import.meta.filename), function (hooks) {
           (
             await automationNotices(dbAdapter, [row], {
               viewer: ADMIN,
+              virtualNetwork: createVirtualNetwork(),
               credentialNotices,
             })
           ).get(row.automationId),

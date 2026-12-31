@@ -1,0 +1,7 @@
+# Lint files that aren't part of the OpenRouter realm. The deploy rsync reads
+# this list too (setup:openrouter-in-deployment), as filter rules: keep to
+# simple patterns and no `!` lines, which rsync reads as "clear the list". That
+# rsync must not take `--delete-excluded`: it would delete the deployed realm's
+# generated `OpenRouterModel/` cards, which it excludes to protect them.
+eslint.config.mjs
+.eslintcache

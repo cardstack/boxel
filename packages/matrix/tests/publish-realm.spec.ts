@@ -426,6 +426,7 @@ test.describe('Publish realm', () => {
           `${(e as Error).message}\npublished URL is serving ${serving} ` +
             `after ${Date.now() - startedAt}ms; indexed+rendered readiness ` +
             `reports ${readiness}`,
+          { cause: e },
         );
       }
       console.log(

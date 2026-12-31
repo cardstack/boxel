@@ -6,6 +6,7 @@ import MarkdownField from '@cardstack/base/markdown'; // ³ Markdown for content
 import { gt } from '@cardstack/boxel-ui/helpers';
 import { on } from '@ember/modifier';
 import BookOpenIcon from '@cardstack/boxel-icons/book-open'; // ⁴ Document icon
+import { bxl, jq } from '@cardstack/bxl';
 
 // ⁵ Shared slugify function - deterministic ID generation
 function slugifyHeading(text: string): string {
@@ -98,9 +99,9 @@ export class Document extends CardDef {
 
   // ¹⁰ Computed title that respects cardInfo.name
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Document) {
-      return this.cardInfo?.name ?? 'Untitled Document';
-    },
+    computeVia: bxl(
+      jq`if .cardInfo.name == null then "Untitled Document" else .cardInfo.name end`,
+    ),
   });
 
   // ¹² Main content in Markdown

@@ -107,6 +107,7 @@ const ROSTER_MODULE = `
   import StringField from "@cardstack/base/string";
   import { operation } from "@cardstack/base/operations";
   import { Student } from "./student";
+  import { bxl, jq } from "@cardstack/bxl";
 
   function allRosters() {
     return {
@@ -120,12 +121,7 @@ const ROSTER_MODULE = `
     @field teacherIds = containsMany(StringField);
     @field students = linksToMany(() => Student);
     @field roll = contains(StringField, {
-      computeVia: function (this: Roster) {
-        return (this.students ?? [])
-          .map((student) => student?.name)
-          .filter(Boolean)
-          .join(', ');
-      },
+      computeVia: bxl(jq\`js_join([[(if .students == null then [] else .students end)[] as $student | $student.name][] as $item | if js_truthy($item) then $item else empty end]; ", ")\`),
     });
 
     static embedded = class Embedded extends Component<typeof this> {
@@ -824,6 +820,7 @@ module(basename(import.meta.filename), function (hooks) {
           scopes: oauthCaller.scopes,
           oauthCaller,
           requester: requesterFromOAuthCaller(oauthCaller, mcp),
+          callId: 'test-call',
         },
       );
     }

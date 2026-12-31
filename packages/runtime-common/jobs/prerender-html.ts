@@ -12,6 +12,7 @@ import type * as JSONTypes from 'json-typescript';
 import type { IncrementalChange } from '../tasks/indexer.ts';
 import type { PrerenderHtmlArgs } from '../tasks/prerender-html.ts';
 import type { RunIndexing } from '../run-indexing.ts';
+import { fullReindexSweepIdArgs } from './full-reindex-advance.ts';
 import {
   exclusiveLane,
   sameWriterLaneIn,
@@ -48,10 +49,13 @@ export function mergePrerenderHtmlChanges(
 // job id alone cannot name the pass — a job whose reservation expires, or whose
 // worker dies between its commit and its resolve, runs again under the same id
 // and commits a second time — so the wait is on the pass id, and the job id
-// answers only whether the pass can still commit.
+// answers only whether the pass can still commit. The reservation is the
+// attempt that ran the pass: once the job has a later one, the pass never
+// commits. Null when the args don't name it.
 export interface SpawningIndexPass extends JSONTypes.Object {
   jobId: number;
   passId: string;
+  reservationId: number | null;
 }
 
 // A prerender-html job's `spawningIndexPasses`, or undefined when its args
@@ -63,13 +67,19 @@ export function parseSpawningIndexPasses(
   if (!Array.isArray(value)) {
     return undefined;
   }
-  return value.filter(
-    (pass): pass is SpawningIndexPass =>
-      !!pass &&
-      typeof pass === 'object' &&
-      typeof (pass as SpawningIndexPass).jobId === 'number' &&
-      typeof (pass as SpawningIndexPass).passId === 'string',
-  );
+  return value
+    .filter(
+      (pass): pass is SpawningIndexPass =>
+        !!pass &&
+        typeof pass === 'object' &&
+        typeof (pass as SpawningIndexPass).jobId === 'number' &&
+        typeof (pass as SpawningIndexPass).passId === 'string',
+    )
+    .map(({ jobId, passId, reservationId }) => ({
+      jobId,
+      passId,
+      reservationId: typeof reservationId === 'number' ? reservationId : null,
+    }));
 }
 
 // A prerender-html job normally floors one tier below the index pass that
@@ -128,6 +138,9 @@ export interface PrerenderHtmlEnqueueArgs {
   lane?: Lane;
   // See PrerenderHtmlArgs. Absent, the job charges no run.
   runIndexing?: RunIndexing | null;
+  // The fleet sweep whose pass spawned this job (see
+  // `advanceFullReindexSweeps`). Absent for any other job.
+  fullReindexSweepId?: number;
 }
 
 // The name of a realm's prerender-html lane family, and of the family's
@@ -358,6 +371,7 @@ export async function enqueuePrerenderHtmlJob(
     awaitedByPublish,
     lane,
     runIndexing,
+    fullReindexSweepId,
   }: PrerenderHtmlEnqueueArgs,
 ): Promise<Job<PgPrimitive>> {
   let args: PrerenderHtmlArgs = {
@@ -372,6 +386,7 @@ export async function enqueuePrerenderHtmlJob(
     preWarm,
     announce: announce !== false,
     runIndexing: runIndexing ?? null,
+    ...fullReindexSweepIdArgs(fullReindexSweepId),
   };
   return await queuePublisher.publish({
     jobType: 'prerender_html',

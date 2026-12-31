@@ -2,7 +2,8 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import { eq, or } from '@cardstack/pretui/helpers';
 
-import { CardContainer, CardHeader } from '@cardstack/boxel-ui/components';
+import { CardHeader } from '@cardstack/boxel-ui/components';
+
 import type { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import {
@@ -11,6 +12,8 @@ import {
   isCardInstance,
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
+
+import CardContainer from '@cardstack/host/components/card-container';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
 import FittedFormatGallery from '@cardstack/host/components/operator-mode/preview-panel/fitted-format-gallery';

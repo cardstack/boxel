@@ -10,6 +10,7 @@ import StringField from '@cardstack/base/string';
 
 import { PersonField } from './person';
 import { PostField } from './post';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Booking extends CardDef {
   @field cardTitle = contains(StringField);
@@ -20,11 +21,11 @@ export class Booking extends CardDef {
   @field sponsors = containsMany(StringField);
   @field posts = containsMany(PostField);
   @field cardDescription = contains(StringField, {
-    computeVia: function (this: Booking) {
-      return this.venue;
-    },
+    computeVia: bxl(jq`.venue`),
   });
-  @field cardThumbnailURL = contains(StringField, { computeVia: () => null });
+  @field cardThumbnailURL = contains(StringField, {
+    computeVia: bxl(jq`null`),
+  });
 
   static embedded = class Embedded extends Component<typeof this> {
     <template>

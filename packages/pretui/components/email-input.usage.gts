@@ -4,11 +4,6 @@ import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
 import { EmailInput } from './email-input';
 
-// ── EmailInput ← email-input/usage.gts ───────────────────────────────────
-// Dropped knobs: none upstream — the full set carries over. Surface
-// adaptation on record: boxel-ui's 3-arg @onChange(value, validationError,
-// ev) splits into @onInput(value) + @onValidation(errorMessage | null);
-// the doc rows below describe the Pretui halves.
 class EmailInputUsage extends Component {
   @tracked value = '';
   @tracked lastError: string | null = null;
@@ -29,7 +24,7 @@ class EmailInputUsage extends Component {
   <template>
     <FreestyleUsage
       @name='EmailInput'
-      @description="Wraps boxel-ui's EmailInput — client-side email validation with debounced feedback and blur-gated error surfacing — re-dressed through the Pretui token channel. Committed values arrive via @onInput; the current validation error message (or null) via @onValidation."
+      @description='An email field that checks the format of the address. The error waits until the user leaves the field, then stays until the address is valid.'
       @source={{this.usage}}
     >
       <:example>
@@ -72,13 +67,17 @@ class EmailInputUsage extends Component {
           @name='controlId'
           @description="The input's id for label wiring — supplied by a wrapping Field's yielded controlId."
         />
+        <Args.String
+          @name='describedBy'
+          @description='Ids of elements that describe the input, read before its error.'
+        />
         <Args.Action
           @name='onInput'
-          @description="Receives the committed value as a string — the first arg of boxel-ui's @onChange."
+          @description='Receives the trimmed entry on each keystroke and on blur.'
         />
         <Args.Action
           @name='onValidation'
-          @description="Receives the current validation error message, or null when valid/empty — boxel-ui's @onChange validation object, collapsed to its message."
+          @description='Receives what is wrong with the entry, or null, right after each onInput. Reported even before the field shows it.'
         />
       </:api>
     </FreestyleUsage>

@@ -70,10 +70,15 @@ import {
   fallbackShim,
 } from '@cardstack/runtime-common/package-shim-handler';
 
+import * as brokenLink from '../components/broken-link';
+import * as cardContainer from '../components/card-container';
+import * as realmIcon from '../components/realm-icon';
 import * as pdfjsLoader from '../lib/pdfjs-loader';
 import * as signedCapture from '../lib/signed-capture';
 import * as threeLoader from '../lib/three-loader';
 import { shimHostTools } from '../tools';
+
+import { shimFileExtractors } from './file-extract-shims';
 
 export function shimExternals(virtualNetwork: VirtualNetwork) {
   // Always shim qunit on the virtual network. In non-test environments (code
@@ -95,10 +100,29 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
     '@cardstack/runtime-common/automation-cron-rule',
     automationCronRule,
   );
+  // Host owns the card runtime components card code renders: CardContainer,
+  // RealmIcon and BrokenLink. Card code imports them from
+  // `@cardstack/boxel-host/components/<name>`, and the deprecated boxel-ui path
+  // serves the same modules, since no user-realm card relies on an argument or
+  // knob the host versions dropped.
   virtualNetwork.shimModule(
-    '@cardstack/boxel-ui/components',
-    boxelUiComponents,
+    '@cardstack/boxel-host/components/card-container',
+    cardContainer,
   );
+  virtualNetwork.shimModule(
+    '@cardstack/boxel-host/components/realm-icon',
+    realmIcon,
+  );
+  virtualNetwork.shimModule(
+    '@cardstack/boxel-host/components/broken-link',
+    brokenLink,
+  );
+  virtualNetwork.shimModule('@cardstack/boxel-ui/components', {
+    ...boxelUiComponents,
+    CardContainer: cardContainer.default,
+    RealmIcon: realmIcon.default,
+    BrokenLinkTemplate: brokenLink.default,
+  });
   virtualNetwork.shimModule('@cardstack/boxel-ui/helpers', boxelUiHelpers);
   virtualNetwork.shimModule('@cardstack/boxel-ui/icons', boxelUiIcons);
   virtualNetwork.shimModule('@cardstack/boxel-ui/modifiers', boxelUiModifiers);
@@ -209,10 +233,10 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
   virtualNetwork.shimModule('rsvp', rsvp);
   virtualNetwork.shimModule('super-fast-md5', superFastMD5);
   virtualNetwork.shimModule('tracked-built-ins', tracked);
-  // BXL is card-facing: any card module may `import { expression, fx, jq }
+  // BXL is card-facing: any card module may `import { bxl, fx, jq }
   // from '@cardstack/bxl'` for computeVia formulas. The async shim keeps the
   // library out of the host's initial chunk graph — it loads only when a card
-  // that uses it loads. `expression()` evaluates synchronously (computeVia
+  // that uses it loads. `bxl` evaluates synchronously (computeVia
   // cannot await), so the resolver folds in the lazy formula families
   // (statistical, Bessel, engineering/financial, validation) before serving
   // the module: cards get the full Excel-function surface without knowing
@@ -432,6 +456,7 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
     resolve: () =>
       import('@cardstack/runtime-common/helpers/card-directory-name'),
   });
+  shimFileExtractors(virtualNetwork);
 
   shimModulesForLiveTests(virtualNetwork);
 

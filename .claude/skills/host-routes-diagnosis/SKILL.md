@@ -97,7 +97,7 @@ A path that only a route dropped for an unreadable type matches answers 503. Whe
 
 ### 5. Only the first resolution is the request's
 
-An alias route (`"statusCode": 301`) checks its canonical address by resolving that address too. That second resolution is part of `serveMs`, not of `steps`. The line's `steps` are always the requested path's.
+An alias route (a card route with a `"statusCode"` of 301 or 302) checks its canonical address by resolving that address too. That second resolution is part of `serveMs`, not of `steps`. The line's `steps` are always the requested path's.
 
 ### 6. No correlation id
 

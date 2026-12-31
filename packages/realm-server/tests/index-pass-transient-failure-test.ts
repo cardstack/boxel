@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 
 import {
+  CardError,
   IndexQueryEngine,
   IndexWriter,
   TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS,
@@ -22,6 +23,7 @@ import {
   type ResolvedCodeRef,
   type SerializedError,
 } from '@cardstack/runtime-common';
+import { serializableError } from '@cardstack/runtime-common/error';
 import { IndexRunner } from '@cardstack/runtime-common/index-runner';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -30,6 +32,7 @@ import {
   prepareTestDB,
   testRealm,
 } from './helpers/index.ts';
+import { recordFinishedPass } from './helpers/transient-render-fixture.ts';
 
 // The index pass's twin of transient-render-failure-test.ts. A realm reset
 // re-indexed a JSON Lines log whose visit timed out under an overloaded
@@ -81,7 +84,31 @@ const pageCrash: SerializedError = {
 // `aborts` is a prerender request that failed transiently, as the prerender
 // client throws it (marked); `refused` is one the prerender path refused, a
 // 4xx (unmarked).
-type LogOutcome = 'good' | 'times-out' | 'aborts' | 'refused' | 'broken';
+// `session-expired` is a visit whose fetch was refused because the render's own
+// session had expired. `read-fails` is one whose extract could not read the file.
+type LogOutcome =
+  | 'good'
+  | 'times-out'
+  | 'aborts'
+  | 'refused'
+  | 'broken'
+  | 'session-expired'
+  | 'read-fails';
+
+// The error a render's fetch meets once its session has expired, as the realm
+// refuses it.
+async function sessionExpired(): Promise<SerializedError> {
+  let file = url(logName);
+  return serializableError(
+    await CardError.fromFetchResponse(
+      file,
+      new Response('Token expired', {
+        status: 401,
+        statusText: 'Unauthorized',
+      }),
+    ),
+  );
+}
 
 // The post's visit fuses its file extract into the card render, so a card
 // render that kills the page (a timeout, or a crash that wedges the tab)
@@ -109,9 +136,6 @@ function reader(): Reader {
         lastModified: 1,
         path: name,
       };
-    },
-    async readStream() {
-      return undefined;
     },
     async mtimes() {
       return {};
@@ -142,9 +166,14 @@ function prerenderer(
   logOutcome: () => LogOutcome,
   postOutcome: () => PostOutcome,
   virtualNetwork: VirtualNetwork,
+  sessionsUsed: string[],
 ): Prerenderer {
   return {
-    async prerenderVisit(args: { url: string }): Promise<RenderVisitResponse> {
+    async prerenderVisit(args: {
+      url: string;
+      auth: string;
+    }): Promise<RenderVisitResponse> {
+      sessionsUsed.push(args.auth);
       if (args.url === url(logName)) {
         let outcome = logOutcome();
         if (outcome === 'aborts') {
@@ -159,7 +188,18 @@ function prerenderer(
             'Prerender request to http://prerender.test/prerender-visit failed with status 400: URL is required',
           );
         }
-        if (outcome === 'times-out' || outcome === 'broken') {
+        if (outcome !== 'good') {
+          let errors = {
+            'times-out': renderTimeout,
+            broken: genuineError,
+            'session-expired': await sessionExpired(),
+            'read-fails': {
+              status: 500,
+              message: 'Received HTTP 500 from server Internal Server Error',
+              additionalErrors: null,
+              fileReadFailure: true as const,
+            },
+          };
           return {
             fileExtract: {
               id: url(logName),
@@ -169,7 +209,7 @@ function prerenderer(
               deps: [],
               error: {
                 type: 'file-error',
-                error: outcome === 'times-out' ? renderTimeout : genuineError,
+                error: errors[outcome],
               },
             },
           } as unknown as RenderVisitResponse;
@@ -273,6 +313,8 @@ module(basename(import.meta.filename), function (hooks) {
   let virtualNetwork: VirtualNetwork;
   let logOutcome: LogOutcome;
   let postOutcome: PostOutcome;
+  let sessionsUsed: string[];
+  let sessionsAsked: number;
   let jobCounter = 3_000_000;
 
   hooks.beforeEach(async function () {
@@ -281,6 +323,8 @@ module(basename(import.meta.filename), function (hooks) {
     virtualNetwork = new VirtualNetwork();
     logOutcome = 'good';
     postOutcome = 'good';
+    sessionsUsed = [];
+    sessionsAsked = 0;
   });
 
   hooks.afterEach(async function () {
@@ -296,10 +340,11 @@ module(basename(import.meta.filename), function (hooks) {
       `SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM jobs`,
     )) as { next_id: number | string }[];
     jobCounter = Math.max(jobCounter, Number(next_id));
+    let passJobId = jobCounter++;
     let runner = new IndexRunner({
       realmURL: new URL(testRealm),
       jobInfo: {
-        jobId: jobCounter++,
+        jobId: passJobId,
         reservationId: 1,
         priority: 0,
         queueWaitMs: null,
@@ -320,8 +365,9 @@ module(basename(import.meta.filename), function (hooks) {
         () => logOutcome,
         () => postOutcome,
         virtualNetwork,
+        sessionsUsed,
       ),
-      auth: 'auth',
+      auth: () => `sessions-${++sessionsAsked}`,
       // Only a card's error path fetches: the realm's info, to read the
       // module cache for the card's dependency errors.
       fetch: (async (input: string) => {
@@ -341,6 +387,7 @@ module(basename(import.meta.filename), function (hooks) {
         operation: 'update' as const,
       })),
     });
+    await recordFinishedPass(adapter, passJobId, 'incremental-index');
   }
 
   async function row(name: string, type: 'file' | 'instance') {
@@ -370,13 +417,13 @@ module(basename(import.meta.filename), function (hooks) {
     return cards.map((c) => String(c.id));
   }
 
-  // The URLs the reconcile sweep would re-index, every index row aged past
-  // its backoff. `includeLegacy` is the hourly sweep's.
-  async function retriesDue(opts: { includeLegacy?: boolean } = {}) {
-    await adapter.execute(`UPDATE boxel_index SET indexed_at = 0`);
-    return (
-      (await findTransientIndexRetryRows(adapter, opts)).get(testRealm) ?? []
+  // The URLs the reconcile sweep would re-index, every index row aged a day,
+  // past its backoff.
+  async function retriesDue() {
+    await adapter.execute(
+      `UPDATE boxel_index SET indexed_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - 86400000`,
     );
+    return (await findTransientIndexRetryRows(adapter)).get(testRealm) ?? [];
   }
 
   // Records an incremental pass over `name` that finished, `minutesAgo`,
@@ -428,8 +475,20 @@ module(basename(import.meta.filename), function (hooks) {
     await passFinished(name, minutesAgo, 'resolved', { generation: 1 });
   }
 
-  for (let outcome of ['times-out', 'aborts'] as const) {
-    test(`a linked log whose visit ${outcome === 'times-out' ? 'times out' : 'aborts'} keeps its last good row, and the linking card stays searchable`, async function (assert) {
+  test('each visit renders with the sessions current when it starts', async function (assert) {
+    // A pass can outlast one set of sessions, so it can't hold the first.
+    await pass(logName, postName);
+    assert.deepEqual(sessionsUsed, ['sessions-1', 'sessions-2']);
+  });
+
+  const failures = {
+    'times-out': 'times out',
+    aborts: 'aborts',
+    'session-expired': 'meets its own expired session',
+    'read-fails': 'can’t read the file',
+  } as const;
+  for (let outcome of Object.keys(failures) as (keyof typeof failures)[]) {
+    test(`a linked log whose visit ${failures[outcome]} keeps its last good row, and the linking card stays searchable`, async function (assert) {
       await pass(logName, postName);
       assert.false(Boolean((await row(logName, 'file')).has_error));
       assert.deepEqual(await searchPosts(), [url('Post/p1')]);
@@ -586,6 +645,22 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('retries that died stay spent once the queue has deleted their jobs, though the row is restamped', async function (assert) {
+    await pass(logName, postName);
+    logOutcome = 'times-out';
+    await pass(logName);
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await retryDied(logName, 60);
+    }
+    assert.deepEqual(await retriesDue(), [], 'the retries are spent');
+
+    // A month on, the job-queue cleanup has deleted the failing pass's job and
+    // the dead retries, and a render-only pass has since moved the row's
+    // `indexed_at` (as `retriesDue` does) without an attempt.
+    await adapter.execute(`DELETE FROM jobs`);
+    assert.deepEqual(await retriesDue(), [], 'the row is not retried again');
+  });
+
   test('a retry that fails after retries that died carries them in its run', async function (assert) {
     await pass(logName, postName);
     logOutcome = 'times-out';
@@ -627,67 +702,6 @@ module(basename(import.meta.filename), function (hooks) {
       await retriesDue(),
       [],
       'passes that ran to their commit spend them',
-    );
-  });
-
-  test('the hourly sweep re-indexes a legacy row’s stored timeout once', async function (assert) {
-    await pass(logName, postName);
-    // A timeout an earlier release stored as the log's error, with no verdict.
-    await adapter.execute(
-      `UPDATE boxel_index
-          SET has_error = TRUE, error_doc = $1::jsonb, diagnostics = NULL
-        WHERE url = $2 AND type = 'file'`,
-      {
-        bind: [
-          JSON.stringify({ ...renderTimeout, renderTimeout: undefined }),
-          url(logName),
-        ],
-      },
-    );
-    assert.deepEqual(
-      await retriesDue(),
-      [],
-      'the every-minute sweep leaves errored rows alone',
-    );
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [url(logName)],
-      'the hourly sweep re-indexes it',
-    );
-
-    await retryDied(logName, 60);
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [],
-      'once: after a re-index that died, it is left as it is',
-    );
-  });
-
-  test('the hourly sweep is not put off a legacy row by a pass that handed its work off', async function (assert) {
-    await pass(logName, postName);
-    await adapter.execute(
-      `UPDATE boxel_index
-          SET has_error = TRUE, error_doc = $1::jsonb, diagnostics = NULL
-        WHERE url = $2 AND type = 'file'`,
-      {
-        bind: [
-          JSON.stringify({ ...renderTimeout, renderTimeout: undefined }),
-          url(logName),
-        ],
-      },
-    );
-    await passHandedOff(logName, 60);
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [url(logName)],
-      'a pass that handed its work off did not re-index it',
-    );
-
-    await passResolved(logName, 60);
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [],
-      'a pass that ran to its commit did',
     );
   });
 

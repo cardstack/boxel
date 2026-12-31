@@ -35,7 +35,8 @@ Things worth knowing before you write a case:
   answer in each. Indexing runs server-side in UTC while a browser runs in the
   viewer's zone, and CI's zone is neither, so a result that shifts with the host
   is both a flaky test and a product bug. A `check` is handed the zone it is
-  running under, for the few filters whose job is to read it.
+  running under, for the few filters whose job is to read it, and the `js_…`
+  cases that print a date run the JavaScript under that zone (`inHostZone`).
 - The surface to cover is every name a program can **reach**, not only the ones
   `builtins` reports. A name that is callable but unlisted — jq's `_`-prefixed
   helpers, and the workers behind them — needs a case like any other, plus an

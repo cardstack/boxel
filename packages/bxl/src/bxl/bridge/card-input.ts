@@ -40,7 +40,10 @@
 //
 // Absent both, the field-aware paths degrade rather than throw.
 
-import { checkRuntimeBudget } from '../../jqtools/evaluate/runtimeState.ts';
+import {
+  checkRuntimeBudget,
+  LAZY_VIEW_TARGET,
+} from '../../jqtools/evaluate/runtimeState.ts';
 
 export type GetFieldsFn = (
   instance: unknown,
@@ -110,8 +113,10 @@ export function safeFieldMap(
  */
 export const MAX_CARD_INPUT_DEPTH = 256;
 
-/** Hands the lazy view's raw target back; see the get trap below. */
-const MATERIALIZED_TARGET = Symbol('bxl.materializedCardInputTarget');
+// Hands the lazy view's raw target back; see the get trap below. It lives
+// with the runtime limits, which count a view as one slot instead of reading
+// its fields.
+const MATERIALIZED_TARGET = LAZY_VIEW_TARGET;
 
 /**
  * Whether a value is the lazy view over a card graph. Lazy views only
@@ -341,6 +346,16 @@ function wrapArray(
     get(_facade, prop) {
       if (prop === MATERIALIZED_TARGET) {
         return target;
+      }
+      // A query-backed field's list is a `TrackedArray`, a proxy whose
+      // iterator and methods run on its own storage whatever they are called
+      // on, so they would hand out raw cards. `Array.prototype`'s own run on
+      // this facade, and read each element through it.
+      const method = Object.hasOwn(Array.prototype, prop)
+        ? (Array.prototype as unknown as Record<PropertyKey, unknown>)[prop]
+        : undefined;
+      if (typeof method === 'function') {
+        return method;
       }
       return readChild(prop);
     },

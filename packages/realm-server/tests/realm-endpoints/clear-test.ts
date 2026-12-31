@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { basename, dirname, join } from 'path';
 import { md5 } from 'super-fast-md5';
 import {
   LINT_FILENAME_HEADER,
@@ -48,7 +49,10 @@ import {
 } from '../helpers/index.ts';
 import { mintRunCommitApplyToken, mintRunToken } from '../../lib/run-token.ts';
 import { NodeAdapter } from '../../node-realm.ts';
-import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import {
+  isRealmRefusal,
+  type AtomicWriteOperation,
+} from '@cardstack/mcp-server/src/realm-access';
 import { refusalFromHttpResponse } from '@cardstack/runtime-common/realm-procedures/http';
 import {
   connectorRefusal,
@@ -2056,6 +2060,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           // Whether the caller reads the card every realm holds, so Clear
           // admits them to any card in this realm.
@@ -2069,7 +2074,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             }
             let route: unknown;
             if (response.status === 200) {
-              route = JSON.parse(await response.text());
+              // The document, with the validator the route sends as its
+              // `ETag`, without the part naming its reader, which a
+              // conditional write takes off again.
+              let etag = response.headers
+                .get('ETag')
+                ?.replace(/~r[0-9a-f]{16}"$/, '"');
+              // Where it was read, which the route says by the URL it was
+              // asked: the card as the realm names it, and the realm.
+              route = {
+                document: JSON.parse(await response.text()),
+                ...(etag !== undefined ? { etag } : {}),
+                url,
+                realm: target.url,
+              };
             } else if (response.status === 404) {
               // The inverse never reads a 404, which the route words alike
               // for a card that isn't there and one Disclose masks.
@@ -2202,12 +2220,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           },
         );
         return isRealmRefusal(read)
           ? read.refused
-          : (read.data as { attributes?: { firstName?: string } }).attributes
-              ?.firstName;
+          : 'document' in read
+            ? (read.document.data as { attributes?: { firstName?: string } })
+                .attributes?.firstName
+            : read.cardError.message;
       };
       assert.strictEqual(
         await readThroughMcp(),
@@ -2376,6 +2397,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               scopes: lookup.caller.scopes,
               oauthCaller: lookup.caller,
               requester: requesterFromOAuthCaller(lookup.caller, mcp),
+              callId: 'test-call',
             };
             for (let [path, what] of [
               ['person.gts', 'a module'],
@@ -2448,7 +2470,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     // what it left out: a text file is cut back to a whole character, other
     // bytes are cut where the limit falls, and `size` is the file's full
     // length from the realm's own stat.
-    test('stops at maxBytes, at a whole character for text, with the size of the whole file', async function (assert) {
+    test("stops at maxBytes, at a whole character for text, with the whole file's size and version", async function (assert) {
       let target = started.realms.private;
       let origin = new URL(target.url).origin;
       let mcp = buildRegistry(origin).find(
@@ -2469,6 +2491,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         scopes: lookup.caller.scopes,
         oauthCaller: lookup.caller,
         requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        callId: 'test-call',
       };
       // `é` and `ö` are two bytes each in UTF-8, so the text is 13 bytes and
       // a limit of 2 ends inside the `é`.
@@ -2491,14 +2514,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           let { url: _url, contentType: _contentType, ...answer } = outcome;
           return answer;
         };
+        // Both files were written through the realm, which recorded their
+        // versions, so a cut read carries the whole file's.
+        let whole = await read('truncate-test.txt');
+        let wholeBinary = await read('truncate-test.bin');
+        assert.strictEqual(typeof whole.version, 'string');
+        assert.strictEqual(typeof wholeBinary.version, 'string');
         assert.deepEqual(
           await read('truncate-test.txt', 2),
-          { content: 'h', truncated: true, size: 13 },
+          { content: 'h', truncated: true, size: 13, version: whole.version },
           'text cut inside a character keeps only the whole characters',
         );
         assert.deepEqual(
           await read('truncate-test.txt', 3),
-          { content: 'hé', truncated: true, size: 13 },
+          { content: 'hé', truncated: true, size: 13, version: whole.version },
           'a limit that ends on a character boundary keeps every byte',
         );
         assert.deepEqual(
@@ -2508,16 +2537,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             encoding: 'base64',
             truncated: true,
             size: 5,
+            version: wholeBinary.version,
           },
           'other bytes are cut where the limit falls',
         );
-        let whole = await read('truncate-test.txt');
         assert.deepEqual(
           await read('truncate-test.txt', 13),
           whole,
           'a file no longer than the limit is read whole, with its version',
         );
-        assert.strictEqual(typeof whole.version, 'string');
       } finally {
         await target.delete('truncate-test.txt');
         await target.delete('truncate-test.bin');
@@ -2594,6 +2622,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           scopes: lookup.caller.scopes,
           oauthCaller: lookup.caller,
           requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          callId: 'test-call',
         },
       );
       assert.strictEqual(
@@ -2647,6 +2676,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           // The realm's root, which every realm has; a directory only the
           // policy realm has (`policies/`); and one no realm has.
@@ -2791,6 +2821,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               scopes: lookup.caller.scopes,
               oauthCaller: lookup.caller,
               requester: requesterFromOAuthCaller(lookup.caller, mcp),
+              callId: 'test-call',
             },
           );
           assert.strictEqual(
@@ -2890,6 +2921,644 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('writing files through /mcp', function () {
+    // The same batch through `POST /_atomic` and through `RealmAccess`, for
+    // each caller in each kind of realm: an `add` of a path every realm holds
+    // (`sample.md`), an `add` of a new one, an `update` of a missing one, and
+    // an entry that is no operation at all.
+    // Each transport writes a directory of its own, so a write through one
+    // never meets the other's. The route's answer is read back as the
+    // connector would name it: a write by the paths it wrote, a refusal by
+    // its code.
+    test('answers as the atomic route does', async function (assert) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let registry = buildRegistry(origin);
+      let mcp = registry.find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read boxel:write',
+          { origin },
+        );
+        callers.push([`${label}, boxel:write`, token]);
+      }
+      // How the connector names the route's own refusal of a batch, by the
+      // status it answers with (see `connectorRefusal`).
+      let codeOfAtomicStatus = (status: number, titles: unknown[]) =>
+        status === 409 && titles.includes('Resource already exists')
+          ? 'already-exists'
+          : status === 404
+            ? 'not-found'
+            : status === 403
+              ? 'forbidden'
+              : status === 400 || status === 422
+                ? 'invalid-input'
+                : `status ${status}`;
+      let batches: [string, (dir: string) => unknown[]][] = [
+        [
+          'an add of a stored path',
+          () => [
+            {
+              op: 'add',
+              href: 'sample.md',
+              data: { type: 'source', attributes: { content: '# Over\n' } },
+            },
+          ],
+        ],
+        [
+          'an add of a new path',
+          (dir) => [
+            {
+              op: 'add',
+              href: `${dir}/new.md`,
+              data: { type: 'source', attributes: { content: '# New\n' } },
+            },
+          ],
+        ],
+        [
+          'an update of a missing path',
+          (dir) => [
+            {
+              op: 'update',
+              href: `${dir}/missing.md`,
+              data: { type: 'source', attributes: { content: '# No\n' } },
+            },
+          ],
+        ],
+        ['an entry that is no operation', () => [null]],
+        [
+          'an add of a stored path beside an update of a missing one',
+          (dir) => [
+            {
+              op: 'add',
+              href: 'sample.md',
+              data: { type: 'source', attributes: { content: '# Over\n' } },
+            },
+            {
+              op: 'update',
+              href: `${dir}/missing.md`,
+              data: { type: 'source', attributes: { content: '# No\n' } },
+            },
+          ],
+        ],
+      ];
+      let written = 0;
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
+          };
+          for (let [batch, operationsIn] of batches) {
+            let at = `${kind} | ${label} | ${batch}`;
+            let httpDir = `equivalence-${written++}`;
+            let mcpDir = `equivalence-${written++}`;
+            // Where each written file landed, with its transport's directory
+            // named alike.
+            let landed = (ids: string[], dir: string) =>
+              ids.map((id) =>
+                id.slice(target.url.length).replace(dir, '<dir>'),
+              );
+            let response = await target.handle(
+              new Request(`${target.url}_atomic`, {
+                method: 'POST',
+                headers: {
+                  Accept: SupportedMimeType.JSONAPI,
+                  'Content-Type': SupportedMimeType.JSONAPI,
+                  Authorization: `Bearer ${token}`,
+                  [CLIENT_IP_HEADER]: '127.0.0.1',
+                },
+                body: JSON.stringify({
+                  'atomic:operations': operationsIn(httpDir),
+                }),
+              }),
+            );
+            if (!response) {
+              throw new Error(`${at}: the realm did not answer`);
+            }
+            let route: unknown;
+            if (response.status === 201) {
+              let { 'atomic:results': results } = JSON.parse(
+                await response.text(),
+              ) as { 'atomic:results': { data: { id: string } }[] };
+              route = {
+                written: landed(
+                  results.map(({ data }) => data.id),
+                  httpDir,
+                ),
+              };
+            } else {
+              let worded = await refusalFromHttpResponse(response.clone());
+              if (worded?.reason.code === 'insufficient-scope') {
+                // Clear refuses a read-only connection's write at its
+                // ceiling. HTTP words that as it words a scope the route
+                // lacks, so the inverse reads it back as the latter, but
+                // the refusal is the ceiling's.
+                route = { refused: 'ceiling-exceeded' };
+              } else if (worded) {
+                route = {
+                  refused: connectorRefusal({
+                    refusal: true,
+                    kind: 'final',
+                    reason: worded.reason,
+                    ...(worded.shown ? { shown: worded.shown } : {}),
+                    requester: caller.requester,
+                    message: '',
+                  }).refused,
+                };
+              } else {
+                let { errors } = JSON.parse(await response.text()) as {
+                  errors: { title?: unknown }[];
+                };
+                route = {
+                  refused: codeOfAtomicStatus(
+                    response.status,
+                    errors.map(({ title }) => title),
+                  ),
+                };
+              }
+            }
+            let connector = await access.atomicWrite(
+              {
+                realm: target.url,
+                operations: operationsIn(mcpDir) as AtomicWriteOperation[],
+                writeId: 'w-clear-atomic',
+              },
+              caller,
+            );
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : {
+                    written: landed(
+                      connector['atomic:results'].map(({ data }) => data.id),
+                      mcpDir,
+                    ),
+                  },
+              route,
+              `${at}: ${response.status}`,
+            );
+          }
+        }
+      }
+    });
+  });
+
+  module('running a batch of writes through /mcp', function () {
+    // The same batch through `POST /_operations` and through `RealmAccess`'s
+    // `runOperations`, for each caller in each kind of realm: an update of a
+    // card every realm holds, a create at a new path, an update of a card no
+    // realm holds, and a create beside that update. Each transport creates
+    // under a directory of its own. The route's answer is read back as the
+    // connector would name it: a write by the cards it wrote, a refusal by
+    // its code.
+    test('answers as the operations route does', async function (assert) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let registry = buildRegistry(origin);
+      let mcp = registry.find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read boxel:write',
+          { origin },
+        );
+        callers.push([`${label}, boxel:write`, token]);
+      }
+      // How the connector names the route's own refusal of a batch, by the
+      // status it answers with (see `connectorRefusal`).
+      let codeOfStatus = (status: number) =>
+        status === 404
+          ? 'not-found'
+          : status === 403
+            ? 'forbidden'
+            : status === 409
+              ? 'already-exists'
+              : status === 400 || status === 422
+                ? 'invalid-input'
+                : `status ${status}`;
+      let update = (href: string) => ({
+        op: 'invoke',
+        'boxel:name': 'update',
+        href,
+        data: { attributes: { firstName: 'Updated' } },
+      });
+      let create = (realm: string, dir: string) => ({
+        op: 'invoke',
+        'boxel:name': 'create',
+        'boxel:creationPath': `${dir}/created`,
+        data: {
+          type: 'card',
+          attributes: { firstName: 'Created' },
+          meta: { adoptsFrom: { module: `${realm}person`, name: 'Person' } },
+        },
+      });
+      let batches: [string, (realm: string, dir: string) => unknown[]][] = [
+        ['an update of a stored card', (realm) => [update(`${realm}person-1`)]],
+        ['a create at a new path', (realm, dir) => [create(realm, dir)]],
+        [
+          'an update of a missing card',
+          (realm, dir) => [update(`${realm}${dir}/missing`)],
+        ],
+        [
+          'a create beside an update of a missing card',
+          (realm, dir) => [
+            create(realm, dir),
+            update(`${realm}${dir}/missing`),
+          ],
+        ],
+      ];
+      let written = 0;
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
+          };
+          for (let [batch, operationsIn] of batches) {
+            let at = `${kind} | ${label} | ${batch}`;
+            let httpDir = `operations-${written++}`;
+            let mcpDir = `operations-${written++}`;
+            // Where each written card landed, with its transport's directory
+            // named alike, and a path the realm chose named as one.
+            let landed = (ids: string[], dir: string) =>
+              ids.map((id) => {
+                let path = id.slice(target.url.length);
+                return path.startsWith(`${dir}/`) || path === 'person-1'
+                  ? path.replace(dir, '<dir>')
+                  : '<chosen by the realm>';
+              });
+            let response = await target.handle(
+              new Request(`${target.url}_operations`, {
+                method: 'POST',
+                headers: {
+                  Accept: SupportedMimeType.BoxelOperations,
+                  'Content-Type': SupportedMimeType.BoxelOperations,
+                  Authorization: `Bearer ${token}`,
+                  [CLIENT_IP_HEADER]: '127.0.0.1',
+                },
+                body: JSON.stringify({
+                  'boxel:operations': operationsIn(target.url, httpDir),
+                }),
+              }),
+            );
+            if (!response) {
+              throw new Error(`${at}: the realm did not answer`);
+            }
+            let route: unknown;
+            if (response.status === 200 || response.status === 201) {
+              let { 'atomic:results': results } = JSON.parse(
+                await response.text(),
+              ) as { 'atomic:results': { data: { id: string } }[] };
+              route = {
+                written: landed(
+                  results.map(({ data }) => data.id),
+                  httpDir,
+                ),
+              };
+            } else {
+              let worded = await refusalFromHttpResponse(response.clone());
+              if (worded?.reason.code === 'insufficient-scope') {
+                // As for the atomic route: HTTP words the ceiling's refusal
+                // of a read-only connection's write as a scope the route
+                // lacks.
+                route = { refused: 'ceiling-exceeded' };
+              } else if (worded) {
+                route = {
+                  refused: connectorRefusal({
+                    refusal: true,
+                    kind: 'final',
+                    reason: worded.reason,
+                    ...(worded.shown ? { shown: worded.shown } : {}),
+                    requester: caller.requester,
+                    message: '',
+                  }).refused,
+                };
+              } else {
+                route = { refused: codeOfStatus(response.status) };
+              }
+            }
+            let connector = await access.runOperations(
+              {
+                realm: target.url,
+                mode: 'write',
+                body: { 'boxel:operations': operationsIn(target.url, mcpDir) },
+                writeId: 'w-clear-operations',
+              },
+              caller,
+            );
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : {
+                    written: landed(
+                      (
+                        connector['atomic:results'] as {
+                          data: { id: string };
+                        }[]
+                      ).map(({ data }) => data.id),
+                      mcpDir,
+                    ),
+                  },
+              route,
+              `${at}: ${response.status}`,
+            );
+          }
+        }
+      }
+    });
+  });
+
+  module('deleting through /mcp', function () {
+    // The same removal through `DELETE` and through `RealmAccess`'s
+    // `deleteCard` and `deleteFile`, for each caller in each kind of realm:
+    // a card the realm holds, a file it holds, a path holding nothing, and a
+    // card removal of a path that holds a file. Each transport removes from a
+    // directory of its own, written before the removal, so a removal through
+    // one never meets the other's. The route's answer is read back as the
+    // connector would name it: a removal as removed, a refusal by its code.
+    test('answers as the delete routes do', async function (assert) {
+      // 175 removals through each transport, each waiting on its own index
+      // pass, take longer than the default minute.
+      assert.timeout(600_000);
+      let origin = new URL(realmURLOf('private')).origin;
+      let registry = buildRegistry(origin);
+      let mcp = registry.find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read boxel:write',
+          { origin },
+        );
+        callers.push([`${label}, boxel:write`, token]);
+      }
+      // How the connector names the route's own refusal of a removal, by the
+      // status it answers with (see `codeOfStatus`).
+      let codeOfDeleteStatus = (status: number) =>
+        status === 404
+          ? 'not-found'
+          : status === 403
+            ? 'forbidden'
+            : status === 400 || status === 405 || status === 415
+              ? 'invalid-input'
+              : `status ${status}`;
+      type Removal = 'deleteCard' | 'deleteFile';
+      // Each removal, with the one file its directory holds: the file it
+      // names, or the file a fallback would resolve it to. A path holding
+      // nothing needs nothing written, and every card written is one more
+      // the realm indexes before the cases run.
+      let removals: [
+        string,
+        Removal,
+        string,
+        'card.json' | 'note.md' | null,
+      ][] = [
+        ['a card the realm holds', 'deleteCard', 'card', 'card.json'],
+        ['a file the realm holds', 'deleteFile', 'note.md', 'note.md'],
+        ['a card that is not there', 'deleteCard', 'missing', null],
+        ['a file that is not there', 'deleteFile', 'missing.md', null],
+        ['a card removal of a file', 'deleteCard', 'note.md', 'note.md'],
+        // A folder's URL, which the fallbacks would resolve to the
+        // `card.json` beside it: refused by both transports, never removed.
+        ['a card removal of a folder', 'deleteCard', 'card/', 'card.json'],
+        ['a file removal of a folder', 'deleteFile', 'card/', 'card.json'],
+      ];
+      // A file the realm is part-way through writing, which each removal
+      // answers as a path holding nothing, removing nothing. The route
+      // refuses every OAuth token there before any procedure runs (route
+      // choice's partial-write descriptor admits none), so `/mcp`, which
+      // skips route choice, is held to its own answer for a missing path.
+      let partials: [Removal, string][] = [
+        ['deleteFile', 'missing.md'],
+        ['deleteCard', 'missing'],
+      ];
+      let removed = 0;
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        // What each removal finds, in its transport's directory: every
+        // directory this realm's cases use, written in one batch, since a
+        // write per directory is too slow for the module's timeout. The
+        // directories are numbered in the order the cases below take them.
+        let card = JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { firstName: 'Removed' },
+            meta: {
+              adoptsFrom: { module: `${target.url}person`, name: 'Person' },
+            },
+          },
+        });
+        let fixtures = new Map<string, string>();
+        let partialFiles: string[] = [];
+        let next = removed;
+        for (let _caller of callers) {
+          for (let [, , , holds] of removals) {
+            for (let _transport of ['http', 'mcp']) {
+              let dir = `removal-${next++}`;
+              if (holds) {
+                fixtures.set(
+                  `${dir}/${holds}`,
+                  holds === 'card.json' ? card : '# Note\n',
+                );
+              }
+            }
+          }
+          for (let _partial of partials) {
+            partialFiles.push(`removal-${next++}/note.md.boxel-partial`);
+          }
+        }
+        await target.writeMany(fixtures);
+        // A partly written file goes straight to disk, as a write that died
+        // leaves one. The realm refuses to write that name, and a pass told
+        // the realm just created it re-reads its 404 for a minute.
+        for (let path of partialFiles) {
+          let file = join(target.dir!, path);
+          mkdirSync(dirname(file), { recursive: true });
+          writeFileSync(file, '# Half\n');
+        }
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
+          };
+          for (let [removal, call, name, holds] of removals) {
+            let at = `${kind} | ${label} | ${removal}`;
+            let httpDir = `removal-${removed++}`;
+            let mcpDir = `removal-${removed++}`;
+            // The directories are written above in this same order; a case
+            // whose file is missing would answer as a path holding nothing
+            // through both transports and pass without testing anything.
+            if (holds) {
+              for (let dir of [httpDir, mcpDir]) {
+                assert.true(
+                  existsSync(join(target.dir!, dir, holds)),
+                  `${at}: ${dir} holds ${holds}`,
+                );
+              }
+            }
+            let response = await target.handle(
+              new Request(`${target.url}${httpDir}/${name}`, {
+                method: 'DELETE',
+                headers: {
+                  Accept:
+                    call === 'deleteCard'
+                      ? SupportedMimeType.CardJson
+                      : SupportedMimeType.CardSource,
+                  Authorization: `Bearer ${token}`,
+                  [CLIENT_IP_HEADER]: '127.0.0.1',
+                },
+              }),
+            );
+            if (!response) {
+              throw new Error(`${at}: the realm did not answer`);
+            }
+            let route: unknown;
+            if (response.status === 204) {
+              route = { removed: true };
+            } else {
+              let worded = await refusalFromHttpResponse(response.clone());
+              if (worded?.reason.code === 'insufficient-scope') {
+                // Clear refuses a read-only connection's write at its
+                // ceiling, which HTTP words as a scope the route lacks.
+                route = { refused: 'ceiling-exceeded' };
+              } else if (worded) {
+                route = {
+                  refused: connectorRefusal({
+                    refusal: true,
+                    kind: 'final',
+                    reason: worded.reason,
+                    ...(worded.shown ? { shown: worded.shown } : {}),
+                    requester: caller.requester,
+                    message: '',
+                  }).refused,
+                };
+              } else {
+                route = { refused: codeOfDeleteStatus(response.status) };
+              }
+            }
+            let connector = await access[call](
+              {
+                url: `${target.url}${mcpDir}/${name}`,
+                writeId: 'w-clear-delete',
+              },
+              caller,
+            );
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : { removed: true },
+              route,
+              `${at}: ${response.status}`,
+            );
+            if (name.endsWith('/')) {
+              assert.notDeepEqual(
+                route,
+                { removed: true },
+                `${at}: a folder's URL removes nothing`,
+              );
+            }
+          }
+          for (let [call, missing] of partials) {
+            let dir = `removal-${removed++}`;
+            let answer = async (name: string) => {
+              let outcome = await access[call](
+                {
+                  url: `${target.url}${dir}/${name}`,
+                  writeId: 'w-clear-delete',
+                },
+                caller,
+              );
+              return isRealmRefusal(outcome)
+                ? { refused: outcome.refused }
+                : { removed: true };
+            };
+            assert.deepEqual(
+              await answer('note.md.boxel-partial'),
+              await answer(missing),
+              `${kind} | ${label} | ${call} of a partly written file answers as a missing path`,
+            );
+          }
+        }
+      }
+    });
+  });
+
   module('reading indexing errors through /mcp', function () {
     // The route and the connector's call run the one procedure under the
     // realm's Clear, so for each OAuth caller and realm kind they give one
@@ -2967,6 +3636,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           let response = await target.handle(
             new Request(`${target.url}_indexing-errors`, {
@@ -3053,6 +3723,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         scopes: lookup.caller.scopes,
         oauthCaller: lookup.caller,
         requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        callId: 'test-call',
       };
     }
 
@@ -3321,6 +3992,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             scopes: lookup.caller.scopes,
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            callId: 'test-call',
           };
           for (let [shape, source] of Object.entries(sources)) {
             let response = await target.handle(

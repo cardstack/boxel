@@ -24,6 +24,7 @@ import {
   type ChangeEventChange,
 } from '@cardstack/runtime-common';
 import {
+  beginObjectRemoval,
   BLOB_MODE,
   blobBody,
   hashObject,
@@ -44,10 +45,12 @@ import {
   maintainedHead,
   maintenanceKinds,
   maintainRepo,
+  needsMaintenance,
   passLogLine,
   pruneRerunAt,
   revisionsPastCommitGraph,
   writeCommitGraph,
+  type MaintenanceResult,
 } from '../src/maintenance.ts';
 import { BackgroundScheduler } from '../src/background.ts';
 import {
@@ -217,7 +220,7 @@ async function missingObjects(
 }
 
 // The commits the commit-graph holds, read from each layer's OID Lookup
-// chunk (`OIDL`), with the layer's commit count from the last entry of its
+// chunk (`OIDL`) of 32-byte SHA-256 ids, with the layer's commit count from the last entry of its
 // OID Fanout chunk (`OIDF`).
 async function graphCommits(gitDir: string): Promise<Set<string>> {
   let directory = join(gitDir, 'objects', 'info', 'commit-graphs');
@@ -251,7 +254,7 @@ async function graphCommits(gitDir: string): Promise<Set<string>> {
     let lookup = chunks.get('OIDL')!;
     for (let i = 0; i < count; i++) {
       commits.add(
-        bytes.toString('hex', lookup + i * 20, lookup + (i + 1) * 20),
+        bytes.toString('hex', lookup + i * 32, lookup + (i + 1) * 32),
       );
     }
   }
@@ -746,6 +749,120 @@ module('maintenance', (hooks) => {
       [],
     );
     assert.strictEqual(await fsck(gitDir), '');
+  });
+
+  test("a consolidating pass leaves loose, for the prune, an object of an old pack that HEAD doesn't reach", async (assert) => {
+    await writeLooseHistory(gitDir, 3);
+    await maintainRepo(gitDir);
+    // A pack written for a revision that hasn't committed yet, 10 minutes
+    // ago, holding an object nothing reaches.
+    let store = new ObjectStore(gitDir);
+    let { id } = await store.writeBlob('for a revision not yet committed');
+    let packDir = join(gitDir, 'objects', 'pack');
+    let name = execFileSync(
+      'git',
+      [`--git-dir=${gitDir}`, 'pack-objects', '-q', join(packDir, 'pack')],
+      { input: `${id}\n`, encoding: 'utf8' },
+    ).trim();
+    await git(gitDir, 'prune-packed');
+    let tenMinutesAgo = new Date(Date.now() - 10 * 60_000);
+    for (let file of (await readdir(packDir)).filter((file) =>
+      file.includes(name),
+    )) {
+      await utimes(join(packDir, file), tenMinutesAgo, tenMinutesAgo);
+    }
+
+    let result = await maintainRepo(gitDir, { consolidateAtPacks: 2 });
+    assert.true(result.consolidated);
+    assert.strictEqual(result.after.packs, 1);
+    assert.strictEqual(
+      await git(gitDir, 'cat-file', 'blob', id),
+      'for a revision not yet committed',
+      'the object is kept, loose, while it is younger than the expiry',
+    );
+    assert.strictEqual(result.after.looseObjects, 1);
+
+    let later = await maintainRepo(gitDir, { pruneExpiryMs: 0 });
+    assert.strictEqual(later.pruned, 1, 'and pruned once past it');
+  });
+
+  test('a consolidating pass drops an unreachable object of a pack older than the expiry', async (assert) => {
+    await writeLooseHistory(gitDir, 3);
+    await maintainRepo(gitDir);
+    let store = new ObjectStore(gitDir);
+    let { id } = await store.writeBlob('abandoned long ago');
+    let packDir = join(gitDir, 'objects', 'pack');
+    let name = execFileSync(
+      'git',
+      [`--git-dir=${gitDir}`, 'pack-objects', '-q', join(packDir, 'pack')],
+      { input: `${id}\n`, encoding: 'utf8' },
+    ).trim();
+    await git(gitDir, 'prune-packed');
+    let twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    for (let file of (await readdir(packDir)).filter((file) =>
+      file.includes(name),
+    )) {
+      await utimes(join(packDir, file), twoHoursAgo, twoHoursAgo);
+    }
+
+    let result = await maintainRepo(gitDir, { consolidateAtPacks: 2 });
+    assert.true(result.consolidated);
+    assert.strictEqual(result.after.packs, 1);
+    assert.strictEqual(result.after.looseObjects, 0, 'never written out loose');
+    assert.strictEqual(result.pruned, 0);
+    await assert.rejects(git(gitDir, 'cat-file', '-e', id), 'it is gone');
+  });
+
+  test('a pass whose info/refs names a revision committed after its count leaves a rerun due', async (assert) => {
+    await writeLooseHistory(gitDir, 3);
+    // A git that commits a revision with a loose object just before it
+    // writes info/refs, as the recorder can during a pass.
+    let bin = join(root, 'bin');
+    await mkdir(bin);
+    let realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    await writeFile(
+      join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'case "$*" in',
+        '  *update-server-info*)',
+        `    g="$1"; r='${realGit}'`,
+        '    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t',
+        '    p=$("$r" "$g" rev-parse refs/heads/main)',
+        '    b=$(echo late | "$r" "$g" hash-object -w --stdin)',
+        `    t=$(printf '100644 blob %s\\tlate.json\\n' "$b" | "$r" "$g" mktree)`,
+        '    c=$("$r" "$g" commit-tree "$t" -p "$p" -m late)',
+        '    "$r" "$g" update-ref refs/heads/main "$c" "$p" ;;',
+        'esac',
+        `exec '${realGit}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    let path = process.env.PATH;
+    let result: MaintenanceResult;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      result = await maintainRepo(gitDir);
+    } finally {
+      process.env.PATH = path;
+    }
+    let head = await readMain(gitDir);
+    assert.strictEqual(
+      await maintainedHead(gitDir),
+      head,
+      'info/refs names the late revision',
+    );
+    assert.strictEqual(
+      result.after.looseObjects,
+      0,
+      'none were loose at the count',
+    );
+    assert.true(result.pruneRerun);
+    assert.notStrictEqual(await pruneRerunAt(gitDir), undefined);
+    assert.true(await needsMaintenance(gitDir), 'so another pass is due');
   });
 
   test('a commit-graph lock left by a killed git is removed once stale, and a current one is left alone', async (assert) => {
@@ -1510,6 +1627,194 @@ module('maintenance as background work', (hooks) => {
     assert.strictEqual((await countObjects(gitDir)).looseObjects, 0);
   });
 
+  // A scheduler of the maintenance kinds whose realm gets a recorder of its
+  // own that hasn't loaded, as a task that has just started gives it.
+  function scheduleAfterRestart(pruneExpiryMs: number): {
+    scheduler: BackgroundScheduler;
+    recorder: Recorder;
+  } {
+    let target = recordedRealm();
+    let recorder = recorderFor(target);
+    let scheduler = new BackgroundScheduler({
+      kinds: maintenanceKinds({ historyRoot, pruneExpiryMs }),
+      recorderFor: () => recorder,
+    });
+    scheduler.setRealms(new Map([[realm.id, target]]));
+    schedulers.push(scheduler);
+    return { scheduler, recorder };
+  }
+
+  async function looseObjectPaths(): Promise<string[]> {
+    let paths: string[] = [];
+    for (let fanout of await readdir(join(gitDir, 'objects'))) {
+      if (/^[0-9a-f]{2}$/.test(fanout)) {
+        for (let name of await readdir(join(gitDir, 'objects', fanout))) {
+          paths.push(join(gitDir, 'objects', fanout, name));
+        }
+      }
+    }
+    return paths.sort();
+  }
+
+  test('a pass after a restart on a repo that has lost its ref stalls the realm and removes nothing', async (assert) => {
+    let first = recorderFor(recordedRealm());
+    await revision(first, '{"v":0}', 0);
+    await revision(first, '{"v":1}', 60_000);
+    await first.stop();
+    let head = (await readMain(gitDir))!;
+    // The ref is gone, the objects are older than the expiry, and the last
+    // pass asked for a prune rerun, which is due.
+    await git(gitDir, 'update-ref', '-d', MAIN_REF);
+    let loose = await looseObjectPaths();
+    let twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    for (let path of loose) {
+      await utimes(path, twoHoursAgo, twoHoursAgo);
+    }
+    await writeFile(join(gitDir, 'realm-historian-prune-after'), '0\n');
+
+    let { scheduler, recorder } = scheduleAfterRestart(60 * 60_000);
+    scheduler.dispatch();
+    await waitUntil(() => recorder.state === 'stalled', {
+      what: 'the load to stall the realm',
+    });
+    await waitUntil(() => scheduler.running === 0, { what: 'the job to end' });
+    assert.deepEqual(
+      await looseObjectPaths(),
+      loose,
+      'every object is still there',
+    );
+    let [row] = await database.db.execute(
+      `SELECT status FROM realm_history_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    assert.strictEqual(row.status, 'stalled');
+    await git(gitDir, 'update-ref', MAIN_REF, head);
+  });
+
+  test('a pass leaves alone the repo of a realm whose row says stalled', async (assert) => {
+    let first = recorderFor(recordedRealm());
+    await revision(first, '{"v":0}', 0);
+    await first.stop();
+    await database.db.execute(
+      `UPDATE realm_history_state SET status = 'stalled' WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    let loose = await looseObjectPaths();
+
+    let { scheduler, recorder } = scheduleAfterRestart(0);
+    scheduler.dispatch();
+    await waitUntil(() => recorder.state === 'stalled', {
+      what: 'the load to find the realm stalled',
+    });
+    await waitUntil(() => scheduler.running === 0, { what: 'the job to end' });
+    assert.deepEqual(await looseObjectPaths(), loose, 'nothing was packed');
+    assert.strictEqual((await countObjects(gitDir)).packs, 0);
+    assert.strictEqual(await maintainedHead(gitDir), undefined);
+  });
+
+  test('a realm records revisions while its pass repacks', async (assert) => {
+    let { scheduler, recorder } = schedule({ quietMs: 0, pruneExpiryMs: 0 });
+    await revision(recorder, '{"v":0}', 0);
+    let first = await readMain(gitDir);
+
+    // A git whose repack waits for the test to remove a gate, as a repack of
+    // a large repo on EFS runs for minutes.
+    let bin = join(root, 'bin');
+    await mkdir(bin);
+    let gate = join(root, 'repack-gate');
+    let repacking = join(root, 'repacking');
+    await writeFile(gate, '');
+    let realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    await writeFile(
+      join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'case "$*" in',
+        '  *" repack "*)',
+        `    : > '${repacking}'`,
+        `    while [ -e '${gate}' ]; do sleep 0.05; done ;;`,
+        'esac',
+        `exec '${realGit}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    let path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      scheduler.dispatch();
+      await waitUntil(
+        () =>
+          stat(repacking).then(
+            () => true,
+            () => false,
+          ),
+        { timeoutMs: 5000, what: 'the repack to start' },
+      );
+
+      // Without the fix this revision waits for the repack, which waits
+      // for the gate.
+      let recorded = revision(recorder, '{"v":1}', 60_000).then(() => true);
+      assert.true(
+        await Promise.race([recorded, sleep(10_000).then(() => false)]),
+        'the revision committed while the repack ran',
+      );
+      assert.strictEqual(
+        (await git(gitDir, 'rev-list', '--count', MAIN_REF)).trim(),
+        '2',
+      );
+      assert.strictEqual(scheduler.running, 1, 'the pass is still running');
+      assert.strictEqual(await maintainedHead(gitDir), undefined);
+    } finally {
+      await rm(gate, { force: true });
+      process.env.PATH = path;
+    }
+
+    await waitUntil(() => scheduler.running === 0, { what: 'the pass to end' });
+    let second = await readMain(gitDir);
+    assert.notStrictEqual(second, first);
+    assert.strictEqual(
+      await maintainedHead(gitDir),
+      second,
+      'info/refs names the HEAD when the pass ended',
+    );
+    assert.strictEqual(
+      (await git(gitDir, 'cat-file', '-p', `${MAIN_REF}:${PATH}`)).trim(),
+      '{"v":1}',
+    );
+  });
+
+  test('a pass keeps an object the realm used after the pass began, even once it is older than the expiry', async (assert) => {
+    let recorder = recorderFor(recordedRealm());
+    await revision(recorder, '{"v":0}', 0);
+    let store = new ObjectStore(gitDir);
+    let { id } = await store.writeBlob('captured long ago, used again now');
+    let old = new Date(Date.now() - 2 * 60 * 60_000);
+    await utimes(store.pathOf(id), old, old);
+
+    let removal = beginObjectRemoval(gitDir);
+    try {
+      // A capture of the same bytes during the pass, for a revision that
+      // hasn't committed yet. The object is then made old again, as a task
+      // whose clock is behind would leave it.
+      await store.writeBlob('captured long ago, used again now');
+      await utimes(store.pathOf(id), old, old);
+      let result = await maintainRepo(gitDir, { removal, pruneExpiryMs: 0 });
+      assert.strictEqual(result.pruned, 0);
+    } finally {
+      removal.end();
+    }
+    assert.strictEqual(
+      await git(gitDir, 'cat-file', 'blob', id),
+      'captured long ago, used again now',
+    );
+
+    let again = await maintainRepo(gitDir, { pruneExpiryMs: 0 });
+    assert.strictEqual(again.pruned, 1, 'a pass begun after the use prunes it');
+  });
+
   test('after every 100 revisions the commit-graph covers them all, without waiting for a pass', async (assert) => {
     let { scheduler, recorder } = schedule({});
     // The realm is loaded before it has a repo, so the pass due at load
@@ -1793,5 +2098,66 @@ module('maintenance as background work', (hooks) => {
       'the pass on the unmaintained repo',
     );
     assert.deepEqual(started, [realm.id], 'only that realm got a recorder');
+  });
+
+  test('a realm enabled while the task runs, before its repo exists, fails no pass', async (assert) => {
+    let records: RealmHistoryRecord[] = [];
+    setRealmHistorySink((record) => records.push(record));
+    try {
+      let scheduler: BackgroundScheduler;
+      let target = recordedRealm();
+      let recorder = recorderFor(target, (count) =>
+        scheduler.commitsRecorded(realm.id, count),
+      );
+      scheduler = new BackgroundScheduler({
+        kinds: maintenanceKinds({ historyRoot, quietMs: 0 }),
+        recorderFor: () => recorder,
+      });
+      schedulers.push(scheduler);
+      scheduler.setRealms(new Map());
+      scheduler.dispatch();
+
+      // The realm loads while its first recorder creates the repo, which
+      // has made its directories but not its config. Its HEAD is empty, as a
+      // process killed while creating it could leave it, which git reads as
+      // no repo at all.
+      for (let directory of [
+        ['objects', 'info'],
+        ['objects', 'pack'],
+        ['refs', 'heads'],
+        ['refs', 'tags'],
+      ]) {
+        await mkdir(join(gitDir, ...directory), { recursive: true });
+      }
+      await writeFile(join(gitDir, 'HEAD'), '');
+      scheduler.setRealms(new Map([[realm.id, target]]));
+      let outcomes = () =>
+        records.flatMap((record) =>
+          record.kind === 'background' && record.job === 'maintain'
+            ? [record.outcome]
+            : [],
+        );
+      await dispatchUntil(
+        scheduler,
+        async () => outcomes().length > 0,
+        'the pass due at load',
+      );
+      assert.deepEqual(
+        outcomes(),
+        ['ran'],
+        'the pass due at load needs nothing',
+      );
+
+      await revision(recorder, '{"v":0}', 0);
+      let head = await readMain(gitDir);
+      await dispatchUntil(
+        scheduler,
+        async () => (await maintainedHead(gitDir)) === head,
+        'the pass after the first revision',
+      );
+      assert.deepEqual(outcomes(), ['ran', 'ran'], 'no pass failed');
+    } finally {
+      setRealmHistorySink(undefined);
+    }
   });
 });

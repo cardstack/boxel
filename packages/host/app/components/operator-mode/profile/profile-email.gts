@@ -330,7 +330,7 @@ export default class ProfileEmail extends Component<Signature> {
       .warning-box {
         margin-top: var(--boxel-sp-xl);
         border-radius: var(--boxel-border-radius);
-        border: 2px solid var(--boxel-warning-100);
+        border: 2px solid var(--boxel-warning-200);
         overflow: hidden;
       }
       .warning-title {
@@ -339,7 +339,7 @@ export default class ProfileEmail extends Component<Signature> {
         text-transform: uppercase;
         font-weight: 600;
         padding: var(--boxel-sp-xxs);
-        background-color: var(--boxel-warning-100);
+        background-color: var(--boxel-warning-200);
       }
       .warning-title span {
         margin-left: var(--boxel-sp-xs);
@@ -613,7 +613,7 @@ export default class ProfileEmail extends Component<Signature> {
       }
     }
 
-    let emailAdded = false;
+    let emailAdded: boolean;
     try {
       let result = await this.passwordFields!.submit({
         operation: 'add-threepid',

@@ -20,6 +20,8 @@ The same node tree drives **CommandPalette** (⌘K) and **Menubar**. That is del
 
 Open state is **controllable**: pass `@open` and `@onOpenChange` to drive it, or omit both and the component owns it. The `:trigger` block is yielded `(open, toggle)` either way. `@onSelect` fires after any item activates, alongside that node's own handler; `select` closes the panel _before_ invoking the handler, so a handler that opens a Dialog does not race the menu's teardown.
 
+An optional `:footer` block puts read-only text under the root panel's items, such as when the subject last changed. It is not a row, so arrow keys never reach it; the panel names it in `aria-describedby`, so a screen reader reads it as the menu opens. A footer whose block renders nothing takes no room. Anything a reader acts on still belongs in `@items`.
+
 Placement is `@align` (`'start' | 'end'`) for the common case, or `@placement` for full control. `@anchorElement` anchors the panel to something other than the trigger — that one argument is what lets a selection menu, a toolbar menu, and a context menu all be this same component. Each open panel is a manual popover in the top layer, so no container's stacking, `z-index` or clipping can hide it, and a caller needs no stacking rule of its own; it stays where it was rendered in the DOM, so it keeps the theme around its trigger. Because nothing clips it, the menu closes once its trigger (or `@anchorElement`) scrolls out of view, and when a list moves it, since the browser hides a moved popover. If focus was in the menu, it goes back to the trigger without scrolling the page to it. A caller that drives `@open` and keeps it open gets the panel shown again beside the trigger, with any submenu closed.
 
 `@hoverDelay` (default 110ms) and `@safeDelay` (default 300ms) tune the pointer behaviour described below. `@label` names the root panel; `@platform` forces shortcut rendering, which the docs pages use.
@@ -49,7 +51,7 @@ Where Pretui improves on all of them:
 
 ## Theming
 
-Panel surface, border, and shadow come from the popover tokens; rows from the control tokens; the destructive tone from the theme's destructive ramp. Check and submenu indicators are glyph-plus-position, not color alone, so state survives grayscale and the screenshot test. No fixed dimensions — the panel sizes to its widest row with shortcuts right-aligned in their own column, so keyboard hints line up down the panel regardless of label length.
+Panel surface, text, border, and shadow come from the popover tokens; row highlights from `--hover`; the destructive tone from the theme's destructive ramp. `--pretui-menu-icon-color` sets the item icons' color (default `--muted-foreground`); a destructive item's icon keeps its text color. Check and submenu indicators are glyph-plus-position, not color alone, so state survives grayscale and the screenshot test. No fixed dimensions — the panel sizes to its widest row with shortcuts right-aligned in their own column, so keyboard hints line up down the panel regardless of label length.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

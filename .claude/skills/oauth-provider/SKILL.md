@@ -165,7 +165,8 @@ and polls the token endpoint. The user opens the page on any device, signs in
 there, types the code, and sees the same consent as `authorize`; Allow
 creates the grant and writes it into the device code, which the next poll
 exchanges. Any other client is refused (`unauthorized_client`), and
-registration refuses the grant type.
+registration drops the grant type, refusing a client that lists no grant type
+Boxel serves it.
 
 Someone can start a sign-in and send its code to a victim, who would sign the
 sender's CLI in as themselves. So a code lasts 10 minutes, entering codes is
@@ -228,12 +229,15 @@ writer of the realm gets the answer, and any other caller the realm lets read
 caller that tab holds tab tokens bound to the grant, never the user's sessions
 (ADR 021 §1.5). An OAuth capture is published as a `capture-oauth` job, kept under the reader
 `oauth:<user>`, and answered with its bytes and no URL: the GET `_capture/`
-route stays unmapped. `boxel:spend-credit` maps only the routes that spend
+route stays unmapped. `/_prerender-module` stays unmapped too; the
+connector's module check (`boxel_check` with `deep`) reaches its procedure in
+process and renders under read-only `module-check` tab tokens its `/mcp` grant
+bounds. `boxel:spend-credit` maps only the routes that spend
 the user's AI credits, `/_request-forward` and `/_openrouter/chat/completions`,
 which forward with a system key and charge the grant's user; no other scope
 reaches them, and it reaches nothing else. boxel-cli asks for it only with
 `--allow-ai-credits`. A command's tab token reaches those two routes too, when
-its grant holds the scope; a capture's never does. A call already upstream
+its grant holds the scope; a capture's or a module check's never does. A call already upstream
 when the grant ends finishes and is charged. `boxel:sign-in-as-you` maps only
 `POST /_oauth-sign-in-token` (`handleOAuthSignInToken`), which answers an OAuth
 token alone, never a session or a tab token: `{"for": "browser"}` gets a
@@ -312,12 +316,12 @@ runs, in the worker's environment.
 Four limits, each read only when the provider is on; a value that doesn't
 parse stops the server.
 
-| Setting                                | Guards                                                         | Default                                                                                                      |
-| -------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `BOXEL_OAUTH_CLIENT_RATE_LIMIT`        | registration, and a flow naming a new metadata-document client | `address=20/3600,network=100/3600,all=2000/3600,alert=500`                                                   |
-| `BOXEL_OAUTH_AUTHORIZATION_RATE_LIMIT` | starting a flow, device sign-in's start included               | `address=30/600,network=150/600,all=2000/600,alert=1000`                                                     |
-| `BOXEL_OAUTH_DEVICE_CODE_RATE_LIMIT`   | entering a user code on the device page (lookup and decision)  | `user=20/600,address=30/600,network=150/600,all=2000/600,alert=1000`                                         |
-| `BOXEL_OAUTH_TOKEN_RATE_LIMIT`         | the token and revocation endpoints                             | `grant=60/3600,address=60/600,network=300/600,all=3000/600,alert=1500` (all but `grant` count failures only) |
+| Setting                                | Guards                                                         | Default                                                                                                    |
+| -------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `BOXEL_OAUTH_CLIENT_RATE_LIMIT`        | registration, and a flow naming a new metadata-document client | `address=20/3600,network=100/3600,all=2000/3600,alert=500`                                                 |
+| `BOXEL_OAUTH_AUTHORIZATION_RATE_LIMIT` | starting a flow, device sign-in's start included               | `address=30/600,network=150/600,all=2000/600,alert=1000`                                                   |
+| `BOXEL_OAUTH_DEVICE_CODE_RATE_LIMIT`   | entering a user code on the device page (lookup and decision)  | `user=20/600,address=30/600,network=150/600,all=2000/600,alert=1000`                                       |
+| `BOXEL_OAUTH_TOKEN_RATE_LIMIT`         | the token and revocation endpoints                             | `grant=60/60,address=60/600,network=300/600,all=3000/600,alert=1500` (all but `grant` count failures only) |
 
 Each part is optional and `requests/windowSeconds`. `address` is the caller's
 IPv4 address or IPv6 /64, `network` its IPv4 /24 or IPv6 /48 (`caller-limit.ts`),
@@ -388,7 +392,7 @@ user, grant or network only by an event's pseudonym.
 | `tab token accepted: resource …, client …, <ms>ms`                                                                                                                                     | debug | A Boxel API controller accepted a tab token after checking its grant                                                                                                                                                                                                                                                                                                    | Nothing to do                                                                                                                                                                                                                                                                                                                       |
 | `tab token refused: <reason>, resource …, <ms>ms`                                                                                                                                      | info  | A tab token's grant failed the grant checks: `unknown` (no such grant, or one for another user) or `revoked` (ended, expired, covered by a revocation of the user's grants, or not holding the resource the token names)                                                                                                                                                | The app was disconnected while its command or capture ran; the command fails on its next call                                                                                                                                                                                                                                       |
 | `tab token refused: expired`/`invalid`, Boxel API (`realm-server:multi-realm-authorization`) and `OAuth tab token not accepted for <method> <url>, judged as a session: <why>` (realm) | info  | A tab token that wasn't admitted. Federated: past its lifetime, or signed under another key. Realm: `expired`, `did not verify`, `malformed`, `minted for another realm`, `names a resource this realm doesn't admit tab tokens for` or `its grant was refused`; the request is then judged as one whose session doesn't verify                                         | `expired` on a long command: it ran past one prerender request's time limit                                                                                                                                                                                                                                                         |
-| `tab token refused: a capture tab token on a route that spends credits, <resource>` (`Boxel API`, or another resource's URL)                                                           | info  | A capture's tab token reached `/_request-forward` or the OpenRouter passthrough, which admit only a command's                                                                                                                                                                                                                                                           | A card rendered in a capture tried to spend credits; nothing to do                                                                                                                                                                                                                                                                  |
+| `tab token refused: a capture tab token on a route that spends credits, <resource>` (`Boxel API`, or another resource's URL), or `a module-check tab token`                            | info  | A capture's or module check's tab token reached `/_request-forward` or the OpenRouter passthrough, which admit only a command's                                                                                                                                                                                                                                         | A card rendered in a capture, or a module loaded by a module check, tried to spend credits; nothing to do                                                                                                                                                                                                                           |
 | `tab token refused: names resource …, which no tab token may name`                                                                                                                     | info  | A tab token that verified but names a resource the registry doesn't declare                                                                                                                                                                                                                                                                                             | Shouldn't happen: only this server mints tab tokens. A realm server whose registry differs from the one that minted it (a deploy mid-way, `pre-registered` mode refusing an `/mcp` tab token)                                                                                                                                       |
 | `request refused: form body over … bytes, resource …`                                                                                                                                  | info  | A form body too large for the controller to read a token from (413)                                                                                                                                                                                                                                                                                                     | —                                                                                                                                                                                                                                                                                                                                   |
 | `<endpoint> request refused: rate limit, …` / `…unknown address`                                                                                                                       | info  | Token or revocation endpoint over its limit (429), or the caller's address couldn't be read (403)                                                                                                                                                                                                                                                                       | `unknown address` for every caller: check the realm server's client-address settings against the load balancer                                                                                                                                                                                                                      |
@@ -447,9 +451,12 @@ A `rate-limit-alert`'s `limit` names the limit that warned:
 sign-ins alike), `device-codes-entered` (`BOXEL_OAUTH_DEVICE_CODE_RATE_LIMIT`),
 `failed-token-requests` (`BOXEL_OAUTH_TOKEN_RATE_LIMIT`), `new-clients`
 (`BOXEL_OAUTH_CLIENT_RATE_LIMIT`), `unconnected-clients` (the cap on
-registered clients that never connected) or `account-setups`
-(`BOXEL_ACCOUNT_SETUP_LIMIT`, Boxel accounts set up for the first time). `alertMark` is where it warns and
-`refusedAt` where it refuses everyone.
+registered clients that never connected), `account-setups`
+(`BOXEL_ACCOUNT_SETUP_LIMIT`, Boxel accounts set up for the first time) or
+`realm-downloads` (`ANONYMOUS_DOWNLOADS` in `handlers/handle-download-realm.ts`,
+realms downloaded without signing in). `alertMark` is where it warns and
+`refusedAt` where it refuses everyone, or for `realm-downloads` everyone who
+isn't signed in.
 
 `networkMatch` is how a boxel-cli code exchange's network compares with the
 network of the browser that consented (`network-binding.ts`): `same`,
@@ -595,6 +602,12 @@ refused: <reason>, resource …`. The lookup checks the grant before the
      renewing has no refresh token.
    - `wrong-resource`: the token was issued for another resource (its
      `resource` column).
+
+   A call to `/mcp` the controller admitted is a tool call from there on: a
+   refusal, error or slow answer is on its `tool-call` line on `boxel:mcp`,
+   which the `mcp-diagnosis` skill follows to the realm's procedures and
+   policy.
+
 8. **Did it stop later?** The user's grants, newest first:
 
 ```sql

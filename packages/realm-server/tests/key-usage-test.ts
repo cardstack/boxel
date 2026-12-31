@@ -393,6 +393,27 @@ module(basename(import.meta.filename), function (hooks) {
     )) as Record<string, unknown>[];
   }
 
+  // Runs `record` until all of it falls within one minute of the database's
+  // clock, the minute identical refusals collapse by. When a minute turns
+  // while it runs, the uses it recorded are deleted and it runs again.
+  async function withinOneMinute(record: () => Promise<unknown>) {
+    let databaseMinute = async () => {
+      let [{ minute }] = await dbAdapter.execute(
+        `SELECT EXTRACT(EPOCH FROM date_trunc('minute', NOW()))::int AS minute`,
+      );
+      return minute;
+    };
+    for (;;) {
+      let started = await databaseMinute();
+      await record();
+      if ((await databaseMinute()) === started) {
+        return;
+      }
+      console.log('a minute turned while recording key uses; recording again');
+      await dbAdapter.execute(`DELETE FROM key_uses`);
+    }
+  }
+
   test('an automation call is recorded under the run that made it, and an interactive call under none', async function (assert) {
     let key = await addKey();
     await approveInteractive(OWNER, 'check', { userKey: { keyId: key.id } });
@@ -639,9 +660,11 @@ module(basename(import.meta.filename), function (hooks) {
       code: 'rate-limited',
       countsAgainst: [{ kind: 'key' as const, id: key.id }],
     };
-    await recordKeyUses(dbAdapter, refusal);
-    await recordKeyUses(dbAdapter, refusal);
-    await recordKeyUses(dbAdapter, { ...refusal, caller: null });
+    await withinOneMinute(async () => {
+      await recordKeyUses(dbAdapter, refusal);
+      await recordKeyUses(dbAdapter, refusal);
+      await recordKeyUses(dbAdapter, { ...refusal, caller: null });
+    });
     let rows = (await dbAdapter.execute(
       `SELECT caller, count FROM key_uses WHERE key_id = $1 ORDER BY id`,
       { bind: [key.id] },
@@ -681,9 +704,11 @@ module(basename(import.meta.filename), function (hooks) {
   test('identical refusals from two runs in one minute are two rows', async function (assert) {
     let { id: keyId } = await addKey();
     let [first, second] = [randomUUID(), randomUUID()];
-    await recordKeyUses(dbAdapter, refusalBy(keyId, first));
-    await recordKeyUses(dbAdapter, refusalBy(keyId, second));
-    await recordKeyUses(dbAdapter, refusalBy(keyId, first));
+    await withinOneMinute(async () => {
+      await recordKeyUses(dbAdapter, refusalBy(keyId, first));
+      await recordKeyUses(dbAdapter, refusalBy(keyId, second));
+      await recordKeyUses(dbAdapter, refusalBy(keyId, first));
+    });
     assert.deepEqual(
       await refusalCounts(keyId),
       [
@@ -697,9 +722,11 @@ module(basename(import.meta.filename), function (hooks) {
   test('identical interactive refusals in one minute collapse on the interactive index', async function (assert) {
     let { id: keyId } = await addKey();
     let run = randomUUID();
-    await recordKeyUses(dbAdapter, refusalBy(keyId));
-    await recordKeyUses(dbAdapter, refusalBy(keyId, run));
-    await recordKeyUses(dbAdapter, refusalBy(keyId));
+    await withinOneMinute(async () => {
+      await recordKeyUses(dbAdapter, refusalBy(keyId));
+      await recordKeyUses(dbAdapter, refusalBy(keyId, run));
+      await recordKeyUses(dbAdapter, refusalBy(keyId));
+    });
     assert.deepEqual(
       await refusalCounts(keyId),
       [
@@ -723,8 +750,10 @@ module(basename(import.meta.filename), function (hooks) {
       code: 'rate-limited',
       countsAgainst: [{ kind: 'key' as const, id: key.id }],
     };
-    await recordKeyUses(dbAdapter, refusal);
-    await recordKeyUses(dbAdapter, refusal);
+    await withinOneMinute(async () => {
+      await recordKeyUses(dbAdapter, refusal);
+      await recordKeyUses(dbAdapter, refusal);
+    });
     let rows = (await dbAdapter.execute(
       `SELECT run_id, count FROM key_uses WHERE key_id = $1 ORDER BY id`,
       { bind: [key.id] },
@@ -739,9 +768,11 @@ module(basename(import.meta.filename), function (hooks) {
     let { id: keyId } = await addKey();
     let run = randomUUID();
     let refusals = 20;
-    await Promise.all(
-      Array.from({ length: refusals }, () =>
-        recordKeyUses(dbAdapter, refusalBy(keyId, run)),
+    await withinOneMinute(() =>
+      Promise.all(
+        Array.from({ length: refusals }, () =>
+          recordKeyUses(dbAdapter, refusalBy(keyId, run)),
+        ),
       ),
     );
     assert.deepEqual(
@@ -749,6 +780,25 @@ module(basename(import.meta.filename), function (hooks) {
       [[run, refusals]],
       'the refusals that race on the first row add to its count',
     );
+  });
+
+  test('identical refusals a minute apart are two rows, each keyed by its own minute', async function (assert) {
+    let { id: keyId } = await addKey();
+    await recordKeyUses(dbAdapter, refusalBy(keyId));
+    // Moves the first refusal a minute into the past.
+    await dbAdapter.execute(
+      `UPDATE key_uses SET created_at = created_at - interval '1 minute', refusal_window = refusal_window - interval '1 minute' WHERE key_id = $1`,
+      { bind: [keyId] },
+    );
+    await recordKeyUses(dbAdapter, refusalBy(keyId));
+    let rows = await dbAdapter.execute(
+      `SELECT count::int AS count, refusal_window = date_trunc('minute', created_at) AS keyed_by_its_minute FROM key_uses WHERE key_id = $1 ORDER BY id`,
+      { bind: [keyId] },
+    );
+    assert.deepEqual(rows, [
+      { count: 1, keyed_by_its_minute: true },
+      { count: 1, keyed_by_its_minute: true },
+    ]);
   });
 
   test('a call refused before any binding names a key is recorded against nothing', async function (assert) {

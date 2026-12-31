@@ -180,6 +180,7 @@ export class IconButton extends Component<IconButtonSignature> {
             var(--pretui-btn-tint) 34%,
             var(--_iconbtn-pressed-base)
           );
+          --pretui-btn-surface-open: var(--pretui-btn-surface-hover);
         }
         /* over the outlined appearance's own base surface, when a theme sets
            one, so pressing changes the tint and not the base */

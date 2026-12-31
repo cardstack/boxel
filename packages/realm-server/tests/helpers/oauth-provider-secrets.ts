@@ -1,4 +1,8 @@
-import { logLinesDuring, withLogDefinition } from './log-capture.ts';
+import {
+  logLinesDuring,
+  withLogDefinition,
+  type CapturedLogLine,
+} from './log-capture.ts';
 import { startSentryCapture, type SentryEvent } from './sentry-capture.ts';
 
 // Everything the realm server's telemetry recorded while `fn` ran: the lines
@@ -19,15 +23,15 @@ export interface CapturedTelemetry {
 const DEFAULT_CHANNELS = ['realm:requests', 'boxel:oauth-provider'];
 
 export async function telemetryDuring(
-  fn: () => Promise<void>,
+  // Given the lines captured so far, so it can wait for one logged after the
+  // work it started.
+  fn: (lines: CapturedLogLine[]) => Promise<void>,
   { channels = [] }: { channels?: string[] } = {},
 ): Promise<CapturedTelemetry> {
   let sentry = startSentryCapture({ tracing: true, incomingRequests: true });
   try {
     let lines = await withLogDefinition('realm:requests', 'info', () =>
-      logLinesDuring([...DEFAULT_CHANNELS, ...channels], async () => {
-        await fn();
-      }),
+      logLinesDuring([...DEFAULT_CHANNELS, ...channels], fn),
     );
     let sent = await sentry.flushed();
     let transactions = await sentry.flushedTransactions();

@@ -46,7 +46,7 @@ import {
 // What `/mcp`'s calls are limited by, from the handler's `Limits`: each
 // bucket's size, and the store the buckets are counted in, shared by every
 // replica through the database; and the size of a result, which bounds how
-// much of a file a read takes.
+// much of a file a read takes when it names no `maxBytes`.
 export interface McpLimits {
   rate: Limits['rate'];
   resultBytes: Limits['resultBytes'];
@@ -134,7 +134,7 @@ export async function takeMcpBucket(
     rate[bucket],
   );
   if (taken.admitted) {
-    if (bucket !== 'call') {
+    if (bucket !== 'call' && bucket !== 'create-workspace') {
       logPrerenderPoolUse(caller, bucket);
     }
     return undefined;
@@ -170,4 +170,5 @@ const BUCKET_WORDING: Record<RateBucket, string> = {
   capture: 'renders of cards and files',
   'prerender-module': 'module renders',
   'definition-miss': 'definition loads',
+  'create-workspace': 'new workspaces',
 };

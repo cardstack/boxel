@@ -352,7 +352,7 @@ const DonutTile: TemplateOnlyComponent<{
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.08em;
-      color: var(--rt-faint, #a3a3a0);
+      color: var(--rt-faint, #737370);
     }
     .body {
       display: flex;
@@ -1795,7 +1795,7 @@ class RunTelemetryIsolated extends Component<typeof RunTelemetry> {
         --rt-ink: #0a0a0a;
         --rt-body: #4a4a48;
         --rt-muted: #737370;
-        --rt-faint: #a3a3a0;
+        --rt-faint: #737370;
         --rt-hairline: #e5e5e2;
         --rt-whisper: #f5f5f2;
 
@@ -1808,7 +1808,7 @@ class RunTelemetryIsolated extends Component<typeof RunTelemetry> {
 
         /* Status */
         --rt-running: #2453ff;
-        --rt-completed: #4d8b3d;
+        --rt-completed: #447d35;
         --rt-stopped: #a3a3a0;
         --rt-failed: #c2185b;
 
@@ -2579,6 +2579,13 @@ class RunTelemetryIsolated extends Component<typeof RunTelemetry> {
           opacity: 0.55;
         }
       }
+      @media (prefers-reduced-motion: reduce) {
+        .rt-tl-seg--live,
+        .rt-status--running,
+        .rt-badge--running::before {
+          animation: none;
+        }
+      }
     </style>
   </template>
 }
@@ -2817,7 +2824,7 @@ class RunTelemetryEmbedded extends Component<typeof RunTelemetry> {
         --rt-ink: #0a0a0a;
         --rt-body: #4a4a48;
         --rt-muted: #737370;
-        --rt-faint: #a3a3a0;
+        --rt-faint: #737370;
         --rt-hairline: #e5e5e2;
         --rt-blue: #1e57b5;
         --rt-green: #4d8b3d;
@@ -2825,12 +2832,14 @@ class RunTelemetryEmbedded extends Component<typeof RunTelemetry> {
         --rt-amber: #b7791f;
         --rt-slate: #64748b;
         --rt-running: #2453ff;
-        --rt-completed: #4d8b3d;
+        --rt-completed: #447d35;
         --rt-stopped: #a3a3a0;
         --rt-failed: #c2185b;
         --rt-font-sans:
           -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto,
           'Helvetica Neue', Arial, sans-serif;
+        --_rt-kpi-min: 9rem;
+        --_rt-pct-width: 3.25rem;
 
         background: var(--rt-surface);
         color: var(--rt-body);
@@ -2872,8 +2881,17 @@ class RunTelemetryEmbedded extends Component<typeof RunTelemetry> {
       }
       .rt-kpi-row {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(var(--_rt-kpi-min), 1fr));
         gap: 12px;
+      }
+      /* two and two, not three and one, where four don't fit */
+      @container embedded-card (width < 41.25rem) {
+        .rt-kpi-row {
+          grid-template-columns: repeat(
+            auto-fit,
+            minmax(max(var(--_rt-kpi-min), 34%), 1fr)
+          );
+        }
       }
       .rt-kpi {
         background: var(--rt-surface);
@@ -2907,9 +2925,23 @@ class RunTelemetryEmbedded extends Component<typeof RunTelemetry> {
       }
       .rt-phase-row {
         display: grid;
-        grid-template-columns: 120px 1fr 68px 52px;
+        grid-template-columns: 120px 1fr 68px var(--_rt-pct-width);
         align-items: center;
         gap: 12px;
+      }
+      /* no room for the bar beside its label and figures: it goes below */
+      @container embedded-card (width < 30rem) {
+        .rt-embed {
+          padding: var(--boxel-sp);
+        }
+        .rt-phase-row {
+          grid-template-columns: 1fr auto var(--_rt-pct-width);
+          gap: var(--boxel-sp-4xs) var(--boxel-sp-2xs);
+        }
+        .rt-phase-track {
+          grid-row: 2;
+          grid-column: 1 / -1;
+        }
       }
       .rt-phase-label {
         font-size: 11px;
@@ -3003,6 +3035,11 @@ class RunTelemetryEmbedded extends Component<typeof RunTelemetry> {
         }
         50% {
           opacity: 0.55;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .rt-badge--running::before {
+          animation: none;
         }
       }
     </style>
@@ -3146,7 +3183,7 @@ class RunTelemetryFitted extends Component<typeof RunTelemetry> {
         font-weight: 500;
         text-transform: uppercase;
         letter-spacing: 0.08em;
-        color: #a3a3a0;
+        color: #737370;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -3185,7 +3222,7 @@ class RunTelemetryFitted extends Component<typeof RunTelemetry> {
         font-weight: 500;
         text-transform: uppercase;
         letter-spacing: 0.08em;
-        color: #a3a3a0;
+        color: #737370;
       }
       .fit-nums-value {
         font-size: 24px;
@@ -3228,7 +3265,7 @@ class RunTelemetryFitted extends Component<typeof RunTelemetry> {
         flex-shrink: 0;
       }
       .rt-badge--completed {
-        background: #4d8b3d;
+        background: #447d35;
       }
       .rt-badge--running {
         background: #2453ff;
@@ -3261,6 +3298,11 @@ class RunTelemetryFitted extends Component<typeof RunTelemetry> {
         }
         50% {
           opacity: 0.55;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .rt-badge--running::before {
+          animation: none;
         }
       }
     </style>

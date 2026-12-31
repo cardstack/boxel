@@ -3,16 +3,14 @@ import type {
   BaseInstanceType,
   CardStore,
 } from '@cardstack/base/card-api';
-import {
-  type ResolvedCodeRef,
-  isUrlLike,
-  isResolvedCodeRef,
-  executableExtensions,
-  resolveRRIReference,
-} from '../index.ts';
+import type { ResolvedCodeRef } from '../index.ts';
+import { isResolvedCodeRef } from '../card-document-shape.ts';
+import { executableExtensions } from '../executable-extensions.ts';
 import {
   isAbsoluteIdentifier,
   isPrefixForm,
+  isUrlLike,
+  resolveRRIReference,
   rri,
   type RealmResourceIdentifier,
 } from '../realm-identifiers.ts';

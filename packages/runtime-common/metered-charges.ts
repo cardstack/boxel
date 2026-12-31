@@ -21,6 +21,8 @@ export type MeteredUsage = Pick<
   | 'downloaded_gb'
   | 'file_storage_gb_months'
   | 'database_storage_gb_months'
+  | 'file_read_gb'
+  | 'file_written_gb'
 >;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
@@ -31,7 +33,10 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
 // charge is priced at, so the charge takes it from the prices rather than the
 // caller.
 export type MeteredCharge = DistributiveOmit<
-  Extract<SpendCharge, { kind: 'run' | 'run_indexing' | 'storage' }>,
+  Extract<
+    SpendCharge,
+    { kind: 'run' | 'run_indexing' | 'storage' | 'file_traffic' }
+  >,
   'pricingVersion'
 >;
 

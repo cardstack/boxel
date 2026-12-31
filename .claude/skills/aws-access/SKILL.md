@@ -411,8 +411,38 @@ The realm-server's persistent storage lives on EFS, mounted into the realm-serve
 **Three layers of read-only enforcement** so a write is genuinely impossible:
 
 1. ECS task definition mounts the volume with `readOnly: true` — kernel-level RO mount.
-2. The fs-explorer task's IAM role has `elasticfilesystem:ClientMount` only — **not** `ClientWrite` or `ClientRootAccess`.
+2. The fs-explorer task's IAM role has `elasticfilesystem:ClientMount` and `ClientRootAccess`, which reading as root needs, but **not** `ClientWrite`. The file system's own policy (`aws_efs_file_system_policy.storage` in infra's `boxel-realm-server` config) grants the realm server alone, so EFS holds every other client to its role.
 3. Caddy `file-server` has no write endpoints.
+
+To see what EFS lets each client of the realms' file system do, read the permissions it recorded for each connection. `NewClientConnection` is a client connecting, and `UpdateClientConnection` is a connected client whose permissions changed. Only `boxel-realm-server` and `boxel-realm-historian` should have `ClientWrite`. The lookup starts when the file system's policy was applied: a connection made before it keeps a record that shows `ClientWrite`, even once EFS has taken write away. When CloudTrail, which keeps 90 days, has no record of the policy being applied, every connection it has came after the policy, and the lookup reads them all.
+
+The output can leave out a client that still has `ClientWrite`: one that connected before the policy and whose permissions haven't changed since has no later record. To check for one, set `SINCE` to a time before the oldest running client connected, and go by the newest row for each running client. Go by the newest row for a client that connected just after the policy too, since EFS can take several minutes to apply it. A client that connects without a role may not be recorded, so finding none doesn't show that none tried.
+
+```sh
+PROFILE=claude-staging                         # or claude-prod
+CLUSTER=staging                                # or production
+FS=$(aws --profile $PROFILE ecs describe-task-definition \
+  --task-definition boxel-realm-server-$CLUSTER \
+  --query 'taskDefinition.volumes[].efsVolumeConfiguration.fileSystemId | [0]' --output text)
+SINCE=$(aws --profile $PROFILE cloudtrail lookup-events \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=PutFileSystemPolicy \
+  --query 'Events[].CloudTrailEvent' --output json \
+  | jq -r --arg fs "$FS" '[.[] | fromjson
+      | select(.requestParameters.fileSystemId == $fs and .errorCode == null)][0].eventTime // empty')
+for EVENT in NewClientConnection UpdateClientConnection; do
+  aws --profile $PROFILE cloudtrail lookup-events --start-time "${SINCE:-2020-01-01T00:00:00Z}" \
+    --lookup-attributes AttributeKey=EventName,AttributeValue=$EVENT \
+    --query 'Events[].CloudTrailEvent' --output json \
+    | jq -r --arg fs "$FS" '.[] | fromjson
+        | select(any(.resources[]?.ARN; endswith(":file-system/" + $fs)))
+        | [.eventTime, .eventName,
+           (.userIdentity.sessionContext.sessionIssuer.userName // .userIdentity.accountId),
+           (.serviceEventDetails.sourceIpAddress // ""),
+           (.serviceEventDetails.permissions | tojson), (.errorCode // "")] | @tsv'
+done
+```
+
+The address tells apart tasks that share a role.
 
 ### Filesystem layout
 
@@ -524,13 +554,14 @@ CloudWatch read access is part of the `boxel-claude-readonly` role's policy, so 
 
 The boxel deployed services all log to CloudWatch under predictable group names:
 
-| Group (staging)                       | Group (prod, verify with `describe-log-groups`) | What lives there                                                                                                                                                     |
-| ------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ecs-boxel-realm-server-staging`      | `ecs-boxel-realm-server-production`             | Realm-server requests, indexer drive lines, prerender-client (manager) calls. The main place to grep `requestId=…`.                                                  |
-| `ecs-boxel-prerender-server-staging`  | `ecs-boxel-prerender-server-production`         | Prerender-server endpoint logs (per-render breakdown), the periodic `prerender-queue-snapshot` line, page-pool warnings.                                             |
-| `ecs-boxel-prerender-manager-staging` | `ecs-boxel-prerender-manager-production`        | Manager proxy decisions (queueMs, target assignment).                                                                                                                |
-| `ecs-boxel-worker-staging`            | `ecs-boxel-worker-production`                   | Background worker / job queue (the realm-server itself runs the worker manager — there is no separate worker-manager log group).                                     |
-| `ecs-boxel-realm-historian-staging`   | none yet (staging only)                         | realm-historian: shard lease handovers (`holds shard`, `released shard(s)`), one `recorded <sha> for <realm>` line per revision, maintenance passes, stalled realms. |
+| Group (staging)                       | Group (prod, verify with `describe-log-groups`) | What lives there                                                                                                                                                                                                 |
+| ------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ecs-boxel-realm-server-staging`      | `ecs-boxel-realm-server-production`             | Realm-server requests, indexer drive lines, prerender-client (manager) calls. The main place to grep `requestId=…`.                                                                                              |
+| `ecs-boxel-prerender-server-staging`  | `ecs-boxel-prerender-server-production`         | Prerender-server endpoint logs (per-render breakdown), the periodic `prerender-queue-snapshot` line, page-pool warnings.                                                                                         |
+| `ecs-boxel-prerender-manager-staging` | `ecs-boxel-prerender-manager-production`        | Manager proxy decisions (queueMs, target assignment).                                                                                                                                                            |
+| `ecs-boxel-worker-staging`            | `ecs-boxel-worker-production`                   | Background worker / job queue (the realm-server itself runs the worker manager — there is no separate worker-manager log group).                                                                                 |
+| `ecs-boxel-ai-bot-staging`            | `ecs-boxel-ai-bot-production`                   | ai-bot: one line per model request it sends on the `boxel:ai-prompt` channel (the request's fingerprint; see the `inspect-ai-room` skill), and its generation log. CloudWatch only: ai-bot doesn't ship to Loki. |
+| `ecs-boxel-realm-historian-staging`   | none yet (staging only)                         | realm-historian: shard lease handovers (`holds shard`, `released shard(s)`), one `recorded <sha> for <realm>` line per revision, maintenance passes, stalled realms.                                             |
 
 Cross-component grep is the bread-and-butter pattern: every request carries `requestId=<uuid>` through realm-server → manager → prerender-server, so a single `requestId` filter will collate the whole call.
 

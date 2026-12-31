@@ -72,6 +72,7 @@ module('Integration | Command | preview-format', function (hooks) {
           import { CardDef, field, contains } from '@cardstack/base/card-api';
           import StringField from '@cardstack/base/string';
           import NumberField from '@cardstack/base/number';
+          import { bxl, jq } from '@cardstack/bxl';
 
           export class RentalItem extends CardDef {
             static displayName = 'RentalItem';
@@ -79,9 +80,7 @@ module('Integration | Command | preview-format', function (hooks) {
             @field cardDescription = contains(StringField);
             @field price = contains(NumberField);
             @field cardTitle = contains(StringField, {
-              computeVia: function (this: RentalItem) {
-                return this.name;
-              },
+              computeVia: bxl(jq\`.name\`),
             });
           }
         `,

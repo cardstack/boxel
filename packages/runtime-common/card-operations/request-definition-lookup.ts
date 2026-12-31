@@ -1,6 +1,8 @@
 import type { ResolvedCodeRef } from '../code-ref.ts';
 import {
   isTransientDefinitionLookupError,
+  type DefinitionCacheEntry,
+  type DefinitionLookup,
   type DefinitionLookupOptions,
 } from '../definition-lookup.ts';
 import type { Definition, ModuleDefinitionResult } from '../index.ts';
@@ -76,9 +78,27 @@ export function requestDefinitionLookup(
   };
 }
 
+// A module's whole cache entry, read through the cache as a request reads a
+// type: a miss renders the module at `userInitiatedPriority`, and a read still
+// unanswered at the deadline refuses with the same retryable 503. Undefined
+// where no such module exists.
+export async function requestModuleDefinitions(
+  lookup: Pick<DefinitionLookup, 'getCachedDefinitions'>,
+  moduleURL: string,
+  opts: { deadlineMs?: number } = {},
+): Promise<DefinitionCacheEntry | undefined> {
+  return await withinDeadline(
+    lookup.getCachedDefinitions(moduleURL, {
+      priority: userInitiatedPriority,
+    }),
+    moduleURL,
+    opts.deadlineMs ?? REQUEST_DEFINITION_DEADLINE_MS,
+  );
+}
+
 async function withinDeadline<T>(
   pending: Promise<T>,
-  codeRef: ResolvedCodeRef,
+  codeRef: ResolvedCodeRef | string,
   deadlineMs: number,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;

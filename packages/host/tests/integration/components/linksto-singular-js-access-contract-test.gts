@@ -54,6 +54,7 @@ function makeCards() {
       // For every non-Present state the getter returns `undefined`, so the
       // optional chain short-circuits and the computed resolves to `undefined`
       // — proving the getter's recognition flows through the compute pipeline.
+      // @js-compute-fixture: the test is about what JavaScript reads from the link
       computeVia: function (this: Person) {
         return this.pet?.firstName;
       },

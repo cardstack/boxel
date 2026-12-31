@@ -62,4 +62,25 @@ module(basename(import.meta.filename), function () {
     assert.strictEqual(only.url.length, 200, 'truncated to MAX_URL_LENGTH');
     assert.ok(longUrl.startsWith(only.url), 'truncation keeps the prefix');
   });
+
+  test('the GET requests refused since a time are reported', function (assert) {
+    let tracker = new NetworkInflightTracker();
+    let respond = (id: string, method: string, status: number) => {
+      let url = `https://example.com/${id}`;
+      tracker.recordStarted(id, url, method);
+      tracker.recordResponse(id, url, status);
+      tracker.recordSettled(id);
+    };
+    respond('image', 'GET', 401);
+    respond('search', 'POST', 401);
+    respond('missing', 'GET', 404);
+    respond('forbidden', 'GET', 403);
+
+    assert.deepEqual(tracker.getRefusedSince(0), ['https://example.com/image']);
+    assert.deepEqual(
+      tracker.getRefusedSince(Date.now() + 1000),
+      [],
+      'a refusal from before the time is left out',
+    );
+  });
 });

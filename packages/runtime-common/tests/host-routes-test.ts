@@ -285,7 +285,7 @@ const tests: SharedTests<unknown> = Object.freeze({
       {
         path: '/blog',
         redirectTo: 'https://blog.example.com/',
-        statusCode: 301,
+        statusCode: 302,
       },
       { path: '/ambiguous', redirectTo: '/elsewhere', statusCode: 302 },
       { path: '/salvaged', id: `${REALM}white-paper` },
@@ -370,12 +370,15 @@ const tests: SharedTests<unknown> = Object.freeze({
       { path: '/b/:id/:extra', card: './Person/:id' },
       { path: '/c/:id', card: 'Person/:id' },
       { path: '/d/:id', card: './Person/:id', statusCode: 301 },
+      { path: '/e/:id', card: './Person/:id', statusCode: 302 },
     ]);
-    assert.deepEqual(paths(routes), ['/d/:id']);
-    assert.strictEqual(
-      routes[0]!.kind === 'card-id' ? routes[0]!.statusCode : undefined,
-      301,
-      'a 301 card route is an alias',
+    assert.deepEqual(paths(routes), ['/d/:id', '/e/:id']);
+    assert.deepEqual(
+      routes.map((route) =>
+        route.kind === 'card-id' ? route.statusCode : undefined,
+      ),
+      [302, 302],
+      'a card route with a 301 or a 302 is an alias that answers 302',
     );
     assert.deepEqual(codes(warnings), [
       { code: 'card-pattern-without-param', path: '/me', dropped: true },
@@ -407,7 +410,7 @@ const tests: SharedTests<unknown> = Object.freeze({
       assert.ok(false, 'expected redirects');
       return;
     }
-    assert.strictEqual(u.statusCode, 301);
+    assert.strictEqual(u.statusCode, 302);
     assert.strictEqual(u.target?.origin, '');
     assert.deepEqual(u.target?.pattern.paramNames, ['handle']);
     assert.strictEqual(u.target?.suffix, '?from=u');

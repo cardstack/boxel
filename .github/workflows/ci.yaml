@@ -41,6 +41,7 @@ jobs:
       boxel: ${{ steps.filter.outputs.boxel }}
       claude-hooks: ${{ steps.filter.outputs.claude-hooks }}
       measure-boxel-ui-usage: ${{ steps.filter.outputs.measure-boxel-ui-usage }}
+      count-js-definitions: ${{ steps.filter.outputs.count-js-definitions }}
       ai-bot: ${{ steps.filter.outputs.ai-bot }}
       bot-runner: ${{ steps.filter.outputs.bot-runner }}
       realm-historian: ${{ steps.filter.outputs.realm-historian }}
@@ -101,6 +102,15 @@ jobs:
               # all in *shared.
               - 'packages/boxel-ui/src/**'
               - *shared
+            count-js-definitions:
+              - 'scripts/count-js-definitions/**'
+              # its reader of the realms' files
+              - 'scripts/prod-realm-files.mts'
+              # its psql reader
+              - 'scripts/measure-boxel-ui-usage/psql.mts'
+              # The serializer registry is read from runtime-common, and
+              # content-tag resolves through it; both are in *shared.
+              - *shared
             boxel:
               - *shared
               # The host compiles this package's source as a workspace dependency,
@@ -144,6 +154,8 @@ jobs:
             bot-runner:
               - *shared
               - 'packages/bot-runner/**'
+              # One test reads the lint messages the submission bot parses.
+              - 'packages/eslint-plugin-boxel/**'
               - 'packages/postgres/**'
             # The package imports only runtime-common (in the shared list) and
             # postgres. A change that adds an import updates this list
@@ -155,15 +167,22 @@ jobs:
             # The package's modules import no workspace package. Its docs
             # suite reads the boxel-skills release the marketplace pins,
             # through boxel-cli's script, so moving the pin runs it. A change
-            # that adds an import updates this list (ADR 053 §1.5).
+            # that adds an import updates this list (ADR 053 §1.5). The docs
+            # suite also reads the runner's calls from the host's
+            # `METHOD_REACH`, so a new runner call runs it.
             mcp-server:
               - *shared
               - 'packages/mcp-server/**'
               - '.claude-plugin/marketplace.json'
               - 'packages/boxel-cli/scripts/boxel-skills.mts'
+              - 'packages/host/app/lib/realm-runner/surfaces.ts'
             eslint-plugin-boxel:
               - *shared
               - 'packages/eslint-plugin-boxel/**'
+              # One test lints the card definitions in every Markdown file, and
+              # compiles their formulas.
+              - '**/*.md'
+              - 'packages/bxl/src/**'
             eslint-plugin-cardstack-host:
               - *shared
               - 'packages/eslint-plugin-cardstack-host/**'
@@ -245,6 +264,8 @@ jobs:
               - 'packages/bxl/**'
               - 'packages/host/**'
               - 'packages/eslint-plugin-boxel/**'
+              # One test runs every example in this doc through the parser.
+              - 'docs/card-definition-syntax.md'
               # The suite's Synapse starts from a template here.
               - 'packages/matrix/support/synapse/**'
               # The realm server is this package's consumer (ADR 053 §1.5).
@@ -254,6 +275,9 @@ jobs:
               # (`lib/mcp-docs.ts`).
               - '.claude-plugin/marketplace.json'
               - 'packages/boxel-cli/scripts/boxel-skills.mts'
+              # `scripts/codemod-bxl.ts` signs in to a local realm server with
+              # the CLI's profile, through most of these modules.
+              - 'packages/boxel-cli/src/lib/**'
               - 'packages/postgres/**'
               - 'packages/pretui/**'
               - 'packages/realm-historian/**'
@@ -273,6 +297,9 @@ jobs:
               # is installable), so a pin-only change has to run that suite.
               - '.claude-plugin/marketplace.json'
               - '.agents/plugins/marketplace.json'
+              # The call map's suite reads the runner's calls from the host's
+              # `METHOD_REACH`, so a new runner call runs it.
+              - 'packages/host/app/lib/realm-runner/surfaces.ts'
               # boxel-cli bundles these packages' source for `boxel parse`.
               - 'packages/glimmer-motion/**'
               - 'packages/choreo/**'
@@ -528,8 +555,25 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/init
+      - name: Type-check the script
+        run: pnpm exec ember-tsc -p scripts/measure-boxel-ui-usage
       - name: Measure boxel-ui usage suite
         run: node --test scripts/measure-boxel-ui-usage/analyze.test.mts scripts/measure-boxel-ui-usage/psql.test.mts scripts/measure-boxel-ui-usage/measure.test.mts
+
+  count-js-definitions-test:
+    name: Count JS Definitions Tests
+    needs: change-check
+    if: needs.change-check.outputs.count-js-definitions == 'true' || github.ref == 'refs/heads/main' || needs.change-check.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: count-js-definitions-test-${{ github.head_ref || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: ./.github/actions/init
+      - name: Count JS definitions suite
+        run: node --test scripts/count-js-definitions/survey.test.mts
 
   eslint-plugin-boxel-test:
     name: ESLint Plugin Boxel Tests
@@ -1052,7 +1096,7 @@ jobs:
         working-directory: packages/matrix
       - name: Start test services (icons + host dist + base realm)
         run: |
-          MATRIX_REGISTRATION_SHARED_SECRET='xxxx' mise run test-services:matrix | tee -a /tmp/server.log &
+          MATRIX_REGISTRATION_SHARED_SECRET='xxxx' mise run test-services:matrix 2>&1 | tee -a /tmp/server.log &
           timeout 300 bash -c 'until curl -ksf https://localhost:4200 > /dev/null && curl -sf http://localhost:4206 > /dev/null; do sleep 2; done'
       - name: Run Playwright tests
         run: pnpm test:group ${{ matrix.shardTotal && format('{0}/{1}', matrix.shardIndex, matrix.shardTotal) || '' }}
@@ -1363,8 +1407,8 @@ jobs:
       # realm-server-shard-timings-update, which decides whether a rebalance
       # is worth committing by predicting the slowest shard.
       matrix:
-        shardIndex: [1, 2, 3, 4, 5, 6]
-        shardTotal: [6]
+        shardIndex: [1, 2, 3, 4, 5, 6, 7, 8]
+        shardTotal: [8]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/init
@@ -1390,7 +1434,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/warm-test-images
       - name: Start test services (icons + host dist + realm servers)
-        run: mise run test-services:realm-server | tee -a /tmp/server.log &
+        run: mise run test-services:realm-server 2>&1 | tee -a /tmp/server.log &
       - name: create realm users
         run: pnpm register-realm-users
         working-directory: packages/matrix
@@ -1655,7 +1699,7 @@ jobs:
             # A nonzero exit — the attribution floor, an unreadable report —
             # fails the job rather than committing degraded weights.
             node packages/realm-server/scripts/generate-test-module-timings.mjs "$REPORT" \
-              --min-drift-seconds 60 --shard-count 6
+              --min-drift-seconds 60 --shard-count 8
 
             if git diff --quiet packages/realm-server/tests/test-module-timings.json; then
               echo "Shard timings unchanged — nothing to commit."
@@ -1894,7 +1938,7 @@ jobs:
         working-directory: packages/matrix
       - name: Start dev stack (icons + host-dist + base realm + prerenderer)
         run: |
-          mise run test-services:matrix | tee -a /tmp/server.log &
+          mise run test-services:matrix 2>&1 | tee -a /tmp/server.log &
           # `-k` skips cert verification (the local realm-server speaks
           # HTTPS with the mkcert leaf cert). `-w '%{http_code}'` + grep
           # ensures we treat 3xx as still-not-ready instead of letting

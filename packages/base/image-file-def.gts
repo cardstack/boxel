@@ -7,9 +7,14 @@ import {
   ColorProfileField,
   ExifMetadataField,
 } from './file-formats/metadata-fields';
-import type { ExifCapture, ExifLocation } from './exif-meta-extractor';
-import type { ExifMetadata } from './exif-meta-extractor';
-import type { ImageColorProfile } from './image-color-profile';
+import type { ImageAnimation } from '@cardstack/runtime-common/file-extract/image';
+
+export {
+  rasterImageAttributes,
+  type ImageAnimation,
+  type RasterImageAttributes,
+  type SerializedColorProfile,
+} from '@cardstack/runtime-common/file-extract/image';
 
 export { ImageDef };
 export default ImageDef;
@@ -25,7 +30,6 @@ export default ImageDef;
 // reaches lands in the dependency graph of every card in every realm. Attaching
 // image metadata one level down means only realms that actually hold image
 // files pay for the metadata field modules.
-export type ImageAnimation = 'animated' | 'still';
 const ANIMATION_VALUES: ImageAnimation[] = ['animated', 'still'];
 
 export class RasterImageDef extends ImageDef {
@@ -58,68 +62,4 @@ export class RasterImageDef extends ImageDef {
   @field animation = contains(
     enumField(StringField, { options: ANIMATION_VALUES }),
   );
-}
-
-// A `CodedValueField` as it arrives over the wire: the format's own code plus
-// the vocabulary that names it.
-interface SerializedCodedValue {
-  code: string;
-  scheme: string;
-}
-
-// `ColorProfileField`'s wire shape. It differs from `ImageColorProfile` in one
-// place — a color space travels as a coded value, while the per-format readers
-// return the bare slug — so that the readers stay free of any knowledge about
-// how the field is modeled.
-export interface SerializedColorProfile extends Omit<
-  ImageColorProfile,
-  'colorSpace'
-> {
-  colorSpace?: SerializedCodedValue;
-}
-
-// The attributes a raster subclass's `extractAttributes` adds on top of the base
-// file identity and dimensions. The two metadata groups are plain nested
-// objects, which is how a contained FieldDef arrives over the wire.
-export interface RasterImageAttributes {
-  exif?: { capture?: ExifCapture; location?: ExifLocation };
-  colorProfile?: SerializedColorProfile;
-  animation?: ImageAnimation;
-}
-
-// Assemble the metadata attributes from whatever the format's readers could
-// determine, and omit each one entirely when they determined nothing — an
-// image with no EXIF and an unreadable header should add no attributes rather
-// than empty ones. Animation follows the same rule: a still is a finding and is
-// kept, while an undetermined answer adds nothing.
-//
-// EXIF's `ColorSpace` tag is folded in only as a fallback: the container header
-// is the better authority, so it wins wherever it spoke.
-export function rasterImageAttributes(
-  exif: ExifMetadata | undefined,
-  colorProfile: ImageColorProfile | undefined,
-  animated?: boolean,
-): RasterImageAttributes {
-  let { colorSpace: exifColorSpace, ...cameraFacts } = exif ?? {};
-  let { colorSpace: headerColorSpace, ...pixelFacts } = colorProfile ?? {};
-  let colorSpace = headerColorSpace ?? exifColorSpace;
-  let hasPixelFacts = Object.values(pixelFacts).some(
-    (value) => value !== undefined,
-  );
-  return {
-    ...(Object.keys(cameraFacts).length > 0 ? { exif: cameraFacts } : {}),
-    ...(hasPixelFacts || colorSpace
-      ? {
-          colorProfile: {
-            ...pixelFacts,
-            ...(colorSpace
-              ? { colorSpace: { code: colorSpace, scheme: 'color-space' } }
-              : {}),
-          },
-        }
-      : {}),
-    ...(animated !== undefined
-      ? { animation: animated ? 'animated' : 'still' }
-      : {}),
-  };
 }

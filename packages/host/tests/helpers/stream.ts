@@ -47,7 +47,7 @@ export class WebMessageStream {
       } catch (err) {
         let cleanup = closeHandlers.get(this.readable);
         if (!cleanup) {
-          throw new Error('no cleanup function found');
+          throw new Error('no cleanup function found', { cause: err });
         }
         cleanup();
       }

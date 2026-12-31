@@ -46,6 +46,7 @@ import {
 } from '@cardstack/host/services/card-type-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type NetworkService from '@cardstack/host/services/network';
+import { SourceChangedError } from '@cardstack/host/services/open-file-saves';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 
 import type RealmService from '@cardstack/host/services/realm';
@@ -298,7 +299,14 @@ export default class EditFieldModal extends Component<Signature> {
     // any code after this write will not be executed since the component will
     // get torn down before subsequent code can execute
 
-    await this.args.file.write(src, { flushLoader: true });
+    try {
+      await this.args.file.write(src, { flushLoader: true });
+    } catch (error) {
+      // The code editor shows the refused source and what to do with it.
+      if (!(error instanceof SourceChangedError)) {
+        throw error;
+      }
+    }
     this.args.onClose();
   });
 

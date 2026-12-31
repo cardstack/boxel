@@ -14,7 +14,7 @@ import { cliLog } from '../../lib/cli-log.ts';
 import { BOLD, DIM, FG_RED, FG_YELLOW, RESET } from '../../lib/colors.ts';
 import { resolveHistoryTarget, revisionLines } from './history.ts';
 
-const REVISION_PATTERN = /^[0-9a-f]{4,40}$/i;
+const REVISION_PATTERN = /^[0-9a-f]{4,64}$/i;
 
 /**
  * A path as it was at a revision. A path without a trailing `/` names a file,

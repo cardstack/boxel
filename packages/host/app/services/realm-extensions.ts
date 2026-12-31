@@ -3,8 +3,6 @@ import { waitForPromise } from '@ember/test-waiters';
 
 import { TrackedMap } from 'tracked-built-ins';
 
-import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
-
 import {
   getMenuItems,
   isFileDefInstance,
@@ -23,6 +21,7 @@ import type {
   CardDef,
   FileDef,
   GetMenuItemParams,
+  MenuItemOptions,
 } from '@cardstack/base/card-api';
 import type { RealmExtension } from '@cardstack/base/realm-extension';
 

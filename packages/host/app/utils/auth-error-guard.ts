@@ -8,12 +8,23 @@ import { Deferred } from '@cardstack/runtime-common/deferred';
 
 export const AUTH_ERROR_EVENT_NAME = 'boxel-auth-error';
 const AUTH_STATUSES = new Set([401, 403]);
+// Marks the event for a refused data request (see `authErrorEventMiddleware`).
+const REFUSED_DATA = Symbol('refused-data');
 
 export interface AuthErrorGuard {
   register(): void;
+  // Whether a data request the realm refuses fails what this guard watches.
+  // A render as a visitor who isn't signed in sets it to false: what such a
+  // visitor is refused is something they can't see, as in the app. A refused
+  // module still fails it.
+  failOnRefusedData(fail: boolean): void;
   unregister(): void;
   race<T>(promiseFactory: () => Promise<T>): Promise<T>;
   isAuthError(err: unknown): err is Error & { status?: number };
+  // The expired session reported since the guard was registered, if one was.
+  // It stays after a `race` has thrown it: whatever else goes wrong in a
+  // render that lost its session may only follow from that.
+  readonly sessionExpiredError: CardError | undefined;
 }
 
 export function createAuthErrorGuard(
@@ -25,16 +36,24 @@ export function createAuthErrorGuard(
   let inFlight = new Set<Deferred<never>>();
   let listening = false;
   let latchedAuthError: CardError | undefined;
+  let dataRefusalsFail = true;
+  let sessionExpiredError: CardError | undefined;
   let latch = (event: Event): CardError => {
     let detail =
       'detail' in event ? (event as CustomEvent).detail : (event as any).detail;
     let error = coerceAuthError(detail);
     (error as any)[FLAG] = true;
     latchedAuthError = error;
+    if (error.sessionExpired) {
+      sessionExpiredError ??= error;
+    }
     return error;
   };
 
   let handler = (event: Event) => {
+    if (!dataRefusalsFail && (event as any)[REFUSED_DATA]) {
+      return;
+    }
     if (inFlight.size === 0) {
       latch(event);
       return;
@@ -55,6 +74,7 @@ export function createAuthErrorGuard(
   }
 
   function unregister() {
+    sessionExpiredError = undefined;
     if (!listening || !target?.removeEventListener) {
       inFlight.clear();
       listening = false;
@@ -112,9 +132,15 @@ export function createAuthErrorGuard(
 
   return {
     register,
+    failOnRefusedData(fail: boolean) {
+      dataRefusalsFail = fail;
+    },
     unregister,
     race,
     isAuthError,
+    get sessionExpiredError() {
+      return sessionExpiredError;
+    },
   };
 }
 
@@ -138,7 +164,53 @@ export function authErrorEventMiddleware(
       dispatchAuthError(
         await CardError.fromFetchResponse(req.url, response.clone()),
         target,
+        { refusedData: isDataRequest(req) },
       );
+    }
+    return response;
+  };
+}
+
+// A request that names what it wants back is one for data: a card, a search,
+// a realm's type summary. The loader imports a module with no `Accept`, so a
+// request that names nothing is taken as code, and one for data that names
+// nothing fails what the guard watches, as every refusal did before.
+function isDataRequest(req: Request): boolean {
+  let accept = req.headers.get('Accept');
+  return Boolean(accept) && accept !== '*/*';
+}
+
+// Reports a request to the render only when the session behind it had expired
+// or been revoked (`sessionExpired`). It is for a request a render can do
+// without, whose other refusals say something about the realms it names and
+// leave the render to carry on. A session that is over says nothing about them,
+// and a render that carried on would record the missing answer as the card's
+// own.
+//
+// `heldSessionExpired` answers for a caller that leaves an expired session off
+// the request. The server then answers for someone who isn't signed in: it may
+// refuse, without saying that a session expired, or send only the rows such a
+// caller may read. So whatever it answers, the answer isn't the session's. It
+// is asked again once the answer is in, because reauthentication may have
+// replaced the session and sent the request again.
+export function expiredSessionEventMiddleware(
+  heldSessionExpired: () => boolean,
+): FetcherMiddlewareHandler {
+  return async (req, next) => {
+    let expiredBeforeSend = heldSessionExpired();
+    let response = await next(req);
+    if (expiredBeforeSend && heldSessionExpired()) {
+      let error = new CardError(
+        `unable to fetch ${req.url}: the session for this request has expired`,
+        { id: req.url, title: 'Unauthorized', status: 401 },
+      );
+      error.sessionExpired = true;
+      dispatchAuthError(error);
+    } else if (response.status === 401) {
+      let error = await CardError.fromFetchResponse(req.url, response.clone());
+      if (isCardError(error) && error.sessionExpired) {
+        dispatchAuthError(error);
+      }
     }
     return response;
   };
@@ -149,11 +221,16 @@ export function dispatchAuthError(
   target: EventTarget | undefined = typeof window !== 'undefined'
     ? window
     : undefined,
+  { refusedData = false }: { refusedData?: boolean } = {},
 ) {
   if (!target?.dispatchEvent) {
     return;
   }
-  target.dispatchEvent(new CustomEvent(AUTH_ERROR_EVENT_NAME, { detail }));
+  let event = new CustomEvent(AUTH_ERROR_EVENT_NAME, { detail });
+  if (refusedData) {
+    (event as any)[REFUSED_DATA] = true;
+  }
+  target.dispatchEvent(event);
 }
 
 function isAuthStatus(status?: number): boolean {

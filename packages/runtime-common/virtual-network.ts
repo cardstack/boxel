@@ -5,7 +5,7 @@ import {
 import { PREFIX_REALM_PREFIXES } from './realm-prefixes.ts';
 import { RealmPaths, ensureTrailingSlash } from './paths.ts';
 import { baseRealm } from './index.ts';
-import { isPrefixForm } from './realm-identifiers.ts';
+import { isPrefixForm, isUrlLike } from './realm-identifiers.ts';
 import type {
   RealmIdentifier,
   RealmResourceIdentifier,
@@ -1050,15 +1050,6 @@ export class VirtualNetwork {
   }
 }
 
-export function isUrlLike(moduleIdentifier: string): boolean {
-  return (
-    moduleIdentifier.startsWith('.') ||
-    moduleIdentifier.startsWith('/') ||
-    moduleIdentifier.startsWith('http://') ||
-    moduleIdentifier.startsWith('https://')
-  );
-}
-
 // `url` in the URL parser's serialization when it is an http(s) URL, and as
 // written otherwise. Strings reach `unresolveURL` from stored rows, card JSON
 // and concatenation as well as from parsed URLs, and the realm targets they are
@@ -1154,6 +1145,10 @@ function joinUnderTarget(target: string, rest: string): string {
 const maxAttempts = 10;
 const backOffMs = 100;
 const retryableLocalHosts = new Set(['localhost', '127.0.0.1']);
+// Realms the browser test suite only reads, from the live test stack on a
+// `*.localhost` host: the base realm, the pinned catalog test subset and the
+// skills realm. See shouldRetryFetch.
+const retryableSystemRealmPaths = ['/base', '/catalog', '/skills'];
 
 // Longest a retryable base-realm fetch may wait for response headers in the
 // browser test suite before it is aborted and retried (see withRetries). A
@@ -1244,18 +1239,26 @@ export function shouldRetryFetch(url: URL): boolean {
     return true;
   }
 
-  // The env-mode service stack (including env-mode CI) serves the base realm
-  // at a `*.localhost` host (e.g. https://realm-server.ci.localhost/base/...)
-  // rather than the virtual https://cardstack.com/base/ URL that
-  // `baseRealm.inRealm` recognizes above. The env-mode `.localhost` branch at
-  // the top of this function only fires in node/worker processes — it reads
+  // The env-mode service stack (including env-mode CI) serves the base,
+  // catalog and skills realms at a `*.localhost` host (e.g.
+  // https://realm-server.ci.localhost/base/... and .../catalog/...) rather
+  // than at `localhost`, which the clause above already retries, or at the
+  // virtual https://cardstack.com/base/ URL that `baseRealm.inRealm`
+  // recognizes. The env-mode `.localhost` branch at the top of this function
+  // only fires in node/worker processes — it reads
   // `process.env.BOXEL_ENVIRONMENT`, which a browser host test can't see — so
-  // without this clause a transient base-realm fetch-vanish in the browser
-  // escapes unretried. Match base artifacts by their `/base/` path so sibling
-  // realms on the same host (e.g. /testuser/personal/) keep no-retry behavior.
+  // without this clause a transient fetch-vanish against any of them in the
+  // browser escapes unretried. A catalog miss is as fatal as a base one: the
+  // in-browser test realm places a catalog type by probing the catalog realm,
+  // and a failed probe reads the type as nonexistent. Tests that read the
+  // default skill load it from the live skills realm too. Match by realm path
+  // so sibling realms on the same host (e.g. /testuser/personal/) keep
+  // no-retry behavior.
   if (
     url.hostname.endsWith('.localhost') &&
-    (url.pathname === '/base' || url.pathname.startsWith('/base/'))
+    retryableSystemRealmPaths.some(
+      (path) => url.pathname === path || url.pathname.startsWith(`${path}/`),
+    )
   ) {
     return true;
   }

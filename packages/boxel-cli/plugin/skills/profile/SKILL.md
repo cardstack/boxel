@@ -60,11 +60,10 @@ With `-u`, the Matrix ID's own domain decides — `boxel.ai`, `stack.cards`, and
 
 A profile saved by an older CLI with a Matrix token is refused, with a message naming the command that signs it in again. `-p` and `--host-url` are refused too.
 
-An OAuth sign-in also asks to let the CLI sign in to Boxel as the user (`boxel:sign-in-as-you`; the consent page says it lets the CLI do anything the user can). That is what lets `boxel browse` open the app already signed in, and `boxel capture --url-only` and `boxel realm list --hidden` / `--all-accessible` work. A connection made before the CLI asked for it lists those under "Sign in again to use" in `boxel profile list`.
+An OAuth sign-in also asks to let the CLI sign in to Boxel as the user (`boxel:sign-in-as-you`; the consent page says it lets the CLI do anything the user can). That is what lets `boxel browse` open the app and sign in once the user confirms the account, and `boxel capture --url-only` and `boxel realm list --hidden` / `--all-accessible` work. A connection made before the CLI asked for it lists those under "Sign in again to use" in `boxel profile list`.
 
 What a profile signed in with OAuth can't do, and what to tell the user instead:
 
-- Change `realm.json`'s `policy` or `config`, or write a `RealmPolicy` card: the realm refuses the push. The user makes that change in the Boxel app.
 - Keep a `boxel keys` session: each `boxel keys` command opens a browser sign-in.
 - Spend AI credits (the software factory, AI calls through Boxel), unless it signed in with `--allow-ai-credits`.
 - Be copied: the token renews about every 10 minutes and each renewal replaces it, so two copies of `~/.boxel-cli` (another computer, a container, a CI secret) end the connection for both. Sign in separately on each computer.

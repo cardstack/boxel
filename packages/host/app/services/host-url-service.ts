@@ -4,12 +4,14 @@ import Service, { service } from '@ember/service';
 import { TrackedMap } from 'tracked-built-ins';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
-
-import type RealmServerService from '@cardstack/host/services/realm-server';
 import type {
   HostURL,
   HostURLList,
-} from '@cardstack/host/services/realm-server';
+  LegacySite,
+} from '@cardstack/runtime-common/realm-operations';
+
+import type RealmService from '@cardstack/host/services/realm';
+import type RealmServerService from '@cardstack/host/services/realm-server';
 import type SessionService from '@cardstack/host/services/session';
 
 // What the app knows about a realm's host URLs (ADR 033). `loadError` is set
@@ -18,6 +20,8 @@ export interface HostURLState {
   hostURLs: HostURL[];
   // The Boxel Space URL the realm can be mounted at, in its owner's Space.
   boxelSpaceURL: string | undefined;
+  // The sites the realm published with v1.
+  legacySites: LegacySite[];
   loadError: string | undefined;
 }
 
@@ -30,6 +34,7 @@ interface ChangeOptions {
 // place shows in the others. Each change goes through here and reads the
 // list again.
 export default class HostURLService extends Service {
+  @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
   @service declare private session: SessionService;
 
@@ -79,6 +84,15 @@ export default class HostURLService extends Service {
     });
   }
 
+  // Reads the realm's host URLs again when `load` has read them, as after the
+  // realm's `host_urls` event says they changed. Does nothing for a realm
+  // nothing has shown the host URLs of.
+  async refreshIfLoaded(realmURL: string): Promise<void> {
+    if (this.loaded.has(ensureTrailingSlash(realmURL))) {
+      await this.refresh(realmURL);
+    }
+  }
+
   // Reads the realm's host URLs again. Throws when the read fails.
   async refresh(realmURL: string): Promise<HostURLState> {
     let key = ensureTrailingSlash(realmURL);
@@ -93,6 +107,7 @@ export default class HostURLService extends Service {
         this.states.set(key, {
           hostURLs: previous?.hostURLs ?? [],
           boxelSpaceURL: previous?.boxelSpaceURL,
+          legacySites: previous?.legacySites ?? [],
           loadError: error instanceof Error ? error.message : String(error),
         });
       }
@@ -101,6 +116,7 @@ export default class HostURLService extends Service {
     let state: HostURLState = {
       hostURLs: list.hostURLs,
       boxelSpaceURL: list.boxelSpaceURL,
+      legacySites: list.legacySites ?? [],
       loadError: undefined,
     };
     if (this.requestIds.get(key) === requestId) {
@@ -112,6 +128,32 @@ export default class HostURLService extends Service {
   async mount(realmURL: string, url: string): Promise<void> {
     await this.realmServer.mountHostURL(realmURL, url);
     await this.refresh(realmURL);
+  }
+
+  // Serves the realm at the address of a site it published with v1, and
+  // unpublishes that copy, whose files the server keeps as a private workspace.
+  // Reads the list again also after a refusal: a takeover that stopped partway
+  // keeps the host URL it stored. Answers the user whose workspace holds the
+  // files, when this takeover kept them.
+  async takeOverLegacyAddress(
+    realmURL: string,
+    publishedRealmURL: string,
+  ): Promise<string | undefined> {
+    let keptBy: string | undefined;
+    try {
+      ({ keptBy } = await this.realmServer.takeOverLegacyAddress(
+        realmURL,
+        publishedRealmURL,
+      ));
+    } catch (error) {
+      await this.refresh(realmURL).catch(() => {
+        // The refusal is what the caller needs to show.
+      });
+      throw error;
+    }
+    this.realm.forgetPublishedRealm(realmURL, publishedRealmURL);
+    await this.refresh(realmURL);
+    return keptBy;
   }
 
   // A change reads the list again, unless `refresh` is false. A caller that

@@ -1,7 +1,10 @@
 // Loose git objects, written in git's own format so that git reads them and
-// nothing else has to: an object is the zlib deflate of
-// `<type> <length>\0<body>`, named by the SHA-1 of those same bytes, at
-// `objects/<first 2 hex>/<remaining 38>`.
+// nothing else has to (an initial snapshot is written as a pack instead,
+// `pack-writer.ts`): an object is the zlib deflate of
+// `<type> <length>\0<body>`, named by the SHA-256 of those same bytes, at
+// `objects/<first 2 hex>/<remaining 62>`. Every repo is in git's SHA-256
+// object format (ADR 034 §1.1): a realm writer chooses each blob's bytes,
+// and two SHA-1 colliding blobs would share one object.
 //
 // Each object goes to a temp file beside its final path, is fsynced, then
 // renamed into place, so a reader never sees a partial object and a crash
@@ -9,12 +12,17 @@
 // again: its name is its content, so the file is already right. Its
 // modification time is set to now instead, so `git prune`'s expiry counts
 // from the object's latest use.
+//
+// A maintenance pass removes the loose objects no revision reaches while the
+// realm goes on recording (`beginObjectRemoval`). Within the process, it
+// never removes an object a write has used since the pass began, whatever
+// the object's age: such an object may be in a revision about to commit.
 
 import { createHash } from 'node:crypto';
 import { deflate } from 'node:zlib';
 import { promisify } from 'node:util';
-import { mkdir, open, rename, unlink, utimes } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, open, rename, stat, unlink, utimes } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 
 // Deflating runs on the thread pool, so a large blob doesn't hold the event
 // loop that every recorder, the lease renewal and the health endpoint share.
@@ -22,13 +30,18 @@ const deflateAsync = promisify(deflate);
 
 export type ObjectType = 'blob' | 'tree' | 'commit';
 
+// An object id, 64 hex characters, and the id git writes for no object, as
+// in a ref update that creates the ref.
+export const OBJECT_ID_PATTERN = /^[0-9a-f]{64}$/;
+export const NULL_OBJECT_ID = '0'.repeat(64);
+
 export const BLOB_MODE = '100644';
 export const TREE_MODE = '40000';
 
 export interface TreeEntry {
   mode: typeof BLOB_MODE | typeof TREE_MODE;
   name: string;
-  // The entry's object id, as 40 hex characters.
+  // The entry's object id, as 64 hex characters.
   id: string;
 }
 
@@ -55,9 +68,9 @@ export interface WriteResult {
 
 const textEncoder = new TextEncoder();
 
-// The object's id: the SHA-1 of the header and body git hashes.
+// The object's id: the SHA-256 of the header and body git hashes.
 export function hashObject(type: ObjectType, body: Uint8Array): string {
-  return createHash('sha1').update(framed(type, body)).digest('hex');
+  return createHash('sha256').update(framed(type, body)).digest('hex');
 }
 
 function framed(type: ObjectType, body: Uint8Array): Uint8Array {
@@ -72,7 +85,7 @@ export function blobBody(content: string | Uint8Array): Uint8Array {
   return typeof content === 'string' ? textEncoder.encode(content) : content;
 }
 
-// A tree body: each entry as `<mode> <name>\0<20 raw id bytes>`, in git's
+// A tree body: each entry as `<mode> <name>\0<32 raw id bytes>`, in git's
 // order: by the UTF-8 bytes of the name, with every subtree's name read as if
 // it ended in `/`.
 export function treeBody(entries: TreeEntry[]): Uint8Array {
@@ -97,6 +110,11 @@ export function treeBody(entries: TreeEntry[]): Uint8Array {
       throw new Error(`invalid tree entry name ${JSON.stringify(entry.name)}`);
     }
     names.add(entry.name);
+    // A shorter id, such as a SHA-1 id from a repo in the old format, would
+    // write a tree git can't read.
+    if (!OBJECT_ID_PATTERN.test(entry.id)) {
+      throw new Error(`invalid tree entry id ${JSON.stringify(entry.id)}`);
+    }
     parts.push(textEncoder.encode(`${entry.mode} ${entry.name}\0`));
     parts.push(Uint8Array.from(Buffer.from(entry.id, 'hex')));
   }
@@ -176,6 +194,18 @@ export class ObjectStore {
     return this.write('commit', commitBody(commit));
   }
 
+  // Tells a removal under way on this repo that the object is in use. Call
+  // it before anything else is awaited, so a removal that hasn't begun
+  // leaves the object alone, and one under way finishes first and the
+  // caller writes the object again.
+  protected async markUsed(id: string): Promise<void> {
+    let removal = removals.get(resolve(this.#gitDir));
+    if (removal) {
+      removal.used.add(id);
+      await removal.removing.get(id);
+    }
+  }
+
   // Writes the object unless its file exists, and returns its id. An
   // existing file's modification time is set to now, as git sets it when it
   // would write an object it already has: `git prune` removes an object HEAD
@@ -184,16 +214,36 @@ export class ObjectStore {
   async write(type: ObjectType, body: Uint8Array): Promise<WriteResult> {
     let id = hashObject(type, body);
     let path = this.pathOf(id);
+    await this.markUsed(id);
     if (await freshen(path)) {
       return { id, written: false };
     }
     let directory = join(this.#gitDir, 'objects', id.slice(0, 2));
-    await mkdir(directory, { recursive: true });
     let temp = join(
       directory,
       `tmp_obj_${process.pid}_${Math.random().toString(36).slice(2, 10)}`,
     );
-    let handle = await open(temp, 'wx', 0o444);
+    // A maintenance pass's `git repack -d` removes every fan-out directory
+    // it finds empty, and runs alongside recording, so the directory can go
+    // between creating it and opening the temp file in it. Once the temp
+    // file is open the directory isn't empty, and stays. Linux reports the
+    // gone directory as ENOENT; macOS reports a file created in a directory
+    // as it is removed as EINVAL.
+    let handle: Awaited<ReturnType<typeof open>>;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await mkdir(directory, { recursive: true });
+        handle = await open(temp, 'wx', 0o444);
+        break;
+      } catch (error: any) {
+        if (
+          !['ENOENT', 'EINVAL'].includes(error?.code) ||
+          attempt === MAX_OPEN_ATTEMPTS
+        ) {
+          throw error;
+        }
+      }
+    }
     try {
       await handle.writeFile(await deflateAsync(framed(type, body)));
       await handle.sync();
@@ -232,6 +282,75 @@ async function freshen(path: string): Promise<boolean> {
 }
 
 const UNFRESHENABLE = new Set(['ENOENT', 'EPERM', 'EACCES', 'EROFS']);
+
+// How many times a write tries to create its fan-out directory and open its
+// temp file there, while a repack keeps removing the directory.
+const MAX_OPEN_ATTEMPTS = 5;
+
+// The removal under way in each repo, by its resolved path: the objects
+// written or freshened since it began, and the removals started.
+interface Removal {
+  used: Set<string>;
+  removing: Map<string, Promise<void>>;
+}
+const removals = new Map<string, Removal>();
+
+export interface ObjectRemoval {
+  // Removes the object's loose file, unless a write in this process has
+  // used the object since the removal began, or the file was modified
+  // after `olderThan`, in milliseconds since the epoch, as another process
+  // using it would. True when it removed the file.
+  remove(id: string, options: { olderThan: number }): Promise<boolean>;
+  // Ends the removal: writes stop being tracked.
+  end(): void;
+}
+
+// Begins removing loose objects from the repo. A write that uses an object
+// once its removal has begun waits for it, then writes the object again, so
+// neither order loses it. Only one removal runs on a repo at a time.
+export function beginObjectRemoval(gitDir: string): ObjectRemoval {
+  let key = resolve(gitDir);
+  if (removals.has(key)) {
+    throw new Error(`a removal of objects from ${gitDir} is under way`);
+  }
+  let removal: Removal = { used: new Set(), removing: new Map() };
+  removals.set(key, removal);
+  return {
+    remove(id, { olderThan }) {
+      if (removal.used.has(id) || removal.removing.has(id)) {
+        return Promise.resolve(false);
+      }
+      let path = join(gitDir, 'objects', id.slice(0, 2), id.slice(2));
+      let removed = (async () => {
+        try {
+          if ((await stat(path)).mtimeMs > olderThan) {
+            return false;
+          }
+          await unlink(path);
+          return true;
+        } catch (error: any) {
+          if (error?.code === 'ENOENT') {
+            return false;
+          }
+          throw error;
+        }
+      })();
+      removal.removing.set(
+        id,
+        removed.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      return removed;
+    },
+    end() {
+      if (removals.get(key) === removal) {
+        removals.delete(key);
+      }
+    },
+  };
+}
 
 function concat(parts: Uint8Array[]): Uint8Array {
   let length = parts.reduce((sum, part) => sum + part.byteLength, 0);

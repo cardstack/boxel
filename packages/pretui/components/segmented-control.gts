@@ -7,7 +7,7 @@ import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
 import type { ComponentLike } from '@glint/template';
 import { slidingHighlight, SlidingHighlight } from './sliding-highlight';
-import { emit, firstDefined } from '../pretui-primitives';
+import { emit, firstDefined, restoreRadios } from '../pretui-primitives';
 
 export interface SegmentOption {
   value: string;
@@ -21,6 +21,9 @@ export interface SegmentOption {
 
 export const SEGMENTED_DISPLAYS = ['text', 'selected-text', 'icon'] as const;
 export type SegmentedDisplay = (typeof SEGMENTED_DISPLAYS)[number];
+
+export const SEGMENTED_APPEARANCES = ['filled', 'plain'] as const;
+export type SegmentedAppearance = (typeof SEGMENTED_APPEARANCES)[number];
 
 export interface SegmentedControlSignature {
   Args: {
@@ -41,6 +44,10 @@ export interface SegmentedControlSignature {
      * icon if it has one; 'selected-text' the label on the selected segment
      * only; 'icon' icons only. A hidden label still names its radio. */
     display?: SegmentedDisplay;
+    /** 'filled' (default) draws the rail and the sliding pill; 'plain' draws
+     * neither and shows the selection by ink, plus the bold weight on a
+     * visible label, with larger icons */
+    appearance?: SegmentedAppearance;
   };
   Element: HTMLDivElement;
 }
@@ -79,21 +86,17 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
     emit([this.args.onValueChange, this.args.onChange], option.value);
     // controlled: move the radio back unless the owner took the new value
     if (this.args.value !== undefined && this.args.value !== option.value) {
-      this.restore(event);
+      restoreRadios(event, this.value);
     }
   };
-  // The browser checks a radio before `change` arrives, so a pick that does
-  // not stand is undone here. The radios are found inside this control, so
-  // the lookup holds in a shadow root or another document too.
-  private restore(event: Event) {
-    let group = (event.target as HTMLElement).closest('[data-pretui-seg]');
-    // forEach, not for…of: a consumer whose TypeScript lib lacks
-    // dom.iterable type-checks this file too, and can't iterate a NodeList.
-    group
-      ?.querySelectorAll<HTMLInputElement>('[data-pretui-seg-radio]')
-      .forEach((radio) => {
-        radio.checked = radio.value === this.value;
-      });
+  get appearance(): SegmentedAppearance {
+    return this.args.appearance === 'plain' ? 'plain' : 'filled';
+  }
+  get hasPill() {
+    return this.appearance === 'filled';
+  }
+  get iconSize() {
+    return this.appearance === 'plain' ? '1.25rem' : '1em';
   }
   isActive = (option: SegmentOption) => this.value === option.value;
   isDisabled = (option: SegmentOption) =>
@@ -113,17 +116,19 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
     );
   };
   <template>
+    {{! data-pretui-radios comes last so a caller can't replace it; restoreRadios needs it }}
     <div
       class='pretui-seg'
       role='radiogroup'
       aria-label={{@label}}
-      data-pretui-seg
+      data-appearance={{this.appearance}}
       {{slidingHighlight}}
       data-test-pretui-segmented
       ...attributes
+      data-pretui-radios
     >
-      <SlidingHighlight @variant='pill' />
-      {{#each this.options as |option|}}
+      {{#if this.hasPill}}<SlidingHighlight @variant='pill' />{{/if}}
+      {{#each this.options key='value' as |option|}}
         <label
           class='pretui-seg-item'
           data-state={{if (this.isActive option) 'active'}}
@@ -137,15 +142,14 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
             checked={{this.isActive option}}
             disabled={{this.isDisabled option}}
             aria-disabled={{if (this.isUnavailable option) 'true'}}
-            data-pretui-seg-radio
             {{on 'change' (fn this.pick option)}}
             data-test-pretui-segmented-option={{option.value}}
           />
           {{#if option.icon}}
             <option.icon
               class='pretui-seg-icon'
-              width='1em'
-              height='1em'
+              width={{this.iconSize}}
+              height={{this.iconSize}}
               aria-hidden='true'
             />
           {{/if}}
@@ -294,6 +298,44 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
                 ) - 2 * var(--pretui-seg-inset)
             );
             padding: 0 var(--pretui-seg-px, var(--boxel-sp));
+          }
+        }
+        .pretui-seg[data-appearance='plain'] {
+          background-color: transparent;
+          box-shadow: none;
+        }
+        /* no pill to pad, so bare icons sit closer together */
+        .pretui-seg[data-appearance='plain']
+          .pretui-seg-item:has(.pretui-seg-text[data-hidden]) {
+          padding: 0 var(--boxel-sp-3xs);
+        }
+        .pretui-seg[data-appearance='plain']
+          .pretui-seg-item[data-state='active'] {
+          color: var(--pretui-seg-active-ink, var(--foreground));
+        }
+        /* ink alone marks the selection on a bare icon, so an unselected one
+           takes the fainter ink: 3:1 or better from an enabled selection in
+           the default theme. Set on the segment, so the icon follows its color
+           transition and forced colors. */
+        .pretui-seg[data-appearance='plain']
+          .pretui-seg-item:not([data-state='active']):has(
+            .pretui-seg-text[data-hidden]
+          ) {
+          color: var(--subtle-foreground);
+        }
+        @media (hover: hover) {
+          .pretui-seg[data-appearance='plain']
+            .pretui-seg-item:not([data-state='active']):has(
+              .pretui-seg-input:enabled
+            ):hover {
+            color: var(--foreground);
+          }
+        }
+        /* forced colors flatten the two inks into one */
+        @media (forced-colors: active) {
+          .pretui-seg[data-appearance='plain']
+            .pretui-seg-item[data-state='active'] {
+            color: Highlight;
           }
         }
         @media (prefers-reduced-motion: reduce) {

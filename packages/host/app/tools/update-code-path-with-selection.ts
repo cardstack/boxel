@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { hasExecutableExtension } from '@cardstack/runtime-common';
+
 import HostBaseTool from '../lib/host-base-tool';
 
 import type NetworkService from '../services/network';
@@ -39,7 +41,7 @@ export default class UpdateCodePathWithSelectionTool extends HostBaseTool<
     if (this.codePath) {
       let urlString = this.codePath.toString();
       this.recentFilesService.updateCursorPositionByURL(
-        urlString.endsWith('gts') ? urlString : `${urlString}.gts`,
+        hasExecutableExtension(urlString) ? urlString : `${urlString}.gts`,
         undefined,
       );
     }

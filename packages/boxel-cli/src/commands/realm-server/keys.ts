@@ -341,7 +341,7 @@ export async function confirmPlatformClientDelete(
     shown = await showPlatformClient(options, name);
   } catch (e: any) {
     if (/answered HTTP 404/.test(e?.message ?? '')) {
-      throw new Error(`No platform client is named ${name}`);
+      throw new Error(`No platform client is named ${name}`, { cause: e });
     }
     throw e;
   }

@@ -9,6 +9,7 @@ import { tracked } from '@glimmer/tracking';
 
 import { CardDef, contains, field, Component } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { provide, consume } from 'ember-provide-consume-context';
 import { module, test } from 'qunit';
 
@@ -78,9 +79,9 @@ module('Integration | card api (Usage of publicAPI actions)', function (hooks) {
         @field firstName = contains(StringField);
         @field lastName = contains(StringField);
         @field cardTitle = contains(StringField, {
-          computeVia: function (this: Author) {
-            return [this.firstName, this.lastName].filter(Boolean).join(' ');
-          },
+          computeVia: bxl(
+            jq`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")`,
+          ),
         });
       }
 

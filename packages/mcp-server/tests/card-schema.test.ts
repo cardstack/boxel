@@ -63,7 +63,16 @@ const DEFINITION: JsonApiDocument = {
       kind: 'card-def',
       displayName: 'Pet',
       fields: FIELDS,
-      operations: [{ name: 'named', base: 'query' }],
+      operations: [
+        { name: 'named', base: 'query' },
+        {
+          name: 'rename',
+          base: 'transform',
+          params: { nickname: { type: 'string' } },
+        },
+        // Not a declaration the tool can describe, so it is left out.
+        { name: 'broken' },
+      ],
     },
   },
 };
@@ -91,6 +100,7 @@ async function call(
     realmAccess: access,
     limits,
     docs: NO_DOCS,
+    deadline: Infinity,
   });
 }
 
@@ -133,6 +143,14 @@ test("answers the type's fields, computed ones marked, as structured content and
     name: 'Pet',
     kind: 'card-def',
     displayName: 'Pet',
+    operations: [
+      { name: 'named', base: 'query' },
+      {
+        name: 'rename',
+        base: 'transform',
+        params: { nickname: { type: 'string' } },
+      },
+    ],
     fields: FIELDS,
     truncated: false,
   };
@@ -140,11 +158,6 @@ test("answers the type's fields, computed ones marked, as structured content and
   assert.deepEqual(result.content, [
     { type: 'text', text: JSON.stringify(expected) },
   ]);
-  assert.equal(
-    'operations' in (result.structuredContent ?? {}),
-    false,
-    'no operations: no tool invokes one',
-  );
   assert.deepEqual(report, { truncated: false });
 });
 

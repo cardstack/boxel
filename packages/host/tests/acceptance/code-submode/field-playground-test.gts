@@ -51,15 +51,14 @@ const { resolvedBaseRealmURL } = ENV;
 const authorCard = `import { contains, field, CardDef, Component, FieldDef } from "@cardstack/base/card-api";
   import MarkdownField from '@cardstack/base/markdown';
   import StringField from "@cardstack/base/string";
+  import { bxl, jq } from "@cardstack/bxl";
   export class Author extends CardDef {
     static displayName = 'Author';
     @field firstName = contains(StringField);
     @field lastName = contains(StringField);
     @field bio = contains(MarkdownField);
     @field cardTitle = contains(StringField, {
-      computeVia: function (this: Author) {
-        return [this.firstName, this.lastName].filter(Boolean).join(' ');
-      },
+      computeVia: bxl(jq\`js_join([[.firstName, .lastName][] as $item | if js_truthy($item) then $item else empty end]; " ")\`),
     });
     static isolated = class Isolated extends Component<typeof this> {
     <template>
@@ -112,6 +111,7 @@ const blogPostCard = `import { contains, containsMany, field, linksTo, CardDef, 
   import MarkdownField from '@cardstack/base/markdown';
   import StringField from "@cardstack/base/string";
   import { Author } from './author';
+  import { bxl, jq } from '@cardstack/bxl';
 
   export class Status extends StringField {
     static displayName = 'Status';
@@ -170,15 +170,7 @@ const blogPostCard = `import { contains, containsMany, field, linksTo, CardDef, 
     @field localComments = containsMany(LocalCommentField);
     @field body = contains(MarkdownField);
     @field status = contains(Status, {
-      computeVia: function (this: BlogPost) {
-        if (!this.publishDate) {
-          return 'Draft';
-        }
-        if (Date.now() >= Date.parse(String(this.publishDate))) {
-          return 'Published';
-        }
-        return 'Scheduled';
-      },
+      computeVia: bxl(jq\`if js_truthy(.publishDate) then "Published" else "Draft" end\`),
     });
     @field localStatus = contains(LocalStatusField);
 

@@ -2,28 +2,37 @@ import { FieldDef, Component, field, contains } from '../card-api';
 import NumberField from '../number';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
-import { BoxelSelect } from '@cardstack/boxel-ui/components';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { fieldLabel } from '../helpers/field-label';
+import { not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { Select } from '@cardstack/pretui/components/select';
+import type { SelectOption } from '@cardstack/pretui/components/select';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import GiftIcon from '@cardstack/boxel-icons/gift';
+
+const MONTH_OPTIONS: SelectOption[] = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+].map((name, index) => ({ value: String(index + 1), label: name }));
+
+const DAY_OPTIONS: SelectOption[] = Array.from({ length: 31 }, (_, i) => ({
+  value: String(i + 1),
+  label: String(i + 1),
+}));
 
 class MonthDayFieldEdit extends Component<typeof MonthDayField> {
   @tracked month = 1;
   @tracked day = 1;
-
-  months = [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ];
 
   constructor(owner: any, args: any) {
     super(owner, args);
@@ -31,84 +40,82 @@ class MonthDayFieldEdit extends Component<typeof MonthDayField> {
     this.day = this.args.model?.day || 1;
   }
 
-  get monthOptions() {
-    return this.months.map((name, index) => ({
-      value: index + 1,
-      label: name,
-    }));
+  // The form labels the field with an element that names no control, so each
+  // picker gets a hidden label in the words the form shows.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'Date');
   }
 
   get selectedMonth() {
-    return this.monthOptions.find((opt) => opt.value === this.month) || null;
-  }
-
-  get dayOptions() {
-    return Array.from({ length: 31 }, (_, i) => ({
-      value: i + 1,
-      label: String(i + 1),
-    }));
+    return String(this.month);
   }
 
   get selectedDay() {
-    return this.dayOptions.find((opt) => opt.value === this.day) || null;
+    return String(this.day);
   }
 
   @action
-  updateMonth(option: { value: number; label: string } | null) {
-    this.month = option?.value || 1;
+  updateMonth(value: string) {
+    this.month = Number(value) || 1;
     this.args.model.month = this.month;
   }
 
   @action
-  updateDay(option: { value: number; label: string } | null) {
-    this.day = option?.value || 1;
+  updateDay(value: string) {
+    this.day = Number(value) || 1;
     this.args.model.day = this.day;
   }
 
   <template>
     <div class='month-day-inputs'>
-      <div class='month-select'>
-        <BoxelSelect
-          @options={{this.monthOptions}}
-          @selected={{this.selectedMonth}}
-          @onChange={{this.updateMonth}}
-          @placeholder='Select month'
-          @dropdownClass='month-dropdown'
-          @disabled={{not @canEdit}}
-          data-test-month-select
-          as |option|
-        >
-          {{option.label}}
-        </BoxelSelect>
-      </div>
-
-      <div class='day-select'>
-        <BoxelSelect
-          @options={{this.dayOptions}}
-          @selected={{this.selectedDay}}
-          @onChange={{this.updateDay}}
-          @placeholder='Day'
-          @dropdownClass='day-dropdown'
-          @disabled={{not @canEdit}}
-          data-test-day-select
-          as |option|
-        >
-          {{option.label}}
-        </BoxelSelect>
-      </div>
+      <Field @reserveMessage={{false}} class='month-control'>
+        <:default as |controlId|>
+          <VisuallyHidden>
+            <label for={{controlId}}>{{this.label}} month</label>
+          </VisuallyHidden>
+          <Select
+            @controlId={{controlId}}
+            @options={{MONTH_OPTIONS}}
+            @value={{this.selectedMonth}}
+            @onValueChange={{this.updateMonth}}
+            @placeholder='Select month'
+            @disabled={{not @canEdit}}
+            data-test-month-select
+          />
+        </:default>
+      </Field>
+      <Field @reserveMessage={{false}} class='day-control'>
+        <:default as |controlId|>
+          <VisuallyHidden>
+            <label for={{controlId}}>{{this.label}} day</label>
+          </VisuallyHidden>
+          <Select
+            @controlId={{controlId}}
+            @options={{DAY_OPTIONS}}
+            @value={{this.selectedDay}}
+            @onValueChange={{this.updateDay}}
+            @placeholder='Day'
+            @disabled={{not @canEdit}}
+            data-test-day-select
+          />
+        </:default>
+      </Field>
     </div>
-
     <style scoped>
       .month-day-inputs {
         display: flex;
-        gap: 0.5rem;
+        gap: var(--boxel-sp-xs);
       }
-
-      .month-select {
+      /* the app's full control size, beside the edit form's other inputs */
+      .month-control,
+      .day-control {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+      .month-control {
         flex: 1;
       }
-
-      .day-select {
+      .day-control {
         width: 6rem;
         flex-shrink: 0;
       }

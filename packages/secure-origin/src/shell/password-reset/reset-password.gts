@@ -8,6 +8,7 @@ import {
   ResetPasswordForm,
 } from '../../screens/password-reset.gts';
 import { navigation } from '../navigation.js';
+import { submittedForm } from '../submitted-form.ts';
 import NewPasswordFields from '../new-password-fields.gts';
 import { NewPassword } from '../new-password.ts';
 import { cliParams, pageURL } from '../urls.js';
@@ -34,10 +35,6 @@ export default class ResetPassword extends Component<Signature> {
     paramsError: !this.args.link.clientSecret || !this.args.link.sid,
   });
 
-  private get submitDisabled() {
-    return this.state.resetting || !this.password.complete;
-  }
-
   private get forgotPasswordURL() {
     return pageURL('forgot-password', cliParams(this.args.link.cli));
   }
@@ -52,7 +49,14 @@ export default class ResetPassword extends Component<Signature> {
 
   private submit = async (event: Event) => {
     event.preventDefault();
-    if (this.submitDisabled || !this.password.validate()) {
+    if (this.state.resetting) {
+      return;
+    }
+    let form = submittedForm(event);
+    this.password.setPassword(form.value('password'));
+    this.password.setConfirm(form.value('confirm-password'));
+    if (!this.password.validate()) {
+      form.focus(this.password.passwordError ? 'password' : 'confirm-password');
       return;
     }
     let { sid, clientSecret, email } = this.args.link;
@@ -93,7 +97,7 @@ export default class ResetPassword extends Component<Signature> {
         </ResetPasswordDone>
       {{else}}
         <ResetPasswordForm
-          @submitDisabled={{this.submitDisabled}}
+          @submitDisabled={{this.state.resetting}}
           @submitting={{this.state.resetting}}
           @paramsError={{this.state.paramsError}}
           @forgotPasswordURL={{this.forgotPasswordURL}}

@@ -104,10 +104,13 @@ import { moduleFileIsServed } from './index-runner/module-file-presence.ts';
 // than rejected so an un-awaited prefetch can't surface as an unhandled
 // rejection. `skipped` covers files the render short-circuited (ignored /
 // different realm).
+//
+// `indexerVersion` on an error is the `version` of the producer whose visit
+// threw, and null when the file's read failed before any producer visited it.
 type VisitRenderOutcome =
   | { status: 'rendered'; result: IndexVisitRenderResult }
   | { status: 'skipped' }
-  | { status: 'error'; error: unknown };
+  | { status: 'error'; error: unknown; indexerVersion: string | null };
 
 // A visit's read, folded so that a read held unclaimed never rejects
 // unobserved. `chars` is the content it holds, for the read-ahead window's cap.
@@ -272,7 +275,9 @@ export class IndexRunner {
   // What visits each file: renders it, reads its card, and returns what its
   // rows hold (see `IndexVisitProducer`).
   #producer: IndexVisitProducer;
-  #auth: string;
+  // The render sessions to visit with, asked for at each visit (see
+  // `renewedRenderSessions`).
+  #auth: () => string;
   #realmURL: URL;
   #virtualNetwork: VirtualNetwork;
   #moduleCacheContext?: {
@@ -411,7 +416,7 @@ export class IndexRunner {
     // Makes the producer that visits each file. Defaults to the browser
     // visit; tests choose another with `indexVisitProducerNamed`.
     createIndexVisitProducer?: CreateIndexVisitProducer;
-    auth: string;
+    auth: () => string;
     fetch: typeof globalThis.fetch;
     realmOwnerUserId: string;
     // Consecutive idle render timeouts after which a from-scratch pass gives
@@ -570,7 +575,6 @@ export class IndexRunner {
       totalFiles: 0,
       files: [],
     });
-    let invalidations: URL[] = [];
     let mtimesStart = Date.now();
     let mtimes = await current.batch.getModifiedTimes();
     let mtimesMs = Date.now() - mtimesStart;
@@ -583,7 +587,7 @@ export class IndexRunner {
       mtimes,
     );
     let discoverMs = Date.now() - invalidateStart;
-    invalidations = discoverResult.urls.map((href) => new URL(href));
+    let invalidations = discoverResult.urls.map((href) => new URL(href));
     // The from-scratch URL list lives outside the batch's invalidation set
     // until each visit writes its row; feed the loader-epoch scan up front
     // so the epoch is fixed before the enqueue and the first visit. The
@@ -853,9 +857,9 @@ export class IndexRunner {
     // whole batch with nothing recorded — the silent drop. #recordSetupPhaseError
     // writes error docs for the job's URLs; the rethrow still rejects the job
     // so the failure stays visible to job accounting.
-    let discoverMs = 0;
-    let orderMs = 0;
-    let invalidations: URL[] = [];
+    let discoverMs: number;
+    let orderMs: number;
+    let invalidations: URL[];
     let totalFiles = 0;
     let filesCompleted = 0;
     let hrefs: string[] = [];
@@ -1328,6 +1332,7 @@ export class IndexRunner {
     readAhead: Promise<VisitReadOutcome> | undefined,
   ): Promise<VisitRenderOutcome> {
     let claimedAt = Date.now();
+    let indexerVersion: string | null = null;
     try {
       let read = await this.#claimRead(url, readAhead);
       if (read.status === 'error') {
@@ -1336,6 +1341,7 @@ export class IndexRunner {
       if (read.status === 'skipped') {
         return { status: 'skipped' };
       }
+      indexerVersion = this.#producer.version;
       let result = await produceIndexVisit({
         producer: this.#producer,
         url,
@@ -1349,7 +1355,7 @@ export class IndexRunner {
       });
       return { status: 'rendered', result };
     } catch (error) {
-      return { status: 'error', error };
+      return { status: 'error', error, indexerVersion };
     }
   }
 
@@ -1490,7 +1496,15 @@ export class IndexRunner {
           await this.#finishVisit(outcome.result);
         }
       } catch (err) {
-        await this.#handleVisitError(url, err);
+        await this.#handleVisitError(
+          url,
+          err,
+          outcome.status === 'rendered'
+            ? outcome.result.indexerVersion
+            : outcome.status === 'error'
+              ? outcome.indexerVersion
+              : null,
+        );
       }
       onVisited(url);
       if (abortAfterIdleRenderTimeouts > 0) {
@@ -1545,7 +1559,7 @@ export class IndexRunner {
         affinityValue: this.#realmURL.href,
         realm: this.#realmURL.href,
         url: CANARY_MODULE_ID,
-        auth: this.#auth,
+        auth: this.#auth(),
         priority: this.#jobPriority,
         renderOptions: { loaderEpoch: this.batch.loaderEpoch },
       });
@@ -1564,7 +1578,11 @@ export class IndexRunner {
     }
   }
 
-  async #handleVisitError(url: URL, err: any): Promise<void> {
+  async #handleVisitError(
+    url: URL,
+    err: any,
+    indexerVersion: string | null,
+  ): Promise<void> {
     if (isCardError(err) && err.status === 404) {
       this.#log.info(
         `${jobIdentity(this.#jobInfo)} tried to visit file ${url.href}, but it no longer exists`,
@@ -1588,19 +1606,27 @@ export class IndexRunner {
     this.#log.warn(
       `${jobIdentity(this.#jobInfo)} failed to index ${url.href}, recording file-error: ${message}`,
     );
-    await this.#bufferErrorEntriesFor(this.batch, url, err, message);
+    await this.#bufferErrorEntriesFor(
+      this.batch,
+      url,
+      err,
+      message,
+      indexerVersion,
+    );
   }
 
   // Buffer a file-error row (and, when the URL is or was a card instance, an
   // instance-error row) for `url` into `batch`, preserving last-known-good
   // content. Shared by the per-visit failure isolation (#handleVisitError)
   // and the setup-phase failure path (#recordSetupPhaseError) so both record
-  // the same shape of error doc.
+  // the same shape of error doc. `indexerVersion` is that of the producer whose
+  // visit failed; a setup-phase failure has none, since no file was visited.
   async #bufferErrorEntriesFor(
     batch: Batch,
     url: URL,
     err: any,
     message: string,
+    indexerVersion: string | null,
   ): Promise<void> {
     let error = isCardError(err)
       ? serializableError(err)
@@ -1623,6 +1649,7 @@ export class IndexRunner {
     let fileEntry: FileErrorIndexEntry = {
       type: 'file-error',
       error,
+      indexerVersion,
     };
     await batch.bufferEntry(url, fileEntry);
     this.#dependencyResolver.invalidateRelationshipDependencyRowCache(url);
@@ -1660,6 +1687,7 @@ export class IndexRunner {
       let instanceEntry: InstanceErrorIndexEntry = {
         type: 'instance-error',
         error,
+        indexerVersion,
       };
       await batch.bufferEntry(url, instanceEntry);
       this.stats.instanceErrors++;
@@ -1731,7 +1759,13 @@ export class IndexRunner {
           continue;
         }
         try {
-          await this.#bufferErrorEntriesFor(errorBatch, url, err, message);
+          await this.#bufferErrorEntriesFor(
+            errorBatch,
+            url,
+            err,
+            message,
+            null,
+          );
         } catch (bufferErr) {
           this.#log.warn(
             `${jobIdentity(this.#jobInfo)} failed to buffer setup-phase error row for ${url.href}: ${(bufferErr as Error)?.message}`,
@@ -1837,6 +1871,7 @@ export class IndexRunner {
     status: 'start' | 'finish',
     url: string,
     resource: LooseCardResource,
+    indexerVersion: string | null,
   ) {
     // Resolving the card's adoptsFrom module to an RRI is best-effort
     // telemetry for the jobs dashboard. A malformed reference (e.g. a
@@ -1865,6 +1900,7 @@ export class IndexRunner {
         url,
         realm: this.#realmURL.href,
         deps,
+        indexerVersion,
       },
       status,
     );
@@ -1877,6 +1913,7 @@ export class IndexRunner {
     resource,
     renderResult,
     diagnostics,
+    indexerVersion,
   }: {
     path: LocalPath;
     lastModified: number;
@@ -1887,12 +1924,13 @@ export class IndexRunner {
       Parameters<typeof performCardIndexing>[0]['precomputedRenderResult']
     >;
     diagnostics?: Diagnostics;
+    indexerVersion: string | null;
   }): Promise<void> {
     let fileURL = this.#realmPaths.fileURL(path).href;
     let instanceURL = new URL(
       this.#realmPaths.fileURL(path).href.replace(/\.json$/, ''),
     );
-    this.reportStatus('start', fileURL, resource);
+    this.reportStatus('start', fileURL, resource, indexerVersion);
     let deferred: Deferred<void> | undefined;
     try {
       let indexingInstance = this.#indexingInstances.get(fileURL);
@@ -1909,19 +1947,18 @@ export class IndexRunner {
         fileURL,
         instanceURL,
         realmURL: this.#realmURL,
-        auth: this.#auth,
         jobInfo: this.#jobInfo,
         precomputedRenderResult: renderResult,
         diagnostics,
         dependencyResolver: this.#dependencyResolver,
         virtualNetwork: this.#virtualNetwork,
         updateEntry: async (entryURL, entry) =>
-          await this.updateEntry(entryURL, entry),
+          await this.updateEntry(entryURL, { ...entry, indexerVersion }),
         logWarn: (message) => this.#log.warn(message),
       });
     } finally {
       deferred?.fulfill();
-      this.reportStatus('finish', fileURL, resource);
+      this.reportStatus('finish', fileURL, resource, indexerVersion);
     }
   }
 
@@ -1934,6 +1971,7 @@ export class IndexRunner {
     extractResult,
     renderResult,
     diagnostics,
+    indexerVersion,
   }: {
     path: LocalPath;
     lastModified: number;
@@ -1950,6 +1988,7 @@ export class IndexRunner {
       typeof performFileIndexing
     >[0]['precomputedRenderResult'];
     diagnostics?: Diagnostics;
+    indexerVersion: string | null;
   }): Promise<void> {
     let fileURL = this.#realmPaths.fileURL(path).href;
     let result = await performFileIndexing({
@@ -1960,14 +1999,13 @@ export class IndexRunner {
       hasModulePrerender,
       isCardInstance,
       realmURL: this.#realmURL,
-      auth: this.#auth,
       jobInfo: this.#jobInfo,
       precomputedExtractResult: extractResult,
       precomputedRenderResult: renderResult,
       diagnostics,
       dependencyResolver: this.#dependencyResolver,
       updateEntry: async (entryURL, entry) => {
-        await this.#writeEntry(entryURL, entry);
+        await this.#writeEntry(entryURL, { ...entry, indexerVersion });
         this.#dependencyResolver.invalidateRelationshipDependencyRowCache(
           entryURL,
         );
@@ -2347,13 +2385,13 @@ export function prioritizeWrittenURLs(
 //      index row first so any /_info query that lands AFTER the
 //      pass commits (`batch.done()` swaps boxel_index_pending into
 //      boxel_index) sees the RealmConfig overlay and resolves the realm's
-//      display name. parseRealmInfo's overlay path queries the live
+//      background and icon. parseRealmInfo's overlay path queries the live
 //      `boxel_index` table, which holds no staged rows, so it cannot
 //      see realm.json mid-pass; this ordering only guarantees a correct
 //      answer at and after the pass-end commit (and on subsequent
-//      passes). Host-side prerender caching of stale realmInfo (see
-//      RealmResource.fetchInfo's `dropTask` short-circuit) is a separate
-//      concern not addressed here.
+//      passes). The realm's name doesn't wait for the commit:
+//      parseRealmInfo takes it from the file, and a prerender tab reads
+//      realm info again when its render scope moves.
 //   1. Non-.json files (modules, source) — file entries must exist before
 //      the cards that depend on them are rendered.
 //   2. Other .json files.

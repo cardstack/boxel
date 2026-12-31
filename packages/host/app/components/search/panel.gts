@@ -28,6 +28,9 @@ interface Signature {
      * and the realm picker is disabled.
      */
     lockSelectedRealms?: boolean;
+    // A URL in the realm the realm picker lists first as current; without
+    // it, the realm operator mode has open.
+    currentRealm?: string;
     // A cards-only chooser: the type picker offers card types only (file types
     // are hidden so one can't be selected against the card scope).
     cardsOnly?: boolean;
@@ -93,6 +96,7 @@ export default class SearchPanel extends Component<Signature> {
       onChange: this.onRealmChange,
       selectedURLs: this.selectedRealmURLs,
       locked: this.args.lockSelectedRealms,
+      currentRealm: this.args.currentRealm,
     };
   }
 

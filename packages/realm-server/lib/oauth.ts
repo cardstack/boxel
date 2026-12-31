@@ -1536,7 +1536,7 @@ async function postToTokenEndpoint(
     // answer with nothing usable in it, the same as no answer at all.
     throw new TokenEndpointError(null, null);
   }
-  let parsed: Record<string, unknown> = {};
+  let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(text);
   } catch {

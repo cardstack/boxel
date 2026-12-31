@@ -1,11 +1,12 @@
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import ENV from '@cardstack/host/config/environment';
 import type {
-  HomePageCheck,
   HostURL,
-} from '@cardstack/host/services/realm-server';
+  HostURLHomePage,
+} from '@cardstack/runtime-common/realm-operations';
+
+import ENV from '@cardstack/host/config/environment';
 import { HostURLRequestError } from '@cardstack/host/services/realm-server';
 import MountHostURLTool from '@cardstack/host/tools/mount-host-url';
 
@@ -47,7 +48,7 @@ class FakeHostURLs {
     });
     realmServer.checkHomePage = async (
       realmURL: string,
-    ): Promise<HomePageCheck> => {
+    ): Promise<HostURLHomePage> => {
       this.checks.push(`home page ${realmURL}`);
       if (this.homePageRefusal) {
         throw new HostURLRequestError(
@@ -92,6 +93,7 @@ class FakeHostURLs {
       }
       return {
         id: 'host-url-1',
+        realmURL,
         url,
         kind: url === this.boxelSpaceURL ? 'boxel-space' : 'site-name',
         isCanonical: true,

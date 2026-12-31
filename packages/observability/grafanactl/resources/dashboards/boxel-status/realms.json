@@ -493,7 +493,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Operator action: take a user's `read` or `read/write` access to this realm away. Pick from the users that hold a permission row on this realm (sourced from `realm_user_permissions`; the list leaves out the realm owner and the realm-wide `*` and `users` grants, which the endpoint refuses). POSTs to `/_grafana-remove-realm-user-permission` through the realm-server-operator datasource proxy. The removal deletes the user's permission row, takes the realm out of the user's workspace list, and refuses the user's existing realm sessions on the next request. The removal does not touch access the user holds through a `*` or `users` grant or a realm policy, and does not touch the user's Matrix account.",
+        "description": "Operator action: take a user's `read` or `read/write` access to this realm away, or everyone's by picking `*`. Pick from the permission rows on this realm (sourced from `realm_user_permissions`; the list leaves out the realm owner and the `users` grant, which the endpoint refuses along with the `*` grant of a system realm). POSTs to `/_grafana-remove-realm-user-permission` through the realm-server-operator datasource proxy. Removing a user deletes the user's permission row, takes the realm out of the user's workspace list, and refuses the user's existing realm sessions on the next request. It does not touch access the user holds through a `*` or `users` grant or a realm policy, and does not touch the user's Matrix account. Removing `*` stops the realm being public: users with their own row, and anyone a `users` grant or a realm policy admits, keep the access those give them. Published copies of the realm stay public, and browsers can show images they already loaded for up to a day. The realm leaves the catalog but keeps its catalog setting, so granting `*` again lists it again.",
         "fieldConfig": {
           "defaults": {},
           "overrides": []
@@ -531,7 +531,7 @@
               "id": "matrix_username",
               "type": "select",
               "title": "Matrix username",
-              "tooltip": "Users that hold a permission row on this realm. The list leaves out the realm owner and the realm-wide `*` and `users` grants.",
+              "tooltip": "Users that hold a permission row on this realm, and `*` when the realm grants everyone access. The list leaves out the realm owner and the `users` grant.",
               "labelWidth": 28,
               "section": "input",
               "value": "",
@@ -555,7 +555,7 @@
               "size": "md",
               "variant": "destructive",
               "value": "",
-              "customCode": "const realm = ${realm_url:doublequote};\nconst username = (context.panel.elements.find(function(e){return e.id==='matrix_username';})||{}).value || '';\nconst trimmed = String(username).trim();\nif (!trimmed) {\n  context.grafana.notifyWarning(['Username required', 'Pick a user that holds a permission on this realm.']);\n  return;\n}\nif (!window.confirm('Remove ' + trimmed + ' from ' + realm + '?\\n\\nThe removal deletes the user\\'s permission row on this realm and refuses the user\\'s existing realm sessions. The removal does not touch access the user holds through a * or users grant or a realm policy, and does not touch the user\\'s Matrix account.')) { return; }\n(async () => {\ntry {\n  const url = '/api/datasources/proxy/uid/realm-server-operator/_grafana-remove-realm-user-permission?realm=' + encodeURIComponent(realm)\n            + '&user=' + encodeURIComponent(trimmed);\n  const r = await fetch(url, { method: 'POST' });\n  if (r.ok) {\n    context.grafana.notifySuccess(['Permission removed', (await r.json()).message]);\n    if (typeof context.grafana.refresh === 'function') { context.grafana.refresh(); }\n  } else {\n    const txt = await r.text();\n    context.grafana.notifyError(['Remove failed', 'HTTP ' + r.status + ': ' + txt]);\n  }\n} catch (err) {\n  context.grafana.notifyError(['Remove failed', String(err)]);\n}\n\n})().catch(function (err) { console.error('operator action handler error:', err); });"
+              "customCode": "const realm = ${realm_url:doublequote};\nconst username = (context.panel.elements.find(function(e){return e.id==='matrix_username';})||{}).value || '';\nconst trimmed = String(username).trim();\nif (!trimmed) {\n  context.grafana.notifyWarning(['Username required', 'Pick a user that holds a permission on this realm.']);\n  return;\n}\nconst effect = trimmed === '*' ? 'Everyone loses the access that * grants, including people who are not signed in. Users with their own permission row, and anyone a users grant or a realm policy admits, keep the access those give them. Published copies of this realm stay public.' : 'The removal deletes the user\\'s permission row on this realm and refuses the user\\'s existing realm sessions. The removal does not touch access the user holds through a * or users grant or a realm policy, and does not touch the user\\'s Matrix account.';\nif (!window.confirm('Remove ' + trimmed + ' from ' + realm + '?\\n\\n' + effect)) { return; }\n(async () => {\ntry {\n  const url = '/api/datasources/proxy/uid/realm-server-operator/_grafana-remove-realm-user-permission?realm=' + encodeURIComponent(realm)\n            + '&user=' + encodeURIComponent(trimmed);\n  const r = await fetch(url, { method: 'POST' });\n  if (r.ok) {\n    context.grafana.notifySuccess(['Permission removed', (await r.json()).message]);\n    if (typeof context.grafana.refresh === 'function') { context.grafana.refresh(); }\n  } else {\n    const txt = await r.text();\n    context.grafana.notifyError(['Remove failed', 'HTTP ' + r.status + ': ' + txt]);\n  }\n} catch (err) {\n  context.grafana.notifyError(['Remove failed', String(err)]);\n}\n\n})().catch(function (err) { console.error('operator action handler error:', err); });"
             }
           ],
           "initial": {
@@ -643,7 +643,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT username FROM realm_user_permissions WHERE realm_url = ${realm_url:sqlstring} AND realm_owner = false AND username LIKE '@%:%' ORDER BY username;",
+            "rawSql": "SELECT username FROM realm_user_permissions WHERE realm_url = ${realm_url:sqlstring} AND realm_owner = false AND (username LIKE '@%:%' OR (username = '*' AND NOT EXISTS (SELECT 1 FROM realm_registry WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap'))) ORDER BY username;",
             "refId": "B"
           }
         ],
@@ -655,7 +655,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Permissions for this realm. To add or change a user's access, set the Matrix username and permission level in Grant Permission and click the Grant button. To take a user's access away, pick the user in Remove Permission and click the Remove button.",
+        "description": "Permissions for this realm. To add or change a user's access, set the Matrix username and permission level in Grant Permission and click the Grant button. To take a user's access away, or everyone's (`*`), pick it in Remove Permission and click the Remove button.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -774,7 +774,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Each automation in the realm: the automation's payer and state now, and the runs the automation started and the credits the automation's charges drew in the time range. State reads \"switched off\" when an automation charged in the time range and someone has since switched the automation off. Credits charged adds up the run, run indexing, storage, AI and batched AI charges that name the automation or one of the automation's runs, whoever paid.",
+        "description": "Each automation in the realm: the automation's payer and state now, and the runs the automation started and the credits the automation's charges drew in the time range. State reads \"switched off\" when an automation charged in the time range and someone has since switched the automation off. Credits charged adds up the run, run indexing, storage, file traffic, AI and batched AI charges that name the automation or one of the automation's runs, whoever paid. File traffic is the data the automation's runs read from and wrote to the realm servers' shared filesystem, counted by UTC day, charged so far or not; Boxel charges for it the day after.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -996,6 +996,22 @@
                   "value": "Credits charged"
                 }
               ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "file_traffic"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "File traffic"
+                },
+                {
+                  "id": "unit",
+                  "value": "bytes"
+                }
+              ]
             }
           ]
         },
@@ -1029,7 +1045,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH charged AS (\n  SELECT COALESCE(l.automation_id, r.automation_id) AS automation_id,\n         MAX(l.realm) AS realm,\n         -SUM(l.credit_amount) AS credits\n    FROM credits_ledger l\n    LEFT JOIN automation_runs r ON r.id = l.run_id\n   WHERE l.realm IN (SELECT ${realm_url:sqlstring}\n                  UNION\n                  SELECT '@cardstack/' || substring(url from '([^/]+)/$') || '/' FROM realm_registry\n                   WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap')\n     AND (l.run_id IS NOT NULL OR l.automation_id IS NOT NULL)\n     AND $__unixEpochFilter(l.created_at)\n   GROUP BY 1\n),\nlisted AS (\n  SELECT automation_id FROM automations WHERE realm IN (SELECT ${realm_url:sqlstring}\n                  UNION\n                  SELECT '@cardstack/' || substring(url from '([^/]+)/$') || '/' FROM realm_registry\n                   WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap')\n  UNION\n  SELECT automation_id FROM charged WHERE automation_id IS NOT NULL\n),\nran AS (\n  SELECT r.automation_id,\n         COUNT(*) AS runs,\n         COUNT(*) FILTER (WHERE r.state = 'error') AS errors\n    FROM automation_runs r\n   WHERE r.realm IN (SELECT ${realm_url:sqlstring}\n                  UNION\n                  SELECT '@cardstack/' || substring(url from '([^/]+)/$') || '/' FROM realm_registry\n                   WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap')\n     AND $__timeFilter(r.created_at)\n   GROUP BY 1\n)\nSELECT CASE WHEN starts_with(listed.automation_id, COALESCE(a.realm, c.realm)) THEN substr(listed.automation_id, length(COALESCE(a.realm, c.realm)) + 1) ELSE listed.automation_id END AS automation,\n       listed.automation_id,\n       a.payer,\n       COALESCE(a.state, 'switched off') AS state,\n       COALESCE(ran.runs, 0) AS runs,\n       COALESCE(ran.errors, 0) AS errors,\n       COALESCE(c.credits, 0) AS credits,\n       a.pause_reason,\n       a.next_run,\n       a.last_finished_at,\n       a.last_result,\n       a.switched_on_at\n  FROM listed\n  LEFT JOIN automations a USING (automation_id)\n  LEFT JOIN charged c USING (automation_id)\n  LEFT JOIN ran USING (automation_id)\n ORDER BY (a.automation_id IS NOT NULL) DESC, credits DESC, automation\n LIMIT 500;",
+            "rawSql": "WITH charged AS (\n  SELECT COALESCE(l.automation_id, r.automation_id) AS automation_id,\n         MAX(l.realm) AS realm,\n         -SUM(l.credit_amount) AS credits\n    FROM credits_ledger l\n    LEFT JOIN automation_runs r ON r.id = l.run_id\n   WHERE l.realm IN (SELECT ${realm_url:sqlstring}\n                  UNION\n                  SELECT '@cardstack/' || substring(url from '([^/]+)/$') || '/' FROM realm_registry\n                   WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap')\n     AND (l.run_id IS NOT NULL OR l.automation_id IS NOT NULL)\n     AND $__unixEpochFilter(l.created_at)\n   GROUP BY 1\n),\nlisted AS (\n  SELECT automation_id FROM automations WHERE realm IN (SELECT ${realm_url:sqlstring}\n                  UNION\n                  SELECT '@cardstack/' || substring(url from '([^/]+)/$') || '/' FROM realm_registry\n                   WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap')\n  UNION\n  SELECT automation_id FROM charged WHERE automation_id IS NOT NULL\n),\nran AS (\n  SELECT r.automation_id,\n         COUNT(*) AS runs,\n         COUNT(*) FILTER (WHERE r.state = 'error') AS errors\n    FROM automation_runs r\n   WHERE r.realm IN (SELECT ${realm_url:sqlstring}\n                  UNION\n                  SELECT '@cardstack/' || substring(url from '([^/]+)/$') || '/' FROM realm_registry\n                   WHERE url = ${realm_url:sqlstring} AND kind = 'bootstrap')\n     AND $__timeFilter(r.created_at)\n   GROUP BY 1\n),\nmoved AS (\n  SELECT automation_id, SUM(read_bytes + written_bytes) AS bytes\n    FROM automation_file_traffic_days\n   WHERE day >= ($__timeFrom()::timestamptz AT TIME ZONE 'UTC')::date\n     AND day <= ($__timeTo()::timestamptz AT TIME ZONE 'UTC')::date\n   GROUP BY 1\n)\nSELECT CASE WHEN starts_with(listed.automation_id, COALESCE(a.realm, c.realm)) THEN substr(listed.automation_id, length(COALESCE(a.realm, c.realm)) + 1) ELSE listed.automation_id END AS automation,\n       listed.automation_id,\n       a.payer,\n       COALESCE(a.state, 'switched off') AS state,\n       COALESCE(ran.runs, 0) AS runs,\n       COALESCE(ran.errors, 0) AS errors,\n       COALESCE(c.credits, 0) AS credits,\n       COALESCE(moved.bytes, 0) AS file_traffic,\n       a.pause_reason,\n       a.next_run,\n       a.last_finished_at,\n       a.last_result,\n       a.switched_on_at\n  FROM listed\n  LEFT JOIN automations a USING (automation_id)\n  LEFT JOIN charged c USING (automation_id)\n  LEFT JOIN ran USING (automation_id)\n  LEFT JOIN moved USING (automation_id)\n ORDER BY (a.automation_id IS NOT NULL) DESC, credits DESC, automation\n LIMIT 500;",
             "refId": "A"
           }
         ],
@@ -1041,7 +1057,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "The credit ledger entries that name the realm in the time range, by charge kind and payer. Charges counts each charge once, however many credit buckets the charge drew on. Only consumption entries name a realm: run, run indexing, storage and batched AI entries always name the realm, and an AI entry names the realm when the AI request's caller named the realm.",
+        "description": "The credit ledger entries that name the realm in the time range, by charge kind and payer. Charges counts each charge once, however many credit buckets the charge drew on. Only consumption entries name a realm: run, run indexing, storage, file traffic and batched AI entries always name the realm, and an AI entry names the realm when the AI request's caller named the realm.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -1184,7 +1200,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Every charge that names the realm in the time range, newest first, with the payer. Credits charged shows the credits the charge drew from the payer's balance. Credit buckets shows how the charge split across the payer's plan allowance, daily credit and extra credit. The reference columns show what the charge paid for: the run's automation and trigger, the run, the AI batch, or the storage day. Usage priced lists the usage that the charge's pricing version priced: tab-seconds, worker-seconds, GB downloaded, GB-months, and the AI provider's cost and tokens.",
+        "description": "Every charge that names the realm in the time range, newest first, with the payer. Credits charged shows the credits the charge drew from the payer's balance. Credit buckets shows how the charge split across the payer's plan allowance, daily credit and extra credit. The reference columns show what the charge paid for: the run's automation and trigger, the run, the AI batch, or the day of a storage or file traffic charge. Usage priced lists the usage that the charge's pricing version priced: tab-seconds, worker-seconds, GB downloaded, GB-months stored, GB of file traffic read and written, and the AI provider's cost and tokens.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -1659,7 +1675,7 @@
               "id": "last_reindex_status",
               "type": "disabledTextarea",
               "title": "Last reindex",
-              "tooltip": "Most recent from-scratch-index for this realm. Reads from the jobs / job_progress tables (CS-10930).",
+              "tooltip": "Most recent from-scratch-index for this realm. Reads from the jobs / job_progress tables (CS-10930), which keep finished jobs for 30 days.",
               "labelWidth": 28,
               "rows": 2,
               "section": "current",
@@ -1759,7 +1775,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH realm_jobs AS (\n  SELECT j.*\n    FROM jobs j\n   WHERE j.job_type IN ('from-scratch-index','incremental-index')\n     AND COALESCE(j.args->>'realmURL','') = '${realm_url}'\n),\nrealm_pending AS (\n  SELECT COUNT(*) AS n,\n         MIN(j.created_at) AS oldest_created\n    FROM realm_jobs j\n    LEFT JOIN job_reservations jr ON j.id = jr.job_id\n      AND jr.completed_at IS NULL AND jr.locked_until > NOW()\n   WHERE j.status = 'unfulfilled' AND jr.id IS NULL\n),\nrealm_in_flight AS (\n  SELECT COUNT(*) AS n\n    FROM realm_jobs j\n    JOIN job_reservations jr ON j.id = jr.job_id\n      AND jr.completed_at IS NULL AND jr.locked_until > NOW()\n   WHERE j.finished_at IS NULL\n),\nlast_reindex AS (\n  SELECT j.id, j.created_at AS started, j.finished_at AS finished,\n         j.status,\n         COALESCE(jp.files_completed, 0) AS files_completed,\n         COALESCE(jp.total_files, 0) AS total_files\n    FROM realm_jobs j\n    LEFT JOIN job_progress jp ON jp.job_id = j.id\n   WHERE j.job_type = 'from-scratch-index'\n   ORDER BY j.created_at DESC\n   LIMIT 1\n)\nSELECT\n  '${realm_url}' AS realm,\n  COALESCE((SELECT n FROM realm_pending), 0) AS pending,\n  COALESCE((SELECT n FROM realm_in_flight), 0) AS in_flight,\n  CASE\n    WHEN (SELECT oldest_created FROM realm_pending) IS NULL THEN '\u2014'\n    ELSE TO_CHAR(NOW() - (SELECT oldest_created FROM realm_pending), 'HH24:MI:SS')\n      || ' (since ' || TO_CHAR((SELECT oldest_created FROM realm_pending) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC)'\n  END AS oldest_pending_human,\n  COALESCE(\n    (SELECT\n       CASE\n         WHEN finished IS NULL AND started IS NOT NULL THEN\n           'running \u2014 ' || files_completed || '/' || NULLIF(total_files,0) || ' files, started ' || TO_CHAR(started AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC'\n         WHEN finished IS NOT NULL THEN\n           INITCAP(COALESCE(status::text,'finished')) || ' at ' || TO_CHAR(finished AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC'\n         ELSE COALESCE(status::text,'unknown')\n       END\n     FROM last_reindex),\n    'never'\n  ) AS last_reindex_status;",
+            "rawSql": "WITH realm_jobs AS (\n  SELECT j.*\n    FROM jobs j\n   WHERE j.job_type IN ('from-scratch-index','incremental-index')\n     AND COALESCE(j.args->>'realmURL','') = '${realm_url}'\n),\nrealm_pending AS (\n  SELECT COUNT(*) AS n,\n         MIN(j.created_at) AS oldest_created\n    FROM realm_jobs j\n    LEFT JOIN job_reservations jr ON j.id = jr.job_id\n      AND jr.completed_at IS NULL AND jr.locked_until > NOW()\n   WHERE j.status = 'unfulfilled' AND jr.id IS NULL\n),\nrealm_in_flight AS (\n  SELECT COUNT(*) AS n\n    FROM realm_jobs j\n    JOIN job_reservations jr ON j.id = jr.job_id\n      AND jr.completed_at IS NULL AND jr.locked_until > NOW()\n   WHERE j.finished_at IS NULL\n),\nlast_reindex AS (\n  SELECT j.id, j.created_at AS started, j.finished_at AS finished,\n         j.status,\n         COALESCE(jp.files_completed, 0) AS files_completed,\n         COALESCE(jp.total_files, 0) AS total_files\n    FROM realm_jobs j\n    LEFT JOIN job_progress jp ON jp.job_id = j.id\n   WHERE j.job_type = 'from-scratch-index'\n   ORDER BY j.created_at DESC\n   LIMIT 1\n)\nSELECT\n  '${realm_url}' AS realm,\n  COALESCE((SELECT n FROM realm_pending), 0) AS pending,\n  COALESCE((SELECT n FROM realm_in_flight), 0) AS in_flight,\n  CASE\n    WHEN (SELECT oldest_created FROM realm_pending) IS NULL THEN '\u2014'\n    ELSE TO_CHAR(NOW() - (SELECT oldest_created FROM realm_pending), 'HH24:MI:SS')\n      || ' (since ' || TO_CHAR((SELECT oldest_created FROM realm_pending) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC)'\n  END AS oldest_pending_human,\n  COALESCE(\n    (SELECT\n       CASE\n         WHEN finished IS NULL AND started IS NOT NULL THEN\n           'running \u2014 ' || files_completed || '/' || NULLIF(total_files,0) || ' files, started ' || TO_CHAR(started AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC'\n         WHEN finished IS NOT NULL THEN\n           INITCAP(COALESCE(status::text,'finished')) || ' at ' || TO_CHAR(finished AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC'\n         ELSE COALESCE(status::text,'unknown')\n       END\n     FROM last_reindex),\n    'none in the last 30 days'\n  ) AS last_reindex_status;",
             "refId": "A"
           }
         ],

@@ -96,14 +96,9 @@ test.describe('Rollup over a link — target freshness across indexing jobs', ()
         import { CardDef, field, contains, linksToMany, Component } from '@cardstack/base/card-api';
         import NumberField from '@cardstack/base/number';
         import StringField from '@cardstack/base/string';
+        import { bxl, jq } from '@cardstack/bxl';
 
-        function clockTime(minutes: number) {
-          let hour = Math.floor(minutes / 60);
-          let minute = minutes % 60;
-          let suffix = hour >= 12 ? 'PM' : 'AM';
-          let hour12 = hour % 12 === 0 ? 12 : hour % 12;
-          return hour12 + ':' + String(minute).padStart(2, '0') + ' ' + suffix;
-        }
+        export const helper_clockTime = jq\`def helper_clockTime($minutes): (js_floor(js_div($minutes; 60))) as $hour | (js_mod($minutes; 60)) as $minute | (if js_le(12; $hour) then "PM" else "AM" end) as $suffix | (if (js_mod($hour; 12) == 0) then 12 else js_mod($hour; 12) end) as $hour12 | js_add(js_add(js_add(js_add($hour12; ":"); js_pad_start(js_string($minute); 2; "0")); " "); $suffix);\`;
 
         export class LabDayBlock extends CardDef {
           static displayName = 'Lab Day Block';
@@ -111,14 +106,10 @@ test.describe('Rollup over a link — target freshness across indexing jobs', ()
           @field startMinutes = contains(NumberField);
           @field durationMinutes = contains(NumberField);
           @field endMinutes = contains(NumberField, {
-            computeVia: function (this: LabDayBlock) {
-              return (this.startMinutes ?? 0) + (this.durationMinutes ?? 0);
-            },
+            computeVia: bxl(jq\`js_add(if .startMinutes == null then 0 else .startMinutes end; if .durationMinutes == null then 0 else .durationMinutes end)\`),
           });
           @field cardTitle = contains(StringField, {
-            computeVia: function (this: LabDayBlock) {
-              return clockTime(this.startMinutes ?? 0) + ' · ' + (this.activity ?? '');
-            },
+            computeVia: bxl.with({ helper_clockTime })(jq\`js_add(js_add(helper_clockTime(if .startMinutes == null then 0 else .startMinutes end); " · "); if .activity == null then "" else .activity end)\`),
           });
           static isolated = class extends Component<typeof this> {
             <template><span data-test-duration>{{@model.durationMinutes}}</span></template>
@@ -137,28 +128,13 @@ test.describe('Rollup over a link — target freshness across indexing jobs', ()
           @field dayDate = contains(StringField);
           @field blocks = linksToMany(() => LabDayBlock);
           @field blockCount = contains(NumberField, {
-            computeVia: function (this: LabClassroomDay) {
-              return (this.blocks ?? []).length;
-            },
+            computeVia: bxl(jq\`js_length(if .blocks == null then [] else .blocks end)\`),
           });
           @field plannedMinutes = contains(NumberField, {
-            computeVia: function (this: LabClassroomDay) {
-              return (this.blocks ?? []).reduce(
-                (sum, block) => sum + (block?.durationMinutes ?? 0),
-                0,
-              );
-            },
+            computeVia: bxl(jq\`reduce (if .blocks == null then [] else .blocks end)[] as $block (0; . as $sum | js_add($sum; if $block.durationMinutes == null then 0 else $block.durationMinutes end))\`),
           });
           @field dayLine = contains(StringField, {
-            computeVia: function (this: LabClassroomDay) {
-              let blocks = this.blocks ?? [];
-              if (blocks.length === 0) {
-                return 'no blocks';
-              }
-              let firstStart = Math.min(...blocks.map((b) => b?.startMinutes ?? 0));
-              let lastEnd = Math.max(...blocks.map((b) => b?.endMinutes ?? 0));
-              return blocks.length + ' blocks · ' + clockTime(firstStart) + ' – ' + clockTime(lastEnd);
-            },
+            computeVia: bxl.with({ helper_clockTime })(jq\`(if .blocks == null then [] else .blocks end) as $blocks | if (js_length($blocks) == 0) then "no blocks" else (reduce (js_spread([$blocks[] as $b | if $b.startMinutes == null then 0 else $b.startMinutes end]))[] as $item (infinite; js_min(.; $item))) as $firstStart | (reduce (js_spread([$blocks[] as $b_2 | if $b_2.endMinutes == null then 0 else $b_2.endMinutes end]))[] as $item_2 ((-infinite); js_max(.; $item_2))) as $lastEnd | js_add(js_add(js_add(js_add(js_length($blocks); " blocks · "); helper_clockTime($firstStart)); " – "); helper_clockTime($lastEnd)) end\`),
           });
           static isolated = class extends Component<typeof this> {
             <template><span data-test-planned>{{@model.plannedMinutes}}</span></template>
@@ -176,12 +152,7 @@ test.describe('Rollup over a link — target freshness across indexing jobs', ()
           @field roomName = contains(StringField);
           @field blocks = linksToMany(() => LabDayBlock, { searchable: true });
           @field plannedMinutes = contains(NumberField, {
-            computeVia: function (this: LabClassroomDaySearchable) {
-              return (this.blocks ?? []).reduce(
-                (sum, block) => sum + (block?.durationMinutes ?? 0),
-                0,
-              );
-            },
+            computeVia: bxl(jq\`reduce (if .blocks == null then [] else .blocks end)[] as $block (0; . as $sum | js_add($sum; if $block.durationMinutes == null then 0 else $block.durationMinutes end))\`),
           });
           static isolated = class extends Component<typeof this> {
             <template><span data-test-planned>{{@model.plannedMinutes}}</span></template>
@@ -199,12 +170,7 @@ test.describe('Rollup over a link — target freshness across indexing jobs', ()
           @field plannerName = contains(StringField);
           @field days = linksToMany(() => LabClassroomDay);
           @field totalPlannedMinutes = contains(NumberField, {
-            computeVia: function (this: LabDayPlanner) {
-              return (this.days ?? []).reduce(
-                (sum, day) => sum + (day?.plannedMinutes ?? 0),
-                0,
-              );
-            },
+            computeVia: bxl(jq\`reduce (if .days == null then [] else .days end)[] as $day (0; . as $sum | js_add($sum; if $day.plannedMinutes == null then 0 else $day.plannedMinutes end))\`),
           });
           static isolated = class extends Component<typeof this> {
             <template><span data-test-total>{{@model.totalPlannedMinutes}}</span></template>

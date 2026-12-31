@@ -27,6 +27,7 @@ import {
 } from '../index.ts';
 import { CardError, mergeErrorsByGeneration } from '../error.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
+import { recordedContentMetaFor } from '../file-meta.ts';
 import {
   readServedFile,
   type VisitedFileRead,
@@ -34,6 +35,7 @@ import {
 } from './written-file-rereads.ts';
 import type { TextFileRef } from '../stream.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
+import type { LinkedCardReader } from './linked-card-reader.ts';
 import type {
   IndexVisitBatch,
   IndexVisitOutput,
@@ -46,7 +48,11 @@ interface ReadFileForIndexingOptions {
   ignoreMap: Map<string, Ignore>;
   realmPaths: RealmPaths;
   reader: Reader;
-  batch: Batch;
+  // Only for what the realm recorded about the file.
+  batch: Pick<
+    Batch,
+    'ensureFileCreatedAt' | 'getContentMeta' | 'recordedCreatedAt'
+  >;
   jobInfo: JobInfo;
   // Present in an incremental pass: a read that finds no file is then retried
   // through the pass's re-read budget, for as long as the realm's record says
@@ -55,6 +61,10 @@ interface ReadFileForIndexingOptions {
   // Stop at a first read that finds no file, instead of spending the re-read
   // budget now (see IndexVisitDeferredRereads).
   deferRereads?: boolean;
+  // Keep the file's bytes beside its text, for a visit that extracts the file
+  // in this process. Off for a pass that visits in the browser, which reads
+  // several files ahead and has no use for the bytes.
+  keepBytes?: boolean;
   logDebug(message: string): void;
   logInfo(message: string): void;
   logWarn(message: string): void;
@@ -112,6 +122,12 @@ export interface IndexVisitRenderResult extends IndexVisitOutput {
   // Present when the file parsed as a card resource — drives the extra
   // `instance` row.
   parsedCardResource: LooseCardResource | undefined;
+  // The `version` of the producer that made this result, which both of the
+  // visit's rows carry. One value, because one producer makes both halves. A
+  // result that takes its card half and its file half from different producers
+  // needs a version for each, and each half's own `diagnostics`, which hold the
+  // browser's `warmedHostShellGeneration`.
+  indexerVersion: string | null;
 }
 
 interface RouteIndexVisitCallbacks {
@@ -122,6 +138,7 @@ interface RouteIndexVisitCallbacks {
     resource: LooseCardResource;
     renderResult: NonNullable<RenderVisitResponse['card']>;
     diagnostics?: Diagnostics;
+    indexerVersion: string | null;
   }): Promise<void>;
   indexFileWithResults(args: {
     path: LocalPath;
@@ -134,6 +151,7 @@ interface RouteIndexVisitCallbacks {
     extractResult?: RenderVisitResponse['fileExtract'];
     renderResult?: RenderVisitResponse['fileRender'];
     diagnostics?: Diagnostics;
+    indexerVersion: string | null;
   }): Promise<void>;
 }
 
@@ -144,6 +162,8 @@ interface RouteIndexVisitCallbacks {
 export interface IndexVisitFileRead {
   localPath: LocalPath;
   content: string;
+  // The bytes `content` was decoded from, with `keepBytes`.
+  bytes?: Uint8Array;
   lastModified: number | undefined;
   resourceCreatedAt: number;
   isModule: boolean;
@@ -187,6 +207,7 @@ export async function readFileForIndexing({
   jobInfo,
   writtenFileRereads,
   deferRereads,
+  keepBytes,
   logDebug,
   logInfo,
   logWarn,
@@ -235,6 +256,9 @@ export async function readFileForIndexing({
     readSteps.fetchBody = fetchTimings.bodyMs;
     readSteps.fetchMetadata = fetchTimings.metadataMs;
     readSteps.fetches = fetchTimings.requests;
+    if (fetchTimings.diskMs !== undefined) {
+      readSteps.disk = fetchTimings.diskMs;
+    }
   } catch (err) {
     clearTimeout(loopLagTimer);
     throw err;
@@ -301,22 +325,25 @@ export async function readFileForIndexing({
       // are present — `extractAttributes` re-reads the stream unless it has
       // the hash and the size — so a partial lookup buys nothing. Absent
       // values (pre-hashing files, no-op rewrites) fall back to the
-      // prerenderer's own buffered read. Every file gets a file extract, so
-      // every read looks them up.
-      let fileContentHash: string | undefined;
-      let fileContentSize: number | undefined;
+      // prerenderer's own buffered read, and so does a record whose size
+      // isn't the size of the bytes just read: the file was replaced without
+      // the realm writing it, and forwarding the record would index the hash
+      // of the bytes it replaced. Every file gets a file extract, so every
+      // read looks them up.
       let contentMetaStart = Date.now();
-      let { contentHash, contentSize } = await batch.getContentMeta(localPath);
-      if (contentHash !== undefined && contentSize !== undefined) {
-        fileContentHash = contentHash;
-        fileContentSize = contentSize;
-      }
+      let recorded = recordedContentMetaFor(
+        await batch.getContentMeta(localPath),
+        fileRef.size,
+      );
+      let fileContentHash = recorded?.contentHash;
+      let fileContentSize = recorded?.contentSize;
       let endedAt = Date.now();
       readSteps.contentMeta = endedAt - contentMetaStart;
 
       return {
         localPath,
         content,
+        ...(keepBytes ? { bytes: fileRef.bytes } : {}),
         lastModified,
         resourceCreatedAt,
         isModule: hasExecutableExtension(url.href),
@@ -590,7 +617,7 @@ export async function renderFileForIndexing({
     fileExtract: indexResponse.fileExtract,
     fileRender: fileRenderResult,
     pageUnusableError,
-    diagnostics,
+    diagnostics: { ...diagnostics, visitStartedAt: fileRead.startedAt },
   };
 }
 
@@ -605,6 +632,7 @@ export async function produceIndexVisit({
   fileRead,
   claimedAt,
   definitions,
+  links,
   jobInfo,
   priority,
   logWarn,
@@ -615,6 +643,7 @@ export async function produceIndexVisit({
   fileRead: IndexVisitFileRead;
   claimedAt: number;
   definitions: DefinitionLookup;
+  links?: LinkedCardReader;
   jobInfo: JobInfo;
   priority: number;
   logWarn(message: string): void;
@@ -632,6 +661,7 @@ export async function produceIndexVisit({
     fileRead: { ...fileRead, lastModified },
     claimedAt,
     definitions,
+    ...(links ? { links } : {}),
     jobInfo,
     priority,
   });
@@ -642,6 +672,7 @@ export async function produceIndexVisit({
     resourceCreatedAt: fileRead.resourceCreatedAt,
     isModule: fileRead.isModule,
     parsedCardResource: fileRead.parsedCardResource,
+    indexerVersion: producer.version,
   };
 }
 
@@ -665,6 +696,7 @@ export async function routeIndexVisitResult(
     fileRender,
     pageUnusableError,
     diagnostics,
+    indexerVersion,
   } = result;
 
   // Route card result when we parsed a card resource. If the visits
@@ -703,6 +735,7 @@ export async function routeIndexVisitResult(
       resource: parsedCardResource,
       renderResult: cardResult,
       diagnostics,
+      indexerVersion,
     });
   }
 
@@ -742,6 +775,7 @@ export async function routeIndexVisitResult(
     extractResult,
     renderResult: fileRender,
     diagnostics,
+    indexerVersion,
   });
 }
 

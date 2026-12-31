@@ -12,6 +12,7 @@ import {
   waitUntil,
 } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { getPageTitle } from 'ember-page-title/test-support';
 import window from 'ember-window-mock';
@@ -97,7 +98,7 @@ class StubRoutingHostModeService extends StubHostModeService {
       {
         path: '/test/blog',
         redirectTo: 'https://boxel.example/posts',
-        statusCode: 301,
+        statusCode: 302,
       },
     ];
   }
@@ -333,9 +334,7 @@ module('Acceptance | host mode tests', function (hooks) {
       static headerColor = '#355e3b';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static embedded = class Embedded extends Component<typeof this> {
         <template>
@@ -445,9 +444,7 @@ module('Acceptance | host mode tests', function (hooks) {
       static prefersWideFormat = true;
 
       @field cardTitle = contains(StringField, {
-        computeVia: function () {
-          return 'Boxel Whitepaper';
-        },
+        computeVia: bxl(jq`"Boxel Whitepaper"`),
       });
 
       static isolated = class Isolated extends Component<typeof this> {
@@ -549,9 +546,7 @@ module('Acceptance | host mode tests', function (hooks) {
       static displayName = 'Post';
       @field slug = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Post) {
-          return this.slug;
-        },
+        computeVia: bxl(jq`.slug`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -588,6 +583,8 @@ module('Acceptance | host mode tests', function (hooks) {
             >Non-ASCII</a>
             <a data-test-link='by-hand' href='{{this.realm}}by-name/Mango'>By
               hand</a>
+            {{! The app path of the by-hand link's address. }}
+            <a data-test-link='relative' href='/test/by-name/Mango'>Relative</a>
             <a data-test-link='own-url' href='{{this.realm}}Pet/mango'>Own URL</a>
             <a data-test-link='fixed' href='{{this.realm}}terms'>Fixed</a>
             <a
@@ -1005,7 +1002,12 @@ module('Acceptance | host mode tests', function (hooks) {
       .dom(`[data-test-host-mode-card="${testHostModeRealmURL}index"]`)
       .exists();
     assert.strictEqual(getPageTitle(), 'Test Workspace B');
-    assert.dom('[data-test-host-mode-content]').hasClass('is-wide');
+    assert
+      .dom('[data-test-host-mode-primary-card]')
+      .hasStyle(
+        { 'border-radius': '0px' },
+        'the card is drawn full width, with no rounded corners',
+      );
 
     await percySnapshot(assert);
   });
@@ -1193,6 +1195,45 @@ module('Acceptance | host mode tests', function (hooks) {
     assert.dom('[data-test-host-loading]').doesNotExist();
 
     store.get = originalGet;
+  });
+
+  test('visiting a card the realm refuses the visitor shows not found rather than an error', async function (assert) {
+    // A realm with a policy answers a visitor's read of a card it refuses,
+    // or of one that isn't there, with 401.
+    let refusedCardURL = `${testHostModeRealmURL}Pet/private`;
+    let refuse = async (request: Request) =>
+      request.method === 'GET' &&
+      request.url.replace(/\.json$/, '') === refusedCardURL
+        ? new Response(
+            JSON.stringify({
+              errors: [
+                {
+                  status: 401,
+                  code: 'actor-required',
+                  title: 'Authentication required',
+                },
+              ],
+            }),
+            {
+              status: 401,
+              headers: { 'content-type': 'application/vnd.api+json' },
+            },
+          )
+        : null;
+    let { virtualNetwork } = getService('network');
+    virtualNetwork.mount(refuse, { prepend: true });
+    try {
+      await visit('/test/Pet/private');
+
+      await waitFor('[data-test-host-mode-404]');
+      assert
+        .dom('[data-test-host-mode-404]')
+        .containsText('This page could not be found.');
+      assert.dom('[data-test-card-error]').doesNotExist();
+      assert.strictEqual(getPageTitle(), `Card not found: ${refusedCardURL}`);
+    } finally {
+      virtualNetwork.unmount(refuse);
+    }
   });
 
   test('visiting a card whose dependency is missing surfaces the error rather than a 404', async function (assert) {
@@ -1858,6 +1899,13 @@ module('Acceptance | host mode tests', function (hooks) {
       await visit('/test/Whitepaper/index.json');
       await waitFor('[data-test-whitepaper]');
 
+      assert.false(
+        fakeContainer.isConnected,
+        'the stored page is gone once the app has drawn the page',
+      );
+      assert
+        .dom('[data-boxel-drawing-behind-stored-page]')
+        .doesNotExist("the app's draw of the page shows");
       assert.dom('[data-host-mode-card-scroll-container]').exists();
       let cardContainer = document.querySelector(
         '[data-host-mode-card-scroll-container]',
@@ -1872,6 +1920,80 @@ module('Acceptance | host mode tests', function (hooks) {
       start.remove();
       end.remove();
       fakeContainer.remove();
+    }
+  });
+
+  test('the stored page stays until the page has loaded, and goes when the visitor leaves', async function (assert) {
+    let start = document.createElement('div');
+    start.id = 'boxel-isolated-start';
+    let end = document.createElement('div');
+    end.id = 'boxel-isolated-end';
+    let storedPage = document.createElement('div');
+    storedPage.innerHTML = '<button data-test-stored-button>Stored</button>';
+    document.body.append(start, storedPage, end);
+
+    // A fetch the page is still waiting on, such as a card's own request.
+    let heldURL = `${testHostModeRealmURL}held-request`;
+    let release = new Deferred<void>();
+    let holdRequest = async (request: Request) => {
+      if (request.url !== heldURL) {
+        return null;
+      }
+      await release.promise;
+      return new Response('{}');
+    };
+    let network = getService('network');
+    network.virtualNetwork.mount(holdRequest, { prepend: true });
+
+    try {
+      // Through the loader, as a card's own `import.meta.loader.fetch` goes.
+      let held = getService('loader-service').loader.fetch(heldURL);
+      (
+        document.querySelector('[data-test-stored-button]') as HTMLElement
+      ).focus();
+      let visiting = visit('/test/Whitepaper/index.json');
+      await waitUntil(() =>
+        document.querySelector(
+          '[data-boxel-drawing-behind-stored-page] [data-test-whitepaper]',
+        ),
+      );
+      assert.true(
+        storedPage.isConnected,
+        'the stored page shows while a fetch the page made is unanswered',
+      );
+      let drawing = document.querySelector(
+        '[data-boxel-drawing-behind-stored-page]',
+      ) as HTMLElement;
+      assert.strictEqual(
+        getComputedStyle(drawing).position,
+        'absolute',
+        "the app's hidden draw takes no room in the stored page's flow",
+      );
+      assert.true(drawing.inert, "the app's hidden draw takes no input");
+
+      // The visitor goes to another page while the wait goes on.
+      let leaving = getService('router').transitionTo('/test/Pet/mango.json');
+      assert.false(
+        storedPage.isConnected,
+        'the stored page goes as soon as the visitor leaves',
+      );
+      assert
+        .dom('[data-boxel-drawing-behind-stored-page]')
+        .doesNotExist("the app's draw shows");
+      assert
+        .dom('[data-host-mode-primary-card]')
+        .isFocused('focus on the stored page moves to the page');
+
+      release.fulfill();
+      await held;
+      await leaving;
+      await visiting;
+      assert.dom('[data-test-pet-isolated="Mango"]').exists();
+    } finally {
+      network.virtualNetwork.unmount(holdRequest);
+      start.remove();
+      end.remove();
+      storedPage.remove();
     }
   });
 
@@ -2536,6 +2658,25 @@ module('Acceptance | host mode tests', function (hooks) {
         assert.strictEqual(currentURL(), '/test/by-name/Mango');
         assert.strictEqual(searches(), 1, 'the route searched once');
         assert.deepEqual(leftToBrowser, []);
+      });
+
+      test('a page that simulates host mode takes a link on its own origin as a link to the site', async function (assert) {
+        // Host submode's preview serves the site on the app's origin with
+        // `?hostModeOrigin=`, so a link the page resolves against itself
+        // lands on the app's origin.
+        Object.defineProperty(
+          getService('host-mode-service'),
+          'simulatingHostMode',
+          {
+            get: () => true,
+          },
+        );
+
+        await click(link('relative'));
+
+        assert.dom(mango).exists();
+        assert.deepEqual(leftToBrowser, [], 'the app took the click');
+        assert.strictEqual(window.location.href, pageURL, 'no page load');
       });
 
       test("a link written by hand to a routed link's address opens the same card", async function (assert) {

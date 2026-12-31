@@ -1,0 +1,11 @@
+#!/bin/sh
+#MISE description="Convert a local realm's computed fields from JavaScript to BXL, or report what would change"
+#MISE dir="packages/realm-server"
+# Usage:
+#   mise run codemod:bxl -- <directory or local realm URL> [--write] [--map <realm>=<directory>]... [--allow-dirty] [--profile <id>] [--json]
+#
+# It writes nothing without `--write`. A directory needs no running stack. A URL
+# is read and written through the realm's API, with the Boxel CLI's profile.
+# The `bxl-codemod` skill explains the options and the report.
+
+NODE_NO_WARNINGS=1 exec node scripts/codemod-bxl.ts "$@"
