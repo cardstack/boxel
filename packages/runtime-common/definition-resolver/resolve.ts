@@ -1,7 +1,13 @@
 import type { CodeRef } from '../code-ref.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import { internFieldDefinitions } from '../intern-field-definitions.ts';
-import type { FieldIR, JsonLike, ModuleIR, Ref } from '../module-ir/types.ts';
+import type {
+  FieldIR,
+  JsonLike,
+  ModuleIR,
+  Ref,
+  Span,
+} from '../module-ir/types.ts';
 import type { Query } from '../query.ts';
 import { rri } from '../realm-identifiers.ts';
 import { isSerializerName, type SerializerName } from '../serializers/names.ts';
@@ -486,8 +492,8 @@ class DefinitionResolver {
   // The type's `@operation` declarations, an ancestor's included, lowered
   // against this definition's own fields. One that can't be read is left out,
   // for a reason the marker in its place gives, or that is added here when
-  // only following its imports shows it, as it does that a class changes one it
-  // inherits.
+  // only following its imports shows it, as it does that a module changes one
+  // declared in another.
   async #operationsOf(
     shape: Shape,
     reasons: ReasonList,
@@ -517,19 +523,12 @@ class DefinitionResolver {
         }
       }
     }
-    for (let [i, { ir, cls }] of shape.lineage.classes.entries()) {
-      for (let { name, span } of cls.inheritedChanges ?? []) {
-        for (let [operation, declaredAt] of declaredBy) {
-          if (declaredAt > i && (name ?? operation) === operation) {
-            delete declarations[operation];
-            reasons.add(ir, {
-              code: 'operation-form',
-              at: i === 0 ? undefined : shape.refs[i],
-              span,
-            });
-          }
-        }
-      }
+    for (let { name, at, ir, span } of await this.#inheritedChanges(
+      shape,
+      declaredBy,
+    )) {
+      delete declarations[name];
+      reasons.add(ir, { code: 'operation-form', at, span });
     }
     if (Object.keys(declarations).length === 0) {
       return undefined;
@@ -540,6 +539,47 @@ class DefinitionResolver {
       identifyCard: (def) => classes.get(def),
     });
     return operations;
+  }
+
+  // The changes that the modules of a type's lineage make to the operations it
+  // has from another module. The browser runs those modules before it reads the
+  // type, and every class that inherits an operation has the same object, so a
+  // change made through one of them reaches them all.
+  async #inheritedChanges(
+    { lineage, refs }: Shape,
+    declaredBy: Map<string, number>,
+  ) {
+    let found: { name: string; at?: CodeRef; ir: ModuleIR; span: Span }[] = [];
+    let seen = new Set<ModuleIR>();
+    for (let [i, { ir }] of lineage.classes.entries()) {
+      if (seen.has(ir)) {
+        continue;
+      }
+      seen.add(ir);
+      for (let change of ir.inheritedChanges ?? []) {
+        let names = [...declaredBy.keys()].filter(
+          (name) => (change.name ?? name) === name,
+        );
+        if (names.length === 0) {
+          continue;
+        }
+        let target = await this.#graph.resolve(change.through, ir);
+        if (target.kind !== 'class') {
+          continue;
+        }
+        let { classes } = await this.#graph.lineage(target);
+        for (let name of names) {
+          let changed = classes.find(({ cls }) =>
+            cls.operations.some((o) => o.name === name),
+          );
+          if (changed?.cls === lineage.classes[declaredBy.get(name)!].cls) {
+            let at = i === 0 ? undefined : refs[i];
+            found.push({ name, at, ir, span: change.span });
+          }
+        }
+      }
+    }
+    return found;
   }
 
   // A declaration as lowering reads it at run time, with a function standing

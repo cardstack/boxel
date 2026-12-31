@@ -1,8 +1,16 @@
 import type { NodePath } from '@babel/traverse';
 import type * as t from '@babel/types';
 
+import { namesRealmModule } from '../realm-prefixes.ts';
 import { keyName, stringValue, unwrap } from './syntax.ts';
-import type { ClassIR, JsonLike, OperationIR, Unread } from './types.ts';
+import type {
+  ClassIR,
+  JsonLike,
+  ModuleIR,
+  OperationIR,
+  Ref,
+  Unread,
+} from './types.ts';
 
 // Finds the code that changes an `@operation` declaration outside the
 // declaration itself, such as `static { this.rename.nonGrantable = true; }`, or
@@ -13,8 +21,8 @@ import type { ClassIR, JsonLike, OperationIR, Unread } from './types.ts';
 // The browser keeps the object the declaration made, so only a change inside
 // that object counts: `Pet.rename = { … }` leaves the operation as declared.
 //
-// Followed are the class's name, `this` and `super` in its static members, and
-// any variable set to the class, the operation or a part of it. Not followed
+// Followed are the class's name, declared here or imported, `this` and `super`
+// in its static members, and any variable set to the class, the operation or a part of it. Not followed
 // are one put in an array or an object, or handed to a function: cards pass an
 // operation to a function to derive another from it.
 
@@ -46,11 +54,11 @@ const ARRAY_CHANGERS = new Set([
 // Told of each change to an operation this module declares.
 type ReportDeclared = (operation: OperationIR, change: t.Node) => void;
 
-// Told of each change, made through `cls`, to a static that no class in this
-// module declares as an operation. The class it is inherited from, in another
-// module, may. `name` is undefined when the parser can't read it.
+// Told of each change to a static of the class `through` names, in another
+// module, which may be an operation there. `name` is undefined when the parser
+// can't read it.
 type ReportInherited = (
-  cls: ClassIR,
+  through: Ref,
   name: string | undefined,
   change: t.Node,
 ) => void;
@@ -58,52 +66,75 @@ type ReportInherited = (
 // One node can change several operations, as `Pet[name].label = ''` may.
 export function findOperationChanges(
   program: NodePath<t.Program>,
-  classes: ClassIR[],
+  { classes, imports }: Pick<ModuleIR, 'classes' | 'imports'>,
   declared: ReportDeclared,
   inherited: ReportInherited,
 ) {
+  if (classes.length === 0) {
+    return;
+  }
   let byName = new Map(classes.map((cls) => [cls.local, cls]));
   let bodies = classBodies(program);
+  // The first change to an operation is enough to reject it.
+  let change = (operation: OperationIR, node: t.Node) => {
+    if (!isUnread(operation.declaration)) {
+      declared(operation, node);
+    }
+  };
 
-  // The operations a static of `cls` may be, or of its parent for `super`.
+  // What a static of `cls` is, or of its parent for `super`, if it may be an
+  // operation.
   let staticOf = (
     cls: ClassIR,
     ofParent: boolean,
     name: string | undefined,
   ): Held[] => {
-    let found: Held[] = [];
+    let chain: ClassIR[] = [];
+    let through: Ref | undefined;
     let at: ClassIR | undefined = cls;
     // A class can't have more ancestors than the module has classes, unless
     // they extend each other.
     for (let i = 0; at && i <= classes.length; i++) {
-      for (let operation of i === 0 && ofParent ? [] : at.operations) {
-        if (name !== undefined && operation.name !== name) {
-          continue;
+      if (i > 0 || !ofParent) {
+        let operation = at.operations.find((o) => o.name === name);
+        if (operation) {
+          let { declaration } = operation;
+          return isUnread(declaration)
+            ? []
+            : [
+                {
+                  owner: operation,
+                  value: declaration,
+                  changed: (node) => change(operation, node),
+                },
+              ];
         }
-        if (!isUnread(operation.declaration)) {
-          found.push({
-            owner: operation,
-            value: operation.declaration,
-            // The first change to an operation is enough to reject it.
-            changed: (node) =>
-              isUnread(operation.declaration) || declared(operation, node),
-          });
-        }
-        if (name !== undefined) {
-          return found;
-        }
+        chain.push(at);
       }
       let next: ClassIR['extends'] = at.extends;
       if (next.kind === 'import' || next.kind === 'namespace') {
-        found.push({
-          owner: name ?? UNKNOWN,
-          value: UNKNOWN,
-          changed: (node) => inherited(cls, name, node),
-        });
+        through = next;
       }
       at = next.kind === 'local' ? byName.get(next.name) : undefined;
     }
-    return found;
+    // One value stands for every operation a name the parser can't read may be,
+    // so that many such uses of a class with many operations stay cheap.
+    return [
+      {
+        owner: name ?? UNKNOWN,
+        value: UNKNOWN,
+        changed: (node) => {
+          if (name === undefined) {
+            for (let { operations } of chain) {
+              operations.forEach((operation) => change(operation, node));
+            }
+          }
+          if (through) {
+            inherited(through, name, node);
+          }
+        },
+      },
+    ];
   };
 
   for (let cls of classes) {
@@ -122,6 +153,38 @@ export function findOperationChanges(
         held: held(path.isSuper()),
       })),
     ]);
+  }
+
+  for (let { local, specifier, imported } of imports) {
+    if (!namesRealmModule(specifier)) {
+      continue;
+    }
+    let importedClass = (through: Ref, owner: string): Held => ({
+      owner,
+      staticOf: (name) => [
+        {
+          owner: `${owner}.${name ?? '*'}`,
+          value: UNKNOWN,
+          changed: (node) => inherited(through, name, node),
+        },
+      ],
+    });
+    let held: Held =
+      imported === '*'
+        ? {
+            owner: local,
+            staticOf: (member) =>
+              member === undefined
+                ? []
+                : [
+                    importedClass(
+                      { kind: 'namespace', specifier, member },
+                      `${local}.${member}`,
+                    ),
+                  ],
+          }
+        : importedClass({ kind: 'import', specifier, imported }, local);
+    follow(referencesTo(program, local).map((path) => ({ path, held })));
   }
 }
 

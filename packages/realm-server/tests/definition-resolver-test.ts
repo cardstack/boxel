@@ -2258,20 +2258,31 @@ ${change};
       }
     });
 
-    test('rejects a class that changes an operation it inherits from another module', async function (assert) {
-      let change = 'this.rename.nonGrantable = true';
-      let source = `
+    test('rejects what has an operation of another module that its own module changes', async function (assert) {
+      let header = `
 import { operation } from '@cardstack/base/operations';
-import { Pet } from './pet';
-export class Dog extends Pet { static { ${change}; } }
+import { Pet, Puma } from './pet';`;
+      let throughThis = 'this.rename.nonGrantable = true';
+      let byName = 'Object.assign(Pet.rename, { nonGrantable: true })';
+      let files = {
+        'a.gts': `${header}
+export class Dog extends Pet { static { ${throughThis}; } }
 export class Puppy extends Dog {}
+export class Sibling extends Pet {}
 export class Hound extends Dog {
   @operation static rename = { base: 'transform', set: { name: 'z' } };
 }
+export class Cougar extends Puma {}
+`,
+        'b.gts': `${header}
 export class Cat extends Pet { static { this.cache.size = 1; } }
-`;
-      let files = {
-        'a.gts': source,
+${byName};
+`,
+        'c.gts': `
+import { Cat } from './b';
+export class Kitten extends Cat {}`,
+        'd.gts': `${header}
+export class Fish extends Pet { static { this.cache.size = 1; } }`,
         'pet.gts': `
 ${CARD_API}
 import { operation } from '@cardstack/base/operations';
@@ -2279,26 +2290,42 @@ export class Pet extends CardDef {
   @field name = contains(StringField);
   static cache = {};
   @operation static rename = { base: 'transform', set: { name: 'x' } };
+}
+export class Puma extends Pet {
+  @operation static rename = { base: 'transform', set: { name: 'p' } };
 }`,
       };
       let found: Record<string, unknown> = {};
-      for (let name of ['Dog', 'Puppy', 'Hound', 'Cat']) {
-        found[name] = reasonsOf(await resolveOne(files, 'a.gts', name)).map(
-          (r) => [r.code, r.at, textAt(source, r)],
+      for (let [file, name] of [
+        ['a.gts', 'Dog'],
+        ['a.gts', 'Puppy'],
+        ['a.gts', 'Sibling'],
+        ['a.gts', 'Hound'],
+        ['a.gts', 'Cougar'],
+        ['b.gts', 'Cat'],
+        ['c.gts', 'Kitten'],
+        ['d.gts', 'Fish'],
+        ['pet.gts', 'Pet'],
+      ] as const) {
+        let holder = name === 'Kitten' ? 'b.gts' : file;
+        found[name] = reasonsOf(await resolveOne(files, file, name)).map(
+          (r) => [r.code, r.at, textAt(files[holder], r)],
         );
       }
       assert.deepEqual(found, {
-        Dog: [['operation-form', undefined, change]],
-        Puppy: [
-          ['operation-form', { module: `${REALM}a`, name: 'Dog' }, change],
-        ],
+        Dog: [['operation-form', undefined, throughThis]],
+        Puppy: [['operation-form', undefined, throughThis]],
+        // It has the same object as Dog.
+        Sibling: [['operation-form', undefined, throughThis]],
         Hound: [],
-        Cat: [],
+        Cougar: [],
+        Cat: [['operation-form', undefined, byName]],
+        Kitten: [
+          ['operation-form', { module: `${REALM}b`, name: 'Cat' }, byName],
+        ],
+        Fish: [],
+        Pet: [],
       });
-      assert.deepEqual(
-        reasonsOf(await resolveOne(files, 'pet.gts', 'Pet')),
-        [],
-      );
     });
 
     test('blames the class whose operation is changed, not the one that holds the code', async function (assert) {

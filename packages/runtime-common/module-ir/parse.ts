@@ -161,6 +161,13 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
     built: reader.built,
     factories: reader.factories,
     icons: reader.icons,
+    ...(reader.inheritedChanges.length > 0
+      ? {
+          inheritedChanges: reader.inheritedChanges.sort(
+            (a, b) => a.span.start - b.span.start,
+          ),
+        }
+      : {}),
     unread: reader.unread.sort(
       (a, b) => a.span.start - b.span.start || a.span.end - b.span.end,
     ),
@@ -323,7 +330,9 @@ class ModuleReader {
   built: ModuleIR['built'] = [];
   factories: string[] = [];
   icons: Record<string, string> = {};
+  inheritedChanges: NonNullable<ModuleIR['inheritedChanges']> = [];
   unread: Unread[] = [];
+  #operationMarkers = new Map<t.Node, Unread>();
   #topLevel: Set<string>;
   #importsByLocal = new Map<string, ImportBinding>();
   // Local name → the name its own declaration exports it under.
@@ -420,22 +429,15 @@ class ModuleReader {
     );
     this.#readHelpers();
     this.#liftIcons(programPath);
-    // One node that changes several operations gets one marker, held in each.
-    let changes = new Map<t.Node, Unread>();
     findOperationChanges(
       programPath,
-      this.classes,
+      this,
       (operation, change) => {
-        let marker = changes.get(change);
-        if (!marker) {
-          marker = this.#marker('operation-form', change);
-          changes.set(change, marker);
-        }
-        operation.declaration = marker;
+        operation.declaration = this.#marker('operation-form', change);
       },
-      (cls, name, change) => {
-        cls.inheritedChanges ??= [];
-        cls.inheritedChanges.push({
+      (through, name, change) => {
+        this.inheritedChanges.push({
+          through,
           ...(name !== undefined ? { name } : {}),
           span: spanOf(change),
         });
@@ -1001,9 +1003,18 @@ class ModuleReader {
     return undefined;
   }
 
+  // Code that changes several operations, or a constant several use, gets one
+  // marker, held in each.
   #marker(reason: UnreadReason, node: t.Node): Unread {
+    let known = this.#operationMarkers.get(node);
+    if (known && reason === 'operation-form') {
+      return known;
+    }
     let marker: Unread = { kind: 'unread', reason, span: spanOf(node) };
     this.unread.push(marker);
+    if (reason === 'operation-form') {
+      this.#operationMarkers.set(node, marker);
+    }
     return marker;
   }
 }

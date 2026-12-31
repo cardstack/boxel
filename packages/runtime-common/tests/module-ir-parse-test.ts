@@ -2454,32 +2454,59 @@ a${count - 1}.nonGrantable = true;
       );
     },
 
-  'records a change to a static that may be inherited from another module':
-    async (assert) => {
-      let source = `import { Pet } from './pet';
+  'records a change to a static of a class in another module': async (
+    assert,
+  ) => {
+    let source = `import { Pet } from './pet';
+import * as ns from './other';
+import { track } from 'tracker';
 export class Dog extends Pet {
   static { this.rename.nonGrantable = true; }
   static { super.close.label = 'x'; }
   static label = this.rename.label;
 }
 Dog[name].label = 'y';
+Object.assign(Pet.archive, {});
+ns.Toy.sell.label = 'z';
+track.state.on = true;
 `;
-      let ir = await parseModuleIR('https://realm/dog.gts', source);
-      assert.deepEqual(ir.unread, []);
-      assert.deepEqual(
-        new Map(
-          ir.classes[0].inheritedChanges!.map(({ name, span }) => [
-            name,
-            source.slice(span.start, span.end),
-          ]),
-        ),
-        new Map([
-          ['rename', 'this.rename.nonGrantable = true'],
-          ['close', "super.close.label = 'x'"],
-          [undefined, "Dog[name].label = 'y'"],
-        ]),
-      );
-    },
+    let ir = await parseModuleIR('https://realm/dog.gts', source);
+    assert.deepEqual(ir.unread, []);
+    let pet = { kind: 'import', specifier: './pet', imported: 'Pet' };
+    let toy = { kind: 'namespace', specifier: './other', member: 'Toy' };
+    assert.deepEqual(
+      ir.inheritedChanges!.map(({ through, name, span }) => [
+        through,
+        name,
+        source.slice(span.start, span.end),
+      ]),
+      [
+        [pet, 'rename', 'this.rename.nonGrantable = true'],
+        [pet, 'close', "super.close.label = 'x'"],
+        [pet, undefined, "Dog[name].label = 'y'"],
+        [pet, 'archive', 'Object.assign(Pet.archive, {})'],
+        [toy, 'sell', "ns.Toy.sell.label = 'z'"],
+      ] as any,
+    );
+  },
+
+  'marks code that changes a constant two classes use once': async (assert) => {
+    let change = "SET.a = 'y'";
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+import { operation } from '@cardstack/base/operations';
+const SET = { a: 'x' };
+export class A extends CardDef { @operation static go = { base: 'transform', set: SET }; }
+export class B extends CardDef { @operation static go = { base: 'transform', set: SET }; }
+${change};
+`;
+    let ir = await parseModuleIR('https://realm/a.gts', source);
+    let marker = unread('operation-form', at(source, change));
+    assert.deepEqual(ir.unread, [marker]);
+    assert.deepEqual(
+      ir.classes.map(({ operations }) => operations[0].declaration),
+      [marker, marker],
+    );
+  },
 
   'reads primitives, serializer names and serialization overrides': async (
     assert,

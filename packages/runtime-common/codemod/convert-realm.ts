@@ -260,8 +260,8 @@ export async function convertRealm({
       if (own.has(cause.module)) {
         comment(cause.module, code, cause.span);
       }
-      let place = placeOf(current.ir, span);
-      if (!place) {
+      let places = placesOf(current.ir, span);
+      if (places.length === 0) {
         if (
           !outsideDefinitions.some((o) => o.module === url && o.code === code)
         ) {
@@ -269,12 +269,13 @@ export async function convertRealm({
         }
         continue;
       }
-      let { definition, field } = place;
-      let { reasons } =
-        field === undefined
-          ? definitions.at(url, definition)
-          : definitions.field(url, definition, field);
-      addReason(reasons, code, cause.module, url);
+      for (let { definition, field } of places) {
+        let { reasons } =
+          field === undefined
+            ? definitions.at(url, definition)
+            : definitions.field(url, definition, field);
+        addReason(reasons, code, cause.module, url);
+      }
     }
   }
   // A module with no reasons has no comments either: an earlier run's went when
@@ -471,21 +472,23 @@ function addReason(
   }
 }
 
-// The definition a span is in, and its field. An `enumField(…)` written as a
-// field's type has a class of its own in the IR, inside that field.
-function placeOf(
+// The definitions a span is about, each with the field the span is in. An
+// `enumField(…)` written as a field's type has a class of its own in the IR,
+// inside that field, which isn't counted. Only code that changes a constant or
+// several operations is about more than one.
+function placesOf(
   ir: ModuleIR,
   span: Span,
-): { definition: string; field?: string } | undefined {
-  let [outermost] = classesWith(ir, { span }).sort(
-    (a, b) => a.span.start - b.span.start || b.span.end - a.span.end,
-  );
-  return (
-    outermost && {
-      definition: outermost.local,
-      field: outermost.fields.find((field) => contains(field.span, span))?.name,
-    }
-  );
+): { definition: string; field?: string }[] {
+  let classes = classesWith(ir, { span });
+  return classes
+    .filter(
+      (cls) => !classes.some((c) => c !== cls && contains(c.span, cls.span)),
+    )
+    .map((cls) => ({
+      definition: cls.local,
+      field: cls.fields.find((field) => contains(field.span, span))?.name,
+    }));
 }
 
 interface FoundDefinition {

@@ -34,6 +34,12 @@ export interface ModuleIR {
   // Local name → lifted SVG markup, for each template-literal icon a class in
   // the module names or the module exports.
   icons: Record<string, string>;
+  // Code that changes a static of a class in another module, by the class's name
+  // or through one here that extends it, as `static { this.rename.nonGrantable =
+  // true; }` does. Only the resolver, which reads that class, can tell whether
+  // the static is an operation, so there is no marker. `name` is absent when the
+  // parser can't read it, and the list when it is empty.
+  inheritedChanges?: { through: Ref; name?: string; span: Span }[];
   // Every marker, in source order, including those also referenced in place.
   unread: Unread[];
   // Present only when the module doesn't parse at all, or is past a limit of the
@@ -111,12 +117,6 @@ export interface ClassIR {
   serializerName?: string | Unread;
   overrides: ('serialize' | 'deserialize' | 'queryableValue' | 'formatQuery')[];
   span: Span;
-  // Code that changes a static the class may inherit from another module, as
-  // `static { this.rename.nonGrantable = true; }` does. Only the resolver, which
-  // reads the parent, can tell whether it is an operation, so there is no
-  // marker. `name` is absent when the parser can't read it, and the whole list
-  // when it is empty.
-  inheritedChanges?: { name?: string; span: Span }[];
 }
 
 export interface FieldIR {
