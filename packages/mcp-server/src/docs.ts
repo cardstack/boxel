@@ -317,10 +317,12 @@ function unquote(value: string): string {
 // and anything else is read as a path from the top of the release, with `.`
 // and `..` resolved, so a link a skill makes relative to itself
 // (`catalog-reuse/../boxel/SKILL.md`) works too. A `..` left at the start
-// climbs above the top of the release, which only a link written from inside
+// climbs above the top of the release, which only a link copied from inside
 // a skill's folder does, so it is dropped: another skill's link
-// `../boxel/SKILL.md` reads `boxel/SKILL.md`. A folder's path gives its
-// `README.md`, or its `SKILL.md`.
+// `../boxel/SKILL.md` reads `boxel/SKILL.md`. A link that stays within its
+// own skill, such as `../SKILL.md` from `references/`, then names a top-level
+// path, which is refused unless a skill or top file happens to sit there.
+// A folder's path gives its `README.md`, or its `SKILL.md`.
 export function topicPath(docs: Docs, topic: string): string | undefined {
   let name = topic.trim().replace(/^\/+|\/+$/g, '');
   if (hasSkill(docs, name)) {

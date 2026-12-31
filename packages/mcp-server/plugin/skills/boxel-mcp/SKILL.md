@@ -80,6 +80,6 @@ Writing takes a tool that writes. When the connector's tool list has none, this 
 
 ## Reading the skills here
 
-- A skill's links are relative to its own folder: for a link to `references/design-playbook.md` in skill `boxel`, pass topic `boxel/references/design-playbook.md`. A link to another skill, such as `../catalog-reuse/SKILL.md`, works as written.
+- A link is relative to the folder of the file that holds it. A link to another skill, such as `../catalog-reuse/SKILL.md`, works as written. A link within the same skill needs the skill's path: for `references/design-playbook.md` in skill `boxel`, pass topic `boxel/references/design-playbook.md`, and for `../SKILL.md` in `boxel-design/references/`, pass `boxel-design/SKILL.md`.
 - A long topic comes in pages: the result says `page` and `pages`, and `next` says how to read the rest.
 - Search with `query` when you don't know which skill covers something, then read the topic a passage names.

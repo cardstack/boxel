@@ -173,7 +173,7 @@ test('without the Boxel skills, serves only its own skill and says so', async ()
   );
 });
 
-test('with a topic, returns its text: a skill, a file it links to, the glossary', async () => {
+test('with a topic, returns its text: a skill, a file it links to, another skill as a skill links to it, the glossary', async () => {
   let docs = docsFor();
   let { value } = await call(docs, { topic: 'catalog-reuse' });
   assert.equal(value.topic, 'catalog-reuse');
@@ -210,7 +210,7 @@ test('with a topic, returns its text: a skill, a file it links to, the glossary'
   assert.match(index.text, /Boxel Skills Index/);
 });
 
-test('refuses a topic it does not serve: unknown, app-only or binary', async () => {
+test('refuses a topic it does not serve: unknown, app-only, binary or naming no file', async () => {
   let docs = docsFor();
   for (let topic of [
     'no-such-skill',
