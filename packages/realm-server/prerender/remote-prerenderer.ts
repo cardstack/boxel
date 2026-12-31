@@ -1,6 +1,7 @@
 import {
   type Prerenderer,
   type AffinityType,
+  type DefinitionIconRenderResponse,
   type ModuleRenderResponse,
   type PrerenderVisitArgs,
   type RenderVisitResponse,
@@ -306,6 +307,31 @@ export function createRemotePrerenderer(
           affinityValue: realm,
           realm,
           url,
+          auth,
+          renderOptions: renderOptions ?? {},
+          ...(separateTab ? { separateTab } : {}),
+          ...(priority !== undefined ? { priority } : {}),
+        },
+      );
+    },
+    async prerenderDefinitionIcon({
+      realm,
+      url,
+      name,
+      auth,
+      renderOptions,
+      separateTab,
+      priority,
+    }) {
+      return await requestWithRetry<DefinitionIconRenderResponse>(
+        'prerender-definition-icon',
+        'prerender-definition-icon-request',
+        {
+          affinityType: 'realm',
+          affinityValue: realm,
+          realm,
+          url,
+          name,
           auth,
           renderOptions: renderOptions ?? {},
           ...(separateTab ? { separateTab } : {}),

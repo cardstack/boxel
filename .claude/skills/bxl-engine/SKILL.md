@@ -802,10 +802,10 @@ indexing path.
 
 `src/bxl/bridge/card-input-native.ts` holds the builtins that read what a
 JavaScript `computeVia` reached for outside the card's fields:
-`cardDisplayName/0`, `cardMeta/0` and `/1`, `realmName/0`, `resolveURL/1` and
+`cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and
 `/2`, `formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
 `card-input` library, which `DEFAULT_BUILTIN_LIBRARIES` includes, so every
-computed field resolves them. Eight rules hold them together:
+computed field resolves them. Seven rules hold them together:
 
 - **They read the raw card, not the lazy view.** A card reaches a builtin as
   the facade `materializeCardInput` built, which has no class and no
@@ -816,7 +816,7 @@ computed field resolves them. Eight rules hold them together:
   answers `null` on every live card while plain-JSON tests stay green.
 - **Two card shapes answer them.** A card-api instance carries its type as
   its class. A stand-in from `createLinkedEvaluationPass` has no class, so the
-  pass stamps `CARD_DISPLAY_NAME`, `CARD_META` and `CARD_REALM_INFO` on it, and a compound value
+  pass stamps `CARD_DISPLAY_NAME` and `CARD_META` on it, and a compound value
   gets its owning card's id under `cardstack-relative-to`. A change to what a
   builtin reads needs both shapes changed together; the coverage cases cover
   the instance shape and `tests/boxel/linked-cards.ts` the stand-in.
@@ -851,17 +851,8 @@ computed field resolves them. Eight rules hold them together:
   render, `generation` and `renderError` only to served documents, and
   `realmInfo` from its current settings, so a stored computed reading them
   would index `null` or a stale value. Add a key only once the render route
-  gives it the live value.
-- **`realmName` makes the card depend on the realm's `realm.json`,** so a
-  rename indexes again each card that reads the name, and no other. In
-  card-api the `[realmInfo]` getter records the dependency while a computed
-  field runs, and not for a read from a template. In
-  `createLinkedEvaluationPass` the host's `readRealm(cardId)` returns the name
-  with the `source` it read, which joins `cardsRead`. The value has to be the
-  new name in the very pass the rename starts, so nothing on its way may come
-  from the index: `Realm.parseRealmInfo` takes the name from the file, and a
-  prerender tab reads realm info again when its render scope moves. Any other
-  setting a formula reads needs all of that first.
+  gives it the live value. A formula reads a realm's settings through an
+  `ownRealm` link to its `realm.json` (ADR 077), never through a builtin.
 - **`markdownText`'s patterns cap every span.** Regex work isn't counted
   against the runtime's step budget, so an uncapped lazy span such as
   `[\s\S]*?` makes a body of unclosed openers (`_a _a …`) quadratic: 15 s at
@@ -908,8 +899,9 @@ to call them.
 - `js_eq` is `===`, which converts nothing, so it is the exception to the rule
   above. jq's `==` agrees with it except on bigints, no two of which `==` finds
   equal, and on two objects, which JavaScript compares by identity and `js_eq`
-  refuses. The translator uses it only where neither side can be an object,
-  and `==` where one side is a literal.
+  refuses. An object, a list or a date against anything else is `false`. The
+  translator uses it only where one side can never be an object, and `==` where
+  one side is a literal.
 - `js_spread` gives the list a `for…of` goes through. jq's `v[]` fails on a
   string and goes through an object's values, where JavaScript goes through a
   string's characters and refuses an object. It charges the allocation limit
@@ -1034,9 +1026,8 @@ the card. A list callback therefore binds its item with
 `.items[] as $item | …` rather than piping into it. `reduce` is the one form
 where jq replaces `.`, with the accumulator, so inside its body a card field
 reads through `$card`, bound before the `reduce`. `cardDisplayName`, the
-translation of `this.constructor.displayName`, and `realmName`, that of
-`this[realmInfo]?.name`, read the card from `.` too, so there they are
-`($card | cardDisplayName)` and `($card | realmName)`. A new form that changes `.` needs the
+translation of `this.constructor.displayName`, reads the card from `.` too, so
+there it is `($card | cardDisplayName)`. A new form that changes `.` needs the
 same treatment, or its card reads silently read something else.
 
 ## The codemod core
@@ -1215,7 +1206,8 @@ a platform job can all call it. The command line is `mise run codemod:bxl`, in
   with, and row parity doesn't show it, since the converted field is the same
   formula in Node and in the tab. `inlined` says which fields to check.
 - **A module it can't read stops nothing.** One nested too deeply for the
-  parser's stack, such as a sum of thousands of terms, is left alone like one
+  parser's stack, such as a sum of thousands of terms, or with more than 250,000
+  syntax nodes, such as a bundled library, is left alone like one
   with a syntax error.
 - **Converting the other realm by itself may not add the helper,** since a realm
   gets only the helpers its own fields call. To get it, convert this realm with
@@ -1244,7 +1236,7 @@ report byte for byte.
 | `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                                                                                                     |
 | `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                                                                                                            |
 | `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                                                                                                           |
-| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one nested too deeply to parse; or `missing`, for one the reader has no file for                                                                                                                         |
+| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one too large or nested too deeply to parse; or `missing`, for one the reader has no file for                                                                                                            |
 | `convertFirst`       | By realm and module, the `functions` that need a helper before the fields that call them can be converted                                                                                                                                                                                                       |
 | `unreadImports`      | Imports the codemod followed to a module it couldn't read, with the same `why`, or `unmapped` when the reader wasn't told where that realm is. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
 | `files`              | Every file read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, whether it was `listed` in `modules`, whether it `changed`, and the changed files it `needs`                                                                                                            |

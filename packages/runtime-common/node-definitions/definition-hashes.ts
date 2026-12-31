@@ -30,6 +30,7 @@ export const FIELD_CODES = {
   serializerName: 'serializer-name',
   query: 'query',
   searchable: 'searchable',
+  ownRealm: 'own-realm',
 } as const satisfies Record<keyof FieldDefinition, string>;
 
 // The code a difference in `types`, the adoption chain recorded beside a

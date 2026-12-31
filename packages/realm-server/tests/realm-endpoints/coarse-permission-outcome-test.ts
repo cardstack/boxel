@@ -13,7 +13,7 @@ import {
   unarchiveRealm,
 } from '@cardstack/runtime-common';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
-import { Router, routeFlagsOf } from '@cardstack/runtime-common/router';
+import { Router } from '@cardstack/runtime-common/router';
 import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
 import { ATOMIC_WRITE } from '@cardstack/runtime-common/realm-procedures/procedures/atomic-write';
@@ -564,56 +564,44 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       await unarchiveRealm(dbAdapter, new URL(testRealm.url));
     });
 
-    // The options the router generates for every route, as recorded in
-    // `route-options.json`. A change to how the options are produced is
-    // checked against the record; a change to a route's options on purpose
-    // re-records it:
+    // The posture every route registers under, read from its descriptor, as
+    // recorded in `route-options.json`. A change to a route's posture is
+    // checked against the record; a change on purpose re-records it:
     //   ROUTE_OPTIONS_RECORD=1 TEST_FILES=realm-endpoints/coarse-permission-outcome-test pnpm test
-    test('the route options the router generates are the recorded ones', async function (assert) {
+    test('the posture each route registers under is the recorded one', async function (assert) {
       let file = join(import.meta.dirname, 'route-options.json');
       let described = testRealm
         .routeDescriptions()
-        .map(
-          ({
-            method,
-            mimeType,
-            path,
-            consumesCoarseOutcome,
-            coarseReadOnly,
-            appliesArchivedSeal,
-            admitsVerifiedNonReaders,
-            operationalEndpoint,
-            aclOnly,
-            takesRunWrites,
-            stagesRunWrites,
-            anonymous,
-            headAsksRead,
-            settlesWriteLane,
-            admitsOnlyModuleWriters,
-            admitsOnlyOwnWriteReports,
-            vouchesSession,
-            admitsOnlyRuns,
-          }) => ({
-            method,
-            mimeType,
-            path,
-            consumesCoarseOutcome,
-            coarseReadOnly,
-            appliesArchivedSeal,
-            admitsVerifiedNonReaders,
-            operationalEndpoint,
-            aclOnly,
-            takesRunWrites,
-            ...(stagesRunWrites ? { stagesRunWrites } : {}),
-            ...(anonymous ? { anonymous } : {}),
-            ...(headAsksRead ? { headAsksRead } : {}),
-            ...(settlesWriteLane ? { settlesWriteLane } : {}),
-            ...(admitsOnlyModuleWriters ? { admitsOnlyModuleWriters } : {}),
-            ...(admitsOnlyOwnWriteReports ? { admitsOnlyOwnWriteReports } : {}),
-            ...(vouchesSession ? { vouchesSession } : {}),
-            ...(admitsOnlyRuns ? { admitsOnlyRuns } : {}),
-          }),
-        )
+        .map(({ method, mimeType, path, descriptor: { posture } }) => ({
+          method,
+          mimeType,
+          path,
+          consumesCoarseOutcome: posture.consumesCoarseOutcome === true,
+          coarseReadOnly: posture.coarseReadOnly === true,
+          appliesArchivedSeal: posture.appliesArchivedSeal === true,
+          admitsVerifiedNonReaders: posture.admitsVerifiedNonReaders === true,
+          operationalEndpoint: posture.operationalEndpoint === true,
+          aclOnly: posture.aclOnly === true,
+          takesRunWrites: posture.takesRunWrites === true,
+          ...(posture.stagesRunWrites
+            ? { stagesRunWrites: posture.stagesRunWrites }
+            : {}),
+          ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
+          ...(posture.headAsksRead
+            ? { headAsksRead: posture.headAsksRead }
+            : {}),
+          ...(posture.settlesWriteLane ? { settlesWriteLane: true } : {}),
+          ...(posture.admitsOnlyModuleWriters
+            ? { admitsOnlyModuleWriters: true }
+            : {}),
+          ...(posture.admitsOnlyOwnWriteReports
+            ? { admitsOnlyOwnWriteReports: true }
+            : {}),
+          ...(posture.vouchesSession ? { vouchesSession: true } : {}),
+          ...(posture.admitsOnlyRuns
+            ? { admitsOnlyRuns: posture.admitsOnlyRuns }
+            : {}),
+        }))
         .sort((a, b) =>
           `${a.method} ${a.mimeType} ${a.path}`.localeCompare(
             `${b.method} ${b.mimeType} ${b.path}`,
@@ -625,7 +613,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         described,
         JSON.parse(readFileSync(file, 'utf8')),
-        'every route is registered with the recorded options (re-record with ROUTE_OPTIONS_RECORD=1 when a route changes on purpose)',
+        'every route is registered with the recorded posture (re-record with ROUTE_OPTIONS_RECORD=1 when a route changes on purpose)',
       );
     });
 
@@ -646,16 +634,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       let byName = new Map<string, Set<string>>();
       for (let route of testRealm.routeDescriptions()) {
         let at = `${route.method} ${route.mimeType} ${route.path}`;
-        assert.ok(route.name, `${at}: has a name`);
-        assert.strictEqual(route.level, levelOf(route), `${at}: level`);
-        let {
-          method: _m,
-          mimeType: _t,
-          path: _p,
-          name,
-          level,
-          ...posture
-        } = route;
+        let { name, level, posture } = route.descriptor;
+        assert.ok(name, `${at}: has a name`);
+        assert.strictEqual(level, levelOf(route), `${at}: level`);
         let declared = byName.get(name) ?? new Set();
         declared.add(JSON.stringify({ level, posture }));
         byName.set(name, declared);
@@ -670,10 +651,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     // A route served from a procedure registers under the procedure's own
-    // descriptor (ADR 055 §1.2), so the options the router generates are the
-    // procedure's posture, and the level the pipeline asks for a request is
-    // the procedure's level.
-    test("the indexing errors route takes its options and level from the procedure's descriptor", async function (assert) {
+    // descriptor (ADR 055 §1.2), so its posture is the procedure's, and the
+    // level the pipeline asks for a request is the procedure's level.
+    test("the indexing errors route takes its posture and level from the procedure's descriptor", async function (assert) {
       let [route, ...others] = testRealm
         .routeDescriptions()
         .filter(
@@ -681,14 +661,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.method === 'GET' && route.path === '/_indexing-errors',
         );
       assert.strictEqual(others.length, 0, 'one route');
-      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
-      assert.strictEqual(mimeType, SupportedMimeType.JSONAPI);
-      assert.strictEqual(name, INDEXING_ERRORS.name, 'name');
-      assert.strictEqual(level, INDEXING_ERRORS.level, 'level');
-      assert.deepEqual(
-        options,
-        routeFlagsOf(INDEXING_ERRORS.posture),
-        "the options are the procedure's posture",
+      assert.strictEqual(route.mimeType, SupportedMimeType.JSONAPI);
+      assert.strictEqual(
+        route.descriptor,
+        INDEXING_ERRORS,
+        "the route registers under the procedure's descriptor",
       );
       let chosen = testRealm.descriptorFor(
         new Request(`${testRealm.url}_indexing-errors`, {
@@ -706,7 +683,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       ['card+source', SupportedMimeType.CardSource, WRITE_SOURCE],
       ['octet-stream', SupportedMimeType.OctetStream, WRITE_BINARY],
     ] as const) {
-      test(`the ${label} write route takes its options and level from the procedure's descriptor`, async function (assert) {
+      test(`the ${label} write route takes its posture and level from the procedure's descriptor`, async function (assert) {
         let [route, ...others] = testRealm
           .routeDescriptions()
           .filter(
@@ -716,20 +693,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               route.path === '/.*',
           );
         assert.strictEqual(others.length, 0, 'one route');
-        let {
-          method: _m,
-          mimeType: _t,
-          path: _p,
-          name,
-          level,
-          ...options
-        } = route;
-        assert.strictEqual(name, descriptor.name, 'name');
-        assert.strictEqual(level, descriptor.level, 'level');
-        assert.deepEqual(
-          options,
-          routeFlagsOf(descriptor.posture),
-          "the options are the procedure's posture",
+        assert.strictEqual(
+          route.descriptor,
+          descriptor,
+          "the route registers under the procedure's descriptor",
         );
         let chosen = testRealm.descriptorFor(
           new Request(`${testRealm.url}notes/readme.md`, {
@@ -755,7 +722,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         SupportedMimeType.BoxelOperations,
         SupportedMimeType.JSONAPI,
       ]) {
-        test(`the ${method} ${mimeType} operations route takes its options and level from the procedure's descriptor`, async function (assert) {
+        test(`the ${method} ${mimeType} operations route takes its posture and level from the procedure's descriptor`, async function (assert) {
           let [route, ...others] = testRealm
             .routeDescriptions()
             .filter(
@@ -765,20 +732,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
                 route.path === '/_operations',
             );
           assert.strictEqual(others.length, 0, 'one route');
-          let {
-            method: _m,
-            mimeType: _t,
-            path: _p,
-            name,
-            level,
-            ...options
-          } = route;
-          assert.strictEqual(name, descriptor.name, 'name');
-          assert.strictEqual(level, descriptor.level, 'level');
-          assert.deepEqual(
-            options,
-            routeFlagsOf(descriptor.posture),
-            "the options are the procedure's posture",
+          assert.strictEqual(
+            route.descriptor,
+            descriptor,
+            "the route registers under the procedure's descriptor",
           );
           let chosen = testRealm.descriptorFor(
             new Request(`${testRealm.url}_operations`, {
@@ -794,21 +751,18 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         });
       }
     }
-    test("the atomic write route takes its options and level from the procedure's descriptor", async function (assert) {
+    test("the atomic write route takes its posture and level from the procedure's descriptor", async function (assert) {
       let [route, ...others] = testRealm
         .routeDescriptions()
         .filter(
           (route) => route.method === 'POST' && route.path === '/_atomic',
         );
       assert.strictEqual(others.length, 0, 'one route');
-      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
-      assert.strictEqual(mimeType, SupportedMimeType.JSONAPI);
-      assert.strictEqual(name, ATOMIC_WRITE.name, 'name');
-      assert.strictEqual(level, ATOMIC_WRITE.level, 'level');
-      assert.deepEqual(
-        options,
-        routeFlagsOf(ATOMIC_WRITE.posture),
-        "the options are the procedure's posture",
+      assert.strictEqual(route.mimeType, SupportedMimeType.JSONAPI);
+      assert.strictEqual(
+        route.descriptor,
+        ATOMIC_WRITE,
+        "the route registers under the procedure's descriptor",
       );
       let chosen = testRealm.descriptorFor(
         new Request(`${testRealm.url}_atomic`, {
@@ -827,7 +781,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       ['card+json', SupportedMimeType.CardJson, '/|/.+(?<!.json)', DELETE_CARD],
       ['card+source', SupportedMimeType.CardSource, '/.+', DELETE_FILE],
     ] as const) {
-      test(`the ${label} removal route takes its options and level from the procedure's descriptor`, async function (assert) {
+      test(`the ${label} removal route takes its posture and level from the procedure's descriptor`, async function (assert) {
         let [route, ...others] = testRealm
           .routeDescriptions()
           .filter(
@@ -837,20 +791,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               route.path === path,
           );
         assert.strictEqual(others.length, 0, 'one route');
-        let {
-          method: _m,
-          mimeType: _t,
-          path: _p,
-          name,
-          level,
-          ...options
-        } = route;
-        assert.strictEqual(name, descriptor.name, 'name');
-        assert.strictEqual(level, descriptor.level, 'level');
-        assert.deepEqual(
-          options,
-          routeFlagsOf(descriptor.posture),
-          "the options are the procedure's posture",
+        assert.strictEqual(
+          route.descriptor,
+          descriptor,
+          "the route registers under the procedure's descriptor",
         );
         let chosen = testRealm.descriptorFor(
           new Request(`${testRealm.url}person-1`, {
@@ -866,21 +810,18 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       });
     }
 
-    test("the capability check route takes its options and level from the procedure's descriptor", async function (assert) {
+    test("the capability check route takes its posture and level from the procedure's descriptor", async function (assert) {
       let [route, ...others] = testRealm
         .routeDescriptions()
         .filter(
           (route) => route.method === 'POST' && route.path === '/_capabilities',
         );
       assert.strictEqual(others.length, 0, 'one route');
-      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
-      assert.strictEqual(mimeType, SupportedMimeType.JSON);
-      assert.strictEqual(name, CHECK_CAPABILITIES.name, 'name');
-      assert.strictEqual(level, CHECK_CAPABILITIES.level, 'level');
-      assert.deepEqual(
-        options,
-        routeFlagsOf(CHECK_CAPABILITIES.posture),
-        "the options are the procedure's posture",
+      assert.strictEqual(route.mimeType, SupportedMimeType.JSON);
+      assert.strictEqual(
+        route.descriptor,
+        CHECK_CAPABILITIES,
+        "the route registers under the procedure's descriptor",
       );
       let chosen = testRealm.descriptorFor(
         new Request(`${testRealm.url}_capabilities`, {
@@ -895,7 +836,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test("the permissions routes take their options and level from the procedures' descriptors", async function (assert) {
+    test("the permissions routes take their posture and level from the procedures' descriptors", async function (assert) {
       for (let [method, descriptor] of [
         ['GET', READ_PERMISSIONS],
         ['PATCH', UPDATE_PERMISSIONS],
@@ -907,16 +848,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               route.method === method && route.path === '/_permissions',
           );
         assert.strictEqual(others.length, 0, `one ${method} route`);
-        let { method: _m, mimeType, path: _p, name, level, ...options } = route;
-        assert.strictEqual(mimeType, SupportedMimeType.Permissions);
-        assert.deepEqual(
-          { name, level, options },
-          {
-            name: descriptor.name,
-            level: descriptor.level,
-            options: routeFlagsOf(descriptor.posture),
-          },
-          `${method}: the options are the procedure's posture`,
+        assert.strictEqual(route.mimeType, SupportedMimeType.Permissions);
+        assert.strictEqual(
+          route.descriptor,
+          descriptor,
+          `${method}: the route registers under the procedure's descriptor`,
         );
         let chosen = testRealm.descriptorFor(
           new Request(`${testRealm.url}_permissions`, {
@@ -932,19 +868,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       }
     });
 
-    test("the lint route takes its options and level from the procedure's descriptor", async function (assert) {
+    test("the lint route takes its posture and level from the procedure's descriptor", async function (assert) {
       let [route, ...others] = testRealm
         .routeDescriptions()
         .filter((route) => route.method === 'QUERY' && route.path === '/_lint');
       assert.strictEqual(others.length, 0, 'one route');
-      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
-      assert.strictEqual(mimeType, SupportedMimeType.JSON);
-      assert.strictEqual(name, LINT.name, 'name');
-      assert.strictEqual(level, LINT.level, 'level');
-      assert.deepEqual(
-        options,
-        routeFlagsOf(LINT.posture),
-        "the options are the procedure's posture",
+      assert.strictEqual(route.mimeType, SupportedMimeType.JSON);
+      assert.strictEqual(
+        route.descriptor,
+        LINT,
+        "the route registers under the procedure's descriptor",
       );
       let chosen = testRealm.descriptorFor(
         new Request(`${testRealm.url}_lint`, {
@@ -963,8 +896,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           new Router(new URL(testRealm.url)).query(
             '/_lint',
             SupportedMimeType.JSON,
-            async () => new globalThis.Response(),
-            { ...LINT, posture: ignoringOutcome },
+            {
+              descriptor: { ...LINT, posture: ignoringOutcome },
+              handle: async () => new globalThis.Response(),
+            },
           ),
         /needs a route that consumes the ACL's outcome/,
         'a route that leaves the outcome to the ACL refuses to register as admitting only module writers',
@@ -987,26 +922,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         SIGN_CAPTURE_URLS,
       ],
     ] as const) {
-      test(`the ${label} route takes its options and level from the procedure's descriptor`, async function (assert) {
+      test(`the ${label} route takes its posture and level from the procedure's descriptor`, async function (assert) {
         let [route, ...others] = testRealm
           .routeDescriptions()
           .filter((route) => route.method === method && route.path === path);
         assert.strictEqual(others.length, 0, 'one route');
-        let {
-          method: _m,
-          mimeType: routeMimeType,
-          path: _p,
-          name,
-          level,
-          ...options
-        } = route;
-        assert.strictEqual(routeMimeType, mimeType);
-        assert.strictEqual(name, descriptor.name, 'name');
-        assert.strictEqual(level, descriptor.level, 'level');
-        assert.deepEqual(
-          options,
-          routeFlagsOf(descriptor.posture),
-          "the options are the procedure's posture",
+        assert.strictEqual(route.mimeType, mimeType);
+        assert.strictEqual(
+          route.descriptor,
+          descriptor,
+          "the route registers under the procedure's descriptor",
         );
         let chosen = testRealm.descriptorFor(
           new Request(`${testRealm.url}${path.slice(1)}`, {
@@ -1234,7 +1159,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     test('exactly the routes that hand the outcome to the policy gate consume it', async function (assert) {
       let consumers = testRealm
         .routeDescriptions()
-        .filter((route) => route.consumesCoarseOutcome)
+        .filter((route) => route.descriptor.posture.consumesCoarseOutcome)
         .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
         .sort();
       assert.deepEqual(
@@ -1277,7 +1202,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
       let nonConsumers = testRealm
         .routeDescriptions()
-        .filter((route) => !route.consumesCoarseOutcome);
+        .filter((route) => !route.descriptor.posture.consumesCoarseOutcome);
       assert.true(
         nonConsumers.length > 0,
         'the remaining routes are enumerated as non-consumers',
@@ -1301,7 +1226,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         testRealm
           .routeDescriptions()
-          .filter((route) => route.aclOnly)
+          .filter((route) => route.descriptor.posture.aclOnly)
           .map(describe)
           .sort(),
         [
@@ -1337,8 +1262,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .routeDescriptions()
           .filter(
             (route) =>
-              route.aclOnly &&
-              (route.consumesCoarseOutcome || route.coarseReadOnly),
+              route.descriptor.posture.aclOnly &&
+              (route.descriptor.posture.consumesCoarseOutcome ||
+                route.descriptor.posture.coarseReadOnly),
           )
           .map(describe),
         [],
@@ -1353,10 +1279,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             (route) =>
               route.path !== '*' &&
               route.method !== 'HEAD' &&
-              !route.consumesCoarseOutcome &&
-              !route.coarseReadOnly &&
-              !route.operationalEndpoint &&
-              !route.aclOnly,
+              !route.descriptor.posture.consumesCoarseOutcome &&
+              !route.descriptor.posture.coarseReadOnly &&
+              !route.descriptor.posture.operationalEndpoint &&
+              !route.descriptor.posture.aclOnly,
           )
           .map(describe),
         [],
@@ -1368,7 +1294,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         testRealm
           .routeDescriptions()
-          .filter((route) => route.appliesArchivedSeal)
+          .filter((route) => route.descriptor.posture.appliesArchivedSeal)
           .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
           .sort(),
         [
@@ -1406,7 +1332,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .routeDescriptions()
           .filter(
             (route) =>
-              route.appliesArchivedSeal && !route.consumesCoarseOutcome,
+              route.descriptor.posture.appliesArchivedSeal &&
+              !route.descriptor.posture.consumesCoarseOutcome,
           ),
         [],
         'each of them consumes the ACL’s outcome',
@@ -1417,7 +1344,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         testRealm
           .routeDescriptions()
-          .filter((route) => route.admitsVerifiedNonReaders)
+          .filter((route) => route.descriptor.posture.admitsVerifiedNonReaders)
           .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
           .sort(),
         [
@@ -1431,7 +1358,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .routeDescriptions()
           .filter(
             (route) =>
-              route.admitsVerifiedNonReaders && !route.consumesCoarseOutcome,
+              route.descriptor.posture.admitsVerifiedNonReaders &&
+              !route.descriptor.posture.consumesCoarseOutcome,
           ),
         [],
         'each of them consumes the ACL’s outcome',
@@ -1442,7 +1370,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         testRealm
           .routeDescriptions()
-          .filter((route) => route.coarseReadOnly)
+          .filter((route) => route.descriptor.posture.coarseReadOnly)
           .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
           .sort(),
         [`GET ${SupportedMimeType.DirectoryListing} .*/`],
@@ -1472,8 +1400,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         .routeDescriptions()
         .filter(
           (route) =>
-            route.consumesCoarseOutcome &&
-            route.anonymous?.operations.includes('readSource'),
+            route.descriptor.posture.consumesCoarseOutcome &&
+            route.descriptor.posture.anonymous?.operations.includes(
+              'readSource',
+            ),
         )
         .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
         .sort();
@@ -1585,7 +1515,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         testRealm
           .routeDescriptions()
-          .filter((route) => route.operationalEndpoint)
+          .filter((route) => route.descriptor.posture.operationalEndpoint)
           .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
           .sort(),
         [
@@ -1663,7 +1593,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             (route) =>
               route.method === endpoint.method &&
               route.mimeType !== '*' &&
-              !route.operationalEndpoint &&
+              !route.descriptor.posture.operationalEndpoint &&
               new RegExp(`^${route.path}$`).test(endpoint.path),
           )
           .map((route) => ({ endpoint, accept: String(route.mimeType) })),
@@ -1960,7 +1890,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       ];
       let consumers = testRealm
         .routeDescriptions()
-        .filter((route) => route.consumesCoarseOutcome)
+        .filter((route) => route.descriptor.posture.consumesCoarseOutcome)
         .filter(
           (route) =>
             route.path !== '/_search' &&

@@ -410,15 +410,19 @@ export interface RealmProcedureHost extends MatrixSignIn {
   // Whether any user the permissions name administers the realm (see
   // `isRealmAdministrator`).
   hasAdministrator(permissions: RealmPermissions): boolean;
-  // Writes a change to the realm's permission rows, `current` being the rows
-  // it was judged against, and tells whom it concerns: the realm's peers drop
-  // what they derived from the rows, the realm's event room loses a user whose
-  // grant was revoked or invites one newly named, and every affected user
-  // hears their set of realms changed.
+  // Writes the change `judge` makes to the realm's permission rows, judged
+  // against the rows as they stand, or writes nothing and answers the refusal
+  // `judge` returns. No other change made through this method runs between the
+  // read `judge` is given and the write, on any replica, so a change that
+  // checks what the realm keeps is checked against the rows it replaces.
+  // `judge` may run more than once and must only judge. Once the change is
+  // written, tells whom it concerns: the realm's peers drop what they derived
+  // from the rows, the realm's event room loses a user whose grant was revoked
+  // or invites one newly named, and every affected user hears their set of
+  // realms changed.
   writePermissions(
-    patch: RealmPermissions,
-    current: RealmPermissions,
-  ): Promise<void>;
+    judge: (current: RealmPermissions) => RealmPermissions | Refusal,
+  ): Promise<Refusal | undefined>;
   // The prerendered formats a read rooted at the card serves data-only, as
   // its type's `read` declares them.
   unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;
@@ -610,6 +614,9 @@ export interface RealmProcedureHost extends MatrixSignIn {
       // The caller isn't signed in and the realm's policy scoped their search
       // (see `SearchOpts.anonymousVisitor`).
       anonymousVisitor?: AnonymousCaller;
+      // The realm's policy scoped the search (see
+      // `SearchOpts.withholdOwnRealmConfig`).
+      withholdOwnRealmConfig?: true;
       signal?: AbortSignal;
     },
   ): Promise<EntryCollectionDocument>;

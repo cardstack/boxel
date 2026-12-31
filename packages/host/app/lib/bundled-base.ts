@@ -291,8 +291,6 @@ export const BUNDLED_BASE_MODULES: Record<
     import('@cardstack/base/number/components/badge-notification'),
   'number/components/gauge': () =>
     import('@cardstack/base/number/components/gauge'),
-  'number/components/number-input': () =>
-    import('@cardstack/base/number/components/number-input'),
   'number/components/progress-bar': () =>
     import('@cardstack/base/number/components/progress-bar'),
   'number/components/progress-circle': () =>

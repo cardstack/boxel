@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import type { SuperTest, Test as SupertestTest } from 'supertest';
 import sinon from 'sinon';
+import jsonwebtoken from 'jsonwebtoken';
 import { basename } from 'path';
 
 import type { PgAdapter } from '@cardstack/postgres';
@@ -361,6 +362,83 @@ module(basename(import.meta.filename), function () {
       assert.ok(
         all.body[hiddenRealmURL],
         'its session is given, so its cards open by their links',
+      );
+    });
+
+    test("POST /_realm-auth mints a session whose permissions include the realm's users and public grants", async function (assert) {
+      sinon
+        .stub(MatrixClient.prototype, 'createDM')
+        .resolves('!users-grant-session-room:localhost');
+      sinon.stub(MatrixClient.prototype, 'sendEvent').resolves();
+      sinon.stub(MatrixClient.prototype, 'getJoinedRooms').resolves({
+        joined_rooms: [],
+      });
+      sinon.stub(MatrixClient.prototype, 'joinRoom').resolves();
+
+      // The user's own row reads; the realm's `users` row also writes. The
+      // realm enforces the union, so a session claiming only the own row
+      // would be refused as a permission mismatch.
+      await insertPermissions(dbAdapter, new URL(testRealmHref), {
+        [matrixUserId]: ['read'],
+        users: ['read', 'write'],
+      });
+      // A realm the user reaches only through its public row, which also
+      // writes.
+      const publicWritableRealmURL =
+        'http://127.0.0.1:4444/someone-else/public-writable/';
+      await insertSourceRealmInRegistry(dbAdapter, {
+        url: publicWritableRealmURL,
+        diskId: 'someone-else/public-writable',
+        ownerUsername: 'someone-else',
+      });
+      await insertPermissions(dbAdapter, new URL(publicWritableRealmURL), {
+        '*': ['read', 'write'],
+        '@someone-else:localhost': ['read', 'write', 'realm-owner'],
+      });
+
+      let response = await request
+        .post('/_realm-auth')
+        .set('Accept', 'application/json')
+        .set('Content-Type', 'application/json')
+        .set(
+          'Authorization',
+          `Bearer ${createRealmServerJWT(
+            { user: matrixUserId, sessionRoom: 'server-session-room' },
+            realmSecretSeed,
+          )}`,
+        )
+        .send('{}');
+      assert.strictEqual(response.status, 200, 'HTTP 200 status');
+
+      let session = response.body[testRealmHref];
+      assert.deepEqual(
+        (jsonwebtoken.decode(session) as { permissions: string[] }).permissions
+          .slice()
+          .sort(),
+        ['read', 'write'],
+        "the session claims the user's own row together with the users grant",
+      );
+      assert.deepEqual(
+        (
+          jsonwebtoken.decode(response.body[publicWritableRealmURL]) as {
+            permissions: string[];
+          }
+        ).permissions
+          .slice()
+          .sort(),
+        ['read', 'write'],
+        'a public-only realm claims everything its public row grants',
+      );
+
+      let info = await request
+        .post(new URL('_info', testRealmHref).pathname)
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Authorization', `Bearer ${session}`);
+      assert.strictEqual(
+        info.status,
+        200,
+        `the realm accepts the session (${JSON.stringify(info.body)})`,
       );
     });
 

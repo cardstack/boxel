@@ -728,7 +728,7 @@ export default class StoreService extends Service implements StoreInterface {
   // plants its pre-boundary instance into the new scope's residency — it
   // removes the map entry, not the write that lands after it. Reaching that
   // needs a read still in flight when the next visit builds its model, which
-  // is what `#waitForRenderLoadStability` stands between; it is the residual
+  // is what `waitForRenderLoadStability` stands between; it is the residual
   // this design leaves, not something the drop closes.
   observeIndexingJob(): void {
     if (!this.store.observeIndexingJob()) {

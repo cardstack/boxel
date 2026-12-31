@@ -26,6 +26,7 @@ import {
   type IndexVisitRenderResult,
 } from '../index-runner/visit-file.ts';
 import type { DefinitionCacheEntries } from '../definition-lookup.ts';
+import type { IndexedModule } from '../node-definitions/node-definitions.ts';
 import { isScopedCSSRequest } from '../scoped-css.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 
@@ -61,6 +62,9 @@ export interface CommittedIndexRow extends IndexRow {
   // When the pass that wrote the row committed. Null once the ledger has
   // pruned it.
   pass_committed_at: number | null;
+  // Set when the documents of the file's rows are past `MAX_FILE_CHARS`. They are
+  // null then.
+  is_too_large: boolean;
 }
 
 export type CommittedRows = Partial<Record<RowType, CommittedIndexRow>>;
@@ -89,6 +93,48 @@ function isAnyOf(column: string, values: readonly string[]): Expression {
 
 const numberOrNull = (value: unknown) => (value == null ? null : Number(value));
 
+// How long the documents of a file's rows can be together, as JSON text, for the
+// file to be checked. A card of 800 bytes can have a search doc of millions of
+// characters, from the cards it links to. Checking one of 14 million takes about
+// 280 MB of heap.
+export const MAX_FILE_CHARS = 16_000_000;
+
+// About how long the documents of the row `i` are as text. Only a value that
+// Postgres stores in more than 2,000 bytes is worth expanding to measure:
+// compression makes the text at most about 90 times that.
+const ROW_CHARS = ['i.search_doc', 'i.pristine_doc']
+  .map(
+    (column) =>
+      `(CASE WHEN pg_column_size(${column}) > 2000 THEN length(${column}::text)
+             ELSE coalesce(pg_column_size(${column}), 0) END)`,
+  )
+  .join(' + ');
+
+// About how long the documents of each file's live rows are together, by URL.
+// Those past `MAX_FILE_CHARS` add nothing, since `readCommittedRows` leaves them
+// out.
+export async function readFileChars(
+  querier: Querier,
+  realmURL: string,
+  urls: readonly string[],
+): Promise<Map<string, number>> {
+  let rows = (await querier([
+    `SELECT i.url, sum(${ROW_CHARS}) AS chars FROM boxel_index i
+      WHERE i.is_deleted IS NOT TRUE AND i.type IN ('instance', 'file')
+        AND i.realm_url =`,
+    param(realmURL),
+    'AND',
+    ...isAnyOf('i.url', urls),
+    'GROUP BY i.url',
+  ] as Expression)) as { url: string; chars: string | number }[];
+  return new Map(
+    rows.map(({ url, chars }) => [
+      url,
+      Number(chars) > MAX_FILE_CHARS ? 0 : Number(chars),
+    ]),
+  );
+}
+
 // The live committed rows of the given files, by URL. A card's file has two.
 export async function readCommittedRows(
   querier: Querier,
@@ -97,19 +143,25 @@ export async function readCommittedRows(
 ): Promise<Map<string, CommittedRows>> {
   let rows = (await querier(
     [
-      `SELECT i.url, i.type, i.pristine_doc, i.search_doc, i.types,
+      `SELECT i.url, i.type, i.is_too_large,
+              CASE WHEN NOT i.is_too_large THEN i.pristine_doc END AS pristine_doc,
+              CASE WHEN NOT i.is_too_large THEN i.search_doc END AS search_doc,
+              i.types,
               i.display_names, i.deps, i.relationship_deps,
               i.source_content_hash, i.has_error, i.error_doc, i.diagnostics,
               i.generation, i.last_modified, i.resource_created_at,
               c.committed_at AS pass_committed_at
-       FROM boxel_index i
-       LEFT JOIN realm_index_commits c
-         ON c.realm_url = i.realm_url AND c.pass_id = i.diagnostics->>'passId'
-       WHERE i.is_deleted IS NOT TRUE AND i.type IN ('instance', 'file')
-         AND i.realm_url =`,
+       FROM (SELECT i.*,
+                    sum(${ROW_CHARS}) OVER (PARTITION BY i.url) > ${MAX_FILE_CHARS} AS is_too_large
+               FROM boxel_index i
+              WHERE i.is_deleted IS NOT TRUE AND i.type IN ('instance', 'file')
+                AND i.realm_url =`,
       param(realmURL),
       'AND',
       ...isAnyOf('i.url', urls),
+      `) i
+       LEFT JOIN realm_index_commits c
+         ON c.realm_url = i.realm_url AND c.pass_id = i.diagnostics->>'passId'`,
     ] as Expression,
     coerceTypes,
   )) as unknown as CommittedIndexRow[];
@@ -158,30 +210,39 @@ export async function readGenerations(
   );
 }
 
-// The content hashes that modules were last indexed with, by the URL given, which
-// has no extension. One that no realm here has indexed is left out.
-export async function readModuleHashes(
+// The files that modules were last indexed from, by the URL given, which has no
+// extension. One that no realm here has indexed is left out.
+export async function readIndexedModules(
   querier: Querier,
   modules: readonly string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, IndexedModule[]>> {
   if (modules.length === 0) {
     return new Map();
   }
+  // An error row keeps the hash of an older version.
   let rows = (await querier([
-    `SELECT url, file_alias, search_doc->>'contentHash' AS hash FROM boxel_index
-     WHERE is_deleted IS NOT TRUE AND type = 'file' AND`,
+    `SELECT url, file_alias,
+            CASE WHEN has_error THEN NULL
+                 ELSE search_doc->>'contentHash' END AS hash
+       FROM boxel_index
+      WHERE is_deleted IS NOT TRUE AND type = 'file' AND`,
     ...isAnyOf('file_alias', modules),
   ] as Expression)) as {
     url: string;
     file_alias: string;
     hash: string | null;
   }[];
-  return new Map(
+  let found = new Map<string, IndexedModule[]>();
+  for (let { url, file_alias, hash } of rows) {
     // `person.json` has the alias `person.gts` has.
-    rows.flatMap(({ url, file_alias, hash }) =>
-      hash && hasExecutableExtension(url) ? [[file_alias, hash]] : [],
-    ),
-  );
+    if (hasExecutableExtension(url)) {
+      found.set(file_alias, [
+        ...(found.get(file_alias) ?? []),
+        { url, contentHash: hash },
+      ]);
+    }
+  }
+  return found;
 }
 
 // Reads what the worker's bookkeeping looks up while it makes an entry from the

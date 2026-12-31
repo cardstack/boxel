@@ -71,6 +71,10 @@ export async function resolveModuleDefinitions(
   for (let exported of names) {
     try {
       let target = await graph.findExport(ir, exported);
+      if (target?.kind === 'other' && target.ir) {
+        // Whether it is a definition can't be told of a module past a limit.
+        assertParsed(target.ir);
+      }
       let definition =
         target &&
         (await builder.resolve(target, {
@@ -670,17 +674,18 @@ function fieldDefinitionOf(
   // The type's; undefined for `BaseDef`.
   lineage: Lineage | undefined,
 ): FieldDefinition {
-  let { computeVia, query, searchable } = field.options;
+  let { computeVia, query, searchable, ownRealm } = field.options;
   let isLink = field.call === 'linksTo' || field.call === 'linksToMany';
   let serializerName = lineage && serializerNameOf(lineage);
   return {
     type: field.call,
     isPrimitive: Boolean(lineage?.classes.some(({ cls }) => cls.primitive)),
-    isComputed: computeVia !== undefined,
+    isComputed: computeVia !== undefined || ownRealm === true,
     fieldOrCard,
     ...(serializerName ? { serializerName } : {}),
     ...(isLink && query !== undefined ? { query: query as Query } : {}),
     ...(searchable !== undefined ? { searchable } : {}),
+    ...(ownRealm ? { ownRealm } : {}),
   };
 }
 

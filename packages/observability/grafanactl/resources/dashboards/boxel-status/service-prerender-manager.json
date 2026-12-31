@@ -1759,6 +1759,16 @@
             "legendFormat": "capture",
             "queryType": "range",
             "refId": "D"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum(count_over_time({service=\"prerender-manager\"} |~ \"proxying definition icon prerender request\" [1m]))",
+            "legendFormat": "definition icon",
+            "queryType": "range",
+            "refId": "E"
           }
         ],
         "title": "Proxy requests by route",

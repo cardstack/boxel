@@ -1,6 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { utimesSync } from 'fs';
+import { copyFileSync, readFileSync, statSync, utimesSync } from 'fs';
 import { createRequire } from 'module';
 import { basename, dirname, join } from 'path';
 
@@ -30,6 +30,7 @@ import {
   readRowHistory,
   type RowHistory,
 } from '@cardstack/runtime-common/node-definitions/row-history';
+import { batchesToCheck } from '@cardstack/runtime-common/shadow-index/check-rows';
 import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
 import sinon from 'sinon';
 import { removeRealmDatabaseArtifacts } from '../handlers/realm-destruction-utils.ts';
@@ -508,8 +509,14 @@ module(basename(import.meta.filename), function (hooks) {
     let onFetch: ((url: string) => Promise<void>) | undefined;
     // The display name a tab gives each definition it builds, when set.
     let displayNameInTab: string | undefined;
+    // Whether each job in a test runs in the same process, which keeps the
+    // modules it has parsed.
+    let isSameProcess: boolean;
+    let nodeDefinitions: NodeDefinitions | undefined;
 
     hooks.beforeEach(async function () {
+      isSameProcess = false;
+      nodeDefinitions = undefined;
       onFetch = undefined;
       displayNameInTab = undefined;
       realmsRootPath = undefined;
@@ -621,6 +628,9 @@ module(basename(import.meta.filename), function (hooks) {
                 realmsRootPath: realmsRootPath!,
               })(realmURL, overHTTP);
               await onDiskReader?.();
+              if (reader === overHTTP) {
+                return overHTTP;
+              }
               return {
                 ...reader,
                 readFile: async (url, opts) => {
@@ -630,14 +640,18 @@ module(basename(import.meta.filename), function (hooks) {
               };
             }
           : undefined,
-        createNodeDefinitions: ({ getAuthedFetch }) =>
-          makeNodeDefinitions(async (args) => {
-            let authedFetch = await getAuthedFetch(args);
-            return (async (input: URL, init?: RequestInit) => {
-              await onFetch?.(input.href);
-              return await authedFetch(input, init);
-            }) as typeof globalThis.fetch;
-          }),
+        createNodeDefinitions: ({ getAuthedFetch }) => {
+          if (!isSameProcess || !nodeDefinitions) {
+            nodeDefinitions = makeNodeDefinitions(async (args) => {
+              let authedFetch = await getAuthedFetch(args);
+              return (async (input: URL, init?: RequestInit) => {
+                await onFetch?.(input.href);
+                return await authedFetch(input, init);
+              }) as typeof globalThis.fetch;
+            });
+          }
+          return nodeDefinitions;
+        },
       });
       try {
         await waitUntil(
@@ -815,9 +829,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a job fails when the realms’ volume doesn’t answer', async function (assert) {
       await giveWorkerTheVolume();
-      let reads = 0;
       onDiskRead = async () => {
-        reads++;
         throw new DiskTimeoutError('the disk did not answer');
       };
       let requests = await requestsFor(mango, async () => {
@@ -825,7 +837,6 @@ module(basename(import.meta.filename), function (hooks) {
       });
       let [{ status }] = await shadowJobs();
       assert.strictEqual(status, 'rejected');
-      assert.strictEqual(reads, 1, 'no other file waits for the volume');
       assert.strictEqual(requests, 0, 'the realm server isn’t asked');
     });
 
@@ -837,6 +848,299 @@ module(basename(import.meta.filename), function (hooks) {
         assert.true(row.node_visit!.diskReadMs! >= 0);
       });
       assert.strictEqual(requests, 0);
+    });
+
+    // Makes copies of a card, with its rows, and gives their URLs.
+    async function copyMango(count: number): Promise<string[]> {
+      let source = join(realmPath, 'mango.json');
+      let { mtime } = statSync(source);
+      let urls: string[] = [];
+      for (let i = 0; i < count; i++) {
+        let copy = join(realmPath, `mango-${i}.json`);
+        copyFileSync(source, copy);
+        utimesSync(copy, mtime, mtime);
+        urls.push(`${testRealm}mango-${i}.json`);
+      }
+      // Every column that names the file names the copy.
+      await dbAdapter.execute(
+        `insert into boxel_index
+         select (jsonb_populate_record(
+                  null::boxel_index,
+                  replace(to_jsonb(b)::text, 'mango', 'mango-' || i)::jsonb)).*
+           from boxel_index b, generate_series(0, $2::int - 1) as i
+          where b.url = $1`,
+        { bind: [mango, count] },
+      );
+      return urls;
+    }
+
+    test('no file is read once the realms’ volume has stalled', async function (assert) {
+      await giveWorkerTheVolume();
+      let started = 0;
+      onDiskRead = async () => {
+        let read = ++started;
+        // The first visit waits until the stall is known.
+        if (read === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        } else if (read === 6) {
+          throw new DiskTimeoutError('the disk did not answer');
+        }
+      };
+      assert.deepEqual(await checkRowsOf(...(await copyMango(20))), []);
+      let [{ status }] = await shadowJobs();
+      assert.strictEqual(status, 'rejected');
+      assert.strictEqual(started, 12, 'only those already under way');
+    });
+
+    test('files are read ahead of their visits, whose cost has only the wait', async function (assert) {
+      await giveWorkerTheVolume();
+      let readMs = 200;
+      let started = 0;
+      let startedBeforeFirstEnded: number | undefined;
+      onDiskRead = async () => {
+        started++;
+        await new Promise((resolve) => setTimeout(resolve, readMs));
+        startedBeforeFirstEnded ??= started;
+      };
+      let files = await copyMango(20);
+      let rows = await checkRowsOf(...files);
+      assert.deepEqual(
+        rows.map(({ url }) => url).sort(),
+        [...files].sort(),
+        'every file is checked',
+      );
+      assert.strictEqual(startedBeforeFirstEnded, 12);
+      let visits = rows.flatMap(({ node_visit }) => node_visit ?? []);
+      let sum = (key: 'fileReadMs' | 'readWaitMs') =>
+        visits.reduce((sum, visit) => sum + visit[key], 0);
+      // A timer can end a millisecond early.
+      assert.true(sum('fileReadMs') >= visits.length * (readMs - 1));
+      assert.true(sum('readWaitMs') >= readMs - 1, 'the first has to wait');
+      assert.true(
+        sum('readWaitMs') < sum('fileReadMs') / 2,
+        `${sum('readWaitMs')} of ${sum('fileReadMs')} ms was waited for`,
+      );
+      for (let visit of visits) {
+        assert.true(visit.totalMs >= visit.readWaitMs);
+      }
+    });
+
+    test('a job reads a module once for its visits, and once a batch to see whether it has moved', async function (assert) {
+      let reads: string[] = [];
+      onFetch = async (url) => {
+        if (url.startsWith(`${testRealm}person.`)) {
+          reads.push(url.slice(testRealm.href.length));
+        }
+      };
+      let rows = await checkRowsOf(...(await copyMango(120)));
+      assert.strictEqual(rows.length, 120);
+      assert.deepEqual(
+        [...new Set(rows.map(({ verdict }) => verdict))],
+        ['match'],
+      );
+      assert.deepEqual(reads, Array(4).fill('person.gts'));
+    });
+
+    test('a batch’s first files are read before the batch ahead of it is recorded', async function (assert) {
+      await giveWorkerTheVolume();
+      let startedBeforeRecording = 0;
+      let started = 0;
+      onDiskRead = async () => {
+        started++;
+        let [{ count }] = (await dbAdapter.execute(
+          `select count(*)::int as count from shadow_index`,
+        )) as { count: number }[];
+        if (count === 0) {
+          startedBeforeRecording++;
+        }
+      };
+      let rows = await checkRowsOf(...(await copyMango(70)));
+      assert.strictEqual(rows.length, 70);
+      assert.true(rows.every(({ node_visit }) => node_visit!.diskReadMs! >= 0));
+      assert.strictEqual(started, 70, 'each file is read once');
+      assert.strictEqual(startedBeforeRecording, 62);
+    });
+
+    // Makes a change once a job has read the first files of its second batch,
+    // while the first is compared. Gives how many files it has read.
+    function onceSecondBatchIsRead(change: () => Promise<void>): () => number {
+      let reads = 0;
+      onDiskRead = async () => {
+        reads++;
+      };
+      let moduleReads = 0;
+      onFetch = async (url) => {
+        // The second is made while the first batch is compared.
+        if (url !== `${testRealm}person.gts` || ++moduleReads !== 2) {
+          return;
+        }
+        let deadline = Date.now() + 5_000;
+        while (reads < 62 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await change();
+      };
+      return () => reads;
+    }
+
+    test('a file with an error row is read again after its batch begins', async function (assert) {
+      await giveWorkerTheVolume();
+      let files = await copyMango(70);
+      let edited = files[50];
+      // An edit that breaks the card, and the rows its index pass writes.
+      let reads = onceSecondBatchIsRead(async () => {
+        let source = join(realmPath, 'gone.json');
+        let { mtime } = statSync(source);
+        let path = join(realmPath, 'mango-50.json');
+        copyFileSync(source, path);
+        utimesSync(path, mtime, mtime);
+        await dbAdapter.execute(`delete from boxel_index where url = $1`, {
+          bind: [edited],
+        });
+        await dbAdapter.execute(
+          `insert into boxel_index
+           select (jsonb_populate_record(
+                    null::boxel_index,
+                    replace(to_jsonb(b)::text, 'gone', 'mango-50')::jsonb)).*
+             from boxel_index b where b.url = $1`,
+          { bind: [`${testRealm}gone.json`] },
+        );
+      });
+      let rows = await checkRowsOf(...files);
+      let row = rows.find(({ url }) => url === edited)!;
+      assert.deepEqual(
+        [row.verdict, row.reason],
+        ['match', null],
+        JSON.stringify(row.differences),
+      );
+      assert.strictEqual(reads(), 71, 'no other file is read twice');
+    });
+
+    test('a file read before its batch isn’t taken for a newer one of its size and time', async function (assert) {
+      await giveWorkerTheVolume();
+      let files = await copyMango(70);
+      let edited = files[50];
+      // What an index pass records of an edit that keeps both.
+      let reads = onceSecondBatchIsRead(async () => {
+        let { size } = statSync(join(realmPath, 'mango-50.json'));
+        await dbAdapter.execute(
+          `insert into realm_file_meta
+             (realm_url, file_path, created_at, content_hash, content_size)
+           values ($1, 'mango-50.json', 0, 'newer', $2)`,
+          { bind: [realm.url, size] },
+        );
+        await dbAdapter.execute(
+          `update boxel_index
+              set search_doc = search_doc || '{"contentHash": "newer"}'::jsonb
+            where url = $1 and type = 'file'`,
+          { bind: [edited] },
+        );
+      });
+      let rows = await checkRowsOf(...files);
+      let row = rows.find(({ url }) => url === edited)!;
+      assert.deepEqual([row.verdict, row.reason], ['superseded', 'file-moved']);
+      assert.strictEqual(reads(), 70, 'it was read before its batch');
+    });
+
+    test('what was read from disk for a batch isn’t used once the realm is archived', async function (assert) {
+      await giveWorkerTheVolume();
+      let files = await copyMango(70);
+      let reads = onceSecondBatchIsRead(async () => {
+        await dbAdapter.execute(
+          `insert into realm_metadata (url, archived_at) values ($1, now())
+           on conflict (url) do update set archived_at = now()`,
+          { bind: [realm.url] },
+        );
+      });
+      let requests = await requestsFor(files[50], async () => {
+        await checkRowsOf(...files);
+      });
+      assert.true(requests > 0, 'the realm server is asked for the card');
+      assert.strictEqual(reads(), 62, 'nothing more is read from disk');
+    });
+
+    test('a job fails when the volume doesn’t answer for a file it has no visit for', async function (assert) {
+      await giveWorkerTheVolume();
+      let reads = 0;
+      onDiskRead = async () => {
+        if (++reads === 51) {
+          throw new DiskTimeoutError('the disk did not answer');
+        }
+      };
+      let files = await copyMango(70);
+      // The first of the second batch, and so the 51st read.
+      files.splice(50, 0, `${testRealm}missing.json`);
+      await checkRowsOf(...files);
+      let [{ status }] = await shadowJobs();
+      assert.strictEqual(status, 'rejected');
+    });
+
+    test('a module edited since it was indexed supersedes the rows that differ for it', async function (assert) {
+      isSameProcess = true;
+      let [before] = await checkRowsOf(mango);
+      assert.strictEqual(before.verdict, 'match');
+
+      let edited = readFileSync(join(realmPath, 'person.gts'), 'utf8').replace(
+        'firstName',
+        'nickname',
+      );
+      let serveEdited = async ({ url }: Request) =>
+        url === `${testRealm}person.gts`
+          ? new Response(edited, {
+              headers: { 'content-type': 'application/vnd.card+source' },
+            })
+          : null;
+      await dbAdapter.execute(
+        `delete from modules where builder = 'node' and url = $1`,
+        { bind: [`${testRealm}person.gts`] },
+      );
+      await dbAdapter.execute(`delete from shadow_index`);
+      virtualNetwork.mount(serveEdited, { prepend: true });
+      try {
+        let [after] = await checkRowsOf(mango);
+        assert.deepEqual(
+          [after.verdict, after.reason],
+          ['superseded', 'module-moved'],
+          JSON.stringify(after.differences),
+        );
+      } finally {
+        virtualNetwork.unmount(serveEdited);
+      }
+    });
+
+    test('a module edited or deleted since it was indexed supersedes the rows that match without the change', async function (assert) {
+      isSameProcess = true;
+      let [before] = await checkRowsOf(mango);
+      assert.strictEqual(before.verdict, 'match');
+
+      let source = readFileSync(join(realmPath, 'person.gts'), 'utf8');
+      let changes: [string, () => Response][] = [
+        [
+          'edited',
+          () =>
+            new Response(`${source}\n// Edited.\n`, {
+              headers: { 'content-type': 'application/vnd.card+source' },
+            }),
+        ],
+        ['deleted', () => new Response(null, { status: 404 })],
+      ];
+      for (let [change, respond] of changes) {
+        let serveChanged = async ({ url }: Request) =>
+          url === `${testRealm}person.gts` ? respond() : null;
+        await dbAdapter.execute(`delete from shadow_index`);
+        virtualNetwork.mount(serveChanged, { prepend: true });
+        try {
+          let [after] = await checkRowsOf(mango);
+          assert.deepEqual(
+            [after.verdict, after.reason],
+            ['superseded', 'module-moved'],
+            change,
+          );
+        } finally {
+          virtualNetwork.unmount(serveChanged);
+        }
+      }
     });
 
     test('a card both indexers fail on is a match, whatever the cards it links to are made of', async function (assert) {
@@ -867,6 +1171,55 @@ module(basename(import.meta.filename), function (hooks) {
         row.differences!.filter(({ code }) => !code),
         [{ column: 'deps', path: '', url: photo }],
       );
+    });
+
+    // Makes the search doc of a card's row this many characters longer.
+    async function growRow(
+      card: string,
+      chars: number,
+      type: 'instance' | 'file' = 'instance',
+    ) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set search_doc = search_doc || jsonb_build_object('big', repeat('x', $2::int))
+          where url = $1 and type = $3`,
+        { bind: [card, chars, type] },
+      );
+    }
+
+    test('a file whose rows are too large to check is rejected without stopping the job', async function (assert) {
+      await growRow(mango, 9_000_000, 'instance');
+      await growRow(mango, 9_000_000, 'file');
+      let rows = await checkRowsOf(mango, pair);
+      assert.deepEqual(
+        rows.map(({ url, verdict, reason }) => [url, verdict, reason]),
+        [
+          [mango, 'rejected', 'row-too-large'],
+          [pair, 'match', null],
+        ],
+      );
+    });
+
+    test('files whose rows are large are checked in smaller batches', async function (assert) {
+      let batches = async () => {
+        let found: string[][] = [];
+        for await (let batch of batchesToCheck(
+          [mango, pair, `${testRealm}person.gts`],
+          { dbAdapter, realmURL: realm.url },
+        )) {
+          found.push(batch);
+        }
+        return found;
+      };
+      assert.deepEqual(await batches(), [
+        [mango, pair, `${testRealm}person.gts`],
+      ]);
+      await growRow(mango, 3_000_000);
+      await growRow(pair, 3_000_000);
+      assert.deepEqual(await batches(), [
+        [mango],
+        [pair, `${testRealm}person.gts`],
+      ]);
     });
 
     test('a job whose files all have no row completes', async function (assert) {

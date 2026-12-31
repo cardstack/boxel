@@ -169,6 +169,12 @@ export function meteredPrerenderer(prerenderer: Prerenderer): {
     ...(prerenderer.prerenderCapture
       ? { prerenderCapture: (args) => prerenderer.prerenderCapture!(args) }
       : {}),
+    ...(prerenderer.prerenderDefinitionIcon
+      ? {
+          prerenderDefinitionIcon: (args) =>
+            meter(() => prerenderer.prerenderDefinitionIcon!(args)),
+        }
+      : {}),
   };
   return {
     prerenderer: metered,

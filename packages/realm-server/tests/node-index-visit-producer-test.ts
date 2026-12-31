@@ -105,18 +105,18 @@ export class Badge extends CardDef {
   });
 }
 `,
-  // Reads the names of its own realm and of a linked card's.
+  // Reads settings of its own realm and of a linked card's.
   'branch.gts': `
-import { CardDef, StringField, field, contains, linksTo, realmInfo } from '@cardstack/base/card-api';
-import { bxl } from '@cardstack/bxl';
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { RealmConfig } from '@cardstack/base/realm-config';
+import { bxl, jq } from '@cardstack/bxl';
 export class Branch extends CardDef {
   static displayName = 'Branch';
   @field partner = linksTo(() => Branch);
-  @field office = contains(StringField, { computeVia: bxl\`realmName() & " office"\` });
-  @field partnerOffice = contains(StringField, { computeVia: bxl\`Partner | realmName()\` });
-  @field written = contains(StringField, {
-    computeVia: function (this: Branch) { return this[realmInfo]?.name; },
-  });
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+  @field office = contains(StringField, { computeVia: bxl\`RealmConfig.CardInfo.Name & " office"\` });
+  @field icon = contains(StringField, { computeVia: bxl(jq\`.realmConfig.iconURL\`) });
+  @field partnerOffice = contains(StringField, { computeVia: bxl(jq\`.partner.realmConfig.cardInfo.name\`) });
 }
 `,
   'poster.gts': `
@@ -257,6 +257,7 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
 
 const REALM_CONFIG = card('@cardstack/base/realm-config', 'RealmConfig', {
   cardInfo: { name: 'Harbor' },
+  iconURL: 'https://i.test/harbor.png',
 });
 
 const BROKEN_CARDS: Record<string, { data: LooseCardResource }> = {
@@ -745,7 +746,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a card that reads its realm’s name depends on the realm’s config', async function (assert) {
+  test('a card that links to its realm’s config reads its settings and depends on it', async function (assert) {
     await visits.withLinks(async (links) => {
       let producer = visits.nodeProducer();
       let { card } = await visits.visitInNode(
@@ -753,14 +754,13 @@ module(basename(import.meta.filename), function (hooks) {
         'branches/east.json',
         links,
       );
-      let { office, partnerOffice, written } =
-        card!.serialized!.data.attributes!;
+      let { office, partnerOffice, icon } = card!.serialized!.data.attributes!;
       assert.deepEqual(
-        { office, partnerOffice, written },
+        { office, partnerOffice, icon },
         {
           office: 'Harbor office',
           partnerOffice: 'Harbor',
-          written: 'Harbor',
+          icon: 'https://i.test/harbor.png',
         },
       );
       assert.true(card!.deps!.includes(`${REALM}realm.json`));
@@ -798,7 +798,7 @@ module(basename(import.meta.filename), function (hooks) {
       // Ann, her city, Bob, his city and the receipt.
       assert.strictEqual(first.linkLoads, 5);
       let phases = [
-        first.fileReadMs,
+        first.readWaitMs,
         first.definitionsMs,
         first.evaluationMs,
         first.linksMs,

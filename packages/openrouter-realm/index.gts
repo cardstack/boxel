@@ -8,8 +8,10 @@ import {
   field,
   contains,
   getCardMeta,
+  linksTo,
   realmURL,
 } from '@cardstack/base/card-api';
+import { RealmConfig } from '@cardstack/base/realm-config';
 import StringField from '@cardstack/base/string';
 import DateTimeField from '@cardstack/base/datetime';
 import { type Query, type Filter, rri } from '@cardstack/runtime-common';
@@ -181,8 +183,9 @@ export class OpenRouterIndex extends CardDef {
     },
   });
 
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
   @field realmName = contains(StringField, {
-    computeVia: bxl(jq`realmName`),
+    computeVia: bxl(jq`.realmConfig.cardInfo.name`),
   });
 
   @field cardTitle = contains(StringField, {

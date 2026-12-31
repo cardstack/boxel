@@ -1230,13 +1230,14 @@ function realmInstancesFor(
   return realmURLs.map((url) => {
     let realm = byURL.get(url);
     let visitor = access.visitors?.get(url);
-    if (realm && visitor) {
+    if (realm && (visitor || access.scoped.has(url))) {
       return {
         url: realm.url,
         searchEntries: (query: SearchEntryQuery, opts?: SearchOpts) =>
           realm.searchEntries(query, {
             ...opts,
-            anonymousVisitor: visitor.caller,
+            withholdOwnRealmConfig: true,
+            ...(visitor ? { anonymousVisitor: visitor.caller } : {}),
           }),
       };
     }

@@ -12,6 +12,7 @@
 
 import * as Sentry from '@sentry/node';
 import {
+  fetchEffectivePermissionsByRealm,
   fetchSessionRoom,
   fetchUserPermissions,
   param,
@@ -183,9 +184,18 @@ async function mintRealmSessionsRun(
     }
   }
 
+  // Each session claims what its realm enforces for the user, which a
+  // realm's `*` or `users` row can widen beyond the user's own row; the
+  // realm refuses a session whose claim differs.
+  let effectivePermissions = await fetchEffectivePermissionsByRealm(dbAdapter, {
+    userId: matrixUserId,
+    realmURLs: orderedRealmUrls,
+    matrixServerName: matrixClient.serverName,
+  });
+
   let sessions: RealmSessions = {};
   for (let realmUrl of orderedRealmUrls) {
-    let permissions = permissionsForAllRealms[realmUrl];
+    let permissions = effectivePermissions[realmUrl];
     // A session that gives neither read nor write says whether the realm
     // names a policy, as the realm's own sign-in does, since the realm
     // refuses such a session whose claim is out of date. Read without
@@ -218,7 +228,7 @@ async function mintRealmSessionsRun(
       Sentry.withScope((scope) => {
         scope.setExtra('realmUrl', realmUrl);
         scope.setExtra('matrixUserId', matrixUserId);
-        scope.setExtra('permissionsForAllRealms', permissionsForAllRealms);
+        scope.setExtra('permissions', permissions);
         Sentry.captureException(error);
       });
       continue;

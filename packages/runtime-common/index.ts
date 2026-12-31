@@ -389,6 +389,9 @@ export interface RenderSettleReport {
   storeLoadMs: number;
   frameWaitMs: number;
   totalMs: number;
+  // Present when the loop ran out of passes with loads still starting, so
+  // what was rendered hadn't settled.
+  gaveUp?: true;
 }
 
 // Per-render computed-field counters captured by the host's render.meta
@@ -1075,6 +1078,24 @@ export interface ModuleRenderResponse extends ModulePrerenderModel {
   meta?: PrerenderResponseMeta;
 }
 
+// The icon of one definition, rendered from its class without a card.
+export interface DefinitionIconPrerenderModel {
+  // The definition's module and the name it is exported as.
+  id: RealmResourceIdentifier;
+  name: string;
+  nonce: string;
+  status: 'ready' | 'error';
+  // The markup a card of this type gets from its icon route. Null exactly when
+  // `status` is `error`, and `error` then says why.
+  iconHTML: string | null;
+  error?: ErrorEntry;
+}
+
+export interface DefinitionIconRenderResponse extends DefinitionIconPrerenderModel {
+  // See ModuleRenderResponse.meta.
+  meta?: PrerenderResponseMeta;
+}
+
 export interface PrerenderResponseMeta {
   // Aggregated diagnostic payload — server-observed timings
   // (launchMs, waits, renderElapsedMs, totalElapsedMs from
@@ -1199,21 +1220,28 @@ export interface IndexVisitClientTimings {
 // Where the Node indexer spent its time on one file, and how much of the work
 // was already done. The phases don't overlap: `linksMs` leaves out the
 // definitions of the linked cards, and `evaluationMs` the links and definitions
-// a formula waited for. What `totalMs` has beyond them is reading the card's
-// stored fields, serializing it, its search doc and its dependencies.
+// a formula waited for. `fileReadMs` isn't one of them; `readWaitMs` is. What
+// `totalMs` has beyond them is reading the card's stored fields, serializing it, its search doc and its dependencies.
 export interface NodeIndexVisitTimings {
-  // From the start of the file's read to the row being ready: the Node
-  // indexer's per-card cost. The time the read then waited for its visit isn't
-  // in it.
+  // From the visit being ready for its file to the row being ready: the Node
+  // indexer's per-card cost. A read made ahead, while earlier files were
+  // visited, is in it only for as long as the visit then waited for it.
   totalMs: number;
-  // The whole read stage: the file's bytes, its created-at time and recorded
-  // hash from the database, and parsing its JSON.
+  // From the pass turning to the file to the visit starting, in whole
+  // milliseconds: the wait for the file's read, and what this process did for
+  // other files' reads meanwhile, such as parsing them. So over a pass, the
+  // work of reading is counted, though it can be in another file's row.
+  readWaitMs: number;
+  // The read stage, waited for or not: the file's bytes and parsing its JSON. It
+  // can be more than `totalMs`. For a file whose bytes were read before its
+  // batch began, it has only what was left of that read, and can be less than
+  // `diskReadMs`.
   fileReadMs: number;
-  // The part of `fileReadMs` that read the file from the volume its realm's
-  // files sit on: opening it, its stats and its bytes. Absent when the file
-  // came over HTTP.
+  // Reading the file from the volume its realm's files sit on: opening it, its
+  // stats and its bytes. Absent when the file came over HTTP.
   diskReadMs?: number;
-  // Looking up definitions and the modules behind them.
+  // Looking up definitions and the modules behind them. One read ahead is in it
+  // only for as long as the visit waited for it.
   definitionsMs: number;
   // The definitions the visit used: those that were ready, in the definition
   // cache or from an earlier visit of the pass, and those it had to build.
@@ -1560,6 +1588,11 @@ export type ModulePrerenderArgs = {
   // in-flight low-priority render runs to completion. Defaults to the
   // lowest tier (0) when absent.
   priority?: number;
+};
+
+// `url` is the definition's module and `name` the name it is exported as.
+export type DefinitionIconPrerenderArgs = ModulePrerenderArgs & {
+  name: string;
 };
 
 export type PrerenderCardArgs = ModulePrerenderArgs;
@@ -2046,6 +2079,11 @@ export interface Prerenderer {
   prerenderCapture?(
     args: CapturePrerenderArgs,
   ): Promise<CapturePrerenderResponse>;
+  // Optional for the same reason: render the icon a definition declares,
+  // without a card of that type.
+  prerenderDefinitionIcon?(
+    args: DefinitionIconPrerenderArgs,
+  ): Promise<DefinitionIconRenderResponse>;
 }
 
 export type RealmAction = 'read' | 'write' | 'realm-owner' | 'assume-user';

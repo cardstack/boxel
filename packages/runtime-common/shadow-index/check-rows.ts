@@ -4,10 +4,11 @@ import { computeContentHash } from '../content-hash.ts';
 import type { DBAdapter } from '../db.ts';
 import { isCardError } from '../error.ts';
 import { dbAdapterQuerier } from '../expression.ts';
-import { getContentMeta } from '../file-meta.ts';
+import { getFileMetaForPaths } from '../file-meta.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
 import { internalKeyOf } from '../internal-key.ts';
 import {
+  baseRealm,
   DiskTimeoutError,
   RealmPaths,
   rri,
@@ -16,6 +17,7 @@ import {
   type LooseCardResource,
   type NodeIndexVisitTimings,
   type Reader,
+  type ReadFileTimings,
 } from '../index.ts';
 import {
   compareFileResults,
@@ -35,9 +37,14 @@ import {
 import {
   produceIndexVisit,
   readFileForIndexing,
+  type IndexVisitFileRead,
   type IndexVisitRenderResult,
 } from '../index-runner/visit-file.ts';
-import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
+import type {
+  NodeDefinitions,
+  IndexedModule,
+  ReadIndexedModules,
+} from '../node-definitions/node-definitions.ts';
 import type { FailedField } from '../node-indexer/computed-fields.ts';
 import {
   ModuleGraph,
@@ -58,7 +65,8 @@ import {
   fileResultOf,
   readCommittedRows,
   readGenerations,
-  readModuleHashes,
+  readIndexedModules,
+  readFileChars,
   rowsOfVisit,
   type CommittedIndexRow,
   type CommittedRows,
@@ -98,7 +106,10 @@ export type RowCheckReason =
   // failed the card.
   | 'failed-formula'
   // The Node indexer can't compute a type the card needs.
-  | 'definition-rejected';
+  | 'definition-rejected'
+  // The documents of the file's rows are too long to compare in a worker's
+  // memory.
+  | 'row-too-large';
 
 export interface RowCheck {
   url: string;
@@ -131,12 +142,16 @@ export interface RowCheckContext {
   // Fetches as the realm's user.
   fetch: typeof globalThis.fetch;
   reader: Reader;
-  realmInfo: Record<string, unknown>;
+  // What `startReading` gave for these files, whose reads can be older than the
+  // snapshot of the index.
+  earlyReads?: EarlyReads;
   nodeDefinitions: NodeDefinitions;
   settings: NodeVisitSettings;
   jobInfo: JobInfo;
   // Called ahead of each file, and ends the run by answering false.
   beforeEach(): boolean;
+  // Called when no file is left to read, with the comparing still to do.
+  onFilesRead?(): void;
   logWarn(message: string, error?: unknown): void;
 }
 
@@ -150,12 +165,166 @@ export interface RowsChecked {
 type Outcome = Pick<RowCheck, 'verdict'> &
   Partial<Pick<RowCheck, 'reason' | 'differences' | 'nodeRows'>>;
 
+// How many files are being read or are held for their visits, the one a visit
+// is waiting for included. A read from a network volume takes several visits'
+// time, so visits that each waited for their own would mostly wait. It is more
+// than are read at once, so that a slow read finds others already made.
+const READ_AHEAD = 24;
+
+// How many of them are read before the first visit, which waits for one. A read
+// has one file operation under way at a time, and a worker runs 12 at once
+// (`fileOperationLimit` in the realm server's `limited-fs.ts`), so with more
+// under way the first file's operations would wait behind other files'.
+const FIRST_READS = 12;
+
+// No read starts while those files hold this many bytes, so that large files
+// don't fill the memory. A read under way counts the size the realm recorded
+// for its file, or else the one in the file's row, or nothing without either.
+const READ_AHEAD_BYTES = 32 * 1024 * 1024;
+
+// How many modules are read at once to see whether they have moved.
+const MODULES_READ_AT_ONCE = 6;
+
+// Files checked against one snapshot of the index. The snapshot holds a
+// transaction open, and what a check makes is held until all of them are
+// compared.
+const MAX_BATCH_FILES = 50;
+
+// How long the documents of a batch's committed rows can be together. The Node
+// rows are about as long again, and each is parsed, so this is about 80 MB of
+// heap. A file whose rows are longer has a batch of its own.
+const MAX_BATCH_CHARS = 4_000_000;
+
+// The given files, in order, in batches for `checkRows` that each fit in memory.
+// Rows can grow while a job runs, so they are measured only as it gets to them.
+export async function* batchesToCheck(
+  urls: readonly string[],
+  { dbAdapter, realmURL }: Pick<RowCheckContext, 'dbAdapter' | 'realmURL'>,
+): AsyncGenerator<string[], undefined> {
+  for (let i = 0; i < urls.length; i += MAX_BATCH_FILES) {
+    let files = urls.slice(i, i + MAX_BATCH_FILES);
+    let sizes = await readFileChars(
+      dbAdapterQuerier(dbAdapter),
+      realmURL,
+      files,
+    );
+    let batch: string[] = [];
+    let batchChars = 0;
+    for (let url of files) {
+      let chars = sizes.get(url) ?? 0;
+      if (batch.length > 0 && batchChars + chars > MAX_BATCH_CHARS) {
+        yield batch;
+        batch = [];
+        batchChars = 0;
+      }
+      batch.push(url);
+      batchChars += chars;
+    }
+    yield batch;
+  }
+  return undefined;
+}
+
+interface FileToVisit {
+  url: URL;
+  committed: CommittedRows;
+}
+
+// A failed read is a value, since nothing may be waiting for a read made ahead.
+type VisitRead =
+  | { fileRead: IndexVisitFileRead }
+  // The check ended without a visit.
+  | { outcome: Outcome }
+  | { error: unknown };
+
 interface Visited {
   url: URL;
   committed: CommittedRows;
   // Absent when the check ended before the visit.
   result?: IndexVisitRenderResult & NodeIndexVisitOutput;
   outcome?: Outcome;
+}
+
+interface EarlyRead {
+  read: ReturnType<Reader['readFile']>;
+  timings: ReadFileTimings;
+}
+
+// The reads made for a `checkRows` before it began.
+export class EarlyReads {
+  #reads: Map<string, EarlyRead>;
+
+  constructor(reads: Map<string, EarlyRead>) {
+    this.#reads = reads;
+  }
+
+  // Gives a file's read, once.
+  take(url: string): EarlyRead | undefined {
+    let read = this.#reads.get(url);
+    this.#reads.delete(url);
+    return read;
+  }
+
+  // Lets go at once of the files that aren't among `urls`, and settles when
+  // their reads have ended. It throws when the disk didn't answer for one, which
+  // fails a job (ADR 078 §1.4) whether or not it needs the file.
+  async dropAllBut(urls: ReadonlySet<string>): Promise<void> {
+    await Promise.all(
+      [...this.#reads.keys()]
+        .filter((url) => !urls.has(url))
+        .map((url) =>
+          this.take(url)!.read.then(
+            () => {},
+            (error) => {
+              if (error instanceof DiskTimeoutError) {
+                throw error;
+              }
+            },
+          ),
+        ),
+    );
+  }
+}
+
+// Starts reading the first of the files that a later `checkRows` is given. The
+// files it reads are bounded as `readAhead` bounds them, by the sizes the realm
+// recorded.
+export async function startReading(
+  urls: readonly string[],
+  {
+    dbAdapter,
+    realmURL,
+    reader,
+  }: Pick<RowCheckContext, 'dbAdapter' | 'realmURL' | 'reader'>,
+): Promise<EarlyReads> {
+  let paths = new RealmPaths(new URL(realmURL));
+  let first = urls
+    .slice(0, FIRST_READS)
+    .map((url) => ({ url, path: paths.local(new URL(url)) }));
+  let recorded = await getFileMetaForPaths(
+    dbAdapter,
+    realmURL,
+    first.map(({ path }) => path),
+  );
+  let reads = new Map<string, EarlyRead>();
+  let bytes = 0;
+  for (let { url, path } of first) {
+    if (bytes >= READ_AHEAD_BYTES) {
+      break;
+    }
+    bytes += recorded.get(path)?.contentSize ?? 0;
+    let timings: ReadFileTimings = {
+      requests: 0,
+      headersMs: 0,
+      bodyMs: 0,
+      metadataMs: 0,
+    };
+    let read = reader.readFile(new URL(url), { timings });
+    // What takes or drops it hears of it.
+    read.catch(() => {});
+    reads.set(url, { read, timings });
+  }
+  return new EarlyReads(reads);
 }
 
 // Visits each file with the Node producer and compares the rows it gives with
@@ -166,6 +335,9 @@ interface Visited {
 // The files are all visited before any is compared: comparing reads linked
 // cards and definitions too, which a later visit would find already read, and
 // its timings would leave them out.
+//
+// Each file is read ahead of its visit. One that changes in between is visited
+// as it was read, as one that changes after its visit is.
 export async function checkRows(
   urls: readonly string[],
   context: RowCheckContext,
@@ -186,63 +358,95 @@ export async function checkRows(
     },
     async ({ links, query }) => {
       let committed = await readCommittedRows(query, realmURL, urls);
-      let definitions = context.nodeDefinitions.definitionsFor(realmUserId);
-      let visitor = new RowVisitor(context, definitions, links);
-      let comparer = new RowComparer(
-        context,
-        definitions,
-        links,
-        committedDependencies({
-          querier: query,
-          realmURL,
-          virtualNetwork,
-          readDefinitionCacheEntries: (moduleURLs) =>
-            context.nodeDefinitions.cachedEntries(moduleURLs, realmURL),
-        }),
-        (modules) => readModuleHashes(query, modules),
-      );
-      let attempt = async <T>(url: string, run: () => Promise<T>) => {
-        try {
-          return await run();
-        } catch (error) {
-          // Every other file would wait for the same volume.
-          if (error instanceof DiskTimeoutError) {
-            throw error;
-          }
-          failed++;
-          context.logWarn(`could not check ${url}`, error);
-          return undefined;
-        }
-      };
-      let visits: Visited[] = [];
-      for (let url of urls) {
-        let rows = committed.get(url);
-        if (!rows) {
-          continue;
-        }
-        if (!context.beforeEach()) {
-          return;
-        }
-        let visited = await attempt(url, () =>
-          visitor.visit(new URL(url), rows),
+      let definitions = context.nodeDefinitions.definitionsFor(realmUserId, {
+        readIndexed: (modules) => readIndexedModules(query, modules),
+        // A card mostly depends on the modules it did when it was last indexed.
+        expected: new Set(
+          [...committed.values()].flatMap(({ instance }) =>
+            (instance?.deps ?? []).filter((dep) => !dep.endsWith('.json')),
+          ),
+        ),
+      });
+      try {
+        let visitor = new RowVisitor(context, definitions, links);
+        let comparer = new RowComparer(
+          context,
+          definitions,
+          links,
+          committedDependencies({
+            querier: query,
+            realmURL,
+            virtualNetwork,
+            readDefinitionCacheEntries: (moduleURLs) =>
+              context.nodeDefinitions.cachedEntries(moduleURLs, realmURL),
+          }),
+          (modules) => readIndexedModules(query, modules),
+          context.nodeDefinitions.definitionsFor(realmUserId).lookupModule,
         );
-        if (visited) {
-          visits.push(visited);
-        }
-      }
-      for (let visited of visits) {
-        if (!context.beforeEach()) {
-          return;
-        }
-        let check = await attempt(visited.url.href, async () =>
-          checkOf(
-            visited,
-            visited.outcome ?? (await comparer.compare(visited)),
+        let attempt = async <T>(url: string, run: () => Promise<T>) => {
+          try {
+            return await run();
+          } catch (error) {
+            // Every other file would wait for the same volume.
+            if (error instanceof DiskTimeoutError) {
+              throw error;
+            }
+            failed++;
+            context.logWarn(`could not check ${url}`, error);
+            return undefined;
+          }
+        };
+        let visits: Visited[] = [];
+        let files = urls.flatMap((url): FileToVisit[] => {
+          let rows = committed.get(url);
+          return rows ? [{ url: new URL(url), committed: rows }] : [];
+        });
+        let dropped = context.earlyReads?.dropAllBut(
+          new Set(
+            files
+              .filter(({ committed }) => canReadEarly(committed))
+              .map(({ url }) => url.href),
           ),
         );
-        if (check) {
-          checks.push(check);
+        // Heard of once the files are visited.
+        dropped?.catch(() => {});
+        let claimRead = await visitor.readAhead(files);
+        for (let file of files) {
+          if (!context.beforeEach()) {
+            return;
+          }
+          // Taken first, so that a row's cost has the work done for reads while
+          // the loop yields and waits.
+          let claimedAt = Date.now();
+          // A read takes several turns of the event loop, and a visit that finds
+          // all it needs in memory gives it none.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          let read = await claimRead();
+          let visited = await attempt(file.url.href, () =>
+            visitor.visit(file, read, claimedAt),
+          );
+          if (visited) {
+            visits.push(visited);
+          }
         }
+        await dropped;
+        context.onFilesRead?.();
+        for (let visited of visits) {
+          if (!context.beforeEach()) {
+            return;
+          }
+          let check = await attempt(visited.url.href, async () =>
+            checkOf(
+              visited,
+              visited.outcome ?? (await comparer.compare(visited)),
+            ),
+          );
+          if (check) {
+            checks.push(check);
+          }
+        }
+      } finally {
+        definitions.close();
       }
     },
   );
@@ -341,8 +545,7 @@ class RowVisitor {
     definitions: VisitDefinitions,
     links: LinkedCardReader,
   ) {
-    let { virtualNetwork, nodeDefinitions, realmInfo, realmURL, settings } =
-      context;
+    let { virtualNetwork, nodeDefinitions, realmURL, settings } = context;
     this.#context = context;
     this.#links = links;
     this.#realmPaths = new RealmPaths(new URL(realmURL));
@@ -350,61 +553,146 @@ class RowVisitor {
       ...settings,
       version: nodeDefinitions.indexerVersion,
       definitions,
-      realmInfo,
       resolveURL: (reference, base) =>
         virtualNetwork.resolveURL(reference, base),
       unresolveURL: (url) => virtualNetwork.unresolveURL(url),
     });
   }
 
-  async visit(url: URL, committed: CommittedRows): Promise<Visited> {
-    let { dbAdapter, realmURL, reader, jobInfo, nodeDefinitions } =
-      this.#context;
-    let { instance, file } = committed;
-    if (
-      verdictCoversRow(instance?.diagnostics ?? undefined, 'instance') ||
-      verdictCoversRow(file?.diagnostics ?? undefined, 'file')
-    ) {
-      return { url, committed, outcome: superseded('older-row-kept') };
+  // Gives what claims the files' reads, in order. The first claim starts the
+  // reading, so that the work done for reads is in the cost of some file.
+  async readAhead(
+    files: readonly FileToVisit[],
+  ): Promise<() => Promise<VisitRead>> {
+    let { dbAdapter, realmURL } = this.#context;
+    let recorded = await getFileMetaForPaths(
+      dbAdapter,
+      realmURL,
+      files.map(({ url }) => this.#realmPaths.local(url)),
+    );
+    let reads: { read: Promise<VisitRead>; bytes: number }[] = [];
+    let next = 0;
+    let isStalled = false;
+    let window = FIRST_READS;
+    let fill = () => {
+      while (
+        !isStalled &&
+        next < files.length &&
+        reads.length < window &&
+        reads.reduce((sum, { bytes }) => sum + bytes, 0) < READ_AHEAD_BYTES
+      ) {
+        let file = files[next++];
+        let meta = recorded.get(this.#realmPaths.local(file.url));
+        let entry = {
+          read: this.#read(file, meta),
+          bytes: meta?.contentSize ?? contentSizeOf(file.committed.file) ?? 0,
+        };
+        reads.push(entry);
+        void entry.read.then((read) => {
+          isStalled ||=
+            'error' in read && read.error instanceof DiskTimeoutError;
+          entry.bytes =
+            'fileRead' in read ? read.fileRead.bytes!.byteLength : 0;
+        });
+      }
+    };
+    return async () => {
+      fill();
+      let read = await reads[0].read;
+      reads.shift();
+      window = READ_AHEAD;
+      fill();
+      return read;
+    };
+  }
+
+  async #read(
+    { url, committed: { instance, file } }: FileToVisit,
+    recorded: { contentHash?: string; contentSize?: number } | undefined,
+  ): Promise<VisitRead> {
+    if (isOlderRowKept({ instance, file })) {
+      return { outcome: superseded('older-row-kept') };
     }
-    let claimedAt = Date.now();
-    let quiet = { logDebug() {}, logInfo() {}, logWarn() {} };
-    let fileRead: Awaited<ReturnType<typeof readFileForIndexing>>;
+    if (isTooLarge({ instance, file })) {
+      return {
+        outcome: {
+          verdict: 'rejected',
+          reason: 'row-too-large' satisfies RowCheckReason,
+        },
+      };
+    }
+    let { realmURL, reader, earlyReads, jobInfo } = this.#context;
+    let early = earlyReads?.take(url.href);
     try {
-      fileRead = await readFileForIndexing({
+      let fileRead = await readFileForIndexing({
         url,
         realmURL: new URL(realmURL),
         ignoreMap: new Map(),
         realmPaths: this.#realmPaths,
-        reader,
+        reader: early
+          ? {
+              ...reader,
+              async readFile(fileURL, opts) {
+                let read = await early.read;
+                if (!read) {
+                  return await reader.readFile(fileURL, opts);
+                }
+                if (opts?.timings) {
+                  Object.assign(opts.timings, early.timings);
+                }
+                return read;
+              },
+            }
+          : reader,
         batch: {
           // The time the row has. A pass records one for a file that has none,
           // and a check writes nothing.
           ensureFileCreatedAt: async () =>
             (file?.resource_created_at ?? instance?.resource_created_at) || 0,
-          getContentMeta: (path) => getContentMeta(dbAdapter, realmURL, path),
+          // The record can be of a newer version than an early read is, so the
+          // hash of one comes from its bytes.
+          getContentMeta: async () => ({
+            contentHash: early ? undefined : recorded?.contentHash,
+            contentSize: early ? undefined : recorded?.contentSize,
+          }),
           recordedCreatedAt: async () => undefined,
         },
         jobInfo,
         keepBytes: true,
-        ...quiet,
+        logDebug() {},
+        logInfo() {},
+        logWarn() {},
       });
-    } catch (error) {
-      if (isCardError(error) && error.status === 404) {
-        return { url, committed, outcome: superseded('file-moved') };
+      if (!fileRead || 'resumeRereads' in fileRead) {
+        throw new Error('it is not a file of the realm');
       }
-      throw error;
-    }
-    if (!fileRead || 'resumeRereads' in fileRead) {
-      throw new Error('it is not a file of the realm');
-    }
-    if (
-      [instance, file].some(
-        (row) => row && !isBuiltFrom(row, fileRead.lastModified),
+      let { lastModified } = fileRead;
+      return [instance, file].some(
+        (row) => row && !isBuiltFrom(row, lastModified),
       )
-    ) {
-      return { url, committed, outcome: superseded('file-moved') };
+        ? { outcome: superseded('file-moved') }
+        : { fileRead };
+    } catch (error) {
+      return isCardError(error) && error.status === 404
+        ? { outcome: superseded('file-moved') }
+        : { error };
     }
+  }
+
+  // `claimedAt` is when the visit began to wait for its read.
+  async visit(
+    { url, committed }: FileToVisit,
+    read: VisitRead,
+    claimedAt: number,
+  ): Promise<Visited> {
+    if ('error' in read) {
+      throw read.error;
+    }
+    if ('outcome' in read) {
+      return { url, committed, outcome: read.outcome };
+    }
+    let { fileRead } = read;
+    let { realmURL, jobInfo, nodeDefinitions } = this.#context;
     let result = (await produceIndexVisit({
       producer: this.#producer,
       url,
@@ -429,6 +717,30 @@ class RowVisitor {
     }
     return { url, committed, result, outcome };
   }
+}
+
+// Whether the visit that wrote a file's rows left an older visit's in place.
+function isOlderRowKept({ instance, file }: CommittedRows): boolean {
+  return (
+    verdictCoversRow(instance?.diagnostics ?? undefined, 'instance') ||
+    verdictCoversRow(file?.diagnostics ?? undefined, 'file')
+  );
+}
+
+function isTooLarge({ instance, file }: CommittedRows): boolean {
+  return Boolean(instance?.is_too_large || file?.is_too_large);
+}
+
+// Whether a read from before a file's rows were can be used. An error row
+// doesn't say which version of the file it was built from (`isBuiltFrom`), so
+// such a read can't be told apart.
+function canReadEarly(rows: CommittedRows): boolean {
+  return (
+    !isOlderRowKept(rows) &&
+    !isTooLarge(rows) &&
+    !rows.instance?.has_error &&
+    !rows.file?.has_error
+  );
 }
 
 // Whether a file modified at a time is the one a row was built from.
@@ -457,26 +769,42 @@ function contentHashOf(
   return row?.has_error ? undefined : searchDoc?.contentHash;
 }
 
+// The size of the file a row was built from, when its extract has one.
+function contentSizeOf(row: CommittedIndexRow | undefined): number | undefined {
+  return (row?.search_doc as { contentSize?: number } | null | undefined)
+    ?.contentSize;
+}
+
 class RowComparer {
   #context: RowCheckContext;
   #definitions: VisitDefinitions;
   #links: LinkedCardReader;
   #dependencyResolver: IndexRunnerDependencyManager;
-  #indexedHashes: (modules: string[]) => Promise<Map<string, string>>;
+  #readIndexed: ReadIndexedModules;
+  // Reads a module's file as it is now.
+  #readModule: VisitDefinitions['lookupModule'];
   #graph: ModuleGraph;
+  // What has become of the indexed modules it asked about, by URL. Undefined
+  // for one the index doesn't settle.
+  #indexedModules = new Map<
+    string,
+    Promise<'same' | 'moved' | 'missing' | undefined>
+  >();
 
   constructor(
     context: RowCheckContext,
     definitions: VisitDefinitions,
     links: LinkedCardReader,
     dependencyResolver: IndexRunnerDependencyManager,
-    indexedHashes: (modules: string[]) => Promise<Map<string, string>>,
+    readIndexed: ReadIndexedModules,
+    readModule: VisitDefinitions['lookupModule'],
   ) {
     this.#context = context;
     this.#definitions = definitions;
     this.#links = links;
     this.#dependencyResolver = dependencyResolver;
-    this.#indexedHashes = indexedHashes;
+    this.#readIndexed = readIndexed;
+    this.#readModule = readModule;
     this.#graph = new ModuleGraph({
       ...definitions,
       iconsURL: context.settings.iconsURL,
@@ -495,17 +823,13 @@ class RowComparer {
       dependencyResolver: this.#dependencyResolver,
     });
     let outcome = await this.#compareRows(committed, nodeRows, result);
-    if (outcome.verdict === 'match') {
-      return outcome;
-    }
-    // Only a mismatch is worth asking about every module the card reaches.
     if (
-      outcome.verdict === 'mismatch' &&
-      (await this.#hasMovedModule(nodeRows))
+      (outcome.verdict === 'match' || outcome.verdict === 'mismatch') &&
+      (await this.#hasMovedModule(nodeRows, outcome.verdict))
     ) {
       return superseded('module-moved');
     }
-    return { ...outcome, nodeRows };
+    return outcome.verdict === 'match' ? outcome : { ...outcome, nodeRows };
   }
 
   async #compareRows(
@@ -728,37 +1052,90 @@ class RowComparer {
   }
 
   // Whether a module the Node rows depend on differs from the one its realm has
-  // indexed. The Node indexer reads modules as they are, and the browser's row
-  // was built from them as they were. An edited module's cards are indexed again
-  // by the pass that indexes the edit.
+  // indexed. The browser's row was built from modules as they were, and the Node
+  // indexer can build a definition from one that has been edited since. An edited
+  // module's cards are indexed again by the pass that indexes the edit.
+  //
+  // Rows can match all the same: a card's `deps` come from the indexed version
+  // of a module when the process has parsed it, whatever its definition was
+  // built from. For a match, the base realm's modules aren't asked about, since
+  // they change only with a deploy. Nor does a missing module count for two
+  // error rows that match: one in a realm the owner can't read is always missing
+  // to the Node indexer, and leaves the card without its definition.
   async #hasMovedModule(
     nodeRows: Partial<Record<RowType, IndexRow>>,
+    verdict: 'match' | 'mismatch',
   ): Promise<boolean> {
     let { virtualNetwork } = this.#context;
     let byURL = new Map<string, string>();
     for (let dep of Object.values(nodeRows).flatMap(({ deps }) => deps ?? [])) {
-      if (!dep.endsWith('.json')) {
-        try {
-          let url = virtualNetwork.toURL(dep);
-          byURL.set(
-            (virtualNetwork.mapURL(url, 'real-to-virtual') ?? url).href,
-            dep,
-          );
-        } catch {
-          // A package's module, which no realm holds.
-        }
+      if (
+        dep.endsWith('.json') ||
+        (verdict === 'match' && baseRealm.inRealm(rri(dep)))
+      ) {
+        continue;
+      }
+      try {
+        let url = virtualNetwork.toURL(dep);
+        byURL.set(
+          (virtualNetwork.mapURL(url, 'real-to-virtual') ?? url).href,
+          dep,
+        );
+      } catch {
+        // A package's module, which no realm holds.
       }
     }
-    for (let [url, hash] of await this.#indexedHashes([...byURL.keys()])) {
-      let found = await this.#definitions.lookupModule(rri(byURL.get(url)!));
-      if (
-        found === 'missing' ||
-        (typeof found !== 'string' && computeContentHash(found.source) !== hash)
-      ) {
+    await this.#askAbout(byURL);
+    let canBeMissing = verdict === 'match' && nodeRows.instance?.has_error;
+    for (let url of byURL.keys()) {
+      let state = await this.#indexedModules.get(url);
+      if (state === 'moved' || (state === 'missing' && !canBeMissing)) {
         return true;
       }
     }
     return false;
+  }
+
+  // Reads each module once, however many rows depend on it, but for a read that
+  // failed.
+  async #askAbout(byURL: ReadonlyMap<string, string>): Promise<void> {
+    let unasked = [...byURL.keys()].filter(
+      (url) => !this.#indexedModules.has(url),
+    );
+    if (unasked.length === 0) {
+      return;
+    }
+    let indexed = await this.#readIndexed(unasked);
+    for (let i = 0; i < unasked.length; i += MODULES_READ_AT_ONCE) {
+      await Promise.all(
+        unasked.slice(i, i + MODULES_READ_AT_ONCE).map((url) => {
+          let state = this.#stateOf(byURL.get(url)!, indexed.get(url));
+          this.#indexedModules.set(url, state);
+          state.catch(() => this.#indexedModules.delete(url));
+          return state;
+        }),
+      );
+    }
+  }
+
+  async #stateOf(
+    dep: string,
+    files: IndexedModule[] | undefined,
+  ): Promise<'same' | 'moved' | 'missing' | undefined> {
+    if (!files || files.some(({ contentHash }) => contentHash === null)) {
+      return undefined;
+    }
+    // Naming the only file spares looking for its extension.
+    let found = await this.#readModule(
+      rri(files.length === 1 ? files[0].url : dep),
+    );
+    if (typeof found === 'string') {
+      return found === 'missing' ? 'missing' : undefined;
+    }
+    let contentHash = computeContentHash(found.source);
+    return files.some((file) => file.contentHash === contentHash)
+      ? 'same'
+      : 'moved';
   }
 }
 

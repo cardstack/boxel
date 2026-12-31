@@ -18,6 +18,7 @@ import {
   baseRealmRRI,
   namesRealmModule,
 } from '../realm-prefixes.ts';
+import { isPastLimit } from '../syntax-nesting.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import type {
   PlatformIconSpecifier,
@@ -47,8 +48,9 @@ export type Target =
   // IR doesn't record it.
   | { kind: 'base-def' }
   // Something the module declares that the IR holds no class for: a function,
-  // a value, a class that extends nothing, or a class a function built. `ir`
-  // is the module that declares it, and `helper` is set for a BXL helper.
+  // a value, a class that extends nothing, a class a function built, or
+  // anything a module past a limit of the parser's exports. `ir` is the module
+  // that declares it, and `helper` is set for a BXL helper.
   | { kind: 'other'; ir?: ModuleIR; helper?: HelperIR }
   // An import from a package or the host.
   | { kind: 'non-realm' };
@@ -143,8 +145,9 @@ function isPlatformIcon(module: string): module is PlatformIconSpecifier {
 // which that module exports as `exported`.
 type Declaration =
   | { kind: 'declared'; ir: ModuleIR; local: string; exported: string }
-  // A whole module, as `export * as ns` gives.
-  | { kind: 'other' }
+  // A whole module, as `export * as ns` gives, or whatever the module `ir`, past
+  // a limit of the parser's, exports.
+  | { kind: 'other'; ir?: ModuleIR }
   | { kind: 'non-realm' };
 
 // A module specifier as an absolute identifier, or undefined when it names a
@@ -254,7 +257,9 @@ export class ClassGraph {
         `${identifier}, ${why}, does not exist`,
       );
     }
-    assertParsed(ir);
+    if (!isPastLimit(ir)) {
+      assertParsed(ir);
+    }
     return ir;
   }
 
@@ -425,6 +430,11 @@ export class ClassGraph {
       return undefined;
     }
     visited.add(key);
+    if (isPastLimit(ir)) {
+      // Nothing is known of what the module exports, so a definition that uses
+      // any of it is rejected, and the others beside that one are still built.
+      return { kind: 'other', ir };
+    }
     let entry = ir.exports.find((e) => e.exported === name && name !== '*');
     if (entry) {
       let from: { specifier: string; imported: string } | undefined;
@@ -453,6 +463,7 @@ export class ClassGraph {
     // When two `export *` hold the name, the loader installs the last one's:
     // it doesn't leave the name out, as a native module namespace does.
     let throughPackage = false;
+    let pastLimit: Declaration | undefined;
     for (let star of [...ir.exports].reverse()) {
       if (star.exported !== '*' || !('from' in star)) {
         continue;
@@ -463,9 +474,15 @@ export class ClassGraph {
         continue;
       }
       let found = await this.#findDeclaration(source, name, forIcon, visited);
-      if (found) {
+      if (found?.kind === 'other' && found.ir) {
+        // It may not export the name, so one known to goes first.
+        pastLimit ??= found;
+      } else if (found) {
         return found;
       }
+    }
+    if (pastLimit) {
+      return pastLimit;
     }
     // A package's names can't be listed, so one re-exported whole may hold it.
     return throughPackage ? { kind: 'non-realm' } : undefined;
@@ -489,6 +506,8 @@ export class ClassGraph {
       } else if ('from' in entry) {
         let source = await this.#import(entry.from.specifier, ir, false);
         if (source) {
+          // A module past a limit doesn't say what it exports.
+          assertParsed(source);
           for (let name of await this.exportedNames(source, visited)) {
             if (name !== 'default') {
               names.add(name);
