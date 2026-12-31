@@ -229,6 +229,8 @@ the realm stays unindexed and the realm stays `index-failed`. While a reindex is
 queued or running, readiness answers `index` with `Retry-After` instead, so a poller
 waits through it however long it takes. A realm whose full index once completed
 stays ready when a later one fails, since it still serves what that pass indexed.
+A restart does not clear it either: startup indexes from scratch only a realm with
+no generation row at all, and a failed pass leaves one.
 
 The gating has to read shared state, because in a multi-replica deployment the poll
 need not reach the replica that did the work. In-process indexing state is

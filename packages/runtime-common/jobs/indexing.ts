@@ -263,11 +263,11 @@ export async function unbuiltIndexFailure(
   if (dbAdapter.kind !== 'pg') {
     return undefined;
   }
-  let [generation] = (await query(dbAdapter, [
+  let [row] = (await query(dbAdapter, [
     'SELECT full_index_built FROM realm_generations WHERE realm_url =',
     param(realmURL),
   ])) as { full_index_built: boolean }[];
-  if (generation?.full_index_built) {
+  if (row?.full_index_built) {
     return undefined;
   }
   let [job] = (await query(dbAdapter, [
