@@ -734,7 +734,7 @@
       ]
     },
     "shared.css": {
-      "bytes": 26541,
+      "bytes": 26725,
       "sources": [
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -758,11 +758,7 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "internal/01a3e1470e.css"
-        },
-        {
-          "package": "@cardstack/pretui@0.0.0",
-          "module": "internal/1b01e1e387.css"
+          "module": "internal/4fd7da74d0.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -771,6 +767,10 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/a3aca84f6e.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "internal/b506ec40fa.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -880,7 +880,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/field-dress.gts",
-          "sha256": "2143f16ca41b58065aafc546d8cdbf0e7f9e66f5763f69ea3e27b928d64111fa",
+          "sha256": "4f1b31226ba0895e29999d9aaedb56757992ae7a6475f27221dcd15b8f0e96f1",
           "size": 3236
         },
         {
@@ -904,7 +904,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/text-control.gts",
-          "sha256": "75dc1fc311210a25dd1a9c29feb340208d784081d555478bfa45b4900ab317f6",
+          "sha256": "01804674fb8bc0987c8b7fe6cf716976d15d6878c69b690f5b0376538b4039f4",
           "size": 3879
         },
         {

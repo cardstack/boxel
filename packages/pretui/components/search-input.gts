@@ -86,11 +86,12 @@ const SearchField: TemplateOnlyComponent<SearchFieldSignature> = <template>
         top: var(--_pretui-field-end-inset);
         inset-inline-end: var(--_pretui-field-end-inset);
       }
-      /* a 24px target around the 20px button (WCAG 2.5.8) */
+      /* a 24px target around the button (WCAG 2.5.8), measured from inside its
+         1px border */
       .pretui-searchclear::before {
         content: '';
         position: absolute;
-        inset: -0.125rem;
+        inset: calc((var(--_pretui-field-end-h) - 1.5rem) / 2 - 1px);
       }
       /* the kit's 2px --ring, drawn inside so it stays clear of the field's
          edge; host's and the secure origin's global button focus rules read
