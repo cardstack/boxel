@@ -242,8 +242,7 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
         background-image: radial-gradient(
           circle,
           var(--card) 0.1875rem,
-          rgb(0 0 0 / 0.12) calc(0.1875rem + 0.5px) calc(0.1875rem + 1px),
-          transparent calc(0.1875rem + 1.5px)
+          transparent calc(0.1875rem + 1px)
         );
       }
       .pretui-optioncard[data-kind='checkbox'][data-selected='true'] .pretui-optioncard-mark::before {

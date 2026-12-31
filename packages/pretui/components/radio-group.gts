@@ -175,16 +175,20 @@ export class RadioGroup extends Component<RadioGroupSignature> {
              keeps the ring off the circle and the text, and the margin puts
              the circle back on the group's edge */
           align-self: flex-start;
-          max-inline-size: 100%;
+          /* the same, for a caller that lays the group out as a grid */
+          justify-self: start;
+          /* the negative margin takes the bleed off the width of a parent
+             that shrinks to fit, so it is added back or the label wraps */
+          max-inline-size: calc(100% + var(--_choice-bleed));
           padding-inline: var(--_choice-bleed);
           margin-inline-start: calc(-1 * var(--_choice-bleed));
           border-radius: var(--boxel-border-radius-sm);
-          font-size: var(--text-ui-md, var(--boxel-font-size-xs));
+          font-size: var(--pretui-size-m, var(--boxel-font-size-xs));
           cursor: pointer;
         }
         .pretui-radio {
           --_radio-size: 0.9375rem;
-          --_edge: var(--pretui-control-border, var(--input));
+          --_edge: var(--pretui-control-border, var(--muted-foreground));
 
           appearance: none;
           width: var(--_radio-size);
@@ -211,8 +215,7 @@ export class RadioGroup extends Component<RadioGroupSignature> {
           background-image: radial-gradient(
             circle,
             var(--card) 0.1875rem,
-            rgb(0 0 0 / 0.12) calc(0.1875rem + 0.5px) calc(0.1875rem + 1px),
-            transparent calc(0.1875rem + 1.5px)
+            transparent calc(0.1875rem + 1px)
           );
           box-shadow: 0 0 0 1px
               var(
@@ -228,9 +231,6 @@ export class RadioGroup extends Component<RadioGroupSignature> {
            chosen option is --foreground instead. The surface declares
            --pretui-surface: tinted, as Alert does. */
         @container style(--pretui-surface: tinted) {
-          .pretui-radiogroup {
-            --_tint-edge: var(--foreground);
-          }
           .pretui-radio,
           .pretui-radio:checked {
             --_edge: var(--foreground);
@@ -246,7 +246,7 @@ export class RadioGroup extends Component<RadioGroupSignature> {
         /* on a dark tint --input disappears and --foreground is glaring, so an
            unchosen option's edges are gray */
         @container style(--pretui-surface: tinted) and style(--boxel-color-scheme: dark) {
-          .pretui-radiogroup {
+          .pretui-choice {
             --_rest-edge: color-mix(
               in oklab,
               var(--foreground) 35%,
@@ -352,11 +352,13 @@ export class RadioGroup extends Component<RadioGroupSignature> {
           gap: var(--boxel-sp);
         }
         .pretui-radiogroup[data-variant='outlined'] .pretui-choice {
+          --_choice-bleed: 0rem;
+
           align-self: stretch;
+          justify-self: stretch;
           gap: 1em;
           padding: 1em;
           font-size: var(--boxel-font-size-sm);
-          margin-inline-start: 0;
           border: 1px solid
             color-mix(
               in srgb,
@@ -392,15 +394,20 @@ export class RadioGroup extends Component<RadioGroupSignature> {
           ) {
           --_chosen-edge: var(
             --_invalid-edge,
-            var(
-              --_tint-edge,
-              var(--pretui-choice-card-tone, var(--primary))
-            )
+            var(--pretui-choice-card-tone, var(--primary))
           );
 
           border-color: var(--_chosen-edge);
           /* the second pixel goes outward, so choosing doesn't shift the text */
           box-shadow: 0 0 0 1px var(--_chosen-edge);
+        }
+        @container style(--pretui-surface: tinted) {
+          .pretui-radiogroup[data-variant='outlined']
+            .pretui-choice:has(
+              .pretui-radio:checked:not(:disabled, [aria-disabled='true'])
+            ) {
+            --_chosen-edge: var(--_invalid-edge, var(--foreground));
+          }
         }
         /* clear of the chosen option's second pixel */
         .pretui-radiogroup[data-variant='outlined']
