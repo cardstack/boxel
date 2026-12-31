@@ -128,7 +128,12 @@ import {
   operatorAuthorization,
 } from './middleware/index.ts';
 import type Koa from 'koa';
-import { checksItself } from './lib/route-guards.ts';
+import { checksItself, nameOnlyFor, nameRoute } from './lib/route-guards.ts';
+import {
+  FEDERATED_READ_METHODS,
+  OAUTH_SIGN_IN_TOKEN_ROUTE_NAME,
+  OPENROUTER_PASSTHROUGH_ROUTE_NAME,
+} from './lib/oauth-provider/registry.ts';
 import { createUserCodec } from './handlers/handle-create-user.ts';
 import { clientTelemetryCodec } from './handlers/handle-client-telemetry.ts';
 import { recordClientTelemetry } from './realm-procedures/procedures/client-telemetry.ts';
@@ -800,7 +805,9 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     OAUTH_SIGN_IN_TOKEN_PATH,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleOAuthSignInToken(args),
+    nameRoute(handleOAuthSignInToken(args), {
+      name: OAUTH_SIGN_IN_TOKEN_ROUTE_NAME,
+    }),
   );
   router.post(
     `${SECURE_SESSION_PATH}/renewal`,
@@ -1107,28 +1114,36 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter, {
       admitsCommandTabTokens: true,
     }),
-    handleOpenRouterPassthrough({
-      dbAdapter: args.dbAdapter,
-    }),
+    nameRoute(
+      handleOpenRouterPassthrough({
+        dbAdapter: args.dbAdapter,
+      }),
+      { name: OPENROUTER_PASSTHROUGH_ROUTE_NAME },
+    ),
   );
   // The federated search, served from its procedure: the realms it names,
   // each host URL among them translated to its realm's URL first, are
   // Clear's `realms` target, read by the codec (`federatedRealmsTarget`)
-  // once `identifyFederatedCaller` has verified the credential.
+  // once `identifyFederatedCaller` has verified the credential. Each
+  // federated read answers every method, and is named, for an OAuth token's
+  // route map, only for the ones a client reads it with.
   router.all(
     '/_federated-search',
     translateFederatedSearchAtHostURLs(args.hostURLResolver),
     identifyFederatedCaller(federatedDeps),
-    serve(
-      searchEntries,
-      server,
-      searchCodec({
-        reconciler: args.reconciler,
-        searchCache,
-        dbAdapter: args.dbAdapter,
-        virtualNetwork: args.virtualNetwork,
-        liveSearchCache: args.liveSearchCache,
-      }),
+    nameOnlyFor(
+      FEDERATED_READ_METHODS,
+      serve(
+        searchEntries,
+        server,
+        searchCodec({
+          reconciler: args.reconciler,
+          searchCache,
+          dbAdapter: args.dbAdapter,
+          virtualNetwork: args.virtualNetwork,
+          liveSearchCache: args.liveSearchCache,
+        }),
+      ),
     ),
   );
   // The other federated reads, each served from its procedure the same way:
@@ -1137,17 +1152,26 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.all(
     '/_federated-info',
     identifyFederatedCaller(federatedDeps),
-    serve(readRealmInfo, server, realmInfoCodec),
+    nameOnlyFor(
+      FEDERATED_READ_METHODS,
+      serve(readRealmInfo, server, realmInfoCodec),
+    ),
   );
   router.all(
     '/_federated-index-counts',
     identifyFederatedCaller(federatedDeps),
-    serve(readRealmIndexCounts, server, realmIndexCountsCodec),
+    nameOnlyFor(
+      FEDERATED_READ_METHODS,
+      serve(readRealmIndexCounts, server, realmIndexCountsCodec),
+    ),
   );
   router.all(
     '/_federated-types',
     identifyFederatedCaller(federatedDeps),
-    serve(readCardTypeSummaries, server, cardTypeSummariesCodec),
+    nameOnlyFor(
+      FEDERATED_READ_METHODS,
+      serve(readCardTypeSummaries, server, cardTypeSummariesCodec),
+    ),
   );
   // The card render, the module check and the file extract: procedures whose
   // Clear refuses every credential with a ceiling, since the code each runs

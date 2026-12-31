@@ -10,7 +10,6 @@ import { isTransientDefinitionLookupError } from './definition-lookup.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { Refusal } from './realm-procedures/refusal.ts';
 import type { Requester } from './realm-procedures/requester.ts';
-import type { Level } from './realm-procedures/clearance.ts';
 import type { BaseDescriptor } from './realm-procedures/contract.ts';
 
 // Whom a refusal thrown during admission refused, when the request context
@@ -425,8 +424,12 @@ export interface AnonymousRouteOptions {
 // a route declares one value for both.
 export interface RouteDescriptor extends BaseDescriptor<RouteOptions> {}
 
-// A route as its router registered it, which an OAuth controller matches a
-// scope's route map against (ADR 021 §1.3).
+// A route as its router registered it: where it is (method, media type and
+// path pattern) and the descriptor it registered under, which carries its
+// name, its level and its posture. The descriptor is the route's one source:
+// nothing the router holds is copied out of it (ADR 055 §1.2). The name is
+// what an OAuth controller matches a scope's route map against (ADR 021
+// §1.3).
 export interface RegisteredRoute {
   method: Method;
   mimeType: SupportedMimeType;
@@ -437,74 +440,11 @@ export interface Route {
   handler: RouteHandler;
   registered: RegisteredRoute;
   descriptor: RouteDescriptor;
-  consumesCoarseOutcome: boolean;
-  coarseReadOnly: boolean;
-  appliesArchivedSeal: boolean;
-  admitsVerifiedNonReaders: boolean;
-  operationalEndpoint: boolean;
-  aclOnly: boolean;
-  takesRunWrites: boolean;
-  stagesRunWrites?: RouteOptions['stagesRunWrites'];
-  anonymous?: AnonymousRouteOptions;
-  headAsksRead?: RouteOptions['headAsksRead'];
-  settlesWriteLane?: true;
-  admitsOnlyModuleWriters?: true;
-  admitsOnlyOwnWriteReports?: true;
-  vouchesSession?: true;
-  admitsOnlyRuns?: AdmitsOnlyRuns;
 }
 
-export interface RouteDescription {
-  method: Method;
-  mimeType: SupportedMimeType;
-  path: string;
-  name: string;
-  level: Level;
-  consumesCoarseOutcome: boolean;
-  coarseReadOnly: boolean;
-  appliesArchivedSeal: boolean;
-  admitsVerifiedNonReaders: boolean;
-  operationalEndpoint: boolean;
-  aclOnly: boolean;
-  takesRunWrites: boolean;
-  stagesRunWrites?: RouteOptions['stagesRunWrites'];
-  anonymous?: AnonymousRouteOptions;
-  headAsksRead?: RouteOptions['headAsksRead'];
-  settlesWriteLane?: true;
-  admitsOnlyModuleWriters?: true;
-  admitsOnlyOwnWriteReports?: true;
-  vouchesSession?: true;
-  admitsOnlyRuns?: AdmitsOnlyRuns;
-}
-
-// The flags a route's posture generates, which a registered route and every
-// dispatch answering a request carry.
-export function routeFlagsOf(posture: RouteOptions) {
-  return {
-    consumesCoarseOutcome: posture.consumesCoarseOutcome === true,
-    coarseReadOnly: posture.coarseReadOnly === true,
-    appliesArchivedSeal: posture.appliesArchivedSeal === true,
-    admitsVerifiedNonReaders: posture.admitsVerifiedNonReaders === true,
-    operationalEndpoint: posture.operationalEndpoint === true,
-    aclOnly: posture.aclOnly === true,
-    takesRunWrites: posture.takesRunWrites === true,
-    ...(posture.stagesRunWrites
-      ? { stagesRunWrites: posture.stagesRunWrites }
-      : {}),
-    ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
-    ...(posture.headAsksRead ? { headAsksRead: posture.headAsksRead } : {}),
-    ...(posture.settlesWriteLane ? { settlesWriteLane: true as const } : {}),
-    ...(posture.admitsOnlyModuleWriters
-      ? { admitsOnlyModuleWriters: true as const }
-      : {}),
-    ...(posture.admitsOnlyOwnWriteReports
-      ? { admitsOnlyOwnWriteReports: true as const }
-      : {}),
-    ...(posture.vouchesSession ? { vouchesSession: true as const } : {}),
-    ...(posture.admitsOnlyRuns
-      ? { admitsOnlyRuns: posture.admitsOnlyRuns }
-      : {}),
-  };
+// A route as `Router.routes` lists it.
+export interface RouteDescription extends RegisteredRoute {
+  descriptor: RouteDescriptor;
 }
 
 // A route served from a procedure (`Realm.serve`): it registers under the
@@ -512,19 +452,6 @@ export function routeFlagsOf(posture: RouteOptions) {
 export interface ServedRoute {
   descriptor: RouteDescriptor;
   handle: RouteHandler;
-}
-
-function routeOf(
-  handler: RouteHandler | ServedRoute,
-  descriptor: RouteDescriptor | undefined,
-): [RouteHandler, RouteDescriptor] {
-  if (typeof handler !== 'function') {
-    return [handler.handle, handler.descriptor];
-  }
-  if (!descriptor) {
-    throw new Error('a route registered with a handler needs its descriptor');
-  }
-  return [handler, descriptor];
 }
 
 export class Router {
@@ -538,116 +465,50 @@ export class Router {
     this.#paths = new RealmPaths(mountURL);
   }
 
-  get(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
-  get(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler,
-    descriptor: RouteDescriptor,
-  ): Router;
-  get(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler | ServedRoute,
-    descriptor?: RouteDescriptor,
-  ): Router {
-    this.setRoute(mimeType, 'GET', path, ...routeOf(handler, descriptor));
+  get(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router {
+    this.setRoute(mimeType, 'GET', path, served);
     return this;
   }
-  query(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
   query(
     path: string,
     mimeType: SupportedMimeType,
-    handler: RouteHandler,
-    descriptor: RouteDescriptor,
-  ): Router;
-  query(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler | ServedRoute,
-    descriptor?: RouteDescriptor,
+    served: ServedRoute,
   ): Router {
-    this.setRoute(mimeType, 'QUERY', path, ...routeOf(handler, descriptor));
+    this.setRoute(mimeType, 'QUERY', path, served);
     return this;
   }
-  post(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
-  post(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler,
-    descriptor: RouteDescriptor,
-  ): Router;
-  post(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler | ServedRoute,
-    descriptor?: RouteDescriptor,
-  ): Router {
-    this.setRoute(mimeType, 'POST', path, ...routeOf(handler, descriptor));
+  post(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router {
+    this.setRoute(mimeType, 'POST', path, served);
     return this;
   }
-  patch(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
   patch(
     path: string,
     mimeType: SupportedMimeType,
-    handler: RouteHandler,
-    descriptor: RouteDescriptor,
-  ): Router;
-  patch(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler | ServedRoute,
-    descriptor?: RouteDescriptor,
+    served: ServedRoute,
   ): Router {
-    this.setRoute(mimeType, 'PATCH', path, ...routeOf(handler, descriptor));
+    this.setRoute(mimeType, 'PATCH', path, served);
     return this;
   }
   delete(
     path: string,
     mimeType: SupportedMimeType,
     served: ServedRoute,
-  ): Router;
-  delete(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler,
-    descriptor: RouteDescriptor,
-  ): Router;
-  delete(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler | ServedRoute,
-    descriptor?: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'DELETE', path, ...routeOf(handler, descriptor));
+    this.setRoute(mimeType, 'DELETE', path, served);
     return this;
   }
-  head(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
-  head(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler,
-    descriptor: RouteDescriptor,
-  ): Router;
-  head(
-    path: string,
-    mimeType: SupportedMimeType,
-    handler: RouteHandler | ServedRoute,
-    descriptor?: RouteDescriptor,
-  ): Router {
-    this.setRoute(mimeType, 'HEAD', path, ...routeOf(handler, descriptor));
+  head(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router {
+    this.setRoute(mimeType, 'HEAD', path, served);
     return this;
   }
 
-  // Registers a route under its descriptor: the route's level is the
-  // descriptor's, and its options are generated from the descriptor's
-  // posture.
+  // Registers a route under its procedure's descriptor, which is where the
+  // route's level and posture are read from whenever they are asked for.
   private setRoute(
     mimeType: SupportedMimeType,
     method: Method,
     path: string,
-    handler: RouteHandler,
-    descriptor: RouteDescriptor,
+    { handle, descriptor }: ServedRoute,
   ) {
     let { posture } = descriptor;
     if (posture.admitsOnlyModuleWriters && !posture.consumesCoarseOutcome) {
@@ -673,57 +534,21 @@ export class Router {
       routeFamily.set(method, routes);
     }
     routes.set(path, {
-      handler,
+      handler: handle,
       registered: { method, mimeType, path },
       descriptor,
-      ...routeFlagsOf(descriptor.posture),
     });
   }
 
-  // Every registered route, in registration order within each family, so a
-  // caller can check what each route is named, the level it asks for, and
-  // what it does with the realm ACL's outcome, with an automation run's
-  // writes and with a caller who isn't signed in, without having to reach it
-  // with a request.
+  // Every registered route, in registration order within each family, with
+  // the descriptor it registered under, so a caller can check each route's
+  // name, level and posture without having to reach it with a request.
   routes(): RouteDescription[] {
     let descriptions: RouteDescription[] = [];
-    for (let [mimeType, family] of this.#routeTable) {
-      for (let [method, routes] of family) {
-        for (let [path, route] of routes) {
-          descriptions.push({
-            method,
-            mimeType,
-            path,
-            name: route.descriptor.name,
-            level: route.descriptor.level,
-            consumesCoarseOutcome: route.consumesCoarseOutcome,
-            coarseReadOnly: route.coarseReadOnly,
-            appliesArchivedSeal: route.appliesArchivedSeal,
-            admitsVerifiedNonReaders: route.admitsVerifiedNonReaders,
-            operationalEndpoint: route.operationalEndpoint,
-            aclOnly: route.aclOnly,
-            takesRunWrites: route.takesRunWrites,
-            ...(route.stagesRunWrites
-              ? { stagesRunWrites: route.stagesRunWrites }
-              : {}),
-            ...(route.anonymous ? { anonymous: route.anonymous } : {}),
-            ...(route.headAsksRead ? { headAsksRead: route.headAsksRead } : {}),
-            ...(route.settlesWriteLane
-              ? { settlesWriteLane: route.settlesWriteLane }
-              : {}),
-            ...(route.admitsOnlyModuleWriters
-              ? { admitsOnlyModuleWriters: route.admitsOnlyModuleWriters }
-              : {}),
-            ...(route.admitsOnlyOwnWriteReports
-              ? { admitsOnlyOwnWriteReports: route.admitsOnlyOwnWriteReports }
-              : {}),
-            ...(route.vouchesSession
-              ? { vouchesSession: route.vouchesSession }
-              : {}),
-            ...(route.admitsOnlyRuns
-              ? { admitsOnlyRuns: route.admitsOnlyRuns }
-              : {}),
-          });
+    for (let family of this.#routeTable.values()) {
+      for (let routes of family.values()) {
+        for (let { registered, descriptor } of routes.values()) {
+          descriptions.push({ ...registered, descriptor });
         }
       }
     }
