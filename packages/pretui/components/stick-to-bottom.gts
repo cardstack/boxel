@@ -802,8 +802,10 @@ export class StickToBottom extends Component<StickToBottomSignature> {
   // which a motion layer's transforms do not move, so the correction and the
   // motion never fight. See packages/pretui/docs/scroll-anchoring-protocol.md.
 
+  // Measured from the viewport, not the page: the viewport itself moves when
+  // something above it appears or grows, and that is not the content moving.
   private layoutTop(el: HTMLElement): number {
-    return layoutTop(el);
+    return layoutTop(el) - (this.viewport ? layoutTop(this.viewport) : 0);
   }
 
   /** The element under the reading line: down through the content to the
