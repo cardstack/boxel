@@ -26,6 +26,7 @@ import {
   type IndexVisitRenderResult,
 } from '../index-runner/visit-file.ts';
 import type { DefinitionCacheEntries } from '../definition-lookup.ts';
+import type { IndexedModule } from '../node-definitions/node-definitions.ts';
 import { isScopedCSSRequest } from '../scoped-css.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 
@@ -158,12 +159,13 @@ export async function readGenerations(
   );
 }
 
-// The content hashes that modules were last indexed with, by the URL given, which
-// has no extension. One that no realm here has indexed is left out.
-export async function readModuleHashes(
+// The files that modules were last indexed from, by the URL given, which has no
+// extension. One that no realm here has indexed is left out, and so is one that
+// two files could be.
+export async function readIndexedModules(
   querier: Querier,
   modules: readonly string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, IndexedModule>> {
   if (modules.length === 0) {
     return new Map();
   }
@@ -176,12 +178,23 @@ export async function readModuleHashes(
     file_alias: string;
     hash: string | null;
   }[];
-  return new Map(
+  let found = new Map<string, IndexedModule>();
+  let ambiguous = new Set<string>();
+  for (let { url, file_alias, hash } of rows) {
     // `person.json` has the alias `person.gts` has.
-    rows.flatMap(({ url, file_alias, hash }) =>
-      hash && hasExecutableExtension(url) ? [[file_alias, hash]] : [],
-    ),
-  );
+    if (!hasExecutableExtension(url)) {
+      continue;
+    }
+    if (!hash || found.has(file_alias)) {
+      ambiguous.add(file_alias);
+    } else {
+      found.set(file_alias, { url, contentHash: hash });
+    }
+  }
+  for (let module of ambiguous) {
+    found.delete(module);
+  }
+  return found;
 }
 
 // Reads what the worker's bookkeeping looks up while it makes an entry from the

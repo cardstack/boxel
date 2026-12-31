@@ -43,6 +43,7 @@ import {
   ModuleGraph,
   SEARCHABLE_MODULE,
   type CardSource,
+  type KnownSchemas,
 } from './index-deps.ts';
 import { readStoredFields } from './stored-fields.ts';
 import { VisitClock } from './visit-clock.ts';
@@ -66,6 +67,7 @@ export interface VisitDefinitions extends Pick<
   // The definition a code ref names. Its module is absolute, in URL or prefix
   // form.
   lookup(codeRef: CodeRef): Promise<DefinitionRead>;
+  knownSchemas?: KnownSchemas;
 }
 
 export interface NodeIndexVisitOptions extends Pick<

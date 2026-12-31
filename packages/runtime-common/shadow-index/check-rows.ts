@@ -37,7 +37,10 @@ import {
   type IndexVisitFileRead,
   type IndexVisitRenderResult,
 } from '../index-runner/visit-file.ts';
-import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
+import type {
+  NodeDefinitions,
+  ReadIndexedModules,
+} from '../node-definitions/node-definitions.ts';
 import type { FailedField } from '../node-indexer/computed-fields.ts';
 import {
   ModuleGraph,
@@ -58,7 +61,7 @@ import {
   fileResultOf,
   readCommittedRows,
   readGenerations,
-  readModuleHashes,
+  readIndexedModules,
   rowsOfVisit,
   type CommittedIndexRow,
   type CommittedRows,
@@ -212,7 +215,15 @@ export async function checkRows(
     },
     async ({ links, query }) => {
       let committed = await readCommittedRows(query, realmURL, urls);
-      let definitions = context.nodeDefinitions.definitionsFor(realmUserId);
+      let definitions = context.nodeDefinitions.definitionsFor(realmUserId, {
+        readIndexed: (modules) => readIndexedModules(query, modules),
+        // A card mostly depends on the modules it did when it was last indexed.
+        expected: new Set(
+          [...committed.values()].flatMap(({ instance }) =>
+            (instance?.deps ?? []).filter((dep) => !dep.endsWith('.json')),
+          ),
+        ),
+      });
       let visitor = new RowVisitor(context, definitions, links);
       let comparer = new RowComparer(
         context,
@@ -225,7 +236,8 @@ export async function checkRows(
           readDefinitionCacheEntries: (moduleURLs) =>
             context.nodeDefinitions.cachedEntries(moduleURLs, realmURL),
         }),
-        (modules) => readModuleHashes(query, modules),
+        (modules) => readIndexedModules(query, modules),
+        context.nodeDefinitions.definitionsFor(realmUserId).lookupModule,
       );
       let attempt = async <T>(url: string, run: () => Promise<T>) => {
         try {
@@ -540,7 +552,9 @@ class RowComparer {
   #definitions: VisitDefinitions;
   #links: LinkedCardReader;
   #dependencyResolver: IndexRunnerDependencyManager;
-  #indexedHashes: (modules: string[]) => Promise<Map<string, string>>;
+  #readIndexed: ReadIndexedModules;
+  // Reads a module's file as it is now.
+  #readModule: VisitDefinitions['lookupModule'];
   #graph: ModuleGraph;
 
   constructor(
@@ -548,13 +562,15 @@ class RowComparer {
     definitions: VisitDefinitions,
     links: LinkedCardReader,
     dependencyResolver: IndexRunnerDependencyManager,
-    indexedHashes: (modules: string[]) => Promise<Map<string, string>>,
+    readIndexed: ReadIndexedModules,
+    readModule: VisitDefinitions['lookupModule'],
   ) {
     this.#context = context;
     this.#definitions = definitions;
     this.#links = links;
     this.#dependencyResolver = dependencyResolver;
-    this.#indexedHashes = indexedHashes;
+    this.#readIndexed = readIndexed;
+    this.#readModule = readModule;
     this.#graph = new ModuleGraph({
       ...definitions,
       iconsURL: context.settings.iconsURL,
@@ -806,9 +822,9 @@ class RowComparer {
   }
 
   // Whether a module the Node rows depend on differs from the one its realm has
-  // indexed. The Node indexer reads modules as they are, and the browser's row
-  // was built from them as they were. An edited module's cards are indexed again
-  // by the pass that indexes the edit.
+  // indexed. The browser's row was built from modules as they were, and the Node
+  // indexer can build a definition from one that has been edited since. An edited
+  // module's cards are indexed again by the pass that indexes the edit.
   async #hasMovedModule(
     nodeRows: Partial<Record<RowType, IndexRow>>,
   ): Promise<boolean> {
@@ -827,11 +843,14 @@ class RowComparer {
         }
       }
     }
-    for (let [url, hash] of await this.#indexedHashes([...byURL.keys()])) {
-      let found = await this.#definitions.lookupModule(rri(byURL.get(url)!));
+    for (let [url, { contentHash }] of await this.#readIndexed([
+      ...byURL.keys(),
+    ])) {
+      let found = await this.#readModule(rri(byURL.get(url)!));
       if (
         found === 'missing' ||
-        (typeof found !== 'string' && computeContentHash(found.source) !== hash)
+        (typeof found !== 'string' &&
+          computeContentHash(found.source) !== contentHash)
       ) {
         return true;
       }

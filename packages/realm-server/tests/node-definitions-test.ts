@@ -25,6 +25,7 @@ import {
   shadowIndexConcurrencyGroup,
 } from '@cardstack/runtime-common/jobs/shadow-index';
 import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
@@ -580,7 +581,10 @@ module(basename(import.meta.filename), function (hooks) {
   function serveBill(url: string) {
     return billSources[url]
       ? new Response(billSources[url], {
-          headers: { 'content-type': 'application/vnd.card+source' },
+          headers: {
+            'content-type': 'application/vnd.card+source',
+            'last-modified': 'Wed, 30 Dec 2026 00:00:00 GMT',
+          },
         })
       : undefined;
   }
@@ -622,6 +626,54 @@ module(basename(import.meta.filename), function (hooks) {
     } finally {
       await pool.close();
     }
+  });
+
+  test('a module the index holds is read from the file it names, and only when that version is not in memory', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let fees = `${clinic}fees.ts`;
+    let source = await (await serveBill(fees))!.text();
+    let contentHash = computeContentHash(source);
+    let asked: string[][] = [];
+    let read = async (module: string, hash = contentHash) => {
+      fetched = [];
+      let found = await nodeDefinitions
+        .definitionsFor(clinicOwner, {
+          expected: [rri(`${clinic}bill`), rri(`${clinic}fees`)],
+          readIndexed: async (modules) => {
+            asked.push(modules);
+            return new Map([
+              [`${clinic}fees`, { url: fees, contentHash: hash }],
+            ]);
+          },
+        })
+        .lookupModule(rri(module));
+      return typeof found === 'string' ? found : found.source;
+    };
+
+    assert.strictEqual(await read(`${clinic}fees`), source);
+    assert.deepEqual(
+      fetched,
+      [`node-test_realm ${fees}`],
+      'it looks for no other extension',
+    );
+    assert.deepEqual(asked, [[`${clinic}bill`, `${clinic}fees`]]);
+
+    assert.strictEqual(await read(`${clinic}fees`), source);
+    assert.deepEqual(fetched, [], 'the version in memory is used');
+
+    assert.strictEqual(await read(`${clinic}fees`, 'another'), source);
+    assert.deepEqual(
+      fetched,
+      [`node-test_realm ${fees}`],
+      'another version is read',
+    );
+
+    assert.strictEqual(await read(`${clinic}missing`), 'missing');
+    assert.strictEqual(
+      fetched.length,
+      4,
+      'one the index does not hold is looked for by each extension',
+    );
   });
 
   test('reads of a parse whose thread fails share one more parse', async function (assert) {

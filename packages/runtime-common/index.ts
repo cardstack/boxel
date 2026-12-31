@@ -1218,7 +1218,8 @@ export interface NodeIndexVisitTimings {
   // files sit on: opening it, its stats and its bytes. Absent when the file
   // came over HTTP.
   diskReadMs?: number;
-  // Looking up definitions and the modules behind them.
+  // Looking up definitions and the modules behind them. One read ahead is in it
+  // only for as long as the visit waited for it.
   definitionsMs: number;
   // The definitions the visit used: those that were ready, in the definition
   // cache or from an earlier visit of the pass, and those it had to build.

@@ -1,6 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { copyFileSync, statSync, utimesSync } from 'fs';
+import { copyFileSync, readFileSync, statSync, utimesSync } from 'fs';
 import { basename, join } from 'path';
 
 import {
@@ -489,8 +489,14 @@ module(basename(import.meta.filename), function (hooks) {
     let onFetch: ((url: string) => Promise<void>) | undefined;
     // The display name a tab gives each definition it builds, when set.
     let displayNameInTab: string | undefined;
+    // Whether each job in a test runs in the same process, which keeps the
+    // modules it has parsed.
+    let isSameProcess: boolean;
+    let nodeDefinitions: NodeDefinitions | undefined;
 
     hooks.beforeEach(async function () {
+      isSameProcess = false;
+      nodeDefinitions = undefined;
       onFetch = undefined;
       displayNameInTab = undefined;
       realmsRootPath = undefined;
@@ -605,14 +611,18 @@ module(basename(import.meta.filename), function (hooks) {
               };
             }
           : undefined,
-        createNodeDefinitions: ({ getAuthedFetch }) =>
-          makeNodeDefinitions(async (args) => {
-            let authedFetch = await getAuthedFetch(args);
-            return (async (input: URL, init?: RequestInit) => {
-              await onFetch?.(input.href);
-              return await authedFetch(input, init);
-            }) as typeof globalThis.fetch;
-          }),
+        createNodeDefinitions: ({ getAuthedFetch }) => {
+          if (!isSameProcess || !nodeDefinitions) {
+            nodeDefinitions = makeNodeDefinitions(async (args) => {
+              let authedFetch = await getAuthedFetch(args);
+              return (async (input: URL, init?: RequestInit) => {
+                await onFetch?.(input.href);
+                return await authedFetch(input, init);
+              }) as typeof globalThis.fetch;
+            });
+          }
+          return nodeDefinitions;
+        },
       });
       try {
         await waitUntil(
@@ -822,12 +832,15 @@ module(basename(import.meta.filename), function (hooks) {
         utimesSync(copy, mtime, mtime);
         urls.push(`${testRealm}mango-${i}.json`);
       }
+      // Every column that names the file names the copy.
       await dbAdapter.execute(
         `insert into boxel_index
-         select (jsonb_populate_record(b, jsonb_build_object('url', copy))).*
-           from boxel_index b, unnest($2::text[]) as copy
+         select (jsonb_populate_record(
+                  null::boxel_index,
+                  replace(to_jsonb(b)::text, 'mango', 'mango-' || i)::jsonb)).*
+           from boxel_index b, generate_series(0, $2::int - 1) as i
           where b.url = $1`,
-        { bind: [mango, urls] },
+        { bind: [mango, count] },
       );
       return urls;
     }
@@ -880,6 +893,55 @@ module(basename(import.meta.filename), function (hooks) {
       );
       for (let visit of visits) {
         assert.true(visit.totalMs >= visit.readWaitMs);
+      }
+    });
+
+    test('a job reads a module once, however many batches of cards it has', async function (assert) {
+      let reads: string[] = [];
+      onFetch = async (url) => {
+        if (url.startsWith(`${testRealm}person.`)) {
+          reads.push(url.slice(testRealm.href.length));
+        }
+      };
+      let rows = await checkRowsOf(...(await copyMango(120)));
+      assert.strictEqual(rows.length, 120);
+      assert.deepEqual(
+        [...new Set(rows.map(({ verdict }) => verdict))],
+        ['match'],
+      );
+      assert.deepEqual(reads, ['person.gts']);
+    });
+
+    test('a module edited since it was indexed supersedes the rows that differ for it', async function (assert) {
+      isSameProcess = true;
+      let [before] = await checkRowsOf(mango);
+      assert.strictEqual(before.verdict, 'match');
+
+      let edited = readFileSync(join(realmPath, 'person.gts'), 'utf8').replace(
+        'firstName',
+        'nickname',
+      );
+      let serveEdited = async ({ url }: Request) =>
+        url === `${testRealm}person.gts`
+          ? new Response(edited, {
+              headers: { 'content-type': 'application/vnd.card+source' },
+            })
+          : null;
+      await dbAdapter.execute(
+        `delete from modules where builder = 'node' and url = $1`,
+        { bind: [`${testRealm}person.gts`] },
+      );
+      await dbAdapter.execute(`delete from shadow_index`);
+      virtualNetwork.mount(serveEdited, { prepend: true });
+      try {
+        let [after] = await checkRowsOf(mango);
+        assert.deepEqual(
+          [after.verdict, after.reason],
+          ['superseded', 'module-moved'],
+          JSON.stringify(after.differences),
+        );
+      } finally {
+        virtualNetwork.unmount(serveEdited);
       }
     });
 
