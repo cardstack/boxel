@@ -93,6 +93,8 @@ const MAX_KNOWN_UNEXPORTED = 1_000;
 // has no file for it either. Finding that out asks the realm server for the
 // module under every extension.
 const MISSING_MODULE_MS = 30_000;
+// How many of those modules `NodeDefinitions` remembers.
+const MAX_KNOWN_MISSING = 1_000;
 // How long a parse that failed twice in a row fails later reads at once. On a
 // pool thread such a parse ran out of memory or time, which takes up to the
 // pool's time limit each attempt.
@@ -1233,7 +1235,7 @@ export class NodeDefinitions {
         this.#missing,
         moduleURL,
         Date.now() + MISSING_MODULE_MS,
-        MAX_KNOWN_UNEXPORTED,
+        MAX_KNOWN_MISSING,
       );
       return notFound(`${module} not found`, true);
     }
