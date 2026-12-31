@@ -1,7 +1,8 @@
-import { click, render, settled, waitUntil } from '@ember/test-helpers';
+import { click, fillIn, render, settled, waitUntil } from '@ember/test-helpers';
 import { setupRenderingTest } from 'ember-qunit';
 import { module, test } from 'qunit';
 
+import Globe from '@cardstack/boxel-icons/globe';
 import { Select } from '@cardstack/pretui/components/select';
 
 // Two workspaces with the same name, told apart by their addresses, as the
@@ -16,6 +17,20 @@ const OPTIONS = [
     value: 'https://realm-server.test/example-team-name/personal-notes/',
     label: 'Personal notes',
     meta: 'realm-server.test/example-team-name/personal-notes/',
+  },
+];
+
+const SOME_ICONS = [
+  { value: 'public', label: 'Public', icon: Globe },
+  { value: 'unknown', label: 'Unknown' },
+];
+
+const ICON_AND_META = [
+  {
+    value: 'public',
+    label: 'Public',
+    meta: 'Anyone with the link',
+    icon: Globe,
   },
 ];
 
@@ -58,6 +73,8 @@ module('Integration | Pret UI Select in the window', function (hooks) {
     for (let [element, css] of saved) {
       element.style.cssText = css;
     }
+    document.documentElement.style.removeProperty('--boxel-sp-2xs');
+    document.documentElement.removeAttribute('dir');
     window.scrollTo(0, 0);
   });
 
@@ -97,6 +114,61 @@ module('Integration | Pret UI Select in the window', function (hooks) {
       Math.round(after.left),
       Math.round(before.left),
       'the trigger hasn’t moved',
+    );
+  });
+
+  test('where only some options have an icon, the labels line up, and stay put as the list is filtered', async function (assert) {
+    // the test page loads no theme, and the icon's gap is this token
+    document.documentElement.style.setProperty('--boxel-sp-2xs', '0.5rem');
+    await render(
+      <template>
+        <Select @options={{SOME_ICONS}} @searchEnabled={{true}} />
+      </template>,
+    );
+    await click('[data-test-pretui-select-trigger]');
+    let labelStarts = () =>
+      Array.from(
+        document.querySelectorAll(
+          '[role=option] [data-test-pretui-select-option]',
+        ),
+      ).map((label) => Math.round(label.getBoundingClientRect().left));
+    let [withIcon, without] = labelStarts();
+    assert.strictEqual(without, withIcon, 'both labels start at one edge');
+    let search = document.querySelector(
+      '[data-test-pretui-select-search-input]',
+    )!;
+    await fillIn(search, 'unk');
+    assert.deepEqual(labelStarts(), [withIcon], 'the one left keeps its place');
+  });
+
+  test('room for an icon is left only in a list that has one, never on the trigger', async function (assert) {
+    document.documentElement.style.setProperty('--boxel-sp-2xs', '0.5rem');
+    let indents = (within: string) =>
+      Array.from(
+        document.querySelectorAll(`${within} [data-test-pretui-select-row]`),
+      ).map((row) => getComputedStyle(row).paddingInlineStart);
+    await render(
+      <template>
+        <Select @options={{SOME_ICONS}} @defaultValue='unknown' />
+      </template>,
+    );
+    assert.deepEqual(indents('[data-test-pretui-select-trigger]'), ['0px']);
+    await render(<template><Select @options={{OPTIONS}} /></template>);
+    await click('[data-test-pretui-select-trigger]');
+    assert.deepEqual(indents('[role=option]'), ['0px', '0px']);
+  });
+
+  test('in right-to-left text, a label stays beside its icon when its meta is longer', async function (assert) {
+    document.documentElement.dir = 'rtl';
+    await render(<template><Select @options={{ICON_AND_META}} /></template>);
+    await click('[data-test-pretui-select-trigger]');
+    let row = document.querySelector('[role=option]')!;
+    let edges = (selector: string) =>
+      row.querySelector(selector)!.getBoundingClientRect();
+    assert.strictEqual(
+      Math.round(edges('[data-test-pretui-select-option]').right),
+      Math.round(edges('[data-test-pretui-select-option-icon]').left),
+      'the label starts where the icon ends',
     );
   });
 });
