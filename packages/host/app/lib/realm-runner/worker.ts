@@ -62,6 +62,7 @@ async function loadQuickJS(wasmURL: string): Promise<QuickJSWASMModule> {
   } catch (error) {
     throw new Error(
       `Realm runner failed to load QuickJS: ${describeError(error)}`,
+      { cause: error },
     );
   }
 }
@@ -262,6 +263,10 @@ const BOOTSTRAP = `
           workspaces: {
             create: (options) => call('workspaces.create', [options ?? {}]),
             delete: (url) => call('workspaces.delete', [url]),
+          },
+          hostURLs: {
+            mount: (options) => call('hostURLs.mount', [options ?? {}]),
+            unmount: (url) => call('hostURLs.unmount', [url]),
           },
           automations: {
             estimate: (path) => call('automations.estimate', [path]),

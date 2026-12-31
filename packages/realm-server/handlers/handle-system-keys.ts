@@ -1,30 +1,33 @@
 import type Koa from 'koa';
 import { CLIENT_IP_HEADER, SupportedMimeType } from '@cardstack/runtime-common';
+import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { setContextResponse } from '../middleware/index.ts';
+import type { SystemKeyCaller } from '../lib/system-keys.ts';
+import { serverTarget, type ServeCodec } from '../realm-procedures/http.ts';
 import {
-  addSystemKey,
-  deleteSystemKey,
-  getSystemKey,
-  listSystemKeys,
-  replaceSystemKey,
-  setSystemKeyResponseCap,
-  SystemKeyError,
-  type SystemKeyCaller,
-  type SystemKeyCreditStrategy,
-} from '../lib/system-keys.ts';
-import type { CreateRoutesArgs } from '../routes.ts';
+  BodyTooLarge,
+  jsonObjectOf,
+  MAX_SYSTEM_KEY_BODY_BYTES,
+  operatorAnswer,
+  type OperatorAnswer,
+  type OperatorBody,
+  type OperatorCall,
+  type OperatorRefusal,
+  type SystemKeyId,
+} from '../realm-procedures/procedures/system-keys.ts';
 import type { OperatorTokenClaim } from '../utils/operator-token.ts';
 
-// The operator endpoints for system keys, reached with an operator token for
-// `system-keys`. They report a key's destination, settings and history, never
-// its value.
+// The operator routes' codecs and helpers. The system key routes are served
+// from their procedures (`realm-procedures/procedures/system-keys.ts`) once
+// `operatorAuthorization` has identified an operator with a `system-keys`
+// token; the platform secrets and platform OAuth client routes still answer
+// from their handlers, through `handle`. None of them answers with a value.
 
-export const MAX_SYSTEM_KEY_BODY_BYTES = 64 * 1024;
-
-async function respond(
+// Writes an operator route's answer: its status, and its body as
+// pretty-printed JSON.
+export async function respondOperatorAnswer(
   ctxt: Koa.Context,
-  status: number,
-  body: unknown,
+  { status, body }: OperatorAnswer,
 ): Promise<void> {
   await setContextResponse(
     ctxt,
@@ -35,37 +38,36 @@ async function respond(
   );
 }
 
-class BodyTooLarge extends Error {}
-
-// Reads the JSON body, refusing it as soon as its declared length or the bytes
-// received so far exceed the limit, so an oversized body is never buffered
-// whole. The platform secrets routes read their bodies the same way.
-export async function readJSONBody(
-  ctxt: Koa.Context,
-): Promise<Record<string, any>> {
+// The body's text, read only as far as the limit: `undefined` as soon as its
+// declared length or the bytes received so far exceed it, so an oversized
+// body is never buffered whole.
+async function readBoundedBody(ctxt: Koa.Context): Promise<string | undefined> {
   let declared = Number(ctxt.req.headers['content-length']);
   if (Number.isFinite(declared) && declared > MAX_SYSTEM_KEY_BODY_BYTES) {
-    throw new BodyTooLarge();
+    return undefined;
   }
   let chunks: Buffer[] = [];
   let received = 0;
   for await (let chunk of ctxt.req) {
     received += chunk.length;
     if (received > MAX_SYSTEM_KEY_BODY_BYTES) {
-      throw new BodyTooLarge();
+      return undefined;
     }
     chunks.push(chunk);
   }
-  let body: unknown;
-  try {
-    body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-  } catch {
-    throw new SystemKeyError(400, 'the body is not JSON');
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// Reads the JSON body, refusing a body over the limit (`BodyTooLarge`) or one
+// that is no JSON object. The platform secrets routes read their bodies so.
+export async function readJSONBody(
+  ctxt: Koa.Context,
+): Promise<Record<string, any>> {
+  let text = await readBoundedBody(ctxt);
+  if (text === undefined) {
+    throw new BodyTooLarge();
   }
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new SystemKeyError(400, 'the body must be a JSON object');
-  }
-  return body as Record<string, any>;
+  return jsonObjectOf(text);
 }
 
 // What the server observed about the caller: the address the client-address
@@ -73,146 +75,68 @@ export async function readJSONBody(
 // `operatorAuthorization` verified was signed. The platform OAuth client
 // routes record the same.
 export function operatorCaller(ctxt: Koa.Context): SystemKeyCaller {
-  let address = ctxt.req.headers[CLIENT_IP_HEADER];
   let token = ctxt.state.operatorToken as OperatorTokenClaim | undefined;
   return {
-    clientAddress: typeof address === 'string' && address ? address : null,
+    clientAddress: clientAddressOf(ctxt),
     tokenIssuedAt: token?.iat ?? null,
   };
 }
 
-// A refusal an operator route answers with its own status and message: one
-// whose message names no value.
-type OperatorRefusal = new (...args: any[]) => Error & { status: number };
+function clientAddressOf(ctxt: Koa.Context): string | null {
+  let address = ctxt.req.headers[CLIENT_IP_HEADER];
+  return typeof address === 'string' && address ? address : null;
+}
 
-// Wraps an operator route: answers with what `fn` returns, a refusal with its
-// status, and an oversized body with 413. Any other error is left to the
-// server's error handling. The platform secrets routes share it, adding their
-// own refusal.
+// Wraps an operator route not served from a procedure: answers with what
+// `fn` returns, a refusal with its status, and an oversized body with 413
+// (`operatorAnswer`). The platform secrets routes add their own refusal.
 export function handle(
-  fn: (ctxt: Koa.Context) => Promise<{ status: number; body: unknown }>,
+  fn: (ctxt: Koa.Context) => Promise<OperatorAnswer>,
   refusals: OperatorRefusal[] = [],
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context) {
-    try {
-      let { status, body } = await fn(ctxt);
-      await respond(ctxt, status, body);
-    } catch (e) {
-      if (
-        e instanceof SystemKeyError ||
-        refusals.some((refusal) => e instanceof refusal)
-      ) {
-        let refusal = e as Error & { status: number };
-        await respond(ctxt, refusal.status, { errors: [refusal.message] });
-        return;
-      }
-      if (e instanceof BodyTooLarge) {
-        await respond(ctxt, 413, {
-          errors: [
-            `the body is larger than ${MAX_SYSTEM_KEY_BODY_BYTES} bytes`,
-          ],
-        });
-        return;
-      }
-      throw e;
-    }
+    await respondOperatorAnswer(
+      ctxt,
+      await operatorAnswer(() => fn(ctxt), refusals),
+    );
   };
 }
 
-export function handleListSystemKeys({ dbAdapter }: CreateRoutesArgs) {
-  return handle(async () => ({
-    status: 200,
-    body: { keys: await listSystemKeys(dbAdapter) },
-  }));
+// The codecs `serve` runs the system key procedures with. Each answers the
+// procedure's answer as it is; they differ only in what they read.
+type SystemKeysCodec<I> = ServeCodec<I, OperatorAnswer, ServiceRequester>;
+
+function systemKeysCodec<I>(
+  input: (ctxt: Koa.Context) => Promise<I>,
+): SystemKeysCodec<I> {
+  return {
+    target: serverTarget,
+    input,
+    encode: respondOperatorAnswer,
+  };
 }
 
-export function handleShowSystemKey({ dbAdapter }: CreateRoutesArgs) {
-  return handle(async (ctxt) => ({
-    status: 200,
-    body: await getSystemKey(dbAdapter, ctxt.params.id),
-  }));
+const idOf = (ctxt: Koa.Context): SystemKeyId => ({ id: ctxt.params.id });
+
+async function bodyOf(ctxt: Koa.Context): Promise<OperatorBody & OperatorCall> {
+  return {
+    body: await readBoundedBody(ctxt),
+    clientAddress: clientAddressOf(ctxt),
+  };
 }
 
-// Body: `destination`, `authMethod` (`header` or `url-parameter`, default
-// `header`), `paramName`, `creditStrategy` (`openrouter` or `none`),
-// `supportsStreaming`, `value` and `note`.
-export function handleAddSystemKey({ dbAdapter }: CreateRoutesArgs) {
-  return handle(async (ctxt) => {
-    let body = await readJSONBody(ctxt);
-    if (typeof body.destination !== 'string') {
-      throw new SystemKeyError(400, 'a destination is required');
-    }
-    if (typeof body.creditStrategy !== 'string') {
-      throw new SystemKeyError(400, 'a credit strategy is required');
-    }
-    if (body.paramName != null && typeof body.paramName !== 'string') {
-      throw new SystemKeyError(400, 'the parameter name must be a string');
-    }
-    if (
-      body.supportsStreaming != null &&
-      typeof body.supportsStreaming !== 'boolean'
-    ) {
-      throw new SystemKeyError(400, 'supportsStreaming must be a boolean');
-    }
-    let key = await addSystemKey(dbAdapter, {
-      destination: body.destination,
-      authMethod: body.authMethod ?? 'header',
-      paramName: body.paramName ?? null,
-      // `addSystemKey` refuses a strategy it doesn't know.
-      creditStrategy: body.creditStrategy as SystemKeyCreditStrategy,
-      supportsStreaming: body.supportsStreaming ?? false,
-      value: body.value,
-      note: body.note,
-      caller: operatorCaller(ctxt),
-    });
-    return { status: 201, body: { key } };
-  });
-}
+// `GET /_system-keys`.
+export const listSystemKeysCodec = systemKeysCodec(async () => ({}));
 
-// Body: `value` and `note`.
-export function handleReplaceSystemKey({ dbAdapter }: CreateRoutesArgs) {
-  return handle(async (ctxt) => {
-    let body = await readJSONBody(ctxt);
-    let key = await replaceSystemKey(dbAdapter, ctxt.params.id, {
-      value: body.value,
-      note: body.note,
-      caller: operatorCaller(ctxt),
-    });
-    return { status: 200, body: { key } };
-  });
-}
+// `GET /_system-keys/:id`.
+export const showSystemKeyCodec = systemKeysCodec(async (ctxt) => idOf(ctxt));
 
-// Body: `note`.
-export function handleDeleteSystemKey({ dbAdapter }: CreateRoutesArgs) {
-  return handle(async (ctxt) => {
-    let body = await readJSONBody(ctxt);
-    let key = await deleteSystemKey(dbAdapter, ctxt.params.id, {
-      note: body.note,
-      caller: operatorCaller(ctxt),
-    });
-    return { status: 200, body: { deleted: key } };
-  });
-}
+// `POST /_system-keys`.
+export const addSystemKeyCodec = systemKeysCodec(bodyOf);
 
-// Body: `bytes`, a whole number of bytes or null to clear the key's own cap,
-// and `note`.
-export function handleSetSystemKeyResponseCap({ dbAdapter }: CreateRoutesArgs) {
-  return handle(async (ctxt) => {
-    let body = await readJSONBody(ctxt);
-    if (
-      !('bytes' in body) ||
-      (body.bytes !== null && typeof body.bytes !== 'number')
-    ) {
-      throw new SystemKeyError(
-        400,
-        'bytes is required: a whole number of bytes, or null to clear the cap',
-      );
-    }
-    let key = await setSystemKeyResponseCap(dbAdapter, ctxt.params.id, {
-      bytes: body.bytes,
-      note: body.note,
-      caller: operatorCaller(ctxt),
-    });
-    return { status: 200, body: { key } };
-  });
-}
+// `PATCH /_system-keys/:id`, `DELETE /_system-keys/:id` and
+// `PUT /_system-keys/:id/response-size-cap`.
+export const systemKeyChangeCodec = systemKeysCodec(async (ctxt) => ({
+  ...idOf(ctxt),
+  ...(await bodyOf(ctxt)),
+}));

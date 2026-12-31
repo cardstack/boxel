@@ -10,6 +10,7 @@ import type {
   PublishabilityWarningType,
 } from './publishability.ts';
 import type { RealmClient, RealmOperation } from './realm-client.ts';
+import type { VisitorAccessRule } from './visitor-rules.ts';
 
 const JSONAPI_MIME = 'application/vnd.api+json';
 const JSON_MIME = 'application/json';
@@ -78,6 +79,40 @@ export class ReadinessTimeoutError extends Error {
 export interface PublishRealmInput {
   sourceRealmURL: string;
   publishedRealmURL: string;
+  // Asks the server to refuse the publish, with `PublishedCopyEditedError`,
+  // when the published copy was edited after it was last published. A publish
+  // that doesn't ask replaces those edits.
+  refuseIfEdited?: boolean;
+}
+
+// The `code` of the server's 409 for a publish that asked `refuseIfEdited`.
+export const PUBLISHED_COPY_EDITED = 'published-copy-edited';
+
+// Thrown when a publish that asked `refuseIfEdited` would replace edits made
+// to the published copy. Nothing was published.
+export class PublishedCopyEditedError extends RealmOperationError {
+  readonly publishedRealmURL: string;
+
+  constructor(
+    publishedRealmURL: string,
+    options?: ConstructorParameters<typeof RealmOperationError>[1],
+  ) {
+    super(
+      `The site at ${publishedRealmURL} was edited after it was last published, and publishing again replaces those edits`,
+      options,
+    );
+    this.name = 'PublishedCopyEditedError';
+    this.publishedRealmURL = publishedRealmURL;
+  }
+}
+
+function namesPublishedCopyEdited(body: string): boolean {
+  try {
+    let errors = (JSON.parse(body) as { errors?: { code?: string }[] }).errors;
+    return errors?.[0]?.code === PUBLISHED_COPY_EDITED;
+  } catch {
+    return false;
+  }
 }
 
 export interface PublishRealmOutput {
@@ -118,7 +153,11 @@ export const publishRealm: RealmOperation<
     {
       method: 'POST',
       headers: { Accept: JSONAPI_MIME, 'Content-Type': JSON_MIME },
-      body: JSON.stringify({ sourceRealmURL, publishedRealmURL }),
+      body: JSON.stringify({
+        sourceRealmURL,
+        publishedRealmURL,
+        ...(input.refuseIfEdited ? { refuseIfEdited: true } : {}),
+      }),
     },
   );
 
@@ -128,6 +167,12 @@ export const publishRealm: RealmOperation<
     response.status !== 202
   ) {
     let body = await safeReadResponseText(response);
+    if (response.status === 409 && namesPublishedCopyEdited(body)) {
+      throw new PublishedCopyEditedError(publishedRealmURL, {
+        status: response.status,
+        body,
+      });
+    }
     throw new RealmOperationError(
       `Publish failed: HTTP ${response.status}: ${truncate(body, 1000)}`,
       { status: response.status, body },
@@ -228,6 +273,9 @@ export interface DomainAvailability {
   // Validation message when the subdomain is rejected (e.g. punycode); absent
   // when the name is simply already taken.
   error?: string;
+  // Names the caller's own workspace that holds the name; absent when someone
+  // else holds it.
+  reason?: string;
 }
 
 // Checks whether a Boxel Space subdomain is available via
@@ -275,12 +323,23 @@ export interface HostURL {
   isCanonical: boolean;
 }
 
+// A site the realm published with v1, and whether the realm can take over its
+// address. It can't take over a site at the root of a Space, or one published
+// under another name than the realm's (an Unlisted Link).
+export interface LegacySite {
+  url: string;
+  canTakeOver: boolean;
+}
+
 export interface HostURLList {
   hostURLs: HostURL[];
   // The Boxel Space URL the realm can be mounted at, in the Space of the
   // realm owner. Absent when the realm has no owner or the server has no
   // Boxel Space domain.
   boxelSpaceURL?: string;
+  // The sites the realm published with v1. Absent from a server that
+  // doesn't list them.
+  legacySites?: LegacySite[];
 }
 
 interface HostURLResource {
@@ -296,7 +355,8 @@ interface HostURLResource {
 
 // The reason that a realm-server refusal gives. The server sends a refusal as
 // `{"errors": [...]}`, where each error is a string or a JSON:API error
-// object. A body that is not such a document is the reason itself.
+// object, whose `detail` or `title` is its reason. Several reasons are joined
+// with "; ". A body that is not such a document is the reason itself.
 export function refusalReason(body: string): string {
   try {
     let errors: unknown = JSON.parse(body)?.errors;
@@ -370,12 +430,16 @@ export const listHostURLs: RealmOperation<
   let response = await hostURLRequest(client, url.href, { method: 'GET' });
   let json = (await response.json()) as {
     data?: HostURLResource[];
-    meta?: { boxelSpaceURL?: unknown };
+    meta?: { boxelSpaceURL?: unknown; legacySites?: unknown };
   };
   let boxelSpaceURL = json.meta?.boxelSpaceURL;
+  let legacySites = json.meta?.legacySites;
   return {
     hostURLs: (json.data ?? []).map(hostURLFromResource),
     ...(typeof boxelSpaceURL === 'string' ? { boxelSpaceURL } : {}),
+    ...(Array.isArray(legacySites)
+      ? { legacySites: legacySites as LegacySite[] }
+      : {}),
   };
 };
 
@@ -410,6 +474,42 @@ export const checkHostURLHomePage: RealmOperation<
   return json.data.attributes;
 };
 
+// What the Host URLs wizard needs to make a realm's home page public. See
+// `lib/visitor-access.ts` in the realm server.
+export interface VisitorAccessReport {
+  policyCard?: string;
+  // Whether that card is stored in this realm. When it is stored in another,
+  // the report holds no cards and no rules.
+  policyCardInRealm: boolean;
+  // The cards and files the home page shows that no policy rule names, so
+  // visitors can't see them. Images aren't among them. A long list is cut off,
+  // and the count is whole.
+  hiddenCards: { id: string; title: string }[];
+  hiddenCardCount: number;
+  // The policy rules that make the home page public.
+  homePageRules: VisitorAccessRule[];
+}
+
+export interface VisitorAccessInput {
+  realmURL: string;
+}
+
+// Reads the policy rules that make a realm's home page public, and which cards
+// it shows stay hidden, with `GET /_host-urls/visitor-access?realm=`. It
+// changes nothing. Only the realm's administrators may ask.
+export const visitorAccess: RealmOperation<
+  VisitorAccessInput,
+  VisitorAccessReport
+> = async (client, input) => {
+  let url = new URL(`${hostURLEndpoint(client)}/visitor-access`);
+  url.searchParams.set('realm', ensureTrailingSlash(input.realmURL));
+  let response = await hostURLRequest(client, url.href, { method: 'GET' });
+  let json = (await response.json()) as {
+    data: { attributes: VisitorAccessReport };
+  };
+  return json.data.attributes;
+};
+
 export interface MountHostURLInput {
   realmURL: string;
   url: string;
@@ -435,6 +535,51 @@ export const mountHostURL: RealmOperation<MountHostURLInput, HostURL> = async (
   });
   let json = (await response.json()) as { data: HostURLResource };
   return hostURLFromResource(json.data);
+};
+
+export interface TakeOverLegacyAddressInput {
+  realmURL: string;
+  // The site's URL, as the realm's info lists it.
+  publishedRealmURL: string;
+}
+
+// Takes over the address of a site the realm published with v1, with
+// `POST /_host-urls/take-over-legacy-address`: the realm is served there, and
+// the copy is unpublished once every server process serves the address from the
+// realm, which takes about half a minute. The copy's files are kept as a
+// workspace that only the caller can open (`legacyWorkspaceName`), or only the
+// administrator who started the same takeover before, whom `keptBy` names. The
+// server refuses when the realm can't take over the address, or when a visitor
+// who is not signed in can't view the realm's home page, and then changes
+// nothing.
+export const takeOverLegacyAddress: RealmOperation<
+  TakeOverLegacyAddressInput,
+  { hostURL: HostURL; keptBy?: string }
+> = async (client, input) => {
+  let response = await hostURLRequest(
+    client,
+    `${hostURLEndpoint(client)}/take-over-legacy-address`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        data: {
+          type: 'legacy-address-takeover',
+          attributes: {
+            realmURL: ensureTrailingSlash(input.realmURL),
+            publishedRealmURL: ensureTrailingSlash(input.publishedRealmURL),
+          },
+        },
+      }),
+    },
+  );
+  let json = (await response.json()) as {
+    data: HostURLResource;
+    meta?: { keptBy?: string };
+  };
+  return {
+    hostURL: hostURLFromResource(json.data),
+    keptBy: json.meta?.keptBy,
+  };
 };
 
 export interface HostURLIdInput {

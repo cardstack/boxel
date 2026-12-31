@@ -2,10 +2,10 @@ import GlimmerComponent from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 import { get } from '@ember/helper';
 
-import {
-  type CardContext,
-  type FieldsTypeFor,
-  type PartialBaseInstanceType,
+import type {
+  CardContext,
+  FieldsTypeFor,
+  PartialBaseInstanceType,
 } from '@cardstack/base/card-api';
 
 import {
@@ -34,6 +34,7 @@ import {
 } from './kanban-config.gts';
 import { EmptyState } from './empty-state.gts';
 import { StatusPill } from './status-pill.gts';
+import { openBlockers, type Issue } from './issue-tracker.gts';
 import type { RealmDashboard } from './realm-dashboard.gts';
 
 // @ts-expect-error this is not a CJS file, import.meta is allowed
@@ -182,6 +183,10 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
     return this.args.model.recentIssues ?? [];
   }
 
+  get hasRun(): boolean {
+    return Boolean(this.args.model.runLog || this.args.model.runTelemetry);
+  }
+
   get projectObjective(): string | undefined {
     return this.project?.objective;
   }
@@ -236,6 +241,15 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
     return `${this.realmName ?? 'Your factory realm'} is getting set up`;
   }
 
+  // The factory seeds these issues itself before the bootstrap agent plans the
+  // work, so they don't mean it has been broken down yet.
+  get hasBacklog(): boolean {
+    let seeded = ['bootstrap', 'analysis', 'design'];
+    return this.issues.some(
+      (issue) => issue && !seeded.includes(issue.issueType ?? ''),
+    );
+  }
+
   // Bootstrap roadmap whose statuses are derived from live model state, so it
   // ticks forward on its own as the realm re-indexes: a step is `done` once its
   // signal is present, the first not-yet-done step is `active`, and the rest are
@@ -270,11 +284,12 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
       {
         label: 'Generate the issue backlog',
         activeLabel: 'Generating the issue backlog…',
-        description:
-          this.totalIssues > 1
-            ? `${this.totalIssues} issues on the board.`
-            : 'Breaking the work into issues with priorities and dependencies.',
-        done: this.totalIssues > 1,
+        description: this.hasBacklog
+          ? `${this.totalIssues} ${
+              this.totalIssues === 1 ? 'issue' : 'issues'
+            } on the board.`
+          : 'Breaking the work into issues with priorities and dependencies.',
+        done: this.hasBacklog,
       },
     ];
     let firstActive = steps.findIndex((step) => !step.done);
@@ -297,6 +312,9 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
   get setupComplete(): boolean {
     return this.setupSteps.every((step) => step.status === 'done');
   }
+
+  openBlockerCount = (issue: Issue | undefined): number =>
+    openBlockers(issue).length;
 
   statusColor = (status: string | undefined): string | undefined => {
     return findOptionColor(issueStatusOptions, status);
@@ -446,6 +464,20 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
             <ProgressBar @value={{this.doneIssues}} @max={{this.totalIssues}} />
           </section>
 
+          {{#if this.hasRun}}
+            <section class='widget' data-test-run-widget>
+              <h3 class='widget-title'>This Run</h3>
+              <div class='run-cards'>
+                {{#if @model.runLog}}
+                  <@fields.runLog @format='embedded' />
+                {{/if}}
+                {{#if @model.runTelemetry}}
+                  <@fields.runTelemetry @format='embedded' />
+                {{/if}}
+              </div>
+            </section>
+          {{/if}}
+
           <div class='overview-grid'>
             <section class='widget'>
               <h3 class='widget-title'>By Status</h3>
@@ -519,10 +551,11 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
                             @displayContainer={{false}}
                           />
                         </span>
-                        {{#if issue.blockedBy.length}}
-                          <span class='issue-note'>blocked by
-                            {{issue.blockedBy.length}}</span>
-                        {{/if}}
+                        {{#let (this.openBlockerCount issue) as |count|}}
+                          {{#if count}}
+                            <span class='issue-note'>blocked by {{count}}</span>
+                          {{/if}}
+                        {{/let}}
                       </li>
                     {{/let}}
                   {{/each}}
@@ -748,6 +781,11 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
       .widget-icon {
         color: var(--muted-foreground, var(--boxel-500));
       }
+      .run-cards {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xs);
+      }
       .funnel,
       .issue-list {
         list-style: none;
@@ -794,7 +832,7 @@ export class Overview extends GlimmerComponent<OverviewSignature> {
       }
       .issue-note {
         font-size: 0.75rem;
-        color: var(--destructive, var(--boxel-danger));
+        color: var(--destructive-ink);
       }
       .validation-group {
         margin-top: var(--boxel-sp-sm);

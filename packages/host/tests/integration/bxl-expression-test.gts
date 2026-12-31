@@ -1,3 +1,5 @@
+import { waitUntil } from '@ember/test-helpers';
+
 import {
   CardDef,
   FieldDef,
@@ -5,7 +7,11 @@ import {
   containsMany,
   field,
   getFields,
+  getQueryableValue,
+  linksTo,
+  serializeCard,
 } from '@cardstack/base/card-api';
+import DateField from '@cardstack/base/date';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 import { bxl, expression, fx, jq } from '@cardstack/bxl';
@@ -25,6 +31,7 @@ import {
   bxlTrackingPol100Renewal,
   bxlTrackingRealmContents,
 } from '../helpers/cards/bxl-tracking';
+import { shimTestModule } from '../helpers/identity-tags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupRenderingTest } from '../helpers/setup';
 
@@ -162,6 +169,57 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       undefined,
       'a computed chained off the query-derived aggregates is omitted too',
     );
+  });
+
+  test('a formula sorts a query-backed list by what its cards hold', async function (assert) {
+    // A field that holds one page of a longer result set returns the search's
+    // own tracked array, as every query-backed field does while prerendering.
+    // The index leaves out what a formula makes of one, so this evaluates on
+    // the live card.
+    await realm.write(
+      'claim-log.gts',
+      `
+        import { CardDef, field, linksToMany } from '@cardstack/base/card-api';
+        import { Claim } from './tracking';
+        export class ClaimLog extends CardDef {
+          @field claims = linksToMany(() => Claim, {
+            query: {
+              filter: {
+                type: {
+                  module: \`\${new URL('./tracking', import.meta.url).href}\`,
+                  name: 'Claim',
+                },
+              },
+              sort: [{ by: 'claimId', direction: 'asc' }],
+              page: { size: 2 },
+            },
+          });
+        }
+      `,
+    );
+    await realm.write(
+      'log.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          meta: { adoptsFrom: { module: './claim-log', name: 'ClaimLog' } },
+        },
+      }),
+    );
+    await getService('realm').login(testRealmURL);
+    let log = (await getService('store').get(
+      `${testRealmURL}log`,
+    )) as CardDef & { claims: { claimId: string }[] };
+    await waitUntil(() => log.claims.length === 2, { timeout: 5000 });
+    assert.deepEqual(
+      log.claims.map(({ claimId }) => claimId),
+      ['CLM-1', 'CLM-2'],
+      'the query orders claims by id',
+    );
+    let byAmount = expression(
+      jq`[js_sort(js_spread(.claims); [js_spread(.claims)[] | [.paidAmount]]; "a - b")[] | .claimId]`,
+    );
+    assert.deepEqual(byAmount.call(log), ['CLM-2', 'CLM-1']);
   });
 
   // ===========================================================================
@@ -381,6 +439,194 @@ module('Integration | bxl expressions on real cards', function (hooks) {
     );
   });
 
+  test('a translated compound value serializes and indexes as the JavaScript one does', async function (assert) {
+    class CurrencyField extends FieldDef {
+      static displayName = 'Currency';
+      @field code = contains(StringField);
+    }
+    class CryptoField extends CurrencyField {
+      static displayName = 'Crypto';
+      @field chain = contains(StringField);
+    }
+    class PriceField extends FieldDef {
+      static displayName = 'Price';
+      @field amount = contains(NumberField);
+      @field currency = contains(CurrencyField);
+      @field due = contains(DateField);
+      @field tags = containsMany(StringField);
+      @field label = contains(StringField, {
+        // @js-compute-fixture: its text tells an undefined amount from a null one, which a formula reads alike
+        computeVia: function (this: PriceField) {
+          return `${this.amount} ${this.currency?.code}`;
+        },
+      });
+    }
+    class CostField extends FieldDef {
+      static displayName = 'Cost';
+      @field amount = contains(NumberField);
+      @field note = contains(StringField);
+      @field currency = contains(CurrencyField);
+      @field tags = containsMany(StringField);
+    }
+    class Vendor extends CardDef {
+      static displayName = 'Vendor';
+      @field amount = contains(NumberField);
+      @field note = contains(StringField);
+      @field currency = contains(CurrencyField);
+      @field tags = containsMany(StringField);
+    }
+    class Order extends CardDef {
+      static displayName = 'Order';
+      @field vendor = linksTo(Vendor);
+      @field amount = contains(NumberField);
+      @field currency = contains(CurrencyField);
+      @field due = contains(DateField);
+      @field tags = containsMany(StringField);
+      @field amounts = containsMany(NumberField);
+    }
+    class JsOrder extends Order {
+      @field price = contains(PriceField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
+        computeVia: function (this: JsOrder) {
+          return new PriceField({
+            amount: (this.amount ?? 0) * 2,
+            currency: this.currency,
+            due: this.due,
+            tags: this.tags,
+          });
+        },
+      });
+      @field prices = containsMany(PriceField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
+        computeVia: function (this: JsOrder) {
+          return (this.amounts ?? []).map(
+            (amount) => new PriceField({ amount }),
+          );
+        },
+      });
+      @field quote = contains(PriceField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
+        computeVia: function (this: JsOrder) {
+          if (this.amount == null) {
+            return undefined;
+          }
+          return new PriceField({ amount: this.amount });
+        },
+      });
+      @field quotes = containsMany(PriceField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
+        computeVia: function (this: JsOrder) {
+          if (this.amount == null) {
+            return undefined;
+          }
+          return [new PriceField({ amount: this.amount })];
+        },
+      });
+      @field vendorCost = contains(CostField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
+        computeVia: function (this: JsOrder) {
+          return new CostField({
+            amount: this.vendor?.amount,
+            note: this.vendor?.note,
+            currency: this.vendor?.currency,
+          });
+        },
+      });
+    }
+    class BxlOrder extends Order {
+      @field price = contains(PriceField, {
+        computeVia: bxl(
+          jq`{ amount: (js_mul(if .amount == null then 0 else .amount end; 2)), currency: .currency, due: .due, tags: .tags }`,
+          { as: PriceField },
+        ),
+      });
+      @field prices = containsMany(PriceField, {
+        computeVia: bxl(
+          jq`[(if .amounts == null then [] else .amounts end)[] as $amount | { amount: $amount }]`,
+          { as: PriceField },
+        ),
+      });
+      @field quote = contains(PriceField, {
+        computeVia: bxl(
+          jq`if (.amount == null) then {} else { amount: .amount } end`,
+          { as: PriceField },
+        ),
+      });
+      @field quotes = containsMany(PriceField, {
+        computeVia: bxl(
+          jq`if (.amount == null) then [] else [{ amount: .amount }] end`,
+          { as: PriceField },
+        ),
+      });
+      @field vendorCost = contains(CostField, {
+        computeVia: bxl(
+          jq`{ amount: .vendor.amount, note: .vendor.note, currency: .vendor.currency }`,
+          { as: CostField },
+        ),
+      });
+    }
+    // card-api can't serialize the `undefined` list the JavaScript gives here.
+    class VendorTags extends Order {
+      @field cost = contains(CostField, {
+        computeVia: bxl(jq`{ tags: .vendor.tags }`, { as: CostField }),
+      });
+    }
+    shimTestModule(loader, `${testRealmURL}orders`, {
+      CurrencyField,
+      CryptoField,
+      PriceField,
+      CostField,
+      Vendor,
+      JsOrder,
+      BxlOrder,
+      VendorTags,
+    });
+
+    for (let [name, data] of Object.entries({
+      'every field, with a subclass of a nested type': () => ({
+        amount: 21,
+        currency: new CryptoField({ code: 'ETH', chain: 'main' }),
+        due: new Date(2026, 0, 2),
+        tags: ['a', 'b'],
+        amounts: [1, 2],
+      }),
+      'a card with no values': () => ({}),
+    })) {
+      let js = new JsOrder(data());
+      let translated = new BxlOrder(data());
+      let valuesOf = (card: Order) => {
+        let { attributes, meta } = serializeCard(card, {
+          includeComputeds: true,
+        }).data;
+        let { price, prices, quote, quotes } = getQueryableValue(
+          card.constructor as typeof CardDef,
+          card,
+        );
+        return {
+          serialized: [
+            attributes?.price,
+            attributes?.prices,
+            attributes?.quote,
+            attributes?.quotes,
+            attributes?.vendorCost,
+            meta.fields,
+          ],
+          searchDoc: [price, prices, quote, quotes],
+        };
+      };
+      assert.deepEqual(valuesOf(translated), valuesOf(js), name);
+    }
+
+    let { attributes } = serializeCard(new VendorTags(), {
+      includeComputeds: true,
+    }).data;
+    assert.deepEqual(
+      (attributes?.cost as { tags: unknown }).tags,
+      [],
+      'a list read through an empty link',
+    );
+  });
+
   // ===========================================================================
   // Factory metadata + memoization
   // ===========================================================================
@@ -427,6 +673,9 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       @field panel = contains(PanelField, {
         computeVia: expression(jq`{ label: "memoized" }`, { as: PanelField }),
       });
+      @field doubled = contains(NumberField, {
+        computeVia: bxl(jq`.subtotal * 2`),
+      });
       @field freshPanel = contains(PanelField, {
         computeVia: expression(jq`{ label: "fresh" }`, {
           as: PanelField,
@@ -449,6 +698,20 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       first,
       second,
       'synchronous re-reads within a microtask return the cached value',
+    );
+
+    assert.strictEqual(quote.doubled, 2);
+    quote.subtotal = 5;
+    assert.strictEqual(
+      quote.doubled,
+      2,
+      'a write does not clear the cached value within the microtask',
+    );
+    await Promise.resolve();
+    assert.strictEqual(
+      quote.doubled,
+      10,
+      'the write is seen once the microtask ends',
     );
 
     await new Promise((resolve) => setTimeout(resolve, 0));

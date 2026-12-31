@@ -10,6 +10,7 @@ import {
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -50,9 +51,9 @@ function makeCards() {
     // a number rather than a set, so an unresolved field shows up in it as a
     // confident zero rather than as a visibly missing row.
     @field matchCount = contains(NumberField, {
-      computeVia: function (this: Child) {
-        return (this.matches ?? []).length;
-      },
+      computeVia: bxl(
+        jq`js_length(if .matches == null then [] else .matches end)`,
+      ),
     });
     static embedded = class extends Component<typeof Child> {
       <template>

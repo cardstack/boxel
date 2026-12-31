@@ -4,8 +4,10 @@ import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from '@cardstack/runtime-common';
 import {
+  CODEMOD_VERSION_INPUTS,
   INDEXER_VERSION_INPUTS,
   INDEXER_VERSION_PACKAGES,
+  setCodemodVersion,
   setIndexerVersion,
 } from '@cardstack/runtime-common/indexer-version';
 import { transpilerPackageEntries } from './transpiler-identity.ts';
@@ -52,14 +54,29 @@ export function computeIndexerVersion(
   return hash.digest('hex').slice(0, 16);
 }
 
+// The codemod's version: `indexerVersion`, which covers the translator, then a
+// hash of the codemod's own files.
+export function computeCodemodVersion(
+  indexerVersion: string,
+  repoRoot?: string,
+): string {
+  let own = computeIndexerVersion({
+    repoRoot,
+    inputs: CODEMOD_VERSION_INPUTS,
+    packages: [],
+  });
+  return `${indexerVersion}-${own}`;
+}
+
 // Computes the version, makes it what `indexerVersion()` answers in this
-// process, and logs it, so an operator can read it from a running process.
+// process, and the codemod's what `codemodVersion()` does, and logs it, so an operator can read it from a running process.
 // A failure is logged rather than thrown: nothing routes on the version yet,
 // and a reader that needs it throws when it asks.
 export function initIndexerVersion(): void {
   try {
     let version = computeIndexerVersion();
     setIndexerVersion(version);
+    setCodemodVersion(computeCodemodVersion(version));
     log.info(`indexer_version=${version}`);
   } catch (e) {
     log.error(`Could not compute indexer_version: ${String(e)}`);

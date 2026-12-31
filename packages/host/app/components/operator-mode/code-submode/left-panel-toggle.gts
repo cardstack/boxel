@@ -11,12 +11,9 @@ import { Button as BoxelButton } from '@cardstack/boxel-ui/components';
 import { cn } from '@cardstack/boxel-ui/helpers';
 import { Download } from '@cardstack/boxel-ui/icons';
 
-import { createURLSignature } from '@cardstack/runtime-common/url-signature';
-
 import RealmDropdown from '@cardstack/host/components/realm-dropdown';
 
-// This was inline but caused the template to have spurious Glint errors
-import { fallbackDownloadName } from '@cardstack/host/lib/download-realm';
+import { downloadRealm } from '@cardstack/host/lib/download-realm';
 
 import RestoreScrollPosition from '@cardstack/host/modifiers/restore-scroll-position';
 
@@ -105,31 +102,13 @@ export default class CodeSubmodeLeftPanelToggle extends Component<Signature> {
     this.switchRealm(realmItem.path);
   };
 
-  private get downloadFilename() {
-    return fallbackDownloadName(new URL(this.args.realmURL));
-  }
-
-  downloadRealm = async (event: Event) => {
+  private downloadRealm = async (event: Event) => {
     event.preventDefault();
-
-    let downloadURL = new URL('/_download-realm', this.args.realmURL);
-    downloadURL.searchParams.set('realm', this.args.realmURL);
-
-    let token = this.realm.token(this.args.realmURL);
-    if (token) {
-      downloadURL.searchParams.set('token', token);
-      // Add signature binding the token to this specific URL
-      let sig = await createURLSignature(token, downloadURL);
-      downloadURL.searchParams.set('sig', sig);
-    }
-
-    // Use an anchor element to trigger native browser download (streams without loading into memory)
-    let downloadLink = document.createElement('a');
-    downloadLink.href = downloadURL.href;
-    downloadLink.download = this.downloadFilename;
-    document.body.appendChild(downloadLink);
-    downloadLink.click();
-    document.body.removeChild(downloadLink);
+    await downloadRealm({
+      realmURL: this.args.realmURL,
+      serverURL: this.args.realmURL,
+      token: this.realm.token(this.args.realmURL),
+    });
   };
 
   <template>

@@ -20,6 +20,7 @@ import { ResultDetailGroup } from './result-detail-group.gts';
 import Code from '@cardstack/boxel-icons/code';
 import CircleCheck from '@cardstack/boxel-icons/circle-check';
 import CircleX from '@cardstack/boxel-icons/circle-x';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class EvalModuleResult extends FieldDef {
   static displayName = 'Eval Module Result';
@@ -53,20 +54,16 @@ export class EvalResult extends ValidationResult {
   @field moduleResults = containsMany(EvalModuleResult);
 
   @field modulesChecked = contains(NumberField, {
-    computeVia: function (this: EvalResult) {
-      return this.moduleResults?.length ?? 0;
-    },
+    computeVia: bxl(
+      jq`((js_length(.moduleResults)) as $value | if $value == null then 0 else $value end)`,
+    ),
   });
 
   @field modulesWithErrors = contains(NumberField, {
-    computeVia: function (this: EvalResult) {
-      return (this.moduleResults ?? []).filter((m) => !!m.error).length;
-    },
+    computeVia: bxl(
+      jq`js_length([(if .moduleResults == null then [] else .moduleResults end)[] as $m | if ((js_truthy($m.error) | not) | not) then $m else empty end])`,
+    ),
   });
-
-  get resultLabel() {
-    return 'EvalResult';
-  }
 
   get modulesPassed() {
     return (this.modulesChecked ?? 0) - (this.modulesWithErrors ?? 0);

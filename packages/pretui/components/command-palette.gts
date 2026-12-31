@@ -7,7 +7,11 @@ import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
 import { modifier } from 'ember-modifier';
 import { provide } from 'ember-provide-consume-context';
-import { POPUPS_IN_PLACE } from '../internal/overlay';
+import {
+  ModalDismiss,
+  modalBehavior,
+  POPUPS_IN_PLACE,
+} from '../internal/overlay';
 import {
   detectShortcutPlatform,
   parseShortcut,
@@ -266,31 +270,6 @@ export interface CommandPaletteSignature {
   };
   Element: HTMLDialogElement;
 }
-
-/** Keeps the palette's native <dialog> in sync with @open and owns its
- * cancel/click listeners — `{{on}}` on a <dialog> is rejected by lint. */
-const paletteModal = modifier(
-  (
-    el: HTMLDialogElement,
-    [open, onCancel, onClick]: [
-      boolean | undefined,
-      (event: Event) => void,
-      (event: Event) => void,
-    ],
-  ) => {
-    if (open && !el.open) {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-    el.addEventListener('cancel', onCancel);
-    el.addEventListener('click', onClick);
-    return () => {
-      el.removeEventListener('cancel', onCancel);
-      el.removeEventListener('click', onClick);
-    };
-  },
-);
 
 /** A non-passive document keydown for the palette's global hotkey — it has to
  * preventDefault, which a passive listener may not. Removed on teardown. */
@@ -635,16 +614,12 @@ export class CommandPalette extends Component<CommandPaletteSignature> {
     }
   };
 
-  /** Backstop for an Escape that did not reach the input. */
-  onCancel = (event: Event) => {
-    event.preventDefault();
-    this.close();
-  };
-  onDialogClick = (event: Event) => {
-    if (event.target === event.currentTarget) {
-      this.close();
-    }
-  };
+  /** Backdrop clicks, and a backstop for an Escape that did not reach the
+   * input. */
+  modal = new ModalDismiss(() => ({
+    open: this.args.open,
+    onClose: this.close,
+  }));
 
   onHotkey = (event: Event) => {
     let ev = event as KeyboardEvent;
@@ -703,7 +678,12 @@ export class CommandPalette extends Component<CommandPaletteSignature> {
       class='pretui-palette'
       aria-label={{this.label}}
       data-test-pretui-command-palette
-      {{paletteModal @open this.onCancel this.onDialogClick}}
+      {{modalBehavior
+        this.modal.open
+        this.modal.onCancel
+        this.modal.onPress
+        this.modal.onClick
+      }}
       {{hotkeyListener this.onHotkey}}
       ...attributes
     >

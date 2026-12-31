@@ -23,6 +23,9 @@ export interface JobsTable {
   initiated_by: PgPrimitive;
   status: 'unfulfilled' | 'resolved' | 'rejected';
   created_at: Date;
+  // When a coalesce join last raised `priority`, or null if none did. The job
+  // has waited at its current priority since this time.
+  priority_raised_at: Date | null;
   finished_at: Date;
   result: PgPrimitive;
 }

@@ -4,12 +4,14 @@ import { basename } from 'path';
 
 import { rri, SupportedMimeType } from '@cardstack/runtime-common';
 import type { DBAdapter, Realm } from '@cardstack/runtime-common';
+import type { PgAdapter } from '@cardstack/postgres';
 import {
   setupPermissionedRealmCached,
   createJWT,
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import {
   depsForIndexEntry,
   settlePrerenderHtmlJobs,
@@ -35,14 +37,13 @@ function makeFileSystem() {
     'person.gts': `
       import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
+      import { bxl, jq } from "@cardstack/bxl";
 
       export class Person extends CardDef {
         @field firstName = contains(StringField);
         @field friend = linksTo(() => Person);
         @field friendName = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.friend?.firstName;
-          },
+          computeVia: bxl(jq\`.friend.firstName\`),
         });
         static atom = class Atom extends Component<typeof this> {
           <template>
@@ -89,6 +90,15 @@ module(basename(import.meta.filename), function (hooks) {
       testDbAdapter = args.dbAdapter;
       request = withRealmPath(args.request, testRealm);
     },
+  });
+
+  testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
+    write: Object.fromEntries(
+      [
+        person('add', 'mango.json', 'Mango'),
+        person('add', 'van-gogh.json', 'Van Gogh', './mango'),
+      ].map(({ href, data }) => [href, JSON.stringify({ data })]),
+    ),
   });
 
   // A push, then both channels drained: the index job so its rows are

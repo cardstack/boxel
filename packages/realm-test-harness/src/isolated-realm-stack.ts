@@ -997,6 +997,7 @@ export async function startIsolatedRealmStack({
         if (portArgIndex < 0) {
           throw new Error(
             'worker-manager retry could not locate --port= flag in workerArgs',
+            { cause: error },
           );
         }
         workerArgs[portArgIndex] = `--port=${actualWorkerManagerPort}`;

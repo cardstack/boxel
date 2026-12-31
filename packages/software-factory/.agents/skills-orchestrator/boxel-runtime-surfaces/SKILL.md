@@ -20,8 +20,9 @@ Two on-demand references carry the full detail:
 
 `@cardstack/base/<module>` — `card-api` provides `CardDef`,
 `FieldDef`, `Component`, `field`, `contains`, `containsMany`, `linksTo`,
-`linksToMany`, plus the `realmURL` Symbol on models. Field types each live in
-their own module (`string`, `number`, `boolean`, `date`, `datetime`,
+`linksToMany`, `MenuItemOptions` (the item type a card's `[getMenuItems]`
+returns), plus the `realmURL` Symbol on models. Field types each live in their
+own module (`string`, `number`, `boolean`, `date`, `datetime`,
 `markdown`, `enum`, `color`, `url`, `email`, …). File-backed fields
 (`FileDef`, `ImageDef`, `PngDef`, `MarkdownDef`, `CsvFileDef`, …) come from
 the `*-file-def` modules and are used via `linksTo`. Base field modules are
@@ -59,17 +60,16 @@ reindexing controls, catalog/listing operations, and more.
 - Templates format values with components: `FormatDate`, `FormatNumber`
   (currency and percent too), `RelativeTime`, `FormatBytes`. `formatBytes()`
   from `/components/format-bytes` returns a file size as a string for JS.
-- `/helpers` — logic helpers (`eq`, `gt`, `and`, `or`, `add`, …) and
-  `element` (dynamic tag).
+- `/helpers` — logic helpers (`eq`, `gt`, `and`, `or`, `add`, …), `cn`
+  (class names) and `element` (dynamic tag).
 - Icons come from `@cardstack/boxel-icons/<name>`
   (`import CheckIcon from '@cardstack/boxel-icons/check'`).
 - Still from `@cardstack/boxel-ui`, because Pret UI has no counterpart yet
-  (each moves when one lands): `/components` `CardContainer`, `FittedCard`
+  (each moves when one lands): `/components` `FittedCard`
   (the slot layout for a card's fitted template), `FilterList`, and the kanban
   placement types and helpers `Board` takes (`KanbanColumnConfig`,
-  `KanbanPlacement`, `autoPlaceKanban`, …); `/helpers` `cn`,
-  `markdownEscape`, `MenuItemOptions` (the return type of a card's
-  `[getMenuItems]`), and the formatters for strings built in JS
+  `KanbanPlacement`, `autoPlaceKanban`, …); `/helpers`
+  `markdownEscape` and the formatters for strings built in JS
   (`formatDateTime`, `formatNumber`, `formatCurrency`, `formatRelativeTime`,
   …).
 

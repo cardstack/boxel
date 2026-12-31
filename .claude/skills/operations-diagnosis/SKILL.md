@@ -5,7 +5,8 @@ description: >-
   server's own telemetry — the `boxel:operations` JSON channel (`kind`-less
   execution lines for operations that run a program, plus `policy-decision`,
   `policy-search-scope`, `policy-compile`, `policy-snapshot-read`,
-  `capability-check` and `anonymous-request` records), the `realm:policy`
+  `capability-check`, `lint-admission` and `anonymous-request` records), the
+  `realm:policy`
   warnings (compile issues, predicate faults, withheld policy-card visits),
   and the "Policy Decisions" Grafana dashboard (uid `boxel-policy-decisions`).
   Answers the operator's questions rather than a realm owner's: (1) why did
@@ -31,7 +32,7 @@ description: >-
   operation built on `transform` refused, slow, or reading nothing — `outcome`
   / `code` / `totalMs` / read counts by tier / `missing[]`. Carries the traps:
   the `realm:policy` channel name is not on the line, no policy record carries
-  a correlation id, a policy refusal never writes an execution line, a pending
+  a correlation id (an `/mcp` call's carry a `callId`), a policy refusal never writes an execution line, a pending
   gate record is not a backlog, and the fault warning is rate-limited. For
   staging/prod this layers on `aws-access` and `tail-logs`; hand off to
   `policy-performance` for what a policy costs, to the boxel-skills
@@ -68,6 +69,7 @@ Two places, and they are read differently.
 | `policy-compile`       | read of a realm's policy card by its cache — a compile or a revalidation                   | `policy.ts`                                                  |
 | `policy-snapshot-read` | evaluation of a predicate annotated `snapshot: true` (judged against the index row)        | `gate.ts`                                                    |
 | `capability-check`     | successful capability check, by `POST <realm>/_capabilities` or over `/mcp`                | the `checkCapabilities` procedure in `check-capabilities.ts` |
+| `lint-admission`       | lint request from a verified user the ACL refused, admitted or refused by the policy       | `realm.ts` `#policyGrantsModuleUpdate`                       |
 | `anonymous-request`    | request from a caller who isn't signed in that reached a realm's anonymous admission       | `anonymous-admission.ts`                                     |
 
 **`realm:policy`** — plain-text warnings from the policy compiler and the gate, plus one from the search handler on `realm-server:search`. The logger name is **not printed on the line**: the realm server writes the bare message, so `|= "realm:policy"` matches nothing. Filter on the message text instead:
@@ -90,7 +92,7 @@ Each of these produces a believable wrong conclusion.
 
 ### 1. An absent decision line means the gate was never reached
 
-A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes), or by an archived realm's seal. It never means "the policy allowed it silently".
+A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes other than lint), or by an archived realm's seal. A caller the ACL declined outright who sends an operation that needs write in a read batch (`QUERY <realm>/_operations`) is refused once its definition resolves and before any grant is evaluated, so it is answered the 404 `no such target` and writes no line even when the policy grants the operation. Lint (`QUERY <realm>/_lint`) is judged by the policy but writes a `lint-admission` line rather than a `policy-decision` one. It never means "the policy allowed it silently".
 
 ### 2. What the caller saw depends on `coarseDeclined`, not on the reason
 
@@ -103,9 +105,9 @@ The gate's reason is the same whoever asked; what the caller is told is not. `re
 
 The bold cell is why a 404 report from a non-reader always warrants a look at the fault lines: a policy fault and a denial are indistinguishable on the wire there. An unloadable policy is a 500 for everyone; for a non-reader it is answered before the target resolves, so the decision line's `base` and `targetType` are null.
 
-### 3. No policy record carries a correlation id or the target URL
+### 3. No policy record carries a correlation id or the target URL, and only an `/mcp` call's carry a call id
 
-The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
+The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). A call through `/mcp` is joinable too: its `policy-decision`, `policy-snapshot-read`, `policy-search-scope`, `capability-check` and execution records carry `callId`, which its `boxel:mcp` `tool-call` line and its `boxel:procedures` lines carry too (a write's `tool-call` line also names its `writeId`, the client request id its index pass carries). On a `boxel:procedures` line, `outcome: answered` with `gate: deny` is a denial of a caller who may not read the realm, answered not found; the same with `gate: error` is the bold cell above, a predicate that threw. Records of calls that didn't come through `/mcp` have none, except those of work an `/mcp` call started and left running, which keep its id. `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
 
 ### 4. A policy refusal never writes an execution line
 
@@ -311,6 +313,8 @@ sum by (realmURL, coarseDeclined) (sum_over_time(<ops> | kind="capability-check"
 
 A check is advisory: the gate decides again at invocation. A view showing a control the user then can't use is a check that answered from state that changed before the call, or a `conditional` pair.
 
+**Lint admissions** — one `lint-admission` line per `QUERY <realm>/_lint` from a verified user the realm ACL refused. Lint admits such a caller only where the policy grants them `update` on module source under some path (a grant on `GtsFileDef` or `TsFileDef`; one on `FileDef` reaches no module). Fields: `realmURL`, `actor`, `admitted`, `policyUnreadable` (the policy couldn't be read far enough to answer, so the caller got the ACL's refusal; a `could not read which modules the policy of …` warning names the error), `totalMs`. The paths granted are not recorded. A caller the ACL allows and a caller who isn't signed in never reach the policy here and write no line.
+
 ## Execution lines: a `transform` operation refused, slow, or reading nothing
 
 One `kind`-less line per entry built on `transform`: emitted once the commit lands for `applied` (the program produced a different document) and `unchanged`, and at staging for `refused`. The same record, minus `realmURL` and `actor`, rides back to the caller as `meta.diagnostics`, so a caller can often answer this without the logs.
@@ -464,18 +468,22 @@ So: use the logs to find the realm, the actor, the operation, the grant path and
 
 ## Calls from outside apps
 
-An outside app will call Boxel with an OAuth access token, not a session
-(the `realm-auth` skill). The only resource that accepts one is the
-placeholder `/mcp`, which has no tools, so a request carrying one never
-reaches an operation, and writes nothing here. A resource's controller checks
-the token before any operation gate runs, so a call it refuses (401 `invalid_token`, 403
-`insufficient_scope`) still writes no line on this channel. Look for it on
-`boxel:oauth-provider` as a `resource-refused` event, a JSON line whose
-`reason` says why and whose `message` is the sentence (`token refused: …`),
-so a search for the text still finds it (the `tail-logs` skill). The
-`oauth-provider` skill's Events section lists every event on that channel,
-and the skill says how to trace an app's connection from registration to its
-calls.
+An outside app calls Boxel with an OAuth access token, not a session (the
+`realm-auth` skill). At `/mcp`, each tool call runs realm procedures under a
+call id, so its `policy-decision`, `capability-check` and other records here
+carry the same `callId` as its `tool-call` line on `boxel:mcp` and its
+`boxel:procedures` lines (trap 3). The `mcp-diagnosis` skill starts from the
+tool call and follows it here, with a worked example of a refused read
+traced to its `policy-decision`.
+
+A resource's controller checks the token before any operation gate runs, so
+a call it refuses (401 `invalid_token`, 403 `insufficient_scope`) writes no
+line on this channel. Look for it on `boxel:oauth-provider` as a
+`resource-refused` event, a JSON line whose `reason` says why and whose
+`message` is the sentence (`token refused: …`), so a search for the text
+still finds it (the `tail-logs` skill). The `oauth-provider` skill's Events
+section lists every event on that channel, and the skill says how to trace
+an app's connection from registration to its calls.
 
 ## Related skills
 
@@ -484,6 +492,7 @@ calls.
 - **`call-api`** — a `callApi` refused or answering unexpectedly: which stage refused it, and the `boxel:key-use` line each invocation writes.
 - **`realm-auth`** — a 401, or a 403 with no decision line: tokens, sessions, the ACL itself.
 - **`oauth-provider`** — an outside app's call refused, or its connection failing: the `boxel:oauth-provider` lines.
+- **`mcp-diagnosis`** — a connector's tool call at `/mcp`: its `boxel:mcp` line, and the `callId` that joins it to its procedures and to the records here.
 - **`indexing-diagnostics`** — a policy card that won't index, or a target whose error row makes it unmatchable.
 - **`search-shape-diagnosis`** — the federated search's own line, including `incomplete`, for a search missing rows.
 - **`tail-logs`** / **`aws-access`** — reaching staging and production Loki.

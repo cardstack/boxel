@@ -2,7 +2,9 @@ import { executableExtensions } from './index.ts';
 import { isAbsoluteIdentifier } from './realm-identifiers.ts';
 
 export type RuntimeDependencyNodeKind = 'module' | 'instance' | 'file';
-export type RuntimeDependencyContextMode = 'query' | 'non-query';
+// `untracked` is for what the platform reads for itself rather than for the
+// card, which records nothing.
+export type RuntimeDependencyContextMode = 'query' | 'non-query' | 'untracked';
 
 export interface RuntimeDependencyTrackingContext {
   mode?: RuntimeDependencyContextMode;
@@ -14,7 +16,9 @@ export interface RuntimeDependencyTrackingContext {
 
 export interface RuntimeDependencyTrackerSessionOptions {
   sessionKey: string;
-  rootURL?: string;
+  // The resource being rendered, which is left out of its own deps. The match
+  // is on the string tracked, so give every spelling it can be tracked by.
+  rootURL?: string | readonly string[];
   rootKind?: Extract<RuntimeDependencyNodeKind, 'instance' | 'file'>;
 }
 
@@ -76,7 +80,9 @@ function normalizeModuleURL(url: string): string | undefined {
       return canonical.slice(0, -ext.length);
     }
   }
-  return canonical;
+  // A card in `trip/Trip/` can name `trip.gts` beside that folder as `..`, which
+  // resolves to `trip/`. An edit to the module looks for it without the slash.
+  return canonical.endsWith('/') ? canonical.slice(0, -1) : canonical;
 }
 
 // An instance dependency is recorded in the form the index carries it: the
@@ -89,7 +95,7 @@ function normalizeModuleURL(url: string): string | undefined {
 // its own: files are tracked through `trackFile`, so an instance reference here
 // is never a file path, and a card id never ends in `.json` — that suffix
 // belongs to the row, not to the id.
-function normalizeInstanceURL(url: string): string | undefined {
+export function instanceDependencyURL(url: string): string | undefined {
   let canonical = canonicalURL(url);
   if (!canonical) {
     return undefined;
@@ -100,7 +106,7 @@ function normalizeInstanceURL(url: string): string | undefined {
   return canonical;
 }
 
-function normalizeFileURL(url: string): string | undefined {
+export function fileDependencyURL(url: string): string | undefined {
   return canonicalURL(url);
 }
 
@@ -112,9 +118,9 @@ function normalizeByKind(
     case 'module':
       return normalizeModuleURL(url);
     case 'instance':
-      return normalizeInstanceURL(url);
+      return instanceDependencyURL(url);
     case 'file':
-      return normalizeFileURL(url);
+      return fileDependencyURL(url);
   }
 }
 
@@ -271,6 +277,9 @@ export class RuntimeDependencyTracker {
       return false;
     }
     let context = explicitContext ?? this.#currentContext();
+    if (context.mode === 'untracked') {
+      return false;
+    }
     // consumerKind only influences recording when a consumer is present, and
     // then it defaults to 'instance' (mirroring #normalizeConsumer) — fold the
     // same resolution into the key so an omitted consumerKind dedups against
@@ -379,7 +388,9 @@ export class RuntimeDependencyTracker {
     let unscopedDeps: string[] = [];
 
     for (let [dep, record] of this.#nodes) {
-      if (this.#rootCandidates.has(dep)) {
+      // A module can have the root's name without its extension, as `boom.gts`
+      // has beside `boom.json`, and the root depends on it like on any other.
+      if (this.#rootCandidates.has(dep) && !record.kinds.has('module')) {
         continue;
       }
 
@@ -410,23 +421,22 @@ export class RuntimeDependencyTracker {
   }
 
   #setRoot(
-    rootURL: string | undefined,
+    rootURL: string | readonly string[] | undefined,
     rootKind: Extract<RuntimeDependencyNodeKind, 'instance' | 'file'>,
   ) {
     this.#rootCandidates.clear();
-    if (!rootURL) {
-      return;
+    for (let url of [rootURL ?? []].flat()) {
+      let normalized = this.#normalize(rootKind, url);
+      if (!normalized) {
+        continue;
+      }
+      this.#rootCandidates.add(normalized);
+      // Root exclusion needs to account for callers that may reference the same
+      // resource via extensionless and `.json` forms.
+      let extensionless = normalized.replace(/\.json$/, '');
+      this.#rootCandidates.add(extensionless);
+      this.#rootCandidates.add(`${extensionless}.json`);
     }
-    let normalized = this.#normalize(rootKind, rootURL);
-    if (!normalized) {
-      return;
-    }
-    this.#rootCandidates.add(normalized);
-    // Root exclusion needs to account for callers that may reference the same
-    // resource via extensionless and `.json` forms.
-    let extensionless = normalized.replace(/\.json$/, '');
-    this.#rootCandidates.add(extensionless);
-    this.#rootCandidates.add(`${extensionless}.json`);
   }
 
   #track(
@@ -439,6 +449,9 @@ export class RuntimeDependencyTracker {
     }
 
     let context = explicitContext ?? this.#currentContext();
+    if (context.mode === 'untracked') {
+      return;
+    }
     let key = normalizeCacheKey(kind, rawURL);
 
     // Already recorded this (kind, rawURL) under this stack-top context —

@@ -1940,6 +1940,73 @@ module(basename(import.meta.filename), function (hooks) {
         batch.changes.code,
         'the app’s read of what waits shows the code the approve page shows',
       );
+      // The approve page opened for one of them shows a code of its own,
+      // which a read naming that automation answers.
+      let onlyShared = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', authorization)
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(SHARED) },
+          },
+        });
+      assert.strictEqual(onlyShared.status, 200, onlyShared.text);
+      let waitingFor = (user: string, automation: string) =>
+        request
+          .get('/_key-bindings/waiting')
+          .query({ realm: realmURL.href, automation })
+          .set('Authorization', auth(user));
+      let one = await waitingFor(WRITER, cardURL(SHARED));
+      assert.strictEqual(one.status, 200, one.text);
+      assert.deepEqual(
+        one.body.data.attributes.automations.map((a: { id: string }) => a.id),
+        [cardURL(SHARED)],
+      );
+      assert.strictEqual(
+        one.body.data.attributes.changes.code,
+        onlyShared.body.data.attributes.changes.code,
+        'one automation’s code is the one the approve page shows for it alone',
+      );
+      assert.notStrictEqual(
+        one.body.data.attributes.changes.code,
+        batch.changes.code,
+        'and not the code for every waiting automation',
+      );
+      let notHers = await waitingFor(OWNER, cardURL(SHARED));
+      assert.strictEqual(notHers.status, 200, notHers.text);
+      assert.strictEqual(
+        notHers.body.data.attributes.changes,
+        null,
+        'an automation that waits only on someone else has no code to show',
+      );
+      let unknown = await waitingFor(WRITER, cardURL('Automation/none'));
+      assert.strictEqual(unknown.status, 200, unknown.text);
+      assert.deepEqual(unknown.body.data.attributes.automations, []);
+      // A realm the caller writes doesn't answer for an automation of another
+      // realm, which waits on the same caller there.
+      let created = await request
+        .post('/_create-realm')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/json')
+        .set('Authorization', auth(WRITER))
+        .send(
+          JSON.stringify({
+            data: {
+              type: 'realm',
+              attributes: { name: 'Other', endpoint: `other-${randomUUID()}` },
+            },
+          }),
+        );
+      assert.strictEqual(created.status, 202, created.text);
+      let fromAnotherRealm = await request
+        .get('/_key-bindings/waiting')
+        .query({ realm: created.body.data.id, automation: cardURL(SHARED) })
+        .set('Authorization', auth(WRITER));
+      assert.strictEqual(fromAnotherRealm.status, 200, fromAnotherRealm.text);
+      assert.deepEqual(fromAnotherRealm.body.data.attributes.automations, []);
+      assert.strictEqual(fromAnotherRealm.body.data.attributes.changes, null);
       let elsewhere = await request
         .get('/_key-bindings/waiting')
         .query({ realm: realmURL.href })
@@ -6123,7 +6190,8 @@ module(basename(import.meta.filename), function (hooks) {
         ],
       });
       await realm.write(`${SHARED}.json`, edited[`${SHARED}.json`]);
-      await realm.indexing();
+      // The notice is sent after the automation's row has changed.
+      await realm.incrementalIndexing();
       await reachesState(SHARED, 'active');
 
       assert.deepEqual((await noticesOf(WRITER)).data, []);

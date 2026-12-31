@@ -22,7 +22,7 @@ const log = logger('prerenderer');
 //
 // With `realmAuthority`, each token is a render session
 // (`runtime-common/render-session.ts`): read-only, signed under its own key,
-// and good for as long as the longest job that renders under it. Without
+// and good for `renderSessionLifetimeSeconds`. Without
 // `realmAuthority`, each is an ordinary session for the user, as the realm's
 // own sign-in would hand them, or with `commandSession` a command session
 // (`runtime-common/command-session.ts`): signed under its own key, good only
@@ -120,9 +120,10 @@ export function buildCreatePrerenderAuth(
 }
 
 // How long a render session lasts: the longest an indexing or HTML render job
-// may run before it is given up on, which every job that mints one renders
-// within, plus five minutes for the job to start rendering. A job retried
-// after that mints its sessions again.
+// may go without progress before it is given up on, plus five minutes. A job
+// that keeps making progress runs longer than that, so it renews its sessions
+// as it renders (`renewedRenderSessions`), which relies on this being at least
+// 15 minutes.
 export function renderSessionLifetimeSeconds(): number {
   return (
     Math.max(FROM_SCRATCH_JOB_TIMEOUT_SEC, INCREMENTAL_INDEX_JOB_TIMEOUT_SEC) +

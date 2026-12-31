@@ -5,6 +5,7 @@ import { fetcher, CardError } from '@cardstack/runtime-common';
 import {
   authErrorEventMiddleware,
   createAuthErrorGuard,
+  expiredSessionEventMiddleware,
 } from '@cardstack/host/utils/auth-error-guard';
 
 module('Unit | auth-error-guard', function () {
@@ -65,6 +66,29 @@ module('Unit | auth-error-guard', function () {
         'rendered',
         'and nothing is latched to fail the next step of the render',
       );
+    } finally {
+      guard.unregister();
+    }
+  });
+
+  test('an expired session that reauthentication replaces is not reported', async function (assert) {
+    let guard = createAuthErrorGuard(window);
+    guard.register();
+
+    try {
+      let expired = true;
+      let fetch = fetcher(async () => {
+        expired = false;
+        return new Response('{}', { status: 200 });
+      }, [expiredSessionEventMiddleware(() => expired)]);
+
+      await fetch('http://example.com/_federated-search');
+
+      assert.strictEqual(
+        await guard.race(async () => 'the render carries on'),
+        'the render carries on',
+      );
+      assert.strictEqual(guard.sessionExpiredError, undefined);
     } finally {
       guard.unregister();
     }

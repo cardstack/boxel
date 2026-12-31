@@ -56,6 +56,8 @@ interface Signature {
     liveRecentCards: CardDef[];
 
     isCompact: boolean;
+    // Typed text is waiting to be searched (the caller debounces it).
+    isSearchPending?: boolean;
     showHeader: boolean;
     // Opt-in visual variant. 'mini' compresses the summary, hides the view
     // picker + per-section "show only" toggle, and forces single-line rows.
@@ -222,7 +224,7 @@ export default class SheetResults extends Component<Signature> {
     if (this.args.isCompact) {
       return '';
     }
-    if (this.args.mainResults.isLoading) {
+    if (this.args.isSearchPending || this.args.mainResults.isLoading) {
       return 'Searching…';
     }
     if (this.args.searchKeyIsURL) {
@@ -293,15 +295,27 @@ export default class SheetResults extends Component<Signature> {
     if (!this.args.showHeader || this.args.isCompact) {
       return false;
     }
-    if (this.args.variant === 'mini' && this.args.isSearchKeyEmpty) {
+    // Typed text still waiting to be searched leaves the key empty, but
+    // the header must show "Searching…" for it.
+    if (
+      this.args.variant === 'mini' &&
+      this.args.isSearchKeyEmpty &&
+      !this.args.isSearchPending
+    ) {
       return false;
     }
     return true;
   }
 
+  // A typed URL still waiting to be looked up hasn't been found missing yet.
+  private get showUrlEmptyState(): boolean {
+    return this.args.isCardResourceLoaded && !this.args.isSearchPending;
+  }
+
   private get hasNoResults(): boolean {
     return (
       this.sections.length === 0 &&
+      !this.args.isSearchPending &&
       !this.args.mainResults.isLoading &&
       !this.args.shouldSkipQuery
     );
@@ -377,7 +391,7 @@ export default class SheetResults extends Component<Signature> {
 
     {{! Handle empty URL search state — only after loading completes }}
     {{#if @searchKeyIsURL}}
-      {{#if @isCardResourceLoaded}}
+      {{#if this.showUrlEmptyState}}
         {{#unless this.urlSection}}
           <div class='empty-state' data-test-search-sheet-empty>
             {{#if @resolvedCard}}

@@ -215,6 +215,7 @@ export default class RenderRoute extends Route<Model> {
     ) {
       return;
     }
+    error = this.#authGuard.sessionExpiredError ?? error;
     this.#markPrerenderUnusable(error);
     this.#setAllModelStatuses('unusable');
     this.handleRenderError(error);
@@ -226,6 +227,13 @@ export default class RenderRoute extends Route<Model> {
     }
     if (isBenignResizeObserverError(event)) {
       return;
+    }
+    let sessionExpiredError = this.#authGuard.sessionExpiredError;
+    if (sessionExpiredError) {
+      event.preventDefault();
+      event = new CustomEvent(event.type, {
+        detail: { reason: sessionExpiredError },
+      });
     }
     let elements = this.#ensurePrerenderElements();
     windowErrorHandler({
@@ -280,6 +288,7 @@ export default class RenderRoute extends Route<Model> {
     (globalThis as any).__boxelRenderDiagnostics = undefined;
     (globalThis as any).__waitForRenderLoadStability = undefined;
     this.#detachWindowErrorListeners();
+    this.#removeCreatedPrerenderElements();
     this.lastStoreResetKey = undefined;
     this.renderBaseParams = undefined;
     this.#buildModelMs = undefined;
@@ -290,6 +299,13 @@ export default class RenderRoute extends Route<Model> {
     this.#modelStates.clear();
     this.#pendingReadyModels.clear();
     this.#modelPromises.clear();
+    // The cards a visit loaded stay for the next one, and so do the results of
+    // their query fields. A visit that lost its session leaves results that
+    // are missing rows, which the next visit would read without searching.
+    if (this.#authGuard.sessionExpiredError) {
+      this.store.resetCache();
+      this.cardContextStore.resetCache();
+    }
     this.#authGuard.unregister();
     this.#cardTypeTracker.clear();
     this.#restoreRenderTimers?.();
@@ -361,6 +377,7 @@ export default class RenderRoute extends Route<Model> {
     this.renderErrorState.clear();
     this.currentTransition = transition;
     let parsedOptions = parseRenderRouteOptions(options);
+    this.#authGuard.failOnRefusedData(!parsedOptions.asAnonymousVisitor);
     let canonicalOptions = serializeRenderRouteOptions(parsedOptions);
     this.#setupTransitionHelper(id, nonce, canonicalOptions);
     // Stamp the "consuming realm" — the realm that owns the card being
@@ -482,12 +499,12 @@ export default class RenderRoute extends Route<Model> {
     };
     beginRuntimeDependencyTrackingSession({
       sessionKey: key,
-      // Canonicalized to the same form the tracked consumers carry. The route's
-      // `id` arrives URL-shaped, while the instance ids card-api records as
-      // consumers are canonical — and root exclusion is a string comparison, so
-      // a root in the other spelling fails to exclude itself and the rendered
-      // row is emitted as its own dependency.
-      rootURL: this.network.virtualNetwork.unresolveURL(id),
+      // Both spellings, since root exclusion is a string comparison. The
+      // instance ids card-api records as consumers are canonical, while a load
+      // is recorded by the URL it was asked for, as a file extract's consumer
+      // is. In a realm with a prefix the two differ, and one left out makes the
+      // rendered row its own dependency.
+      rootURL: [id, this.network.virtualNetwork.unresolveURL(id)],
       // A fused index render (cardRender + fileExtract in one pass) hydrates
       // the card, so its session root is the instance; the file extract it
       // performs runs in its own session (see the render.meta route).
@@ -1007,6 +1024,7 @@ export default class RenderRoute extends Route<Model> {
       return;
     }
     this.store.resetCache();
+    this.realm.forgetRenderRealmMeta();
     this.lastStoreResetKey = resetKey;
   }
 
@@ -1022,7 +1040,7 @@ export default class RenderRoute extends Route<Model> {
   // without one. The error doc then reads as a resolution fault on its own.
   async #ensureVisitRealmMeta(realmURL: string): Promise<void> {
     try {
-      await this.realm.ensureRealmMeta(realmURL);
+      await this.realm.ensureRealmMetaForRender(realmURL);
     } catch (err) {
       let resolved = this.realm.url(realmURL);
       let vn = this.network.virtualNetwork;
@@ -1141,8 +1159,13 @@ export default class RenderRoute extends Route<Model> {
   // failure is never a gateway failure, so it is rethrown untouched and never
   // spends the one retry — the caller's auth handling deals with it.
   async #fetchCardSourceWithGatewayRetry(id: string): Promise<Response> {
+    // A card+source read resolves a name with no extension as a file, trying
+    // module extensions before `.json`, so a card's bare id answers with a
+    // module that shares its path (`Folder/app.gts` beside `Folder/app.json`).
+    // The instance is always its `.json` file, so read that.
+    let sourceURL = id.endsWith('.json') ? id : `${id}.json`;
     let attempt = () =>
-      this.network.authedFetch(id, {
+      this.network.authedFetch(sourceURL, {
         method: 'GET',
         headers: {
           Accept: SupportedMimeType.CardSource,
@@ -1765,6 +1788,10 @@ export default class RenderRoute extends Route<Model> {
     if (this.isDestroying || this.isDestroyed) {
       return;
     }
+    // A card that needs a row its refused search would have found throws an
+    // error of its own, which says no more about the card than the expired
+    // session does (ADR 051 §1.1).
+    error = this.#authGuard.sessionExpiredError ?? error;
     this.currentTransition?.abort();
     this.#rejectAllModelStates('error');
     let context = this.#deriveErrorContext(transition);
@@ -2155,11 +2182,13 @@ export default class RenderRoute extends Route<Model> {
 
   // The markers `#ensurePrerenderElements` mints when no render template put
   // them on the page. A container it creates hangs off `document.body`,
-  // outside the application's root element, so tearing the app down leaves it
-  // behind; they're removed when this route is destroyed instead. Outside
-  // tests the route lives as long as the page, so this changes nothing there.
-  // In a host test run one page hosts every test's app, and a leftover
-  // `[data-prerender-error]` would answer the next test's query for one.
+  // outside the application's root element, so neither leaving this route nor
+  // tearing the app down removes it. A leftover one holds an earlier render's
+  // error, which the prerenderer would report for the next card this tab
+  // renders, so they're removed when the route deactivates. They're also
+  // removed when it's destroyed: in a host test run one page hosts every
+  // test's app, and a leftover `[data-prerender-error]` would answer the next
+  // test's query for one.
   #createdPrerenderElements: HTMLElement[] = [];
   #createdPrerenderElementsDestructorRegistered = false;
 
@@ -2173,12 +2202,14 @@ export default class RenderRoute extends Route<Model> {
       return;
     }
     this.#createdPrerenderElementsDestructorRegistered = true;
-    registerDestructor(this, () => {
-      for (let element of this.#createdPrerenderElements) {
-        element.remove();
-      }
-      this.#createdPrerenderElements = [];
-    });
+    registerDestructor(this, () => this.#removeCreatedPrerenderElements());
+  }
+
+  #removeCreatedPrerenderElements() {
+    for (let element of this.#createdPrerenderElements) {
+      element.remove();
+    }
+    this.#createdPrerenderElements = [];
   }
 
   #ensurePrerenderElements(): {
@@ -2406,27 +2437,15 @@ export default class RenderRoute extends Route<Model> {
     return undefined;
   }
 
+  // The files of the cards with the given ids. The id alone would name the
+  // module of the same name, as `boom` does when `boom.gts` is beside
+  // `boom.json`.
   #fallbackDepsFromIds(ids: (string | undefined)[]): string[] {
-    // Seed dependency ids in every shape we might see in index/module rows:
-    // original id, normalized card id, and `.json` variants. This keeps error
-    // propagation resilient when callers provide extensionless ids while index
-    // entries are stored with concrete instance urls.
-    let deps = new Set<string>();
-    for (let id of ids) {
-      if (!id) {
-        continue;
-      }
-      deps.add(id);
-      let normalized = this.#normalizeCardId(id);
-      deps.add(normalized);
-      if (!id.endsWith('.json')) {
-        deps.add(`${id}.json`);
-      }
-      if (!normalized.endsWith('.json')) {
-        deps.add(`${normalized}.json`);
-      }
-    }
-    return [...deps];
+    return [
+      ...new Set(
+        ids.flatMap((id) => (id ? [`${this.#normalizeCardId(id)}.json`] : [])),
+      ),
+    ];
   }
 }
 

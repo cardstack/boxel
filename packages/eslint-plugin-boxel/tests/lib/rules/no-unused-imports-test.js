@@ -21,6 +21,14 @@ const SIDE_EFFECT_FREE = {
   sideEffectFreeModules: ['@cardstack/base/*', 'exact-module'],
 };
 
+const RESTORABLE = {
+  ...SIDE_EFFECT_FREE,
+  restorableImports: {
+    FieldDef: ['FieldDef', '@cardstack/base/card-api'],
+    StringField: ['default', '@cardstack/base/string'],
+  },
+};
+
 ruleTester.run('no-unused-imports', rule, {
   valid: [
     // every binding used
@@ -40,9 +48,37 @@ helpers.go();`,
     // re-exported binding counts as used
     `import { CardDef } from '@cardstack/base/card-api';
 export { CardDef };`,
+    // an unused binding nothing would inject again is kept, since a later
+    // edit may be about to use it: a sibling module, a package component, a
+    // type
+    {
+      code: `import { Chart } from './chart';
+import { Button } from '@cardstack/pretui/components/button';
+import type { Foo } from './foo';
+export const x = 1;`,
+      options: [RESTORABLE],
+    },
+    // a name the option maps, imported as something else, is not the
+    // import it would inject
+    {
+      code: `import { FieldDef as Def } from '@cardstack/base/card-api';
+import { StringField } from './fields';
+export const x = 1;`,
+      options: [RESTORABLE],
+    },
   ],
 
   invalid: [
+    // with restorableImports, only the bindings it maps are removed
+    {
+      code: `import { CardDef, FieldDef, Chart } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+export class MyCard extends CardDef {}`,
+      options: [RESTORABLE],
+      output: `import { CardDef, Chart } from '@cardstack/base/card-api';
+export class MyCard extends CardDef {}`,
+      errors: [{ messageId: 'unusedImport' }, { messageId: 'unusedImport' }],
+    },
     // unused named specifiers removed, used one kept
     {
       code: `import { CardDef, FieldDef, linksToMany } from '@cardstack/base/card-api';

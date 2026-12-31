@@ -5,7 +5,7 @@
 // not applied).
 import { module, test } from 'qunit';
 import { tracked } from '@glimmer/tracking';
-import { click, fillIn, render, triggerKeyEvent } from '@ember/test-helpers';
+import { click, fillIn, render, settled, triggerKeyEvent } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { TimeInput } from './time-input';
 
@@ -235,6 +235,21 @@ module('Pretui | components/time-input', function (hooks) {
     assert.strictEqual(document.activeElement, timeSegs()[1], 'a click on a digit focuses its segment');
   });
 
+  test('TimeInput declines a focus change when its face is pressed', async function (assert) {
+    await render(<template><TimeInput @value='09:30' /></template>);
+    const press = (el: HTMLElement) => {
+      let ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    assert.true(
+      press(q('[data-test-pretui-time-literal]')),
+      'a press between the digits leaves focus where it is',
+    );
+    assert.false(press(timeSegs()[1] as HTMLElement), 'a press on a digit is left alone');
+    assert.false(press(nativeInput()), 'a press on the touch control is left alone');
+  });
+
   test('TimeInput reads a null value as empty, so typing into it is kept', async function (assert) {
     // An owner that keeps what it is told, as a card field does, and starts
     // with no time: null, as a card hands an unset field in.
@@ -259,6 +274,48 @@ module('Pretui | components/time-input', function (hooks) {
     }
     assert.strictEqual(timeText(), '14|30');
     assert.strictEqual(owner.value, '14:30');
+  });
+
+  test('TimeInput keeps an outside value as its own, so a later outside clear shows empty', async function (assert) {
+    class Owner {
+      @tracked value: string | null = '09:30';
+      set = (value: string) => (this.value = value);
+    }
+    let owner = new Owner();
+    await render(
+      <template><TimeInput @value={{owner.value}} @onValueChange={{owner.set}} /></template>,
+    );
+    await triggerKeyEvent(timeSegs()[0] as HTMLElement, 'keydown', 'Backspace');
+    assert.strictEqual(timeText(), '––|30', 'the half-typed time shows');
+
+    owner.value = '10:00';
+    await settled();
+    assert.strictEqual(timeText(), '10|00', 'an outside value replaces it');
+
+    owner.value = '';
+    await settled();
+    assert.strictEqual(timeText(), '––|––', 'and an outside clear shows empty, not the half-typed time');
+
+    await triggerKeyEvent(timeSegs()[1] as HTMLElement, 'keydown', 'ArrowUp');
+    assert.strictEqual(timeText(), '––|00', 'editing starts from what is shown');
+  });
+
+  test('TimeInput reports a native pick of its last time after the owner clears it to null', async function (assert) {
+    class Owner {
+      @tracked value: string | null = '09:30';
+      set = (value: string) => (this.value = value);
+    }
+    let owner = new Owner();
+    await render(
+      <template><TimeInput @value={{owner.value}} @onValueChange={{owner.set}} /></template>,
+    );
+    owner.value = null;
+    await settled();
+    assert.strictEqual(timeText(), '––|––');
+
+    await fillIn(nativeInput(), '09:30');
+    assert.strictEqual(owner.value, '09:30', 'the pick reaches the owner');
+    assert.strictEqual(timeText(), '09|30');
   });
 
 });

@@ -195,7 +195,6 @@ export async function allocateTestWorkerPortSet(
   let baseSlot =
     (TEST_WORKER_RUN_OFFSET + testWorkerIndex) % TEST_WORKER_PORT_NUM_SLOTS;
   let maxAttempts = Math.min(100, TEST_WORKER_PORT_NUM_SLOTS);
-  let lastError: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let slot =
       (baseSlot + attempt * TEST_WORKER_PORT_SEARCH_STRIDE) %
@@ -227,7 +226,6 @@ export async function allocateTestWorkerPortSet(
         continue;
       }
     } catch (error) {
-      lastError = error;
       await Promise.allSettled([
         compatHolder?.stop(),
         realmHolder?.stop(),
@@ -265,7 +263,6 @@ export async function allocateTestWorkerPortSet(
   }
 
   throw new Error(
-    `Unable to allocate a stable software-factory port block for testWorker ${testWorkerIndex} within [${TEST_WORKER_PORT_RANGE_START}, ${TEST_WORKER_PORT_RANGE_END})` +
-      (lastError ? ` — last error: ${(lastError as Error).message}` : ''),
+    `Unable to allocate a stable software-factory port block for testWorker ${testWorkerIndex} within [${TEST_WORKER_PORT_RANGE_START}, ${TEST_WORKER_PORT_RANGE_END})`,
   );
 }

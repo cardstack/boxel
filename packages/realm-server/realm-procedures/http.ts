@@ -48,7 +48,7 @@ import {
   setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
-import { tagGuard } from '../lib/route-guards.ts';
+import { guardOf, tagGuard } from '../lib/route-guards.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
 import type { ServerClearance, Target } from './clearance.ts';
@@ -163,11 +163,16 @@ export async function answerRefusal(
     case 'run-staged':
     case 'card-write-refused':
     case 'file-write-refused':
+    case 'operations-refused':
+    case 'atomic-write-refused':
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
     case 'invalid-capability-check':
     case 'empty-lint-source':
+    case 'not-a-run':
+    case 'invalid-automation-query':
+    case 'run-refused':
       throw new Error(
         `the realm server has no answer for a refusal of reason ${reason.code}`,
       );
@@ -270,6 +275,9 @@ export function reportFailure(
 // The target of a call that names nothing but its caller.
 export const callerTarget = (): Target => ({ kind: 'caller' });
 
+// The target of a service's call, which is about the server itself.
+export const serverTarget = (): Target => ({ kind: 'server' });
+
 // The target of a call that names one realm, read by `extract` from the
 // query or the body: a realm URL, normalised to its registered form (no
 // query or fragment, one trailing slash). A value that is no realm URL is
@@ -334,6 +342,25 @@ export async function registeredRealmTarget(
     realm,
     registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
   };
+}
+
+// The target of a call about `realm`: the realm as `realm_registry` lists it,
+// or else named by its URL alone, as a realm of `unlisted` kind. Clear reads
+// only a realm's permission rows, so one the registry doesn't list is still
+// judged by them; where it has none, the caller is refused as one without
+// permission.
+export async function listedOrNamedRealmTarget(
+  dbAdapter: ClearHost['dbAdapter'],
+  realm: string,
+  unlisted: 'unregistered' | 'mounted' = 'unregistered',
+): Promise<Extract<Target, { kind: 'realm' }>> {
+  return (
+    (await registeredRealmTarget(dbAdapter, realm)) ?? {
+      kind: 'realm',
+      realm,
+      registry: { id: realm, diskId: '', kind: unlisted },
+    }
+  );
 }
 
 // A refusal of the call's target, or of its input, read from the request,
@@ -476,4 +503,27 @@ export function serve<
       admitsOAuthTokens: server.oauthResource !== undefined,
     },
   });
+}
+
+// A route `serve` runs whose failures no one worded for the caller (a
+// database that can't be read) are answered as the route answered them
+// before it moved: `answer` writes the route's own error and logs its own
+// line. Its codec leaves `failure` out, so `serve` throws each such failure
+// to here. The handler carries `serve`'s `cleared` tag.
+export function answeringFailures(
+  served: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>,
+  answer: (ctxt: Koa.Context, error: unknown) => Promise<void>,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let handler = async function (ctxt: Koa.Context, next: Koa.Next) {
+    try {
+      await served(ctxt, next);
+    } catch (error: unknown) {
+      await answer(ctxt, error);
+    }
+  };
+  let guard = guardOf(served);
+  if (!guard) {
+    throw new Error('serve() returned a handler without its guard tag');
+  }
+  return tagGuard(handler, guard);
 }

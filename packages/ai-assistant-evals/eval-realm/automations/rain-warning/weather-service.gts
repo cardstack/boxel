@@ -5,6 +5,7 @@ import {
   params,
   type OperationDeclaration,
 } from '@cardstack/base/operations';
+import { bxl, jq } from '@cardstack/bxl';
 
 // A weather service that answers a city's forecast for one day, with the
 // invoking user's own key for the service. The call reads and changes
@@ -12,9 +13,7 @@ import {
 export class WeatherService extends CardDef {
   static displayName = 'Weather Service';
   @field cardTitle = contains(StringField, {
-    computeVia: function () {
-      return 'Weather service';
-    },
+    computeVia: bxl(jq`"Weather service"`),
   });
 
   @operation static forecast = {

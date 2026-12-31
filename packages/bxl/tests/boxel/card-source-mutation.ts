@@ -24,6 +24,7 @@ import {
   type BxlMutationReadEvent,
 } from '../../src/mutation/index.ts';
 import { evaluateBxl } from '../../src/index.ts';
+import { runBxlTransform } from '../../src/transform.ts';
 import { requestContextBuiltinLibraries } from '../../src/bxl/registry/index.ts';
 import { withRequestContext } from '../../src/jqtools/evaluate/runtimeState.ts';
 
@@ -1431,6 +1432,363 @@ throws(
     /realmConfig\(key\) needs the realm configuration/.test(error.message),
   'a program naming realmConfig without one in the context fails',
 );
+
+// A realm stores an operation's program as `prepareBxlMutation`'s
+// `canonicalSource` and runs that text as solidified syntax, while an author
+// checks the readable source they wrote, often with `runBxlTransform`. All
+// three must agree. Each expected value is worked by hand from jq's grouping,
+// and each expression is one the printer once regrouped or glued together.
+const parityContext = {
+  realmConfig: { closedThrough: '2026-12-31', minimumTags: 2 },
+};
+const paritySnapshot = snapshotBxlCardSource(
+  sourceFixture(),
+  schema,
+  projectionOptions,
+);
+function storedProgram(readable: string): string {
+  return prepareBxlMutation(readable, {
+    schema: { fields: [] },
+    targetKind: 'card',
+    syntax: 'readable',
+  }).canonicalSource;
+}
+function runOnCard(
+  program: string,
+  syntax: 'readable' | 'solidified',
+): BxlCardSourceDocument {
+  return mutateBxlCardSource(sourceFixture(), program, {
+    schema,
+    syntax,
+    programId: 'stored-program-parity',
+    context: parityContext,
+    ...projectionOptions,
+  }).document;
+}
+const parityCases: Array<[expression: string, expected: unknown]> = [
+  // Read as `(x > a) // b`, the `false` falls through to `""`.
+  ['"2026-06-01" > (realmConfig("closedThrough") // "")', false],
+  // Read as `[(a, b) | length == 0]`, it takes the length of a boolean.
+  ['[.image == null, (.tags | length == 0)] | any', false],
+  // Glued as `nullor.cardInfo`, it named a filter that does not exist.
+  [
+    'if .image == null or .cardInfo.name == "TypeScript" then "yes" else "no" end',
+    'yes',
+  ],
+  // Read as `(11 == [...]) | add`, it adds up a boolean.
+  ['11 == ([.tags[] | length] | add)', true],
+  // Read as `.tags // ([][])`, it yields the array rather than its items.
+  ['[(.tags // [])[]]', ['language', 'web']],
+  ['10 - (4 - 1)', 7],
+  ['-(1 + 2)', -3],
+  // A computed key printed as a string literal was the text `.cardInfo.name`.
+  ['{"odd key": 1, (.cardInfo.name): 2}', { 'odd key': 1, TypeScript: 2 }],
+  [
+    'if .image == null then "a" elif (.tags | length) == 2 then "b" else "c" end',
+    'b',
+  ],
+  ['realmConfig("minimumTags") as $n | (.tags | length) == $n', true],
+  // Printed bare, an object value's `1,2` split the object.
+  ['[{k: (1, 2)}]', [{ k: 1 }, { k: 2 }]],
+  // A literal past the double range is Infinity, which JSON writes as null,
+  // so the comparisons show its value and sign. Stored as `Infinity`, it
+  // named a filter that does not exist.
+  ['[1e400, 1e400 > 5, -1e400 < 5]', [null, true, true]],
+];
+for (const [expression, expected] of parityCases) {
+  const readable = `.image = (${expression} | tojson);`;
+  const stored = storedProgram(readable);
+  const message = `${expression} (stored as ${stored})`;
+  deepStrictEqual(
+    runBxlTransform(`${expression} | tojson`, paritySnapshot, parityContext, {
+      syntax: 'readable',
+    }),
+    JSON.stringify(expected),
+    `runBxlTransform: ${message}`,
+  );
+  deepStrictEqual(
+    runOnCard(readable, 'readable').data.attributes?.image,
+    JSON.stringify(expected),
+    `readable source: ${message}`,
+  );
+  deepStrictEqual(
+    runOnCard(stored, 'solidified').data.attributes?.image,
+    JSON.stringify(expected),
+    `stored program: ${message}`,
+  );
+}
+
+// Statement-level forms: a binding ahead of the location, and a compound
+// assignment whose value is itself an operation of the same precedence.
+const statementCases: Array<[program: string, tags: string[]]> = [
+  // Glued as `as$i`, it read back as a field named "as$i".
+  [
+    'realmConfig("minimumTags") as $i | .tags[$i - 1] = "edited";',
+    ['language', 'edited'],
+  ],
+  // `.tags -= A - A` subtracts nothing; read as `(. - A) - A` it removes "web".
+  ['.tags -= ["web"] - ["web"];', ['language', 'web']],
+  // A compound value reads the whole card. Stored as `.tags |= . + [...]`, it
+  // read `.cardInfo` off the tags array.
+  ['.tags += [.cardInfo.name];', ['language', 'web', 'TypeScript']],
+];
+for (const [program, tags] of statementCases) {
+  const stored = storedProgram(program);
+  deepStrictEqual(
+    runOnCard(program, 'readable').data.attributes?.tags,
+    tags,
+    `readable source: ${program}`,
+  );
+  deepStrictEqual(
+    runOnCard(stored, 'solidified').data.attributes?.tags,
+    tags,
+    `stored program: ${program} (stored as ${stored})`,
+  );
+}
+
+// A bulk location writes every item it matches. Stored as `.tags[]` or
+// `.tags[] | select(…)`, it read back as a location that must match exactly
+// one. A realm prepares a solidified program without a schema; readable
+// `[*` needs one to know the field holds items. The stored text is asserted
+// too, since a marker on the wrong iterator can still plan the same.
+const bulkCases: Array<
+  [
+    program: string,
+    syntax: 'readable' | 'solidified',
+    stored: string,
+    tags: string[],
+  ]
+> = [
+  [
+    '.tags[* . != "x"] = "edited";',
+    'solidified',
+    '.tags[* .!="x"]="edited";',
+    ['edited', 'edited'],
+  ],
+  [
+    '.tags[* . != "x"] = "edited";',
+    'readable',
+    '.tags[* .!="x"]="edited";',
+    ['edited', 'edited'],
+  ],
+  [
+    '.tags[*] = "edited";',
+    'readable',
+    '.tags[*]="edited";',
+    ['edited', 'edited'],
+  ],
+  [
+    '.tags[*] = "edited";',
+    'solidified',
+    '.tags[*]="edited";',
+    ['edited', 'edited'],
+  ],
+  [
+    '.tags[*] |= . + "!";',
+    'readable',
+    '.tags[*]|=.+"!";',
+    ['language!', 'web!'],
+  ],
+  ['del(.tags[*]);', 'readable', 'del(.tags[*]);', []],
+  ['del(.tags[*]);', 'solidified', 'del(.tags[*]);', []],
+  ['del(.tags[* . != "x"]);', 'solidified', 'del(.tags[* .!="x"]);', []],
+];
+for (const [program, syntax, expectedStored, tags] of bulkCases) {
+  const stored = prepareBxlMutation(program, {
+    schema: syntax === 'readable' ? schema : { fields: [] },
+    targetKind: 'card',
+    syntax,
+  }).canonicalSource;
+  strictEqual(stored, expectedStored, `stored text: ${program}`);
+  deepStrictEqual(
+    runOnCard(program, syntax).data.attributes?.tags,
+    tags,
+    `${syntax} source: ${program}`,
+  );
+  deepStrictEqual(
+    runOnCard(stored, 'solidified').data.attributes?.tags,
+    tags,
+    `stored program: ${program} (stored as ${stored})`,
+  );
+}
+
+// Bulk locations among other path steps: an iterator or a binding ahead of
+// the `[*`, a readable predicate that reads the card root, and grouping.
+const lineItemField = (
+  key: string,
+  label: string,
+  fieldType: 'contains' | 'containsMany',
+  fields?: BxlMutationSchema['fields'],
+) => ({
+  key,
+  label,
+  path: [key],
+  fieldType,
+  writable: true,
+  ...(fields ? { fields } : {}),
+});
+const lineItemSchema: BxlMutationSchema = {
+  fields: [
+    lineItemField('limit', 'Limit', 'contains'),
+    lineItemField('lineItems', 'Line Item', 'containsMany', [
+      lineItemField('taxable', 'Taxable', 'contains'),
+      lineItemField('discount', 'Discount', 'contains'),
+      lineItemField('parts', 'Parts', 'containsMany', [
+        lineItemField('qty', 'Qty', 'contains'),
+      ]),
+    ]),
+  ],
+};
+const lineItemDocument = {
+  limit: 1,
+  lineItems: [
+    { taxable: true, discount: 1, parts: [{ qty: 1 }, { qty: 2 }, { qty: 3 }] },
+    { taxable: false, discount: 2, parts: [{ qty: 5 }, { qty: 2 }] },
+    { taxable: true, discount: 0, parts: [] },
+  ],
+};
+type LineItemSummary = Array<[discount: number, qtys: number[]]>;
+function planLineItems(
+  program: string,
+  syntax: 'readable' | 'solidified',
+): LineItemSummary {
+  const output = prepareBxlMutation(program, {
+    schema: lineItemSchema,
+    targetKind: 'card',
+    syntax,
+  }).plan(structuredClone(lineItemDocument), { programId: 'bulk-steps' })
+    .output as typeof lineItemDocument;
+  return output.lineItems.map((item) => [
+    item.discount,
+    item.parts.map((part) => part.qty),
+  ]);
+}
+const bulkStepCases: Array<
+  [
+    program: string,
+    syntax: 'readable' | 'solidified',
+    stored: string,
+    expected: LineItemSummary,
+  ]
+> = [
+  [
+    '.lineItems[].parts[* .qty > 1].qty = 0;',
+    'solidified',
+    '.lineItems[].parts[* .qty>1].qty=0;',
+    [
+      [1, [1, 0, 0]],
+      [2, [0, 0]],
+      [0, []],
+    ],
+  ],
+  [
+    '.lineItems[] | .discount as $d | .parts[* .qty > $d].qty = 0;',
+    'solidified',
+    '.lineItems[]|.discount as $d|.parts[* .qty>$d].qty=0;',
+    [
+      [1, [1, 0, 0]],
+      [2, [0, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '"Line Item"[] | Discount as $d | Parts[* Qty > $d].Qty = 0;',
+    'readable',
+    '.lineItems[]|.discount as $d|.parts[* .qty>$d].qty=0;',
+    [
+      [1, [1, 0, 0]],
+      [2, [0, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '.limit as $l | .lineItems[] | select(.taxable) | .parts[* .qty > $l].qty = 0;',
+    'solidified',
+    '.limit as $l|.lineItems[]|select(.taxable)|.parts[* .qty>$l].qty=0;',
+    [
+      [1, [1, 0, 0]],
+      [2, [5, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '"Line Item"[* Taxable].Discount = 0;',
+    'readable',
+    '.lineItems[* .taxable].discount=0;',
+    [
+      [0, [1, 2, 3]],
+      [2, [5, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '"Line Item"[* Discount = 1 or Discount = 2].Discount = 0;',
+    'readable',
+    '.lineItems[* .|(.discount==1) or (.discount==2)].discount=0;',
+    [
+      [0, [1, 2, 3]],
+      [0, [5, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '"Line Item"[* Discount > Limit].Discount = 9;',
+    'readable',
+    '. as $root|.lineItems[* .discount>$root.limit].discount=9;',
+    [
+      [1, [1, 2, 3]],
+      [9, [5, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '(.lineItems[* .taxable].discount) |= . + 1;',
+    'solidified',
+    '.lineItems[* .taxable].discount|=.+1;',
+    [
+      [2, [1, 2, 3]],
+      [2, [5, 2]],
+      [1, []],
+    ],
+  ],
+];
+for (const [program, syntax, expectedStored, expected] of bulkStepCases) {
+  const stored = prepareBxlMutation(program, {
+    schema: lineItemSchema,
+    targetKind: 'card',
+    syntax,
+  }).canonicalSource;
+  strictEqual(stored, expectedStored, `stored text: ${program}`);
+  deepStrictEqual(
+    planLineItems(program, syntax),
+    expected,
+    `${syntax} source: ${program}`,
+  );
+  deepStrictEqual(
+    planLineItems(stored, 'solidified'),
+    expected,
+    `stored program: ${program} (stored as ${stored})`,
+  );
+}
+
+// A parenthesized optional path before `//` must still read back as a `try`,
+// so the mutation profile refuses it. Glued as `.image?//"x"`, the stored text
+// held the destructuring operator `?//` instead, passed the profile check, and
+// failed only when the operation ran.
+for (const syntax of ['readable', 'solidified'] as const) {
+  throws(
+    () =>
+      prepareBxlMutation('.image = ((.image?) // "x");', {
+        schema: { fields: [] },
+        targetKind: 'card',
+        syntax,
+      }),
+    (error: unknown) =>
+      error instanceof BxlMutationError &&
+      /mutation-try-banned/.test(error.message),
+    `an optional path before // is refused at prepare (${syntax})`,
+  );
+}
 
 // A plan never shares structure with the host's context object, and a host
 // that reuses that object cannot change a plan already made. The isolation
@@ -4675,6 +5033,169 @@ deepStrictEqual(
   nestedLinkMutation('value-with-no-link-field', 'append(.codes;"four");').plan
     .intents,
   [{ op: 'insert', collection: ['codes'], index: 3, value: 'four' }],
+);
+
+// A card's source can hold `null` for a compound Field, or for an item of a
+// list of them. Both read as an object with no values, links included. A
+// program that names neither leaves both as they were, and one that writes a
+// member under a `null` makes it an object, as it does where the source holds
+// nothing.
+const priceDefinition: BxlBoxelSourceDefinition = {
+  type: 'field-def',
+  codeRef: ref('Price'),
+  displayName: 'Price',
+  fields: { amount: 'f0', currency: 'f0', approver: 'f1' },
+  fieldDefs: {
+    f0: field('contains', 'String', { primitive: true }),
+    f1: field('linksTo', 'Friend'),
+  },
+};
+const orderDefinition: BxlBoxelSourceDefinition = {
+  type: 'card-def',
+  codeRef: ref('Order'),
+  displayName: 'Order',
+  fields: { status: 'f0', minimum: 'f1', prices: 'f2' },
+  fieldDefs: {
+    f0: field('contains', 'String', { primitive: true }),
+    f1: field('contains', 'Price'),
+    f2: field('containsMany', 'Price'),
+  },
+};
+const orderSchema = await mutationSchemaForCardSource(orderDefinition, {
+  async lookupDefinition(codeRef) {
+    return (codeRef as { name: string }).name === 'Price'
+      ? priceDefinition
+      : undefined;
+  },
+});
+function orderAfter(program: string) {
+  return mutateBxlCardSource(
+    {
+      data: {
+        type: 'card',
+        attributes: { minimum: null, prices: [null, { amount: '1' }] },
+        relationships: {
+          'prices.0.approver': { links: { self: '../Friend/ana' } },
+        },
+        meta: { adoptsFrom: ref('Order') },
+      },
+    },
+    program,
+    { schema: orderSchema, syntax: 'solidified', programId: 'null-compounds' },
+  ).document.data.attributes;
+}
+deepStrictEqual(orderAfter('.status = "closed";'), {
+  status: 'closed',
+  minimum: null,
+  prices: [null, { amount: '1' }],
+});
+deepStrictEqual(orderAfter('.status = (.prices | map(.amount) | tostring);'), {
+  status: '[null,"1"]',
+  minimum: null,
+  prices: [null, { amount: '1' }],
+});
+deepStrictEqual(
+  orderAfter(
+    '.status = ([.minimum == null, .prices[0] == null, .prices[0].approver.id] | tostring);',
+  )?.status,
+  '[false,false,"../Friend/ana"]',
+);
+deepStrictEqual(orderAfter('.minimum.amount = "5";'), {
+  minimum: { amount: '5' },
+  prices: [null, { amount: '1' }],
+});
+deepStrictEqual(orderAfter('.prices[0].amount = "5";'), {
+  minimum: null,
+  prices: [{ amount: '5' }, { amount: '1' }],
+});
+
+// A program reads a list the source holds no value or `null` for as empty, so
+// the first append to one creates it, with any contained value around it that
+// isn't stored either.
+const receiptDefinition: BxlBoxelSourceDefinition = {
+  type: 'field-def',
+  codeRef: ref('Receipt'),
+  displayName: 'Receipt',
+  fields: { prices: 'f0' },
+  fieldDefs: { f0: field('containsMany', 'Price') },
+};
+const basketDefinition: BxlBoxelSourceDefinition = {
+  type: 'card-def',
+  codeRef: ref('Basket'),
+  displayName: 'Basket',
+  fields: { prices: 'f0', codes: 'f1', receipt: 'f2', receipts: 'f3' },
+  fieldDefs: {
+    f0: field('containsMany', 'Price'),
+    f1: field('containsMany', 'String', { primitive: true }),
+    f2: field('contains', 'Receipt'),
+    f3: field('containsMany', 'Receipt'),
+  },
+};
+const basketSchema = await mutationSchemaForCardSource(basketDefinition, {
+  async lookupDefinition(codeRef) {
+    return (codeRef as { name: string }).name === 'Receipt'
+      ? receiptDefinition
+      : priceDefinition;
+  },
+});
+function basketAfter(attributes: Record<string, unknown>, program: string) {
+  return mutateBxlCardSource(
+    { data: { type: 'card', attributes, meta: { adoptsFrom: ref('Basket') } } },
+    program,
+    { schema: basketSchema, syntax: 'solidified', programId: 'unstored-lists' },
+  ).document.data.attributes;
+}
+for (const unstored of [{}, { prices: null }]) {
+  deepStrictEqual(
+    basketAfter(
+      unstored,
+      'append(.prices;{"amount":"5"});prepend(.prices;{"amount":"4"});',
+    ),
+    { prices: [{ amount: '4' }, { amount: '5' }] },
+  );
+}
+for (const unstored of [{}, { codes: null }]) {
+  deepStrictEqual(basketAfter(unstored, 'append(.codes;"one");'), {
+    codes: ['one'],
+  });
+}
+for (const unstored of [
+  {},
+  { receipt: null },
+  { receipt: {} },
+  { receipt: { prices: null } },
+]) {
+  deepStrictEqual(
+    basketAfter(unstored, 'append(.receipt.prices;{"amount":"5"});'),
+    { receipt: { prices: [{ amount: '5' }] } },
+  );
+}
+for (const unstored of [null, {}, { prices: null }]) {
+  deepStrictEqual(
+    basketAfter(
+      { receipts: [null, unstored] },
+      'append(.receipts[1].prices;{"amount":"5"});',
+    ),
+    { receipts: [null, { prices: [{ amount: '5' }] }] },
+  );
+}
+// Reordering a list that isn't stored has nothing to move, so it stores nothing.
+for (const [unstored, list] of [
+  [{}, '.prices'],
+  [{ prices: null }, '.prices'],
+  [{}, '.receipt.prices'],
+  [{ receipt: null }, '.receipt.prices'],
+] as const) {
+  deepStrictEqual(
+    basketAfter(unstored, `reorder_by(${list};.amount;[]);`),
+    unstored,
+  );
+}
+throws(
+  () => basketAfter({ prices: 'none' }, 'append(.prices;{"amount":"5"});'),
+  (error: unknown) =>
+    error instanceof BxlMutationError &&
+    error.code === 'card-source-contained-many-shape',
 );
 
 console.log(

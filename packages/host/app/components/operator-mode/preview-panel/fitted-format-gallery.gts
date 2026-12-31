@@ -4,13 +4,14 @@ import { cached } from '@glimmer/tracking';
 
 import { provide } from 'ember-provide-consume-context';
 
-import { CardContainer } from '@cardstack/boxel-ui/components';
 import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   DefaultFormatsContextName,
   FITTED_FORMATS,
 } from '@cardstack/runtime-common';
+
+import CardContainer from '@cardstack/host/components/card-container';
 
 import type { BaseDef } from '@cardstack/base/card-api';
 

@@ -7,6 +7,7 @@
 import type { Limits, McpCallReport, McpTool } from '../types.ts';
 import type { Docs } from '../docs.ts';
 import {
+  appOnlySkillOf,
   docsTopics,
   OWN_SKILL_NAME,
   pagesOf,
@@ -28,6 +29,8 @@ const PAGE_OVERHEAD_BYTES = 2048;
 
 export const docsTool: McpTool = {
   scope: 'boxel:read',
+  differs:
+    'No script call: the app hands its assistant the skills itself. Here you read them a topic at a time, or search them with `query`.',
   definition: {
     name: DOCS_TOOL_NAME,
     title: 'Read the Boxel docs',
@@ -138,6 +141,21 @@ function readTopic(
   let path = topicPath(docs, topic);
   let text = path === undefined ? undefined : docs.files.get(path);
   if (path === undefined || text === undefined) {
+    let appOnly = appOnlySkillOf(docs, topic);
+    if (appOnly !== undefined) {
+      let skill = `\`${appOnly}\` is a skill for the Boxel app's own assistant, which this connector does not serve.`;
+      return refusedResult(
+        {
+          refused: 'not-found',
+          message:
+            topic.trim() === appOnly
+              ? skill
+              : `Topic \`${topic}\` is in \`${appOnly}\`. ${skill}`,
+          next: `Read topic \`${OWN_SKILL_NAME}\` for what this connector's tools do instead, and which jobs have no tool here.`,
+        },
+        report,
+      );
+    }
     return refusedResult(
       {
         refused: 'not-found',

@@ -11,6 +11,7 @@ import MarkdownField from '@cardstack/base/markdown';
 // Re-export (not subclass) so `darkfactory#Issue` stays identical to
 // `issue-tracker#Issue` — subclassing forks the type identity.
 import { Issue, Project, IssueTracker } from './issue-tracker.gts';
+import { bxl, jq } from '@cardstack/bxl';
 export { Issue, Project, IssueTracker };
 export { AgentProfile } from './agent-profile.gts';
 export { Comment } from './comment.gts';
@@ -24,11 +25,9 @@ export class DarkFactory extends CardDef {
   @field activeProjects = linksToMany(() => Project);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: DarkFactory) {
-      return this.cardInfo.name?.trim()?.length
-        ? this.cardInfo.name
-        : (this.factoryName ?? 'Dark Factory');
-    },
+    computeVia: bxl(
+      jq`if js_truthy(js_length(js_trim(.cardInfo.name))) then .cardInfo.name else if .factoryName == null then "Dark Factory" else .factoryName end end`,
+    ),
   });
 
   static fitted = class Fitted extends Component<typeof DarkFactory> {

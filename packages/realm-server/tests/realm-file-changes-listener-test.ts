@@ -11,14 +11,14 @@ import {
 
 // Minimal fake `Realm` — the listener calls `.url` (via lookup),
 // `.invalidateCache(path)` plus `.refreshDirectoryView(path)` for per-path
-// payloads, `.clearLocalSourceCaches()` for wildcard payloads, and
-// `.invalidateCachedRealmInfo()` for `realm.json` and wildcard payloads.
+// payloads, and `.clearLocalSourceCaches()` plus
+// `.invalidateCachedRealmInfo()` for wildcard payloads.
 // Stub all four; tests pick whichever they care about.
 function makeFakeRealm(
   url: string,
   hooks: {
     onInvalidate?: (path: string) => void;
-    onRefreshDirectory?: (path: string) => void;
+    onRefreshDirectory?: (path: string, runId?: string) => void;
     onClearAll?: () => void;
     onInvalidateInfo?: () => void;
   },
@@ -28,8 +28,8 @@ function makeFakeRealm(
     invalidateCache(path: string) {
       hooks.onInvalidate?.(path);
     },
-    async refreshDirectoryView(path: string) {
-      hooks.onRefreshDirectory?.(path);
+    async refreshDirectoryView(path: string, runId?: string) {
+      hooks.onRefreshDirectory?.(path, runId);
     },
     clearLocalSourceCaches() {
       hooks.onClearAll?.();
@@ -137,6 +137,34 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a change that follows a notification naming its automation run is refreshed for that run, once', function (assert) {
+      const refreshed: Array<[string, string | undefined]> = [];
+      const invalidated: string[] = [];
+      const realmA = makeFakeRealm('http://x.test/a/', {
+        onInvalidate: (path) => invalidated.push(path),
+        onRefreshDirectory: (path, runId) => refreshed.push([path, runId]),
+      });
+      const listener = new RealmFileChangesListener({
+        dbAdapter: {} as unknown as PgAdapter,
+        lookupMountedRealm: (url) =>
+          url === 'http://x.test/a/' ? realmA : undefined,
+        listMountedRealms: () => [],
+      });
+      const run = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+      listener.handleNotification(`${run} http://x.test/a/:Card/1.json`);
+      assert.deepEqual(invalidated, [], 'naming a run changes nothing itself');
+      listener.handleNotification('http://x.test/a/:Card/2.json');
+      listener.handleNotification('http://x.test/a/:Card/1.json');
+      listener.handleNotification('http://x.test/a/:Card/1.json');
+
+      assert.deepEqual(refreshed, [
+        ['Card/2.json', undefined],
+        ['Card/1.json', run],
+        ['Card/1.json', undefined],
+      ]);
+    });
+
     test("handleReconnect clears every mounted realm's cached files and realm info", function (assert) {
       const cleared: string[] = [];
       const realms = ['http://x.test/a/', 'http://x.test/b/'].map((url) =>
@@ -165,7 +193,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test("handleNotification drops the realm's memoized info when realm.json changes, and only then", function (assert) {
+    test("handleNotification drops the realm's memoized info itself only for a bulk change", function (assert) {
       let infoInvalidations: string[] = [];
       let current = '';
       const realmA = makeFakeRealm('http://x.test/a/', {
@@ -190,8 +218,8 @@ module(basename(import.meta.filename), function () {
 
       assert.deepEqual(
         infoInvalidations,
-        ['realm.json', '*'],
-        "the realm's own realm.json and a bulk change drop it; any other file does not",
+        ['*'],
+        'for a single path, `invalidateCache` decides',
       );
     });
 

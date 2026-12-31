@@ -246,7 +246,7 @@
 
   /* Status colors */
   --boxel-destructive: var(--boxel-error-100);
-  --boxel-warning: var(--boxel-yellow);
+  --boxel-warning: var(--boxel-warning-200);
   --boxel-success: var(--boxel-deep-green);
 
   --boxel-error-100: #dc0202; /* alert - attention - error */

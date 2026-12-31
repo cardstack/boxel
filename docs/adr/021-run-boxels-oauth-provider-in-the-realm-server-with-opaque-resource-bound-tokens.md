@@ -21,8 +21,10 @@ scope:
   - packages/runtime-common/oauth-tab-token.ts
   - packages/realm-server/lib/oauth-tab-token.ts
   - packages/realm-server/handlers/handle-run-command.ts
+  - packages/realm-server/realm-procedures/procedures/run-command.ts
   - packages/realm-server/handlers/handle-capture.ts
   - packages/realm-server/realm-procedures/procedures/capture.ts
+  - packages/realm-server/realm-procedures/procedures/prerender-module.ts
   - packages/realm-server/handlers/handle-search.ts
   - packages/realm-server/realm-procedures/procedures/search-entries.ts
   - packages/runtime-common/jobs/capture.ts
@@ -136,8 +138,12 @@ route, or the token's own purpose is what refused it, the challenge MUST name
 none.
 
 A resource that needs more than its scopes describe MUST be a new entry, not a
-wider scope. Each resource MUST publish protected-resource metadata (RFC 9728)
-naming the issuer and its scopes.
+wider scope. Letting a `boxel:write` token change a realm's policy (§1.6) is
+not a wider scope: the scope's ceiling is the user's write permission, which
+reaches the policy for a realm's administrators (ADR 024 §1.3). A grant made
+before §1.6 allowed it MAY change policy without its user consenting again.
+Each resource MUST publish protected-resource metadata (RFC 9728) naming the
+issuer and its scopes.
 
 Each consent MUST create a new OAuth grant, holding exactly the scopes the
 user approved at each resource the flow named, with its own expiry. A consent
@@ -234,7 +240,8 @@ except for what `boxel:sign-in-as-you` hands out (§1.6).
 A session the realm server mints in process for work a route starts, such as
 publishing a realm, is not an exchange when it never reaches the caller, nor
 any code the caller chose, and acts only for that work. A route that runs code
-the caller chose, such as running a command or capturing a card, MUST hand
+the caller chose, such as running a command, capturing a card or checking a
+module, MUST hand
 that code no credential but tab tokens, and MUST NOT be mapped otherwise. A
 realm's own render of code a caller may have written, such as indexing it,
 MUST hold only read-only render sessions in a tab that never changes hands
@@ -255,16 +262,20 @@ judge a tab token it can't admit as a session that doesn't verify: one it
 can't verify (such as one another realm server minted), one naming a resource
 the realm has no map for, or one whose grant fails the grant checks there. Such
 a token gains nothing a request with no credential lacks. A tab token for work that only reads, such as
-a capture, MUST allow reading only, whatever its grant allows. A realm-server
+a capture or a module check, MUST allow reading only, whatever its grant allows. A realm-server
 route MUST refuse a tab token, except the federated reads a tab makes through
 `identifyFederatedCaller`, and the routes that spend AI credits (§1.6), which
-MUST refuse a capture's tab token and judge a command's as above. The tab MUST hold nothing but its tab tokens,
+MUST refuse the tab token of work that only reads and judge a command's as
+above. The tab MUST hold nothing but its tab tokens,
 and those only in memory. It MAY give one to its browser context's auth
 service worker for the one request the worker asks about, so its images draw,
 and the worker MUST NOT keep it. The tab MUST NOT share a browser context with
-any other render's tab. Its tab, page and browser context MUST NOT pass to another
-render, nor be taken from one, even when the prerender pool has no fresh tab
-to give.
+any other render's tab. Its tab, page and browser context MUST NOT pass to a
+render under another grant or another credential, nor be taken from one, even
+when the prerender pool has no fresh tab to give. Renders of one grant's
+read-only work on one realm, its captures and module checks, MAY share a tab,
+since each holds the same read-only tab tokens and reaches nothing the others
+can't.
 
 ### 1.6. What an OAuth token never reaches
 
@@ -305,13 +316,19 @@ system key the caller never sees is not key management. A call already sent
 upstream when its grant ends MUST be let finish and charged to the grant's
 user, since the AI provider charges for it either way.
 
-An OAuth token MUST NOT change what a realm's policy admits (ADR 006 §1.3): a
-write that changes `realm.json`'s `policy`, `config` or type, any change to a
-`realm.json` whose type is a RealmConfig subclass (which may compute `config`
-from any field), or a write to the `RealmPolicy` card `policy` names, MUST be
-refused. A policy grant that reads the card it
-guards gives that part of the decision to anyone who can write the card, OAuth
-tokens included.
+An OAuth token MAY change what a realm's policy admits (ADR 006 §1.3), as its
+user may: the realm MUST judge its writes to `realm.json`, to the
+`RealmPolicy` card `policy` names and to the modules that card is built from
+as it judges the same user's writes, and MUST NOT refuse one for changing the
+policy. Consent MUST say, on each scope that writes, that the app can change
+who can open a workspace, including letting in people who aren't signed in. A
+write whose policy opens shared keys to people who aren't signed in is still
+refused until it carries the confirmation of that list
+(`policy-share-audit.ts`): a Boxel API caller MAY send it, and `/mcp` MUST
+NOT. The confirmation tells the caller which keys would open; it doesn't prove
+that a person agreed. A policy grant that reads the card
+it guards gives that part of the decision to anyone who can write the card,
+OAuth tokens included.
 
 A named query's unshareable formats MUST be withheld from an OAuth caller's
 search, whatever it says about being a render.
@@ -459,7 +476,8 @@ scopes the challenge names, and a new grant never adds to an older one
 (§1.3): a challenge naming only the route's scopes would trade the old grant
 for one that holds less. A challenge naming none says that no sign-in can
 help, as at a route that needs the realm's administer permission, or for a
-capture's token, which never writes whatever its grant holds.
+capture's or a module check's token, which never writes whatever its grant
+holds.
 
 The library builds the URLs it publishes, and sets its cookies, from whatever
 host a request names. The realm server also answers for published sites,
@@ -467,16 +485,28 @@ whose pages users write, so a flow started there would set its cookies on a
 host a user controls. Clients compare the issuer and resource identifiers as
 strings, and grants hold them, so their form is fixed here.
 
-An outside app acts on content the user didn't write, so widening who can
-reach a realm stays with the user in Boxel itself, whether by its permissions
-or by its policy.
+An outside app acts on content the user didn't write, so changing a realm's
+permissions stays with the user in Boxel itself. A realm's policy is a card in
+the realm, which can be built from modules in realms the user can write, and
+an app that
+may write them may change it as the user may. Refusing that would need the
+realm to refuse an app's write to any module a policy imports, and to render
+policy cards apart from every other card, while boxel-cli, which pushes a
+realm's policy with the rest of its files, would still have to change it.
+Consent says instead that the app can change who can open a workspace. The
+connector at `/mcp` is still kept from deleting, archiving and publishing a
+realm (ADR 056 §1.5), and that difference is deliberate: those act on the
+realm as a whole and reach past what any `/mcp` scope describes, while a
+policy is a card the user can write, changed under a scope whose consent
+names what the change can do.
 
 Reading and changing workspaces costs the user nothing, and spending AI
 credits costs them money, so consent names spending on a line of its own and
 a stolen token that may change workspaces can't drain the balance. Only Boxel's
 own apps may ask for it, since an openly registered app is named on consent
 only by its domain. A command an OAuth app runs may spend through its tab,
-since the app could spend directly with the same grant, but a capture only
+since the app could spend directly with the same grant, but a capture or a
+module check only
 reads.
 
 Some of what Boxel's own apps do needs the user's Matrix sign-in: opening the
@@ -499,7 +529,8 @@ the day it lasts bounds that. A grant with this scope holds what the user's own 
 so the reasons below for keeping those sessions out of a prerender tab don't
 protect it: a capture its app asks for with such a session renders with it.
 
-Running a command or capturing a card renders in a prerender tab, which runs
+Running a command, capturing a card or checking a module renders in a
+prerender tab, which runs
 code the caller may have written, so whatever the tab holds can reach the
 caller. With the user's sessions there, an OAuth token would buy a day-long
 session that administers every realm the user can reach and that
@@ -742,6 +773,19 @@ it, and the provider warns before it does.
   refresh, such as an AI SDK with a fixed `Authorization` header.** A longer
   lifetime breaks §1.9, and a session is an exchange (§1.5). Such a client
   calls through a local forwarder of the app, which refreshes.
+- **Refusing an OAuth token's change to a realm's policy, with a guard on the
+  modules a policy card is built from.** The realm refused an OAuth caller's
+  change to `realm.json`'s policy and config and to the policy card, but an
+  app could still rewrite the module the card is built from. Closing that
+  needed a refusal of every app write to a module a policy imports and a fresh
+  tab for each policy render, and boxel-cli, which pushes a realm's policy
+  with its other files, still needed to change it.
+- **Refusing it, and compiling the policy from its stored source.** Compiling
+  the policy card's stored attributes rather than its render, with a guard on
+  the card the pointer names, closes the same gap without a module guard. It
+  stops computed fields on policy and config cards from counting, and leaves
+  every policy realm closed until its policy card is indexed again, for the
+  same refusal of boxel-cli's push.
 
 ## 4. Sources
 

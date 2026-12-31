@@ -31,19 +31,29 @@ export const DEFAULT_LIMITS: Limits = {
   resultBytes: 60_000,
   imageBytes: 5_000_000,
   callTimeoutMs: 55_000,
+  // The realm's defaults (`runtime-common/constants.ts`).
+  writeBytes: {
+    card: 512 * 1024,
+    file: 5 * 1024 * 1024,
+    audio: 20 * 1024 * 1024,
+    video: 50 * 1024 * 1024,
+  },
   rate: {
     call: { burst: 60, refillPerMinute: 60 },
     capture: { burst: 5, refillPerMinute: 10 },
     'prerender-module': { burst: 5, refillPerMinute: 10 },
     'definition-miss': { burst: 5, refillPerMinute: 10 },
+    // A model rarely makes more than one or two workspaces, and can't
+    // delete one, so a loop stops after five.
+    'create-workspace': { burst: 5, refillPerMinute: 1 },
   },
 };
 
 // The most bytes of a file a read takes for a result held to
 // `resultBytes`: a binary file is answered as base64, a third longer than
 // its bytes, and 1 KiB is left for the rest of the result (its URL, its media
-// type). A read is cut there whatever `maxBytes` it asks for, so no read
-// takes more of a file than can be answered.
+// type). A read that names no `maxBytes` is cut there, so it takes no more
+// of a file than can be answered.
 export function readBytesWithin(resultBytes: number): number {
   return Math.floor(((resultBytes - 1024) * 3) / 4);
 }
@@ -102,25 +112,82 @@ export function boundedResult<K extends string, T>(
   });
   let fits = (count: number) =>
     utf8Bytes(JSON.stringify(withItems(count))) <= resultBytes;
-  // The most items that fit, found by halving: every prefix shorter than one
-  // that fits fits too.
-  let count = items.length;
-  if (!fits(count)) {
-    let low = 0;
-    let high = items.length - 1;
-    while (low < high) {
-      let middle = Math.ceil((low + high) / 2);
-      if (fits(middle)) {
-        low = middle;
-      } else {
-        high = middle - 1;
-      }
-    }
-    count = low;
-  }
+  let count = longestFitting(items.length, fits);
   let bounded = withItems(count);
-  report.truncated = bounded.truncated;
+  // Another part of the answer may have been cut before this list.
+  report.truncated ||= bounded.truncated;
   return toolResult(bounded);
+}
+
+// A tool's result with its text (`value[text]`), a page of its source read
+// from byte `offset`, cut to as long a start as keeps the result within the
+// size limit. Where it was cut, the result's `metadata` sets `truncated` and
+// `nextOffset`, the byte the next page starts at, and the call's report sets
+// `truncated`. `alreadyCut` says the text already stops short of its
+// source's end (a read that stopped at its `maxBytes`), so the result says
+// so even where it fits. The text is cut between characters, never inside
+// one, and escaping is counted: a text of quotes or newlines takes more of
+// the limit than its length. `metadata.etag` stays on a cut page: it is the
+// version of the whole source, which an edit by exact text names.
+export function boundedTextResult<K extends string>(
+  value: Record<string, unknown> &
+    Record<K, string> & { metadata: Record<string, unknown> },
+  text: K,
+  report: McpCallReport,
+  { resultBytes }: Pick<Limits, 'resultBytes'>,
+  {
+    alreadyCut = false,
+    offset = 0,
+  }: { alreadyCut?: boolean; offset?: number } = {},
+): CallToolResult {
+  let characters = Array.from(value[text]);
+  let withLength = (count: number) => {
+    let truncated = alreadyCut || count < characters.length;
+    let kept =
+      count < characters.length
+        ? characters.slice(0, count).join('')
+        : value[text];
+    return {
+      ...value,
+      [text]: kept,
+      metadata: truncated
+        ? {
+            ...value.metadata,
+            truncated,
+            nextOffset: offset + utf8Bytes(kept),
+          }
+        : value.metadata,
+    };
+  };
+  let fits = (count: number) =>
+    utf8Bytes(JSON.stringify(withLength(count))) <= resultBytes;
+  let count = longestFitting(characters.length, fits);
+  let bounded = withLength(count);
+  report.truncated = alreadyCut || count < characters.length;
+  return toolResult(bounded);
+}
+
+// The largest count, up to `total`, that `fits`, found by halving: `fits` holds
+// for every count below one it holds for, as a shorter start of a list or a
+// text takes no more room. 0 when nothing fits.
+export function longestFitting(
+  total: number,
+  fits: (count: number) => boolean,
+) {
+  if (fits(total)) {
+    return total;
+  }
+  let low = 0;
+  let high = total - 1;
+  while (low < high) {
+    let middle = Math.ceil((low + high) / 2);
+    if (fits(middle)) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return low;
 }
 
 function utf8Bytes(text: string): number {

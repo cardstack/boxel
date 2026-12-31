@@ -3,8 +3,7 @@ import DateField from '@cardstack/base/date';
 import DateTimeField from '@cardstack/base/datetime';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
-
-const DAY_MS = 24 * 60 * 60 * 1000;
+import { bxl, jq } from '@cardstack/bxl';
 
 export class LaunchPlan extends CardDef {
   static displayName = 'Launch Plan';
@@ -18,18 +17,13 @@ export class LaunchPlan extends CardDef {
   @field launchEvent = contains(DateTimeField);
   @field retro = contains(DateField);
   @field daysToLaunch = contains(NumberField, {
-    computeVia: function (this: LaunchPlan) {
-      if (!this.kickoff || !this.launchDate) {
-        return undefined;
-      }
-      return Math.round(
-        (this.launchDate.getTime() - this.kickoff.getTime()) / DAY_MS,
-      );
-    },
+    computeVia: bxl(
+      jq`if ((js_truthy(.kickoff) | not) or (js_truthy(.launchDate) | not)) then null else js_round(js_div(js_sub(js_get_time(.launchDate); js_get_time(.kickoff)); 86400000)) end`,
+    ),
   });
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: LaunchPlan) {
-      return `${this.product ?? 'Untitled'} launch`;
-    },
+    computeVia: bxl(
+      jq`"\(js_string(if .product == null then "Untitled" else .product end)) launch"`,
+    ),
   });
 }

@@ -457,6 +457,14 @@ export class RealmPath extends BaseDef {}
     await put('docs/s.txt', 'one\n');
     await put('private/b.txt', 'mine\n');
     await put('private/b.txt', 'theirs\n', otherWriter);
+    // A group closes when its next event is a quiet period later by the
+    // events' own times. Giving the writes one time keeps the writer's two in
+    // one group however long each request took.
+    await query(dbAdapter, [
+      'UPDATE realm_change_events SET occurred_at = now() WHERE realm_id =',
+      param(realmId),
+      '::uuid',
+    ]);
     startHistorian();
     await recorded();
 

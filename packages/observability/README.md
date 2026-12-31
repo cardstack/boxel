@@ -693,6 +693,61 @@ to the same channel:
   search expression, so it needs no ALB hash, but a renamed ALB leaves it
   watching nothing.
 
+The EFS alerts (`efs-group.json`, one copy for each environment) post to the
+same channel. Each watches every file system in the account and names the one
+that fired:
+
+- "EFS file system moved over 100 GB in a day" fires on the traffic of the
+  last 24 hours, whatever the file system's throughput mode.
+- "EFS burst credits low" fires when a file system has under 800 GB of burst
+  credits. A bursting file system starts with about 2,300 GB and is throttled
+  to about 1 MB/s at zero. One in elastic mode reports no credits, so this
+  alert never fires for it.
+
+The database alert (`rds-group.json`, one copy for each environment) posts to
+the same channel. "Boxel database disk reads slow" fires when the average disk
+read stays above 20 ms for 15 minutes; a healthy one takes about 1 ms. It finds
+the realm server's database by the start of its identifier (`boxel-staging`,
+`boxel-production`), so it follows a replaced database. The Synapse and Grafana
+databases aren't watched.
+
+The WAF alert (`waf-group.json`, one copy for each environment) posts to the
+same channel. "WAF blocked an address for sending too many requests" fires when
+the web ACL in front of the realm server refuses any request under its
+`Requests_Per_Address` rule (`configs/aws-waf` in `cardstack/infra`). It matches
+the rule by its metric name, `waf-regional-acl-requests-per-address`, so a
+renamed metric leaves it watching nothing.
+
+The realm history alerts (`realm-history-group.json`, one copy for each
+environment) post to the same channel. They watch realm-historian, which
+records each realm's writes as git revisions (`packages/realm-historian`). The
+first three read the Boxel database, the same state the liveness queries in
+the realm-historian README read, so they work whether or not realm-historian
+runs. All three stay quiet while no realm has recording turned on.
+
+- "Realm historian not recording" fires when no realm-historian task has held
+  a shard lease for 5 minutes. That covers the service being down, scaled to
+  0 or failing to renew its lease, since a task that loses its lease exits.
+  A deploy hands the lease over in seconds.
+- "Realm history recording behind" fires for each realm whose oldest
+  unrecorded write is more than 30 minutes old while a task runs. A healthy
+  realm records a write within a minute. A maintenance pass holds a realm's
+  recording while it repacks, 2 to 3 minutes under load and about 20 minutes
+  for the first repack of a realm with 100,000 files, larger than any
+  production realm. After an outage, every realm written meanwhile fires
+  until the task catches up, which took about 20 minutes per hour of outage.
+- "Realm history recording stalled" fires for each realm whose recording has
+  stalled, with the reason, for as long as it stays stalled. A stall lasts
+  until someone sets the realm's status back to `ok` and restarts
+  realm-historian.
+- "Realm history background job keeps failing" reads realm-historian's
+  `boxel:realm-history` log channel in Loki, the lines the Realm History
+  dashboard reads. It fires when one background job (the `maintain` repack
+  pass, `backfill`, `sweep`, `reconcile` or `commit-graph`) fails twice or
+  more on one realm in 30 minutes. A failed job is retried after 1 minute, or
+  10 for `backfill` and `sweep`, so that is a job failing every time. A job a
+  deploy or the realm's own writes cut short doesn't count as failed.
+
 ## Staging / production workflow
 
 Tokens come from SSM at `/<env>/grafana/grafanactl_token` (provisioned by `cardstack/infra:configs/grafana/`). AWS creds with `ssm:GetParameter` on that path are required.

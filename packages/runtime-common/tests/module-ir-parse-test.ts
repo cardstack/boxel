@@ -43,7 +43,7 @@ type Members = Partial<
 // unless given.
 function cls(
   head: Pick<ClassIR, 'local' | 'form' | 'extends'> &
-    Partial<Pick<ClassIR, 'marked' | 'displayName'>>,
+    Partial<Pick<ClassIR, 'exportedAs' | 'displayName'>>,
   span: Span,
   members: Members = {},
 ): ClassIR {
@@ -90,9 +90,20 @@ function moduleIR(
     contentHash: computeContentHash(source),
     imports: rest.imports ?? [],
     exports: rest.exports ?? [],
+    // What each import and re-export names, for a module with no template.
+    loads: rest.loads ?? [
+      ...new Set([
+        ...(rest.imports ?? []).map(({ specifier }) => specifier),
+        ...(rest.exports ?? []).flatMap((entry) =>
+          'from' in entry ? [entry.from.specifier] : [],
+        ),
+      ]),
+    ],
     classes: rest.classes ?? [],
     helpers: rest.helpers ?? [],
-    icons: {},
+    built: rest.built ?? [],
+    factories: rest.factories ?? [],
+    icons: rest.icons ?? {},
     unread: rest.unread ?? [],
     ...(rest.parseError ? { parseError: rest.parseError } : {}),
   };
@@ -241,6 +252,10 @@ const UNREAD_FIXTURES: Record<
     source: "export class A extends CardDef { static icon = '<svg></svg>'; }",
     at: "static icon = '<svg></svg>';",
   },
+  'non-literal-captures': {
+    source: 'export class A extends CardDef { static captures = someName; }',
+    at: 'static captures = someName;',
+  },
   'serializer-override': {
     source:
       'export class A extends CardDef { static [formatQuery](v) { return v; } }',
@@ -260,6 +275,16 @@ const UNREAD_FIXTURES: Record<
     source: 'const has = contains;',
     at: 'contains',
     after: 'const has',
+  },
+  'platform-name-not-imported': {
+    source:
+      "import { field as f } from './shared';\nexport class A extends CardDef { @f name = contains(StringField); }",
+    at: '@f',
+  },
+  'compiled-decorator': {
+    source:
+      'export class A extends CardDef { static { dt7948.g(this.prototype, "name", [field], function () { return contains(StringField); }); } }',
+    at: 'dt7948.g(this.prototype, "name", [field], function () { return contains(StringField); })',
   },
   'bxl-options': {
     source:
@@ -290,11 +315,22 @@ const tests = Object.freeze({
           { local: 'netOf', specifier: './money', imported: 'netOf' },
         ],
         exports: [{ exported: 'Invoice', local: 'Invoice' }],
+        loads: [
+          CARD_API,
+          '@cardstack/base/number',
+          '@cardstack/bxl',
+          './customer',
+          './money',
+          '@ember/component',
+          '@ember/template-factory',
+          '@ember/component/template-only',
+        ],
         classes: [
           cls(
             {
               local: 'Invoice',
               form: 'class',
+              exportedAs: 'Invoice',
               extends: CARD_DEF,
               displayName: 'Invoice',
             },
@@ -303,6 +339,7 @@ const tests = Object.freeze({
               end: INVOICE.lastIndexOf('}') + 1,
             },
             {
+              icon: { local: 'InvoiceIcon' },
               fields: [
                 fieldIR(
                   'subtotal',
@@ -331,7 +368,7 @@ const tests = Object.freeze({
                     INVOICE,
                     "@field customer = linksTo(() => Customer, { searchable: 'name' });",
                   ),
-                  { thunk: true, options: { searchable: ['name'] } },
+                  { thunk: true, options: { searchable: 'name' } },
                 ),
                 fieldIR(
                   'total',
@@ -367,6 +404,10 @@ const tests = Object.freeze({
             },
           ),
         ],
+        icons: {
+          InvoiceIcon:
+            '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>',
+        },
       }),
     );
   },
@@ -394,6 +435,23 @@ const tests = Object.freeze({
       }),
     );
   },
+
+  'reads the def of a literal after blank and comment lines, and a long run of them without one':
+    async (assert) => {
+      let blank = '\n'.repeat(10_000);
+      let source = `import { jq } from '@cardstack/bxl';
+export const doubled = jq\`
+  # Twice the number.
+
+  # Used by def total.
+  def doubled(n): n * 2;\`;
+export const total = jq\`${blank}.price\`;`;
+      let { helpers } = await parseModuleIR('https://realm/money.gts', source);
+      assert.deepEqual(
+        helpers.map(({ exported, defName }) => [exported, defName]),
+        [['doubled', 'doubled']],
+      );
+    },
 
   'reads the format document’s factory and namespace example': async (
     assert,
@@ -437,12 +495,12 @@ const tests = Object.freeze({
             {
               local: 'Status',
               form: 'enumField',
+              exportedAs: 'Status',
               extends: {
                 kind: 'import',
                 specifier: '@cardstack/base/string',
                 imported: 'default',
               },
-              marked: true,
             },
             at(
               TICKET,
@@ -453,6 +511,7 @@ const tests = Object.freeze({
             {
               local: 'Ticket',
               form: 'class',
+              exportedAs: 'Ticket',
               extends: unread('non-literal-extends', extendsSpan),
             },
             {
@@ -514,15 +573,9 @@ export const Plain = makeEnum(StringField, { options: [] });
       imported: 'CardDef',
     });
     assert.deepEqual(
-      ir.classes.map((c) => [
-        c.local,
-        c.form,
-        c.extends,
-        c.marked,
-        c.displayName,
-      ]),
+      ir.classes.map((c) => [c.local, c.form, c.extends, c.displayName]),
       [
-        ['Note', 'class', CARD_DEF, undefined, undefined],
+        ['Note', 'class', CARD_DEF, undefined],
         [
           'Tone',
           'enumField',
@@ -531,7 +584,6 @@ export const Plain = makeEnum(StringField, { options: [] });
             specifier: `${BASE_URL}string`,
             imported: 'default',
           },
-          true,
           'Tone',
         ],
         [
@@ -542,7 +594,6 @@ export const Plain = makeEnum(StringField, { options: [] });
             specifier: `${BASE_URL}string`,
             imported: 'default',
           },
-          undefined,
           undefined,
         ],
       ],
@@ -562,8 +613,8 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
       // Under the URL spelling markDefinition is an ordinary call, so the
       // export it wraps is not read; the bare enumField still is.
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.marked]),
-        [['Bare', 'enumField', undefined]],
+        ir.classes.map((c) => [c.local, c.form]),
+        [['Bare', 'enumField']],
       );
       assert.deepEqual(ir.unread, []);
 
@@ -579,6 +630,119 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
       );
       assert.deepEqual(ir.classes, []);
     },
+
+  'records exported calls and the functions that build a class': async (
+    assert,
+  ) => {
+    let source = `import { FieldDef } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+import { statusField } from './status';
+import * as fields from './fields';
+import GlimmerComponent from '@glimmer/component';
+import { markDefinition } from '@cardstack/base/mark-definition';
+
+export function tierField(options: string[]) {
+  return class TierField extends FieldDef {
+    static options = options;
+  };
+}
+const kindField = (options: string[]) =>
+  enumField(StringField, { options });
+function plain() {
+  class Inner {}
+  return new Inner();
+}
+function namedField() {
+  class Named extends FieldDef {}
+  return Named;
+}
+function createStore() {
+  class NotFound extends Error {}
+  return { NotFound };
+}
+const makeModal = () => class Modal extends GlimmerComponent {};
+const makeError = () => class extends Error {};
+function boundEnum() {
+  const E = enumField(StringField, { options: [] });
+  return E;
+}
+function castClass() {
+  const S = class extends FieldDef {} as typeof FieldDef;
+  return S;
+}
+function either(x: boolean) {
+  return x ? class A extends FieldDef {} : class B extends FieldDef {};
+}
+function marked() {
+  return markDefinition(class S extends FieldDef {});
+}
+function looped() {
+  const a: any = b;
+  const b: any = a;
+  return a;
+}
+export const Tier = tierField(['gold']);
+export const Kind = (kindField(['a']) as typeof FieldDef);
+export const Status = statusField({ options: [] });
+const Size = fields.sizeField();
+export { Size };
+export default plain();
+const Private = tierField(['hidden']);
+export const value = globalThis.compute();
+`;
+    let ir = await parseModuleIR('https://realm/factories.gts', source);
+    assert.deepEqual(
+      ir.factories,
+      [
+        'tierField',
+        'kindField',
+        'namedField',
+        'boundEnum',
+        'castClass',
+        'either',
+        'marked',
+      ],
+      "a class a function only declares, or builds on a package's or a global, isn't one",
+    );
+    assert.deepEqual(
+      ir.built.map(({ local, callee, span }) => [
+        local,
+        callee,
+        source.slice(span.start, span.end),
+      ]),
+      [
+        [
+          'Tier',
+          { kind: 'local', name: 'tierField' },
+          "Tier = tierField(['gold'])",
+        ],
+        [
+          'Kind',
+          { kind: 'local', name: 'kindField' },
+          "Kind = (kindField(['a']) as typeof FieldDef)",
+        ],
+        [
+          'Status',
+          { kind: 'import', specifier: './status', imported: 'statusField' },
+          'Status = statusField({ options: [] })',
+        ],
+        [
+          'Size',
+          { kind: 'namespace', specifier: './fields', member: 'sizeField' },
+          'Size = fields.sizeField()',
+        ],
+        ['default', { kind: 'local', name: 'plain' }, 'plain()'],
+      ],
+      'a binding no export holds, and a call to a global, are left out',
+    );
+    assert.deepEqual(ir.classes, [], 'none is read as a class');
+    assert.deepEqual(
+      ir.unread.map(({ reason }) => reason),
+      ['platform-name-not-static', 'platform-name-not-static'],
+      'none has a marker but the enumField calls in two functions',
+    );
+  },
 
   'reads extends through a namespace import': async (assert) => {
     let source = `import * as api from '${BASE_URL}card-api';
@@ -629,6 +793,7 @@ export class Mine extends CardDef {}
         {
           local: 'Loud',
           form: 'class',
+          exportedAs: 'Loud',
           extends: unread('class-factory', factorySpan),
         },
         at(
@@ -640,6 +805,7 @@ export class Mine extends CardDef {}
         {
           local: 'Mine',
           form: 'class',
+          exportedAs: 'Mine',
           extends: {
             kind: 'import',
             specifier: './my-card-api',
@@ -727,6 +893,83 @@ export const E = enumField(pick(), {});
       'class extends CardDef {}',
     );
   },
+
+  'reads an enumField written as a field type as a class private to the module':
+    async (assert) => {
+      let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
+import { markDefinition } from '@cardstack/base/mark-definition';
+import StringField from '@cardstack/base/string';
+import { makeField } from './elsewhere';
+
+const Dot = <template><svg ...attributes></svg></template>;
+export class Ticket extends CardDef {
+  @field kind = contains(enumField(StringField, { displayName: 'Kind', icon: Dot, options: ['a'] }));
+  @field tone = contains(markDefinition(enumField(StringField, { options: ['b'] })));
+  @field other = contains(makeField(StringField));
+}
+`;
+      let ir = await parseModuleIR('https://realm/ticket.gts', source);
+      let stringField: Ref = {
+        kind: 'import',
+        specifier: '@cardstack/base/string',
+        imported: 'default',
+      };
+      // The owner first, then each inline class in source order; none is
+      // exported.
+      assert.deepEqual(
+        ir.classes.map((c) => [c.local, c.form, c.extends, c.span]),
+        [
+          [
+            'Ticket',
+            'class',
+            CARD_DEF,
+            {
+              start: source.indexOf('class Ticket'),
+              end: source.lastIndexOf('}') + 1,
+            },
+          ],
+          [
+            'Ticket.kind',
+            'enumField',
+            stringField,
+            at(
+              source,
+              "enumField(StringField, { displayName: 'Kind', icon: Dot, options: ['a'] })",
+            ),
+          ],
+          [
+            'Ticket.tone',
+            'enumField',
+            stringField,
+            at(
+              source,
+              "markDefinition(enumField(StringField, { options: ['b'] }))",
+            ),
+          ],
+        ],
+      );
+      assert.strictEqual(ir.classes[1].displayName, 'Kind');
+      assert.deepEqual(ir.classes[1].icon, { local: 'Dot' });
+      assert.deepEqual(ir.icons, { Dot: '<svg></svg>' });
+      assert.deepEqual(ir.exports, [{ exported: 'Ticket', local: 'Ticket' }]);
+      assert.deepEqual(
+        ir.classes[0].fields.map((f) => [f.name, f.type]),
+        [
+          ['kind', { kind: 'local', name: 'Ticket.kind' }],
+          ['tone', { kind: 'local', name: 'Ticket.tone' }],
+          [
+            'other',
+            unread('non-reference-type', at(source, 'makeField(StringField)')),
+          ],
+        ],
+      );
+      // Only the other call is unread: an enumField inside a field's type is
+      // a static use, not platform-name-not-static.
+      assert.deepEqual(ir.unread, [
+        unread('non-reference-type', at(source, 'makeField(StringField)')),
+      ]);
+    },
 
   'reads exports, aliases and re-exports': async (assert) => {
     let source = `import { CardDef } from '@cardstack/base/card-api';
@@ -880,6 +1123,80 @@ export class Twice extends CardDef {}
     assert.deepEqual(ir.classes, []);
   },
 
+  'reads a module with a decorator wherever the compiler accepts one': async (
+    assert,
+  ) => {
+    for (let [name, card] of Object.entries({
+      'before export': '@mark export class Note extends CardDef {',
+      'after export': 'export @mark class Note extends CardDef {',
+      'after export default':
+        'export default @mark class Note extends CardDef {',
+      'on a parameter':
+        'class Log { write(@mark line: string) {} }\nexport class Note extends CardDef {',
+      'after export, with a template':
+        'export const Label = <template>hi</template>;\nexport @mark class Note extends CardDef {',
+    })) {
+      let source = `import { CardDef, contains, field } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import { mark } from './mark';
+${card}
+  @field title = contains(StringField);
+}
+`;
+      let ir = await parseModuleIR('https://realm/note.gts', source);
+      assert.strictEqual(ir.parseError, undefined, name);
+      let note = ir.classes.find(({ local }) => local === 'Note');
+      assert.deepEqual(
+        note?.fields.map(({ name, span }) => ({
+          name,
+          text: source.slice(span.start, span.end),
+        })),
+        [
+          {
+            name: 'title',
+            text: '@field title = contains(StringField);',
+          },
+        ],
+        name,
+      );
+      assert.true(
+        source.slice(note?.span.start, note?.span.end).endsWith('\n}'),
+        name,
+      );
+    }
+  },
+
+  'a parse error is not about a decorator the compiler accepts': async (
+    assert,
+  ) => {
+    let after = 'export @mark class Note {}';
+    let parameter = 'export class Note { write(@mark line: string) {} }';
+    let twice = 'export class Note {}';
+    let missing = 'export { missing };';
+    for (let [body, message, at] of [
+      [`${after}\n${twice}`, "'Note' has already been declared", 'Note {}'],
+      [`${parameter}\n${twice}`, "'Note' has already been declared", 'Note {}'],
+      [`${missing}\n${after}`, "'missing' is not defined", 'missing'],
+      [`${missing}\n${parameter}`, "'missing' is not defined", 'missing'],
+      [
+        'export class Note { line = this.#gone; write(@mark line: string) {} }',
+        '#gone is not defined',
+        '#gone',
+      ],
+    ]) {
+      let source = `import { mark } from './mark';\n${body}\n`;
+      let { parseError } = await parseModuleIR(
+        'https://realm/note.gts',
+        source,
+      );
+      assert.true(
+        parseError?.message.includes(message),
+        `${body}: ${parseError?.message}`,
+      );
+      assert.strictEqual(parseError?.span.start, source.lastIndexOf(at), body);
+    }
+  },
+
   'reads string-named exports and re-exports': async (assert) => {
     let source = `const value = 1;
 export { value as "a-b" };
@@ -908,8 +1225,8 @@ export const Status = markDefinition(enumField(StringField, { displayName: 'Stat
 `;
       let ir = await parseModuleIR('https://realm/template-only.gts', source);
       assert.deepEqual(
-        ir.classes.map((c) => [c.local, c.form, c.marked, c.displayName]),
-        [['Status', 'enumField', true, 'Status']],
+        ir.classes.map((c) => [c.local, c.form, c.displayName]),
+        [['Status', 'enumField', 'Status']],
       );
       assert.deepEqual(ir.exports, [
         { exported: 'Status', local: 'Status' },
@@ -921,6 +1238,23 @@ export const Status = markDefinition(enumField(StringField, { displayName: 'Stat
         `const Label = <template>label</template>;\nexport default Label;\n`,
       );
       assert.deepEqual(ir.exports, [{ exported: 'default', local: 'Label' }]);
+    },
+
+  'lists the template-only component module as a load only for a template in expression position':
+    async (assert) => {
+      let inClass = `export class Card { <template>hi</template> }\n`;
+      let compiled = ['@ember/component', '@ember/template-factory'];
+      let ir = await parseModuleIR('https://realm/in-class.gts', inClass);
+      assert.deepEqual(ir.loads, compiled);
+
+      ir = await parseModuleIR(
+        'https://realm/both.gts',
+        `const Label = <template>label</template>;\n${inClass}`,
+      );
+      assert.deepEqual(ir.loads, [
+        ...compiled,
+        '@ember/component/template-only',
+      ]);
     },
 
   'marks a class expression binding as class-factory': async (assert) => {
@@ -935,14 +1269,33 @@ const Plain = class {};
     assert.deepEqual(
       ir.classes.map((c) => [c.local, c.extends]),
       [
-        ['Inline', unread('class-factory', first)],
-        ['default', unread('class-factory', second)],
+        ['Inline', CARD_DEF],
+        ['default', CARD_DEF],
       ],
+      'each keeps its parent',
     );
+    assert.deepEqual(ir.unread, [
+      unread('class-factory', first),
+      unread('class-factory', second),
+    ]);
     assert.deepEqual(ir.exports, [
       { exported: 'Inline', local: 'Inline' },
       { exported: 'default', local: 'default' },
     ]);
+  },
+
+  'reads a generic parent whatever follows it': async (assert) => {
+    for (let gap of [' ', '\n']) {
+      let source = `import { CardDef } from '@cardstack/base/card-api';
+export class Named extends CardDef<string>${gap}implements Other {}
+`;
+      let ir = await parseModuleIR('https://realm/generic.gts', source);
+      assert.deepEqual(
+        ir.classes.map((c) => c.extends),
+        [CARD_DEF],
+      );
+      assert.deepEqual(ir.unread, []);
+    }
   },
 
   'reads an enumField bound to a name the module does not export': async (
@@ -981,8 +1334,8 @@ export class Task extends CardDef {}
   ) => {
     let source = `import enumField from '@cardstack/base/enum';
 import StringField from '@cardstack/base/string';
-import { config, extra } from './config';
-export const Named = enumField(StringField, { ...extra, displayName: 'Named' });
+import { config, extra, Star } from './config';
+export const Named = enumField(StringField, { ...extra, displayName: 'Named', icon: Star });
 export const Spread = enumField(StringField, { displayName: 'Lost', ...extra });
 export const Shared = enumField(StringField, config);
 export const Bare = enumField(StringField);
@@ -1018,6 +1371,301 @@ export const Method = enumField(StringField, { displayName() {} });
       ],
     );
     assert.deepEqual(ir.unread, [spread, shared, getter, method]);
+  },
+
+  'reads an enumField icon as it reads a static icon': async (assert) => {
+    let source = `import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+import FlagIcon from '@cardstack/boxel-icons/flag';
+import { extra } from './config';
+const Dot = <template><svg><circle r="1"/></svg></template>;
+export const Local = enumField(StringField, { options: [], icon: Dot });
+export const Imported = enumField(StringField, { ...extra, displayName: 'I', icon: FlagIcon });
+export const Inherited = enumField(StringField, { options: [] });
+export const Text = enumField(StringField, { icon: '<svg></svg>' });
+export const Spread = enumField(StringField, { displayName: 'Lost', icon: Dot, ...extra });
+export const SpreadIcon = enumField(StringField, { ...extra, displayName: 'Kept' });
+`;
+    let ir = await parseModuleIR('https://realm/enum-icon.gts', source);
+    let text = unread('non-literal-icon', at(source, "icon: '<svg></svg>'"));
+    // One form, so one marker, though it may set both.
+    let both = unread(
+      'non-literal-display-name',
+      at(source, '...extra', 'const Spread'),
+    );
+    let spreadIcon = unread(
+      'non-literal-icon',
+      at(source, '...extra', 'SpreadIcon'),
+    );
+    assert.deepEqual(
+      ir.classes.map((c) => [c.local, c.displayName, c.icon]),
+      [
+        ['Local', undefined, { local: 'Dot' }],
+        [
+          'Imported',
+          'I',
+          {
+            kind: 'import',
+            specifier: '@cardstack/boxel-icons/flag',
+            imported: 'default',
+          },
+        ],
+        ['Inherited', undefined, undefined],
+        ['Text', undefined, text],
+        ['Spread', both, both],
+        ['SpreadIcon', 'Kept', spreadIcon],
+      ],
+    );
+    assert.deepEqual(ir.icons, { Dot: '<svg><circle r="1"/></svg>' });
+    assert.deepEqual(ir.unread, [text, both, spreadIcon]);
+  },
+
+  'reads the names of static captures and which feeds the thumbnail': async (
+    assert,
+  ) => {
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+const WIDTH = 80;
+export class A extends CardDef {
+  static captures: Record<string, CaptureSpec> = {
+    hero: { width: WIDTH, height: 60, useAsThumbnail: true, render: Hero },
+    'og-image': { width: 1200, height: 630 },
+    doc: { type: 'pdf', filename() { return 'x'; } },
+    off: { width: 1, height: 1, useAsThumbnail: false },
+  } satisfies Captures;
+}
+export class B extends CardDef { static captures?: Record<string, CaptureSpec>; }
+export class C extends CardDef { static captures = {}; }
+export class D extends CardDef { static captures = { ...shared }; }
+export class E extends CardDef { static captures = { hero: HERO }; }
+export class F extends CardDef { static captures = { hero: { ...HERO } }; }
+export class G extends CardDef { static captures = { hero: { useAsThumbnail: isOn } }; }
+export class H extends CardDef { static captures = { [name]: {} }; }
+export class I extends CardDef { static get captures() { return {}; } }
+export class J extends CardDef { captures = shared; }
+`;
+    let ir = await parseModuleIR('https://realm/captures.gts', source);
+    let markers = [
+      'static captures = { ...shared };',
+      'static captures = { hero: HERO };',
+      'static captures = { hero: { ...HERO } };',
+      'static captures = { hero: { useAsThumbnail: isOn } };',
+      'static captures = { [name]: {} };',
+      'static get captures() { return {}; }',
+    ].map((form) => unread('non-literal-captures', at(source, form)));
+    assert.deepEqual(
+      ir.classes.map((c) => [c.local, c.captures]),
+      [
+        [
+          'A',
+          {
+            hero: { useAsThumbnail: true },
+            'og-image': { useAsThumbnail: false },
+            doc: { useAsThumbnail: false },
+            off: { useAsThumbnail: false },
+          },
+        ],
+        ['B', undefined],
+        ['C', {}],
+        ...['D', 'E', 'F', 'G', 'H', 'I'].map((name, i) => [name, markers[i]]),
+        ['J', undefined],
+      ],
+    );
+    assert.deepEqual(ir.unread, markers);
+  },
+
+  'reads a static icon as a local name, an imported Ref or a marker': async (
+    assert,
+  ) => {
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+import CalendarIcon from '@cardstack/boxel-icons/calendar';
+import * as icons from '@cardstack/boxel-ui/icons';
+import GlimmerComponent from '@glimmer/component';
+const Literal = <template><svg><path d="M0 0"/></svg></template>;
+const Drawn = <template><svg><path d={{@path}} /></svg></template>;
+class Drawing extends GlimmerComponent { <template><svg></svg></template> }
+export class A extends CardDef { static icon = Literal; }
+export class B extends CardDef { static icon = CalendarIcon; }
+export class C extends CardDef { static icon = icons.Star; }
+export class D extends CardDef { static icon = Drawn; }
+export class E extends CardDef { static icon = Drawing; }
+export class F extends CardDef { static icon = Literal as unknown as Icon; }
+export class G extends CardDef { static icon = pick(Literal); }
+export class H extends CardDef { static get icon() { return Literal; } }
+export class I extends CardDef { static icon = <template><svg></svg></template>; }
+export class J extends CardDef {}
+`;
+    let ir = await parseModuleIR('https://realm/static-icon.gts', source);
+    let markers = [
+      'static icon = pick(Literal);',
+      'static get icon() { return Literal; }',
+      'static icon = <template><svg></svg></template>;',
+    ].map((form) => unread('non-literal-icon', at(source, form)));
+    assert.deepEqual(
+      ir.classes
+        .filter((c) => c.local !== 'Drawing')
+        .map((c) => [c.local, c.icon]),
+      [
+        ['A', { local: 'Literal' }],
+        [
+          'B',
+          {
+            kind: 'import',
+            specifier: '@cardstack/boxel-icons/calendar',
+            imported: 'default',
+          },
+        ],
+        [
+          'C',
+          {
+            kind: 'namespace',
+            specifier: '@cardstack/boxel-ui/icons',
+            member: 'Star',
+          },
+        ],
+        // Named, and left to the icon job: neither is in `icons`.
+        ['D', { local: 'Drawn' }],
+        ['E', { local: 'Drawing' }],
+        ['F', { local: 'Literal' }],
+        ['G', markers[0]],
+        ['H', markers[1]],
+        ['I', markers[2]],
+        ['J', undefined],
+      ],
+    );
+    assert.deepEqual(ir.icons, { Literal: '<svg><path d="M0 0"/></svg>' });
+    assert.deepEqual(ir.unread, markers);
+  },
+
+  'lifts the icons a module exports, under their local names': async (
+    assert,
+  ) => {
+    // The shape `@cardstack/boxel-icons` generates.
+    let generated = `import type { TemplateOnlyComponent } from '@ember/component/template-only';
+import type { Signature } from '../types.ts';
+
+const IconComponent: TemplateOnlyComponent<Signature> = <template>
+  <svg
+    xmlns='http://www.w3.org/2000/svg'
+    viewBox='0 0 24 24'
+    ...attributes
+  ><path stroke='none' d='M0 0h24v24H0z' /></svg>
+</template>;
+
+// @ts-expect-error this is the only way to set a name on a Template Only Component currently
+IconComponent.name = 'abacus';
+export default IconComponent;
+`;
+    let ir = await parseModuleIR('https://realm/abacus.gts', generated);
+    assert.deepEqual(ir.exports, [
+      { exported: 'default', local: 'IconComponent' },
+    ]);
+    assert.deepEqual(ir.icons, {
+      IconComponent: `<svg
+    xmlns='http://www.w3.org/2000/svg'
+    viewBox='0 0 24 24'
+  ><path stroke='none' d='M0 0h24v24H0z' /></svg>`,
+    });
+
+    let several = `const Unused = <template><svg id="unused"></svg></template>;
+const B = <template><svg id="b"></svg></template>;
+export const A = <template><svg id="a"></svg></template> satisfies Icon;
+export let Reassigned = <template><svg id="r"></svg></template>;
+export { B as Renamed };
+`;
+    assert.deepEqual(
+      (await parseModuleIR('https://realm/several.gts', several)).icons,
+      { B: '<svg id="b"></svg>', A: '<svg id="a"></svg>' },
+    );
+    for (let source of [
+      `<template><svg id="d"></svg></template>`,
+      `export default <template><svg id="d"></svg></template>;`,
+    ]) {
+      assert.deepEqual(
+        (await parseModuleIR('https://realm/default.gts', source)).icons,
+        { default: '<svg id="d"></svg>' },
+        source,
+      );
+    }
+  },
+
+  'lifts only a template that is one svg of static markup': async (assert) => {
+    let lift = async (template: string, before = '') =>
+      (
+        await parseModuleIR(
+          'https://realm/icon.gts',
+          `${before}\nexport const Icon = <template>${template}</template>;\n`,
+        )
+      ).icons.Icon;
+    for (let [template, markup] of [
+      // `...attributes` goes from wherever it is, and nothing it separates
+      // runs together.
+      [
+        '<svg ...attributes width="1" height="1"></svg>',
+        '<svg width="1" height="1"></svg>',
+      ],
+      [
+        '<svg width="1"\n  ...attributes\n  height="1"></svg>',
+        '<svg width="1"\n  height="1"></svg>',
+      ],
+      ['<svg ...attributes/>', '<svg/>'],
+      [
+        '<svg><g ...attributes><path d="M0 0" /></g></svg>',
+        '<svg><g><path d="M0 0" /></g></svg>',
+      ],
+      // Template comments don't render, and what is around the svg isn't it.
+      [
+        '{{! a }}\n<!-- b --><svg {{! c }} width="1">{{!-- {{d}} --}}<g/></svg>\n',
+        '<svg  width="1"><g/></svg>',
+      ],
+      // Entities, HTML comments and characters outside the BMP are kept.
+      [
+        '<svg><title>a &amp; 😀</title><!-- e --><g/></svg>',
+        '<svg><title>a &amp; 😀</title><!-- e --><g/></svg>',
+      ],
+      ['<svg\r\n  ...attributes\r\n>\r\n<g/></svg>', '<svg\n>\n<g/></svg>'],
+      [
+        '<svg><linearGradient id="g"/></svg>',
+        '<svg><linearGradient id="g"/></svg>',
+      ],
+    ]) {
+      assert.strictEqual(await lift(template), markup, template);
+    }
+    for (let template of [
+      '<svg><path d={{@path}} /></svg>',
+      '<svg class="a {{@b}}"></svg>',
+      '<svg {{on "click" @go}}></svg>',
+      '<svg>{{yield}}</svg>',
+      '<svg>{{#if @on}}<g/>{{/if}}</svg>',
+      '<svg><text>\\{{raw}}</text></svg>',
+      '<svg><Shape /></svg>',
+      '<svg><@shape /></svg>',
+      '<svg><this.shape /></svg>',
+      '<svg><foreignObject><div /></foreignObject></svg>',
+      '<svg><foreignobject><div />a</foreignobject></svg>',
+      '<svg><title><b />a</title></svg>',
+      '<svg><desc><g />a</desc></svg>',
+      '<svg><style>g { fill: red; }</style><g /></svg>',
+      '<svg><span /><path d="M0 0" /></svg>',
+      '<svg><lineargradient id="g" /></svg>',
+      '<svg></svg><svg></svg>',
+      '<svg></svg><style scoped>svg { color: red; }</style>',
+      'label <svg></svg>',
+      '<span><svg></svg></span>',
+      '<svg><g></svg>',
+      '<svg><path @foo="x"/></svg>',
+      '<svg @foo/>',
+      '<svg><g as |x|><path/></g></svg>',
+      '<svg><path ...attributes="x"/></svg>',
+      '<svg><path ...attributes = "x"/></svg>',
+      '<img src="icon.png" />',
+    ]) {
+      assert.strictEqual(await lift(template), undefined, template);
+    }
+    assert.strictEqual(
+      await lift('<svg><path d="M0 0"/></svg>', `import path from './path';`),
+      undefined,
+      'an element the module binds the name of is a component',
+    );
   },
 
   'passes over TypeScript declarations that have no value': async (assert) => {
@@ -1255,6 +1903,82 @@ export class Order extends CardDef {
       // name one.
       unread('with-not-literal', at(source, '{ total }', '@field h')),
     ]);
+  },
+
+  'marks an alias of bxl as bxl-string-form, called or used as a tag': async (
+    assert,
+  ) => {
+    let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import { expr, expression as e } from '@cardstack/bxl';
+import NumberField from '@cardstack/base/number';
+
+export class Line extends CardDef {
+  @field a = contains(NumberField, { computeVia: e('Price * 2') });
+  @field b = contains(NumberField, { computeVia: e\`Price * 3\` });
+  @field c = contains(NumberField, { computeVia: expr\`Price * 4\` });
+}
+`;
+    let ir = await parseModuleIR('https://realm/line.gts', source);
+    assert.deepEqual(
+      ir.classes[0].fields.map((f) => f.options.computeVia),
+      ["e('Price * 2')", 'e`Price * 3`', 'expr`Price * 4`'].map((formula) =>
+        unread('bxl-string-form', at(source, formula)),
+      ),
+    );
+  },
+
+  "reads the module's own exported helpers declared above a formula": async (
+    assert,
+  ) => {
+    let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import { bxl, fx, jq } from '@cardstack/bxl';
+import NumberField from '@cardstack/base/number';
+
+export const twice = fx\`def twice(x): x * 2;\`;
+const half = jq\`def half($x): $x / 2;\`;
+const hidden = fx\`def hidden(x): x;\`;
+export const notHelper = fx\`1 + 1\`;
+export const plain = (x) => x;
+export class Shape extends CardDef {}
+
+export class Order extends CardDef {
+  @field a = contains(NumberField, { computeVia: bxl.with({ twice, half })\`twice(half(Total))\` });
+  @field b = contains(NumberField, { computeVia: bxl.with({ hidden })\`hidden(1)\` });
+  @field c = contains(NumberField, { computeVia: bxl.with({ below })\`below(1)\` });
+  @field d = contains(NumberField, { computeVia: bxl.with({ notHelper })\`notHelper\` });
+  @field e = contains(NumberField, { computeVia: bxl.with({ plain })\`plain(1)\` });
+  @field f = contains(NumberField, { computeVia: bxl.with({ Shape })\`Shape(1)\` });
+}
+export const below = fx\`def below(x): x;\`;
+export { half };
+`;
+    let ir = await parseModuleIR('https://realm/order.gts', source);
+    let order = ir.classes.find(({ local }) => local === 'Order')!;
+    assert.deepEqual(
+      order.fields.map((f) => f.options.computeVia),
+      [
+        {
+          mode: 'tag',
+          source: 'twice(half(Total))',
+          with: {
+            twice: { kind: 'local', name: 'twice' },
+            half: { kind: 'local', name: 'half' },
+          },
+          span: at(source, 'bxl.with({ twice, half })`twice(half(Total))`'),
+        },
+        // Not exported, so the IR doesn't record it.
+        unread('with-not-literal', at(source, '{ hidden }')),
+        // Not initialized yet when the browser runs the class.
+        unread('with-not-literal', at(source, '{ below }')),
+        unread('with-not-literal', at(source, '{ notHelper }')),
+        unread('with-not-literal', at(source, '{ plain }')),
+        unread('with-not-literal', at(source, '{ Shape }')),
+      ],
+    );
+    assert.deepEqual(
+      ir.helpers.map(({ exported }) => exported),
+      ['twice', 'half', 'below'],
+    );
   },
 
   'reads exported fx and jq literals holding a def as helpers': async (
@@ -1729,6 +2453,18 @@ export class Doc extends CardDef {
     }
   },
 
+  'marks a member only by its decorator, not by a call spelled like a field call':
+    async (assert) => {
+      let source = `import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+import { contains } from './array-utils';
+export class Picker extends Component { @tracked has = contains([1], 1); }
+`;
+      let ir = await parseModuleIR('https://realm/picker.gts', source);
+      assert.deepEqual(ir.unread, []);
+      assert.strictEqual(ir.classes[0].unreadMembers, undefined);
+    },
+
   'reads a local extends only when it names a class in the module': async (
     assert,
   ) => {
@@ -1779,13 +2515,7 @@ export class FromInline extends Inline {}
           },
         ],
         ['FromEnum', local('Tone')],
-        [
-          'Inline',
-          unread(
-            'class-factory',
-            at(source, 'class extends CardDef {}', 'const Inline'),
-          ),
-        ],
+        ['Inline', CARD_DEF],
         ['FromInline', local('Inline')],
       ],
     );

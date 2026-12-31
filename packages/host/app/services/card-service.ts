@@ -29,7 +29,9 @@ import {
 } from '@cardstack/runtime-common/write-size-validation';
 
 import LimitedSet from '../lib/limited-set';
-import { unavailableReadRetryDelayMs } from '../lib/retry-after';
+import { unavailableRetryDelayMs } from '../lib/retry-after';
+
+import { SourceChangedError } from './open-file-saves';
 
 import type EnvironmentService from './environment-service';
 import type LoaderService from './loader-service';
@@ -64,6 +66,9 @@ export type SaveType =
 export interface SaveSourceOptions {
   resetLoader?: boolean;
   clientRequestId?: string;
+  // The version the file must still hold. The realm refuses the save when it
+  // holds another, and `saveSource` throws a `SourceChangedError`.
+  ifMatch?: string;
 }
 
 type CardServiceRequestInit = RequestInit & { clientRequestId?: string };
@@ -105,8 +110,11 @@ export default class CardService extends Service {
   async getAPI(): Promise<typeof CardAPI> {
     let loader = this.loaderService.loader;
     if (!this.loaderToCardAPILoadingCache.has(loader)) {
+      // Loaded once per loader, so tracking it would make it a dependency of
+      // whichever card happens to be rendered first.
       let apiPromise = loader.import<typeof CardAPI>(
         '@cardstack/base/card-api',
+        { mode: 'untracked' },
       );
       this.loaderToCardAPILoadingCache.set(loader, apiPromise);
       return apiPromise;
@@ -119,6 +127,7 @@ export default class CardService extends Service {
     if (!this.loaderToSearchableLoadingCache.has(loader)) {
       let searchablePromise = loader.import<typeof Searchable>(
         '@cardstack/base/searchable',
+        { mode: 'untracked' },
       );
       this.loaderToSearchableLoadingCache.set(loader, searchablePromise);
       return searchablePromise;
@@ -328,7 +337,7 @@ export default class CardService extends Service {
 
   // Sends a read. A GET the realm turns away for now — a 503 that says when to
   // come back — is sent again after the interval it names, within the bounds
-  // `unavailableReadRetryDelayMs` sets. The realm answers a card read that way
+  // `unavailableRetryDelayMs` sets. The realm answers a card read that way
   // while the card's type definition is still being rendered, and the render
   // keeps going, so the retry usually finds the definition ready.
   //
@@ -349,7 +358,7 @@ export default class CardService extends Service {
       if (!isGet || inRender || response.status !== 503) {
         return response;
       }
-      let delayMs = unavailableReadRetryDelayMs(
+      let delayMs = unavailableRetryDelayMs(
         response.headers.get('Retry-After'),
         retriesSent,
         Date.now() - firstSentAt,
@@ -357,6 +366,8 @@ export default class CardService extends Service {
       if (delayMs === undefined) {
         return response;
       }
+      // The request limiter holds a slot until a response's body ends.
+      await response.body?.cancel();
       await timeout(delayMs);
     }
   }
@@ -370,7 +381,7 @@ export default class CardService extends Service {
     url: string | URL,
     init: RequestInit,
   ): Promise<Response> {
-    let response = await this.network.authedFetch(url, init);
+    let response = await this.writeWithRetries(url, init);
     if (response.status !== 409) {
       return response;
     }
@@ -385,7 +396,60 @@ export default class CardService extends Service {
     }
     let headers = new Headers(init.headers);
     headers.set(POLICY_AUDIT_CONFIRMATION_HEADER, audit.confirmation);
-    return await this.network.authedFetch(url, { ...init, headers });
+    return await this.writeWithRetries(url, { ...init, headers });
+  }
+
+  // Sends a write, and sends it again when the realm turns it away for now —
+  // a 503 that says when to come back, such as a save that met a long module
+  // pass — within the bounds `unavailableRetryDelayMs` sets. Without it an
+  // autosave that meets such a pass would report a failed save the realm
+  // asked to be retried.
+  //
+  // The realm answers a write this way when it wrote nothing, except an
+  // atomic batch whose modules landed before its cards were refused, which
+  // says so in its error's `meta.modulesWritten`. That one is answered as it
+  // is: sending it again could overwrite a module someone changed meanwhile.
+  //
+  // Only a body that can be sent twice is: a stream is read by the first send.
+  // A render tab does not wait, for the reason a read does not (see
+  // `#readWithRetries`).
+  //
+  // The window the retries must start in counts only the time spent waiting
+  // between sends, not the time the realm held each one: it holds a write for
+  // up to its staging wait limit before turning it away, which would use up
+  // the window before the first retry.
+  async writeWithRetries(
+    url: string | URL,
+    init: RequestInit,
+  ): Promise<Response> {
+    let resendable = init.body == null || typeof init.body === 'string';
+    let inRender =
+      (globalThis as unknown as { __boxelRenderContext?: boolean })
+        .__boxelRenderContext === true;
+    let waitedMs = 0;
+    for (let retriesSent = 0; ; retriesSent++) {
+      let response = await this.network.authedFetch(url, init);
+      if (
+        !resendable ||
+        inRender ||
+        response.status !== 503 ||
+        (await wrotePartOfIt(response))
+      ) {
+        return response;
+      }
+      let delayMs = unavailableRetryDelayMs(
+        response.headers.get('Retry-After'),
+        retriesSent,
+        waitedMs,
+      );
+      if (delayMs === undefined) {
+        return response;
+      }
+      // The request limiter holds a slot until a response's body ends.
+      await response.body?.cancel();
+      await timeout(delayMs);
+      waitedMs += delayMs;
+    }
   }
 
   // Identifiers stay in the form the caller holds them in until a request is
@@ -417,10 +481,16 @@ export default class CardService extends Service {
         headers: {
           Accept: 'application/vnd.card+source',
           'X-Boxel-Client-Request-Id': clientRequestId,
+          ...(options?.ifMatch ? { 'If-Match': options.ifMatch } : {}),
         },
         body: content,
       });
 
+      if (response.status === 412) {
+        throw new SourceChangedError(
+          this.network.virtualNetwork.unresolveURL(url.href),
+        );
+      }
       if (!response.ok) {
         let errorMessage = `Could not write file ${url}, status ${
           response.status
@@ -442,11 +512,14 @@ export default class CardService extends Service {
 
       return response;
     } catch (e: any) {
+      if (e instanceof SourceChangedError) {
+        throw e;
+      }
       let error = formattedError(undefined, e)?.errors?.[0];
       if (error) {
         throw error;
       }
-      throw new Error(e);
+      throw new Error(e, { cause: e });
     }
   }
 
@@ -636,6 +709,23 @@ export default class CardService extends Service {
       this.sizeLimitError.set(url, e);
       throw e;
     }
+  }
+}
+
+// Whether a refused write says part of it was written (`meta.modulesWritten`
+// on one of its errors), read from a copy so the caller can still read the
+// response. A body that is not a JSON:API errors document says nothing.
+async function wrotePartOfIt(response: Response): Promise<boolean> {
+  try {
+    let doc = (await response.clone().json()) as {
+      errors?: { meta?: { modulesWritten?: unknown } }[];
+    };
+    return (
+      Array.isArray(doc?.errors) &&
+      doc.errors.some((error) => error?.meta?.modulesWritten === true)
+    );
+  } catch {
+    return false;
   }
 }
 

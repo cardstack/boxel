@@ -49,6 +49,7 @@ const NewPasswordFields: TemplateOnlyComponent<Signature> = <template>
       placeholder={{@passwordPlaceholder}}
       @invalid={{if @password.passwordError true false}}
       @errorMessage={{@password.passwordError}}
+      @announceErrors={{true}}
       @onInput={{@password.setPassword}}
       {{on 'blur' @password.checkPassword}}
       {{focusWhen (if @autofocus true false)}}
@@ -82,6 +83,7 @@ const NewPasswordFields: TemplateOnlyComponent<Signature> = <template>
       placeholder={{@confirmPlaceholder}}
       @invalid={{if @password.confirmError true false}}
       @errorMessage={{@password.confirmError}}
+      @announceErrors={{true}}
       @onInput={{@password.setConfirm}}
       {{on 'blur' @password.checkConfirm}}
     />

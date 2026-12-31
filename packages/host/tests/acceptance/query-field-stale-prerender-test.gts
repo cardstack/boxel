@@ -9,6 +9,7 @@ import {
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -73,9 +74,9 @@ module(
           },
         });
         @field leafCount = contains(NumberField, {
-          computeVia: function (this: Parent) {
-            return (this.myLeaves ?? []).length;
-          },
+          computeVia: bxl(
+            jq`js_length(if .myLeaves == null then [] else .myLeaves end)`,
+          ),
         });
         static fitted = class Fitted extends Component<typeof Parent> {
           <template>

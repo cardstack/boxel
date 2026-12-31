@@ -15,13 +15,14 @@ import {
   linksTo,
 } from './card-api';
 import ColorField from './color';
+import ValueSwatch from './components/value-swatch';
 import {
   BasicFitted,
   CopyButton,
   Swatch,
-  FieldContainer,
   GridContainer,
 } from '@cardstack/boxel-ui/components';
+import { Field } from '@cardstack/pretui/components/field';
 import type { CssVariableEntry } from '@cardstack/boxel-ui/helpers';
 import {
   buildCssGroups,
@@ -588,10 +589,6 @@ class BrandGuideIsolated extends Component<typeof BrandGuide> {
         gap: var(--boxel-sp-xl) var(--boxel-sp);
         align-items: end;
         text-wrap: pretty;
-      }
-      .brand-palette :deep(.boxel-swatch-value),
-      .functional-palette :deep(.boxel-swatch-value) {
-        font-size: var(--boxel-font-size-xs);
       }
       .brand-palette + h3,
       .color-system-title {
@@ -1175,22 +1172,15 @@ export class CompoundColorField extends FieldDef {
   static embedded = class Embedded extends Component<typeof this> {
     <template>
       {{#if @model.value}}
-        <Swatch
+        <ValueSwatch
           class='compound-color-swatch'
           @label={{formatSwatchName @model.name}}
-          @color={{@model.value}}
+          @value={{@model.value}}
         />
       {{/if}}
       <style scoped>
         .compound-color-swatch {
           display: flex;
-        }
-        :deep(.boxel-swatch-name) {
-          font-weight: 600;
-          text-transform: capitalize;
-        }
-        :deep(.boxel-swatch-value) {
-          text-transform: lowercase;
         }
       </style>
     </template>
@@ -1199,18 +1189,21 @@ export class CompoundColorField extends FieldDef {
   static edit = class Edit extends Component<typeof this> {
     <template>
       <div class='compound-color-edit'>
-        <FieldContainer @label='Name' @vertical={{true}}>
-          <@fields.name />
-        </FieldContainer>
-        <FieldContainer @label='Color' @vertical={{true}}>
-          <@fields.value />
-        </FieldContainer>
+        <Field @label='Name' @labelTag='span' @reserveMessage={{false}}>
+          <div class='part'><@fields.name /></div>
+        </Field>
+        <Field @label='Color' @labelTag='span' @reserveMessage={{false}}>
+          <div class='part'><@fields.value /></div>
+        </Field>
       </div>
       <style scoped>
         .compound-color-edit {
           display: grid;
           grid-template-columns: 1fr 1fr;
           gap: var(--boxel-sp-sm);
+        }
+        .part {
+          justify-self: stretch;
         }
       </style>
     </template>
@@ -1227,25 +1220,31 @@ export class CustomCssVariable extends FieldDef {
   static edit = class Edit extends Component<typeof this> {
     <template>
       <div class='custom-css-variable-edit'>
-        <FieldContainer @label='Variable Name' @vertical={{true}}>
-          <@fields.name />
-        </FieldContainer>
-        <FieldContainer
+        <Field
+          @label='Variable Name'
+          @labelTag='span'
+          @reserveMessage={{false}}
+        >
+          <div class='part'><@fields.name /></div>
+        </Field>
+        <Field
           class='custom-css-variable-light-value'
           @label='Value'
-          @vertical={{true}}
+          @labelTag='span'
+          @reserveMessage={{false}}
           data-test-custom-css-variable-value='light'
         >
-          <@fields.value />
-        </FieldContainer>
-        <FieldContainer
+          <div class='part'><@fields.value /></div>
+        </Field>
+        <Field
           class='custom-css-variable-dark-value'
           @label='Dark Value (optional)'
-          @vertical={{true}}
+          @labelTag='span'
+          @reserveMessage={{false}}
           data-test-custom-css-variable-value='dark'
         >
-          <@fields.darkValue />
-        </FieldContainer>
+          <div class='part'><@fields.darkValue /></div>
+        </Field>
       </div>
       <style scoped>
         .custom-css-variable-edit {
@@ -1254,6 +1253,9 @@ export class CustomCssVariable extends FieldDef {
           grid-auto-flow: column;
           grid-auto-columns: 1fr;
           gap: var(--boxel-sp-sm);
+        }
+        .part {
+          justify-self: stretch;
         }
       </style>
     </template>
@@ -1338,18 +1340,25 @@ export class CompoundImageField extends FieldDef {
   static edit = class Edit extends Component<typeof CompoundImageField> {
     <template>
       <div class='brand-image-attachment-edit'>
-        <FieldContainer @label='Variable Name' @vertical={{true}}>
-          <@fields.name />
-        </FieldContainer>
-        <FieldContainer @label='Image' @vertical={{true}}>
-          <@fields.image />
-        </FieldContainer>
+        <Field
+          @label='Variable Name'
+          @labelTag='span'
+          @reserveMessage={{false}}
+        >
+          <div class='part'><@fields.name /></div>
+        </Field>
+        <Field @label='Image' @labelTag='span' @reserveMessage={{false}}>
+          <div class='part'><@fields.image /></div>
+        </Field>
       </div>
       <style scoped>
         .brand-image-attachment-edit {
           display: grid;
           grid-template-columns: 1fr 1fr;
           gap: var(--boxel-sp-sm);
+        }
+        .part {
+          justify-self: stretch;
         }
       </style>
     </template>

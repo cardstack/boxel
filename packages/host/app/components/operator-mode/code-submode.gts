@@ -41,6 +41,7 @@ import {
   RealmPaths,
   ri,
   type RealmIdentifier,
+  type RealmResourceIdentifier,
   PermissionsContextName,
   GetCardContextName,
   type ResolvedCodeRef,
@@ -68,6 +69,10 @@ import type FileUploadService from '@cardstack/host/services/file-upload';
 import type HostRouteLinksService from '@cardstack/host/services/host-route-links';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type NetworkService from '@cardstack/host/services/network';
+import type {
+  FileVersion,
+  default as OpenFileSavesService,
+} from '@cardstack/host/services/open-file-saves';
 import type { FileView } from '@cardstack/host/services/operator-mode-state-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type PlaygroundPanelService from '@cardstack/host/services/playground-panel-service';
@@ -113,7 +118,11 @@ import type { SpecType } from '@cardstack/base/spec';
 
 interface Signature {
   Args: {
-    saveSourceOnClose: (url: URL, content: string) => void;
+    saveSourceOnClose: (
+      id: RealmResourceIdentifier,
+      content: string,
+      version: FileVersion,
+    ) => void;
   };
 }
 
@@ -188,6 +197,7 @@ export default class CodeSubmode extends Component<Signature> {
   declare private hostRouteLinks: HostRouteLinksService;
   @service declare private loaderService: LoaderService;
   @service declare private network: NetworkService;
+  @service declare private openFileSaves: OpenFileSavesService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private playgroundPanelService: PlaygroundPanelService;
   @service declare private recentFilesService: RecentFilesService;
@@ -414,7 +424,7 @@ export default class CodeSubmode extends Component<Signature> {
     if (this.codePath) {
       let codePath = this.codePath;
       this.recentFilesService.updateCursorPositionByURL(
-        codePath.endsWith('gts') ? codePath : `${codePath}.gts`,
+        hasExecutableExtension(codePath) ? codePath : `${codePath}.gts`,
         undefined,
       );
     }
@@ -433,6 +443,27 @@ export default class CodeSubmode extends Component<Signature> {
       onLocalSelection: this.updateCursorByName,
     });
     this.specPanelService.setSelection(null);
+  }
+
+  // Edits the realm refused to save over a newer version of the open file.
+  private get hasRefusedEdits() {
+    let { codePath } = this.operatorModeStateService.state;
+    return Boolean(
+      codePath && this.openFileSaves.refusedText(codePath) !== undefined,
+    );
+  }
+
+  private get editorErrorMessage() {
+    if (this.hasRefusedEdits) {
+      return this.isSaving ? undefined : 'Not saved';
+    }
+    return this.writeError;
+  }
+
+  // The schema editor changes the loaded source, not the editor's text, so it
+  // waits until refused edits are settled.
+  private get isSchemaReadOnly() {
+    return this.isReadOnly || this.hasRefusedEdits;
   }
 
   private get isSaving() {
@@ -1178,7 +1209,7 @@ export default class CodeSubmode extends Component<Signature> {
                     <CodeSubmodeEditorIndicator
                       @isSaving={{this.isSaving}}
                       @isReadOnly={{this.isReadOnly}}
-                      @errorMessage={{this.writeError}}
+                      @errorMessage={{this.editorErrorMessage}}
                     />
                   {{else if this.isLoading}}
                     <LoadingIndicator
@@ -1204,7 +1235,7 @@ export default class CodeSubmode extends Component<Signature> {
                       @isCard={{this.isCard}}
                       @isIncompatibleFile={{this.isIncompatibleFile}}
                       @isModule={{this.isModule}}
-                      @isReadOnly={{this.isReadOnly}}
+                      @isReadOnly={{this.isSchemaReadOnly}}
                       @moduleAnalysis={{this.moduleAnalysis}}
                       @previewFormat={{this.cardPreviewFormat}}
                       @readyFile={{this.readyFile}}

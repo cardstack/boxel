@@ -32,6 +32,7 @@ import {
   setupTestDatabaseTemplate,
   waitUntil,
 } from '../helpers/index.ts';
+import { testRowParity } from '../helpers/row-parity.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import {
   setHostRouteTelemetrySink,
@@ -344,6 +345,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     'Realm Server Endpoints (not specific to one realm)',
     function (hooks) {
       let request: SuperTest<Test>;
+      let testRealm: Realm;
       let dbAdapter: DBAdapter;
 
       function onRealmSetup(args: {
@@ -352,6 +354,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         dbAdapter: DBAdapter;
       }) {
         request = args.request;
+        testRealm = args.testRealm;
         dbAdapter = args.dbAdapter;
       }
 
@@ -392,14 +395,13 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
                             CardDef,
                           } from '@cardstack/base/card-api';
                           import StringField from '@cardstack/base/string';
+                          import { bxl, jq } from '@cardstack/bxl';
 
                           export class Person extends CardDef {
                             static displayName = 'Person';
                             @field firstName = contains(StringField);
                             @field cardTitle = contains(StringField, {
-                              computeVia: function (this: Person) {
-                                return this.firstName;
-                              },
+                              computeVia: bxl(jq\`.firstName\`),
                             });
                             static isolated = class Isolated extends Component<typeof this> {
                               <template>
@@ -699,6 +701,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         },
         onRealmSetup,
       });
+
+      testRowParity(() => ({
+        realm: testRealm,
+        dbAdapter: dbAdapter as PgAdapter,
+      }));
 
       test('startup indexing uses system initiated queue priority', async function (assert) {
         let [job] = (await dbAdapter.execute(
@@ -2169,9 +2176,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
                   hostRoutingRules: [
                     { path: '/' },
                     { path: '/pricing' },
-                    // Redirect rules: a realm-relative target using
-                    // the default status code, and an external
-                    // target with an explicit permanent code.
+                    // Redirect rules: a realm-relative target, and an
+                    // external target written with 301, which answers
+                    // 302 like every redirect.
                     { path: '/tos', redirectTo: '/terms' },
                     {
                       path: '/external',
@@ -2322,11 +2329,38 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Host', publishedRealmHost)
           .set('Accept', 'text/html');
 
-        assert.strictEqual(response.status, 301);
+        assert.strictEqual(response.status, 302);
         assert.strictEqual(
           response.headers['location'],
           'https://example.com/landing?utm_source=newsletter',
           'only the foreign param rides along',
+        );
+      });
+
+      test('a redirect rule keeps a simulated host mode on a target of its own origin, and only there', async function (assert) {
+        let hostModeOrigin = encodeURIComponent('https://site.example');
+        let local = await request
+          .get(`${publishedRealmPath}tos?hostModeOrigin=${hostModeOrigin}`)
+          .set('Host', publishedRealmHost)
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(local.status, 302);
+        assert.strictEqual(
+          local.headers['location'],
+          `http://${publishedRealmHost}${publishedRealmPath}terms?hostModeOrigin=${hostModeOrigin}`,
+          'the target on the same origin still simulates host mode',
+        );
+
+        let external = await request
+          .get(`${publishedRealmPath}external?hostModeOrigin=${hostModeOrigin}`)
+          .set('Host', publishedRealmHost)
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(external.status, 302);
+        assert.strictEqual(
+          external.headers['location'],
+          'https://example.com/landing',
+          'a third-party target is not handed the param',
         );
       });
 
@@ -2344,7 +2378,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
-      test('a redirect rule may target an external URL with an explicit status code', async function (assert) {
+      test('a redirect rule written with 301 targets an external URL with a 302', async function (assert) {
         let response = await request
           .get(`${publishedRealmPath}external`)
           .set('Host', publishedRealmHost)
@@ -2352,8 +2386,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
         assert.strictEqual(
           response.status,
-          301,
-          'the authored status code is used',
+          302,
+          'a browser keeps a 301, so the rule answers 302',
         );
         assert.strictEqual(
           response.headers['location'],

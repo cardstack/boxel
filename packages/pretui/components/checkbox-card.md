@@ -25,7 +25,7 @@ Many-of-N where every option is a card. The card is the label and the whole hit 
 
 **One option is disabled through `disabled` on the option; the group through `@disabled`.** Either disables the real checkbox and stamps `data-disabled` on the card.
 
-**Selection is a hairline, not a border.** Each chosen card wears a 1px ring in `--primary` and a soft 4px halo of the same hue at 12%. The corner mark is the same 15px rounded square **Checkbox** draws, with the same clip-path tick, so a card group and a plain checkbox read as one family.
+**Selection is a hairline, not a border.** Each chosen card wears a 1px ring in `--primary` and a soft 4px halo of the same hue at 12%. The corner mark is a 15px rounded square with a clip-path tick, like **Checkbox**'s, so a card group and a plain checkbox read as one family.
 
 **State attributes are strings both ways.** `data-selected='true' | 'false'` and `data-disabled='true' | 'false'` on every card; `data-orientation` and `data-columns` on the root.
 

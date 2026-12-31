@@ -21,11 +21,12 @@ import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 
-import { BoxelDropdown, Menu, RealmIcon } from '@cardstack/boxel-ui/components';
 import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 import { Star, StarFilled } from '@cardstack/boxel-ui/icons';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlDisplayText } from '@cardstack/host/lib/realm-utils';
@@ -117,6 +118,7 @@ export default class Workspace extends Component<Signature> {
         class={{cn
           'workspace'
           (concat 'is-' @variant)
+          is-legacy=this.workspace.isLegacyPublished
           is-open=this.isHostDropdownOpen
           is-selected=this.showSelectionRing
         }}
@@ -367,80 +369,85 @@ export default class Workspace extends Component<Signature> {
           </ItemContainer>
         {{/if}}
 
-        <div
-          class={{cn 'favorite-btn' is-favorited=this.workspace.isFavorited}}
-        >
-          {{! The star's fill already shows the state, so it takes no
+        {{#unless this.workspace.isLegacyPublished}}
+          <div
+            class={{cn 'favorite-btn' is-favorited=this.workspace.isFavorited}}
+          >
+            {{! The star's fill already shows the state, so it takes no
               pressed tint, which would show as a gray square on the chip.
               Its tip opens into the workspace, away from the edge the star
               sits on: right from a tile's top-left corner, left from a row's
               right end. Centered, or opened the other way, it would run
               past the workspace. }}
-          <IconButton
-            @label='Favorite'
-            @appearance='plain'
-            @pressed={{this.workspace.isFavorited}}
-            @pressedTint={{false}}
-            @tooltip={{if
-              this.workspace.isFavorited
-              'Remove from Favorites'
-              'Add to Favorites'
-            }}
-            @tooltipSide={{if (eq @variant 'row') 'left' 'right'}}
-            {{on 'click' this.workspace.toggleFavorite}}
-            data-test-workspace-favorite-btn={{@realmIdentifier}}
-          >
-            {{#if this.workspace.isFavorited}}
-              <StarFilled class='control-icon' width='16' height='16' />
-            {{else}}
-              <Star class='control-icon' width='16' height='16' />
-            {{/if}}
-          </IconButton>
-        </div>
-        {{! The options menu uses BoxelDropdown: Pret UI's Menu takes items
-            alone, with no room for the dates under them. }}
+            <IconButton
+              @label='Favorite'
+              @appearance='plain'
+              @pressed={{this.workspace.isFavorited}}
+              @pressedTint={{false}}
+              @tooltip={{if
+                this.workspace.isFavorited
+                'Remove from Favorites'
+                'Add to Favorites'
+              }}
+              @tooltipSide={{if (eq @variant 'row') 'left' 'right'}}
+              {{on 'click' this.workspace.toggleFavorite}}
+              data-test-workspace-favorite-btn={{@realmIdentifier}}
+            >
+              {{#if this.workspace.isFavorited}}
+                <StarFilled class='control-icon' width='16' height='16' />
+              {{else}}
+                <Star class='control-icon' width='16' height='16' />
+              {{/if}}
+            </IconButton>
+          </div>
+        {{/unless}}
         <div class='menu-btn'>
-          <BoxelDropdown @contentClass='workspace-menu-dropdown'>
-            <:trigger as |bindings|>
+          <PretMenu
+            @items={{this.workspace.menuItems}}
+            @align='end'
+            @label='Options'
+          >
+            <:trigger as |_open toggle|>
               <IconButton
                 @label='Options'
                 @appearance='plain'
-                {{bindings}}
+                {{on 'click' toggle}}
                 {{this.workspace.captureMenuTrigger}}
                 data-test-workspace-menu-trigger={{@realmIdentifier}}
               >
                 <DotsHorizontal class='control-icon' width='16' height='16' />
               </IconButton>
             </:trigger>
-            <:content as |dd|>
-              <Menu
-                @items={{this.workspace.menuItems}}
-                @closeMenu={{dd.close}}
-              />
+            <:footer>
+              {{#if this.automationNoticeCount}}
+                <Chip
+                  @tone='attention'
+                  @appearance='soft'
+                  class='menu-notice'
+                  data-test-workspace-menu-automation-notices={{this.automationNoticeCount}}
+                >
+                  {{this.automationNoticeCount}}
+                  {{this.automationNoticeLabel}}
+                  in Realm Settings
+                </Chip>
+              {{/if}}
               {{#if
                 (or this.workspace.updatedAtLabel this.workspace.createdAtLabel)
               }}
-                <div
+                <span
                   class='menu-footer'
                   data-test-workspace-menu-footer={{@realmIdentifier}}
                 >
                   {{#if this.workspace.updatedAtLabel}}
-                    <span
-                      class='menu-footer-value'
-                    >{{this.workspace.updatedAtLabel}}</span>
+                    <span>{{this.workspace.updatedAtLabel}}</span>
                   {{/if}}
                   {{#if this.workspace.createdAtLabel}}
-                    <span class='menu-footer-row'>
-                      <span class='menu-footer-label'>Created</span>
-                      <span
-                        class='menu-footer-value'
-                      >{{this.workspace.createdAtLabel}}</span>
-                    </span>
+                    <span>Created {{this.workspace.createdAtLabel}}</span>
                   {{/if}}
-                </div>
+                </span>
               {{/if}}
-            </:content>
-          </BoxelDropdown>
+            </:footer>
+          </PretMenu>
         </div>
 
         {{#unless (eq @variant 'desk')}}
@@ -506,21 +513,36 @@ export default class Workspace extends Component<Signature> {
               >{{this.workspace.name}}</span>
             {{/if}}
             {{! Hidden, as the button reads the chip and the time in its
-                description. }}
-            <Chip
-              @hue={{this.visibilityHue}}
-              class='visibility-chip'
-              aria-hidden='true'
-              data-test-workspace-visibility
-            >
-              <span
-                data-test-workspace-visibility-word
-              >{{this.workspace.visibility}}</span>
-              <span
-                id={{this.visibilityDescriptionId}}
-                class='boxel-sr-only'
-              >{{this.workspace.visibilityLabel}}</span>
-            </Chip>
+                description. A published copy is always public, so its tag
+                stands in for who can see it. }}
+            {{#if this.workspace.isLegacyPublished}}
+              <Chip
+                @hue='var(--boxel-lime)'
+                class='legacy-chip'
+                aria-hidden='true'
+                data-test-workspace-legacy-published
+              >
+                <span
+                  id={{this.visibilityDescriptionId}}
+                  class='legacy-chip-label'
+                >Legacy published workspace</span>
+              </Chip>
+            {{else}}
+              <Chip
+                @hue={{this.visibilityHue}}
+                class='visibility-chip'
+                aria-hidden='true'
+                data-test-workspace-visibility
+              >
+                <span
+                  data-test-workspace-visibility-word
+                >{{this.workspace.visibility}}</span>
+                <span
+                  id={{this.visibilityDescriptionId}}
+                  class='boxel-sr-only'
+                >{{this.workspace.visibilityLabel}}</span>
+              </Chip>
+            {{/if}}
             {{#if this.showsUpdatedTime}}
               <span
                 class='updated'
@@ -537,8 +559,9 @@ export default class Workspace extends Component<Signature> {
           </div>
         {{/unless}}
       </div>
-      {{! Sent out of the workspace so a size container around it can't trap
-          these fixed-position modals. }}
+      {{! Sent out of the workspace list: an open modal dialog whose
+          ancestor moves leaves the top layer, and the list re-sorts
+          whenever a workspace in it updates. }}
       {{#if this.workspace.showDeleteModal}}
         <ToElsewhere
           @named='modal-elsewhere'
@@ -714,6 +737,7 @@ export default class Workspace extends Component<Signature> {
         left: var(--_workspace-control-inset);
       }
       .menu-btn {
+        --pretui-menu-icon-color: var(--popover-foreground);
         right: var(--_workspace-control-inset);
       }
       .workspace.is-selected :is(.favorite-btn, .menu-btn),
@@ -759,6 +783,14 @@ export default class Workspace extends Component<Signature> {
       .visibility-chip {
         flex: none;
         text-transform: capitalize;
+      }
+      .legacy-chip {
+        max-width: 100%;
+      }
+      .legacy-chip-label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       /* Desk. */
@@ -1229,6 +1261,22 @@ export default class Workspace extends Component<Signature> {
         opacity: 0;
         transition: opacity var(--boxel-transition);
       }
+      /* With no star, the globe sits beside the menu. The tag runs on under
+         the controls, where another row shows its time, so it reads whole in
+         the narrowest row. */
+      .workspace.is-row.is-legacy {
+        --_workspace-controls: 2;
+      }
+      .is-row.is-legacy .host-menu {
+        right: calc(
+          var(--_workspace-control-inset) + var(--_workspace-control-step)
+        );
+      }
+      .is-row .legacy-chip {
+        max-width: calc(
+          100% + var(--_workspace-controls) * var(--_workspace-control-step)
+        );
+      }
       .is-row .host-trigger {
         justify-content: center;
         padding: 0;
@@ -1299,23 +1347,23 @@ export default class Workspace extends Component<Signature> {
         flex-shrink: 0;
       }
 
+      /* A sentence, so it wraps where a chip's one line would run past the
+         menu, such as at a large text size. */
+      .menu-notice {
+        --pretui-chip-height: auto;
+        padding-block: var(--boxel-sp-6xs);
+        white-space: normal;
+      }
+      /* Inside the menu's footer, which draws the rule above it; under the
+         automation notice count when there is one. */
       .menu-footer {
-        position: relative;
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-5xs);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        border-top: 1px solid var(--border);
-      }
-      .menu-footer-row {
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-6xs);
-      }
-      .menu-footer-label,
-      .menu-footer-value {
         color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-2xs);
+      }
+      .menu-footer:not(:first-child) {
+        margin-block-start: var(--boxel-sp-xs);
       }
     </style>
   </template>
@@ -1362,7 +1410,11 @@ export default class Workspace extends Component<Signature> {
   }
 
   private get showsUpdatedTime() {
-    return this.args.variant === 'row' && !!this.workspace.updatedAtLabel;
+    return (
+      this.args.variant === 'row' &&
+      !this.workspace.isLegacyPublished &&
+      !!this.workspace.updatedAtLabel
+    );
   }
 
   // What the workspace's button says after its name. The chip and the row's

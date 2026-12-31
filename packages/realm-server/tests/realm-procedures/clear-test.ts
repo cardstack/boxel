@@ -54,15 +54,21 @@ import {
   type ServeCodec,
 } from '../../realm-procedures/http.ts';
 import { setRequester } from '../../middleware/index.ts';
-import { requesterFromRunToken } from '../../realm-procedures/requester.ts';
+import {
+  anonymousRequester,
+  requesterFromOAuthCaller,
+  requesterFromRunToken,
+} from '../../realm-procedures/requester.ts';
 import { setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
 import { pseudonym } from '../../lib/oauth-provider/events.ts';
 import {
+  MCP_RESOURCE_PATH,
   boxelApiResource,
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../../lib/oauth-provider/resource.ts';
 
 // ============================================================================
 // The realm server's Clear, step by step, with no server mounted: what each
@@ -216,13 +222,163 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
-    test('the server is refused as a programming error', async function (assert) {
+    test('only a route for a service, naming it, or for worker jobs clears the server as a target', async function (assert) {
       await assert.rejects(
         clearFor(session(person('a')), descriptor('read', 'server'), {
           kind: 'server',
         }),
-        /does not clear a server target/,
+        /only a service or a worker job for it/,
+        'a route for users',
       );
+      await assert.rejects(
+        clearFor(
+          { kind: 'service', service: 'monitoring' },
+          descriptor('read', 'caller', {
+            callers: 'service',
+            service: { name: 'monitoring' },
+          }),
+        ),
+        /a service is cleared only for the server/,
+        'a service route about its caller',
+      );
+      await assert.rejects(
+        clearFor(
+          { kind: 'service', service: 'monitoring' },
+          descriptor('read', 'server', { callers: 'service' }),
+          { kind: 'server' },
+        ),
+        /admits a service without naming it/,
+      );
+      await assert.rejects(
+        clearFor(
+          { kind: 'worker' },
+          descriptor('write', 'server', {
+            callers: 'worker',
+            service: { name: 'deploy' },
+          }),
+          { kind: 'server' },
+        ),
+        /names a service, but admits worker/,
+      );
+    });
+
+    test('a route that refuses the connector names its caller or one realm', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read'] });
+      await assert.rejects(
+        clearFor(
+          session(user),
+          descriptor('read', 'realms', { refusesConnector: true }),
+          { kind: 'realms', realms: [target.realm] } as Target,
+        ),
+        /refuses the connector, which is judged only for a caller or realm target/,
+      );
+    });
+
+    test('a call about the server asks for no session of its caller', async function (assert) {
+      for (let option of [
+        { requiresSecureSession: true },
+        { ownSessionOnly: true },
+        { asPerson: true },
+      ] as const) {
+        await assert.rejects(
+          clearFor(
+            { kind: 'service', service: 'deploy' },
+            descriptor('write', 'server', {
+              callers: 'service',
+              service: { name: 'deploy' },
+              ...option,
+            }),
+            { kind: 'server' },
+          ),
+          /whose callers have no session of their own/,
+          Object.keys(option)[0],
+        );
+      }
+    });
+
+    test('an operator route names the scope of the tokens it admits', function (assert) {
+      // @ts-expect-error an operator route must name its scope
+      let unscoped: ServerPosture['service'] = { name: 'operator' };
+      let misspelled: ServerPosture['service'] = {
+        name: 'operator',
+        // @ts-expect-error a scope is one of the operator token's scopes
+        scope: 'system-key',
+      };
+      assert.deepEqual(
+        [unscoped?.name, misspelled?.name],
+        ['operator', 'operator'],
+      );
+    });
+  });
+
+  module('1, for a service: the one the route names', function () {
+    const operator = (scope: string): Requester => ({
+      kind: 'service',
+      service: 'operator',
+      scope,
+      issuedAt: ISSUED_AT,
+    });
+
+    test('the named service is cleared about the server', async function (assert) {
+      let monitor: Requester = { kind: 'service', service: 'monitoring' };
+      let clearance = await cleared_(
+        monitor,
+        descriptor('read', 'server', {
+          callers: 'service',
+          service: { name: 'monitoring' },
+        }),
+        { kind: 'server' },
+      );
+      assert.strictEqual(clearance.requester, monitor);
+      assert.deepEqual(clearance.subject, { kind: 'server' });
+      assert.strictEqual(clearance.level, 'read');
+    });
+
+    test('an operator token is cleared only for the scope the route names', async function (assert) {
+      let d = descriptor('write', 'server', {
+        callers: 'service',
+        service: { name: 'operator', scope: 'system-keys' },
+      });
+      let clearance = await cleared_(operator('system-keys'), d, {
+        kind: 'server',
+      });
+      assert.deepEqual(clearance.subject, { kind: 'server' });
+      let refusal = await refused(operator('data-keys'), d, {
+        kind: 'server',
+      });
+      assert.strictEqual(refusal.kind, 'unauthenticated');
+    });
+
+    test('everyone else is refused, naming nobody', async function (assert) {
+      let d = descriptor('read', 'server', {
+        callers: 'service',
+        service: { name: 'deploy' },
+      });
+      for (let requester of [
+        { kind: 'worker' },
+        { kind: 'service', service: 'monitoring' },
+        operator('system-keys'),
+        session(person('a')),
+        { kind: 'anonymous' },
+        { kind: 'unidentified' },
+      ] as Requester[]) {
+        let refusal = await refused(requester, d, { kind: 'server' });
+        assert.strictEqual(
+          refusal.kind,
+          'unauthenticated',
+          JSON.stringify(requester),
+        );
+        assert.strictEqual(refusal.requester, requester);
+      }
+    });
+
+    test('a route for users refuses a service', async function (assert) {
+      let refusal = await refused(
+        { kind: 'service', service: 'monitoring' },
+        descriptor('read', 'caller'),
+      );
+      assert.strictEqual(refusal.kind, 'unauthenticated');
     });
   });
 
@@ -280,7 +436,135 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('1. a worker job', function () {
+    const WORKER_ROUTE = { callers: 'worker', refuseArchived: true } as const;
+
+    test('is refused by every route that does not name it', async function (assert) {
+      for (let callers of [
+        'user',
+        'user-or-anonymous',
+        'run',
+        'user-or-run',
+      ] as const) {
+        let refusal = await refused(
+          { kind: 'worker' },
+          descriptor('write', 'caller', { callers }),
+        );
+        assert.strictEqual(refusal.kind, 'unauthenticated', callers);
+      }
+    });
+
+    test('a route for worker jobs refuses everyone else, whatever they may do in the realm', async function (assert) {
+      let owner = person('owner');
+      let target = await realm({
+        '*': ['read', 'write'],
+        [owner]: ['read', 'write', 'realm-owner'],
+      });
+      for (let requester of [
+        session(owner),
+        { kind: 'anonymous' },
+        { kind: 'unidentified' },
+        { kind: 'realm-internal' },
+      ] as Requester[]) {
+        let refusal = await refused(
+          requester,
+          descriptor('write', 'realm', WORKER_ROUTE),
+          target,
+        );
+        assert.notStrictEqual(
+          refusal.reason.code,
+          'archived',
+          `${requester.kind}: ${refusal.message}`,
+        );
+      }
+    });
+
+    test('is cleared to write a realm whose ACL names nobody, as no user', async function (assert) {
+      let clearance = await cleared_(
+        { kind: 'worker' },
+        descriptor('write', 'realm', WORKER_ROUTE),
+        await realm({}),
+      );
+      assert.deepEqual(clearance.requester, { kind: 'worker' });
+      assert.strictEqual(clearance.effectiveUser, undefined);
+    });
+
+    test('is cleared about the server by a route for worker jobs, which refuses a service', async function (assert) {
+      let d = descriptor('write', 'server', { callers: 'worker' });
+      let clearance = await cleared_({ kind: 'worker' }, d, {
+        kind: 'server',
+      });
+      assert.deepEqual(clearance.requester, { kind: 'worker' });
+      assert.deepEqual(clearance.subject, { kind: 'server' });
+      for (let requester of [
+        { kind: 'service', service: 'deploy' },
+        session(person('a')),
+        { kind: 'anonymous' },
+      ] as Requester[]) {
+        let refusal = await refused(requester, d, { kind: 'server' });
+        assert.strictEqual(
+          refusal.kind,
+          'unauthenticated',
+          JSON.stringify(requester),
+        );
+      }
+    });
+
+    test('is refused by the archived seal', async function (assert) {
+      let target = await realm({}, { archived: true });
+      let refusal = await refused(
+        { kind: 'worker' },
+        descriptor('write', 'realm', WORKER_ROUTE),
+        target,
+      );
+      assert.deepEqual(refusal.reason, { code: 'archived' });
+      assert.strictEqual(refusal.message, `${target.realm} is archived`);
+    });
+  });
+
   module('2. what the credential allows', function () {
+    test('a connector caller is refused a route that asks for administrators or refuses the connector, whatever its scopes, and a Boxel API token is not', async function (assert) {
+      let user = person('a');
+      let own = await realm({ [user]: ['read', 'write', 'realm-owner'] });
+      let caller = {
+        user,
+        userId: uuidv4(),
+        grantId: uuidv4(),
+        clientId: 'some-app',
+        scopes: ['boxel:read', 'boxel:write'],
+        grantCreatedAt: ISSUED_AT,
+      };
+      let mcp = buildRegistry(SERVER).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      )!;
+      let connector = requesterFromOAuthCaller(caller, mcp);
+      let boxelApi = requesterFromOAuthCaller(caller, BOXEL_API);
+
+      for (let d of [
+        descriptor('write', 'realm', { asAdministrator: true }),
+        descriptor('read', 'realm', { refusesConnector: true }),
+        descriptor('write', 'caller', { refusesConnector: true }),
+        descriptor('write', 'caller', {
+          refusesConnector: true,
+          reachesNoRealm: true,
+        }),
+      ]) {
+        let target: Target = d.target === 'realm' ? own : { kind: 'caller' };
+        let refusal = await refused(connector, d, target);
+        assert.strictEqual(refusal.kind, 'final', d.name);
+        assert.deepEqual(refusal.reason, { code: 'forbidden' }, d.name);
+        assert.strictEqual(
+          refusal.message,
+          'this can’t be done through /mcp',
+          d.name,
+        );
+        assert.strictEqual(refusal.effectiveUser, user, d.name);
+        await cleared_(boxelApi, d, target);
+      }
+      // Elsewhere a connector caller is judged as any OAuth caller.
+      await cleared_(connector, descriptor('write', 'realm'), own);
+    });
+
     test('a delegated or realm-bound credential speaks for nobody on a call about its caller', async function (assert) {
       let user = person('a');
       let d = descriptor('read', 'caller');
@@ -465,6 +749,73 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.deepEqual(realmSubject(clearance).actions, ['read']);
       let stranger = await refused(session(person('stranger')), d, target);
       assert.deepEqual(stranger.reason, { code: 'forbidden' });
+    });
+
+    // A route that renders an OAuth caller under tab tokens minted from its
+    // grant admits that caller, held to its ceiling like any other, and still
+    // refuses every other credential with a ceiling.
+    test('a route that mints tab tokens admits an OAuth access token with its grant, and refuses the rest', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read', 'write'] });
+      let d = descriptor('read', 'realm', {
+        rendersCallersCode: 'under-tab-tokens',
+      });
+      let withGrant = (requester: Requester) =>
+        ({
+          ...(requester as UserRequester),
+          oauth: {
+            ...(requester as UserRequester).oauth!,
+            grant: { id: 'grant-1', userId: user },
+          },
+        }) as Requester;
+      let clearance = await cleared_(
+        withGrant(oauth(user, ['boxel:read'], 'read')),
+        d,
+        target,
+      );
+      assert.deepEqual(realmSubject(clearance).actions, ['read', 'write']);
+      let atCeiling = await refused(
+        withGrant(oauth(user, ['boxel:spend-credit'])),
+        d,
+        target,
+      );
+      assert.deepEqual(
+        atCeiling.reason.code,
+        'ceiling-exceeded',
+        'a token with no realm scope meets the ceiling',
+      );
+      for (let [label, requester] of [
+        ['a token without its grant', oauth(user, ['boxel:read'], 'read')],
+        [
+          'a tab token',
+          {
+            ...(withGrant(
+              oauth(user, ['boxel:read'], 'read'),
+            ) as UserRequester),
+            via: 'tab',
+          } as Requester,
+        ],
+        [
+          'a connect session',
+          session(user, {
+            via: 'connect',
+            limits: { ceiling: 'write', boundRealm: target.realm },
+          }),
+        ],
+      ] as const) {
+        let refusal = await refused(requester, d, target);
+        assert.deepEqual(
+          refusal.reason,
+          { code: 'render-credential-unavailable' },
+          `${label}: refused for the render`,
+        );
+      }
+      let own = await cleared_(session(user), d, target);
+      assert.deepEqual(
+        realmSubject(own).actions,
+        ['read', 'write'],
+        'the user’s own session is admitted as before',
+      );
     });
 
     test('a route that renders no caller’s code admits a token its ceiling reaches', async function (assert) {
@@ -964,6 +1315,66 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(
         refusal.message,
         `${user} does not have enough permission to delete this realm`,
+      );
+    });
+
+    test('a route that asks for administrators at read or write holds an OAuth caller to that level, and admits only administrators', async function (assert) {
+      let user = person('a');
+      let own = await realm({ [user]: ['read', 'write'] });
+      let shared = await realm({ users: ['read', 'write'], [user]: ['read'] });
+      await getOrCreateUser(db, user);
+      let posture = {
+        asAdministrator: true as const,
+        messages: {
+          forbidden: (caller: string) =>
+            `${caller} does not have enough permission to manage the host URLs of this realm`,
+        },
+      };
+      let read = descriptor('read', 'realm', posture);
+      let write = descriptor('write', 'realm', posture);
+
+      // `administer` refuses every OAuth caller; these don't.
+      await cleared_(oauth(user, ['boxel:read'], 'read'), read, own);
+      await cleared_(oauth(user, ['boxel:write'], 'write'), write, own);
+      let reader = await refused(
+        oauth(user, ['boxel:read'], 'read'),
+        write,
+        own,
+      );
+      assert.deepEqual(reader.reason, {
+        code: 'ceiling-exceeded',
+        scope: ['boxel:read', 'boxel:write'],
+      });
+
+      // Writing through the realm's `users` row doesn't administer it.
+      for (let d of [read, write]) {
+        let refusal = await refused(session(user), d, shared);
+        assert.strictEqual(refusal.kind, 'final');
+        assert.deepEqual(refusal.reason, { code: 'forbidden' });
+        assert.strictEqual(
+          refusal.message,
+          `${user} does not have enough permission to manage the host URLs of this realm`,
+        );
+      }
+    });
+
+    test('a caller with no credential is refused in the route’s words', async function (assert) {
+      let target = await realm({ [person('owner')]: ['read', 'write'] });
+      let refusal = await refused(
+        anonymousRequester(),
+        descriptor('read', 'realm', {
+          callers: 'user-or-anonymous',
+          messages: {
+            unauthenticated: (realmURL) =>
+              `Authorization required for realm: ${realmURL}`,
+          },
+        }),
+        target,
+      );
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(
+        refusal.message,
+        `Authorization required for realm: ${target.realm}`,
       );
     });
 

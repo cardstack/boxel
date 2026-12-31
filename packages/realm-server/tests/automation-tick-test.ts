@@ -48,10 +48,7 @@ import {
   readRunLog,
   setRunLogLokiSink,
 } from '@cardstack/runtime-common/automation-run-log';
-import {
-  setAutomationRunTelemetrySink,
-  type AutomationRunEvent,
-} from '@cardstack/runtime-common/automation-run-telemetry';
+import { setAutomationRunTelemetrySink } from '@cardstack/runtime-common/automation-run-telemetry';
 import {
   AUTOMATION_COMMAND,
   automationJobTimeoutSec,
@@ -72,6 +69,7 @@ import type {
   ReportAutomationChange,
 } from '@cardstack/runtime-common/automation-change-events';
 import {
+  collectAutomationRunEvents,
   insertIncomingWebhookRow,
   setupDB,
   setupSecretsKeyring,
@@ -245,9 +243,8 @@ module(basename(import.meta.filename), function (hooks) {
 
   test("a started run's enqueue is one telemetry event carrying its job, and its trigger line carries the job too", async function (assert) {
     await switchOn();
-    let events: AutomationRunEvent[] = [];
     let lokiLines: string[] = [];
-    setAutomationRunTelemetrySink((event) => events.push(event));
+    let events = collectAutomationRunEvents();
     setRunLogLokiSink((line) => lokiLines.push(line));
     try {
       await tick(NOON + 30);
@@ -296,8 +293,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     // Canceled before any worker claimed it, the run still names its job.
-    let finished: AutomationRunEvent[] = [];
-    setAutomationRunTelemetrySink((event) => finished.push(event));
+    let finished = collectAutomationRunEvents();
     try {
       await cancelAutomationRun(dbAdapter, run.id, OWNER);
     } finally {

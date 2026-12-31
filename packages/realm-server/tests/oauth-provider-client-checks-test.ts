@@ -234,7 +234,7 @@ module(basename(import.meta.filename), function () {
     test('reads named parts, each defaulting when left out', function (assert) {
       assert.deepEqual(
         parseTokenLimit(
-          'grant=60/3600,address=60/600,network=300/600,all=3000/600,alert=1500',
+          'grant=60/60,address=60/600,network=300/600,all=3000/600,alert=1500',
         ),
         DEFAULT_TOKEN_LIMIT,
       );

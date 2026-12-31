@@ -340,11 +340,12 @@ export default class MessageTool {
     return this.executedBy === AI_BOT_EXECUTOR;
   }
 
-  // Set by validation when it had to convert a stringified argument to make
-  // the call valid; the run uses these.
-  #coercedArguments: ToolRequest['arguments'] | undefined;
+  // Set by validation when it had to repair the arguments to make the call
+  // valid. Tracked, since the run and the approval panel both use these, and
+  // the panel may have rendered from the arguments before the repair.
+  @tracked private coercedArguments: ToolRequest['arguments'] | undefined;
   setCoercedArguments(args: unknown) {
-    this.#coercedArguments = args as ToolRequest['arguments'];
+    this.coercedArguments = args as ToolRequest['arguments'];
   }
 
   // Every host tool takes its input under `attributes`. A model can lose that
@@ -353,8 +354,8 @@ export default class MessageTool {
   // meant. Memoized on the request's arguments so each read returns the same
   // object.
   get arguments() {
-    if (this.#coercedArguments) {
-      return this.#coercedArguments;
+    if (this.coercedArguments) {
+      return this.coercedArguments;
     }
     let raw = this.toolRequest.arguments;
     if (raw !== this.#rawArguments) {
@@ -412,25 +413,15 @@ export default class MessageTool {
     if (!this.toolResultFileDef) {
       return undefined;
     }
-    let roomResource = this.matrixService.roomResources.get(
-      this.message.roomId,
-    );
-    if (!roomResource) {
-      return undefined;
-    }
     try {
-      if (!this.toolResultFileDef) {
-        return undefined;
-      }
       let cardDoc = await this.matrixService.downloadCardFileDef(
         this.toolResultFileDef,
       );
       return cardDoc;
     } catch (e) {
       // the command result card fragments might not be loaded yet. The
-      // download is retried only when the tool's result file changes, so
-      // until then the result card stays hidden and this warning is the only
-      // trace of why.
+      // result row tries again on its next render, so until then the result
+      // card stays hidden and this warning is the only trace of why.
       console.warn(
         `Unable to download the result card for tool call ${this.toolRequest.id} (${this.toolResultFileDef?.url}):`,
         e,

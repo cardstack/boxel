@@ -1,16 +1,11 @@
-import { readFirstBytes } from '@cardstack/runtime-common';
 import KeyboardMusicIcon from '@cardstack/boxel-icons/keyboard-music';
+import { extractMidiAttributes } from '@cardstack/runtime-common/file-extract/audio';
 import { NumberField, contains, field } from './card-api';
 import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import { MidiMetadataField } from './file-formats/metadata-fields';
 import { MidiPreview } from './file-formats/midi-preview';
-import { extractMidiMetadata, type MidiMetadata } from './midi-meta-extractor';
+import type { MidiMetadata } from './midi-meta-extractor';
 import type { FilePreviewComponent } from './file-formats/file-preview-stage';
-
-// MIDI files are small — note events, not samples — so the whole file fits well
-// inside a single bounded read. A megabyte is a very long sequence; anything
-// larger is padding or corruption, and the walk's own event cap bounds the rest.
-const MIDI_MAX_BYTES = 1_048_576;
 
 // MIDI extends `FileDef` rather than `AudioDef` on purpose.
 //
@@ -46,19 +41,7 @@ export class MidiDef extends FileDef {
     getStream: () => Promise<ByteStream>,
     options: { contentHash?: string; contentSize?: number } = {},
   ): Promise<SerializedFile<{ duration?: number; midi?: MidiMetadata }>> {
-    let base = await super.extractAttributes(url, getStream, options);
-    let bytes = await readFirstBytes(await getStream(), MIDI_MAX_BYTES);
-    // Throws FileContentMismatchError when the file isn't SMF, which is how the
-    // extractor knows to fall back to the base FileDef.
-    let midi = extractMidiMetadata(bytes);
-
-    return {
-      ...base,
-      ...(midi.durationSeconds === undefined
-        ? {}
-        : { duration: midi.durationSeconds }),
-      midi,
-    };
+    return extractMidiAttributes(url, getStream, options);
   }
 }
 

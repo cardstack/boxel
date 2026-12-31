@@ -19,6 +19,10 @@
 // that loads the realm, so it can be the first module loaded.
 import { isRefusal, type Refusal } from './refusal-value.ts';
 import type { Requester } from './requester.ts';
+import {
+  recordProcedureCall,
+  type ProcedureCallFacts,
+} from './call-telemetry.ts';
 
 // The permission a call asks for.
 export type Level = 'read' | 'write' | 'administer';
@@ -80,8 +84,16 @@ export interface BaseDescriptor<P = unknown> {
 // the rest of the server, and are taken besides: rendering a card or a file
 // (`capture`), loading a module to render (`prerender-module`), and loading a
 // definition the cache doesn't hold (`definition-miss`), which only the work
-// learns, so the work takes it itself (`WorkLimits`).
-export type RateBucket = 'call' | 'capture' | 'prerender-module' | WorkBucket;
+// learns, so the work takes it itself (`WorkLimits`). `create-workspace` is
+// for making a workspace, which mounts a realm and queues its first full
+// index, and which a connection can't undo, so a model stuck in a loop stops
+// after a few.
+export type RateBucket =
+  | 'call'
+  | 'capture'
+  | 'prerender-module'
+  | 'create-workspace'
+  | WorkBucket;
 
 // A bucket only the work can tell it needs, as it runs.
 export type WorkBucket = 'definition-miss';
@@ -289,7 +301,9 @@ export class ProcedureFailure extends Error {
 // Runs a procedure for a call: clears it once with its server's Clear,
 // holds it to the runner's limits, decodes the rest of its input, runs the
 // work over the server's host (ADR 055 §1.5). The one place a clearance
-// meets a procedure, whichever way the call came in.
+// meets a procedure, whichever way the call came in, so it is where each
+// call is logged (`call-telemetry.ts`), from what `facts` reads of the
+// server's target and clearance.
 export async function executeProcedure<
   I,
   O,
@@ -303,6 +317,7 @@ export async function executeProcedure<
   clear: ClearCall<C, D, T>,
   limits: LimitsStep<C, D>,
   host: H,
+  facts: ProcedureCallFacts<C, T>,
 ): Promise<Executed<O, C>> {
   let run = runs.get(procedure) as ProcedureRun<I, O, C, H> | undefined;
   if (!run) {
@@ -310,31 +325,61 @@ export async function executeProcedure<
       `${procedure.descriptor.name} was not made by defineProcedure`,
     );
   }
-  let cleared: C | Refusal;
-  try {
-    cleared = await clear(
-      call.requester,
-      procedure.descriptor,
-      call.target,
-      call.transport,
-    );
-  } catch (e) {
-    throw new ClearFailed(procedure.descriptor.name, e);
-  }
-  if (isRefusal(cleared)) {
-    return cleared;
-  }
-  let limited = await limits(cleared, procedure.descriptor);
-  if (limited) {
-    return limited;
-  }
-  let input = await call.input();
-  if (isRefusal(input)) {
-    return input;
-  }
-  let clearance = cleared;
-  let result = await run(input, clearance, host, {
-    take: async (bucket) => await limits.take?.(bucket, clearance),
-  });
-  return isRefusal(result) ? result : { result, clearance };
+  let work = run;
+  return await recordProcedureCall(
+    {
+      procedure: procedure.descriptor.name,
+      realm: facts.realm(call.target),
+      transport: call.transport,
+    },
+    async (recorder) => {
+      let cleared: C | Refusal;
+      let clearing = performance.now();
+      try {
+        cleared = await clear(
+          call.requester,
+          procedure.descriptor,
+          call.target,
+          call.transport,
+        );
+      } catch (e) {
+        throw new ClearFailed(procedure.descriptor.name, e);
+      }
+      if (isRefusal(cleared)) {
+        recorder.cleared(cleared, clearing);
+        recorder.refused(cleared, 'clear');
+        return cleared;
+      }
+      recorder.cleared(facts.admittedAs(cleared), clearing);
+      let limited = await limits(cleared, procedure.descriptor);
+      if (limited) {
+        recorder.refused(limited, 'limits');
+        return limited;
+      }
+      let input = await call.input();
+      if (isRefusal(input)) {
+        recorder.refused(input, 'input');
+        return input;
+      }
+      let clearance = cleared;
+      let result: O | Refusal;
+      try {
+        result = await work(input, clearance, host, {
+          take: async (bucket) => await limits.take?.(bucket, clearance),
+        });
+      } catch (e) {
+        let thrown = facts.refusalOfThrown?.(clearance, e);
+        if (thrown) {
+          recorder.refused(thrown, 'work');
+        }
+        throw e;
+      }
+      if (isRefusal(result)) {
+        recorder.refused(result, 'work');
+        return result;
+      }
+      recorder.answered();
+      return { result, clearance };
+    },
+  );
 }

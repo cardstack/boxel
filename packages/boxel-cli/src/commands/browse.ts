@@ -207,6 +207,7 @@ export async function browse(
     if (!shouldWait) {
       throw new Error(
         rateLimitMessage(retryAfterMs, waitable && options.wait !== true),
+        { cause: err },
       );
     }
     // With no reported wait (only reachable under --wait), block a full
@@ -225,6 +226,7 @@ export async function browse(
       if (retryErr instanceof MatrixRateLimitError) {
         throw new Error(
           rateLimitMessage(retryErr.retryAfterMs, options.wait !== true),
+          { cause: retryErr },
         );
       }
       throw retryErr;
@@ -279,9 +281,9 @@ export function registerBrowseCommand(program: Command): void {
   program
     .command('browse')
     .description(
-      'Open the Boxel app in your browser already signed in as your active ' +
-        'profile or the one --profile names (a published-realm card URL opens ' +
-        'directly, no sign-in needed)',
+      'Open the Boxel app in your browser, which asks once to sign in as your ' +
+        'active profile or the one --profile names (a published-realm card URL ' +
+        'opens directly, no sign-in needed)',
     )
     .addHelpText('after', OAUTH_HELP_NOTES.browse)
     .argument(

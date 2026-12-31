@@ -1,16 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  stat,
-  writeFile,
-  utimes,
-} from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -19,6 +8,16 @@ import { CardError } from '@cardstack/runtime-common/error';
 import { computeContentHashFromRanges } from '@cardstack/runtime-common/content-hash';
 import { StagedFile } from '@cardstack/runtime-common/staged-file';
 import { partialWritePath } from '@cardstack/runtime-common/paths';
+import {
+  createReadStream,
+  createWriteStream,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  utimes,
+} from './limited-fs.ts';
 
 const registry = join(tmpdir(), 'boxel-upload-staging');
 
@@ -48,7 +47,7 @@ export async function sweepAbandonedUploads(root: string): Promise<void> {
       if (!entry.endsWith('.json')) continue;
       let paths: string[];
       try {
-        paths = JSON.parse(await readFile(join(directory, entry), 'utf8'));
+        paths = JSON.parse(await readFile(join(directory, entry)));
       } catch {
         continue;
       }
@@ -70,23 +69,18 @@ export async function sweepAbandonedUploads(root: string): Promise<void> {
 // follows uploads rather than the size of every realm tree at boot.
 const STALE_UPLOAD_MS = 24 * 60 * 60 * 1000;
 export async function sweepUploadDirectory(directory: string): Promise<void> {
-  let entries = await readdir(directory, { withFileTypes: true }).catch(
-    (err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT') return [];
-      throw err;
-    },
-  );
-  for (let entry of entries) {
-    if (
-      !entry.isFile() ||
-      !/^\.boxel-upload\.[0-9a-f-]+\.boxel-partial$/.test(entry.name)
-    ) {
+  let names = await readdir(directory).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return [];
+    throw err;
+  });
+  for (let name of names) {
+    if (!/^\.boxel-upload\.[0-9a-f-]+\.boxel-partial$/.test(name)) {
       continue;
     }
-    let path = join(directory, entry.name);
+    let path = join(directory, name);
     try {
       let info = await stat(path);
-      if (Date.now() - info.mtimeMs > STALE_UPLOAD_MS)
+      if (info.isFile() && Date.now() - info.mtimeMs > STALE_UPLOAD_MS)
         await rm(path, { force: true });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;

@@ -5,7 +5,7 @@ import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
 import { guidFor } from '@ember/object/internals';
-import { OwnedTimers, TypeaheadBuffer, ownsTimers, typeaheadIndex } from '../focus';
+import { OwnedTimers, TypeaheadBuffer, listenDocumentCapture, ownsTimers, typeaheadIndex } from '../focus';
 import { Popup } from './popup';
 import type { SelectOption } from './select';
 import { Caret } from '../internal/caret';
@@ -34,6 +34,9 @@ export interface MultiSelectSignature {
 export class MultiSelect extends Component<MultiSelectSignature> {
   get listboxId() {
     return `${guidFor(this)}-listbox`;
+  }
+  get triggerId() {
+    return `${guidFor(this)}-trigger`;
   }
   optionId = (index: number) => `${guidFor(this)}-opt-${index}`;
   get activeId(): string | undefined {
@@ -93,6 +96,18 @@ export class MultiSelect extends Component<MultiSelectSignature> {
   hover = (index: number) => {
     this.hi = index;
   };
+  // The open list owns Escape: it closes before an overlay or the card around
+  // it can act on the key. A clicked option takes focus off the trigger, so
+  // closing puts it back.
+  closeOnEscape = (e: Event) => {
+    if ((e as KeyboardEvent).key !== 'Escape') {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    this.close();
+    document.getElementById(this.triggerId)?.focus();
+  };
   onKey = (e: Event) => {
     let ev = e as KeyboardEvent;
     let opts = this.args.options;
@@ -122,8 +137,6 @@ export class MultiSelect extends Component<MultiSelectSignature> {
       if (o) {
         this.toggleValue(o);
       }
-    } else if (ev.key === 'Escape') {
-      this.close();
     } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       let prefix = this.typeahead.push(ev.key);
       let next = typeaheadIndex(
@@ -143,6 +156,7 @@ export class MultiSelect extends Component<MultiSelectSignature> {
       <Popup @open={{this.open}} @matchWidth={{true}} @distance={{4}}>
         <:anchor>
           <div
+            id={{this.triggerId}}
             role='combobox'
             tabindex='0'
             class='pretui-input pretui-mstrigger'
@@ -185,6 +199,7 @@ export class MultiSelect extends Component<MultiSelectSignature> {
             id={{this.listboxId}}
             role='listbox'
             aria-multiselectable='true'
+            {{listenDocumentCapture 'keydown' this.closeOnEscape}}
           >
             <div class='pretui-listbox-hl' style={{this.highlightStyle}}></div>
             {{#each @options as |option index|}}
@@ -197,9 +212,7 @@ export class MultiSelect extends Component<MultiSelectSignature> {
                 {{on 'mouseenter' (fn this.hover index)}}
                 {{on 'click' (fn this.toggleValue option)}}
               >
-                <span class='pretui-msbox' data-state={{if (this.isChecked option) 'checked'}}>
-                  {{#if (this.isChecked option)}}<span class='pretui-msbox-check'></span>{{/if}}
-                </span>
+                <span class='pretui-msbox' data-state={{if (this.isChecked option) 'checked'}}></span>
                 {{option.label}}
               </div>
             {{/each}}
@@ -365,9 +378,9 @@ export class MultiSelect extends Component<MultiSelectSignature> {
         }
         /* checkbox marker — the pretui-checkbox recipe at option scale */
         .pretui-msbox {
-          width: 15px;
-          height: 15px;
-          border-radius: 5px;
+          width: 0.9375rem;
+          height: 0.9375rem;
+          border-radius: 0.1875rem;
           background: var(--pretui-control-rest, var(--field, var(--boxel-light)));
           box-shadow: 0 0 0 1px var(--pretui-control-border, var(--input));
           display: inline-grid;
@@ -380,11 +393,26 @@ export class MultiSelect extends Component<MultiSelectSignature> {
           box-shadow: 0 0 0 1px color-mix(in oklch, var(--primary) 70%, var(--border)),
             var(--pretui-edge-highlight, inset 0 1px 0 rgb(255 255 255 / 0.14));
         }
-        .pretui-msbox-check {
-          width: 9px;
-          height: 9px;
+        /* the mark box is declared once, so the checked state only paints it */
+        .pretui-msbox::before {
+          content: '';
+          width: 0.5625rem;
+          height: 0.5625rem;
+        }
+        .pretui-msbox[data-state='checked']::before {
           background: var(--primary-foreground);
-          clip-path: polygon(14% 47%, 38% 70%, 86% 18%, 96% 30%, 39% 89%, 4% 58%);
+          clip-path: polygon(15% 46%, 38% 68%, 83% 0%, 99% 11%, 41% 100%, 1% 60%);
+        }
+        /* forced colors drop the shadow edge and the painted tick, so the box
+           draws both in system colors there */
+        @media (forced-colors: active) {
+          .pretui-msbox {
+            border: 1px solid CanvasText;
+          }
+          .pretui-msbox[data-state='checked']::before {
+            forced-color-adjust: none;
+            background: CanvasText;
+          }
         }
         @media (prefers-reduced-motion: reduce) {
           .pretui-listbox-hl,

@@ -3,32 +3,41 @@ import { isEqual } from 'lodash-es';
 import {
   baseRef,
   CardError,
-  fileMetaTimestamps,
-  FRONTMATTER_DIAGNOSTICS_SYMBOL,
-  FRONTMATTER_FILE_META_VALUE_SYMBOL,
-  FRONTMATTER_PARSE_ERROR_SYMBOL,
-  identifyCard,
-  inferContentType,
+  identifyLineage,
   internalKeyFor,
+  isCardError,
   SupportedMimeType,
   unixTime,
   type CodeRef,
-  type Diagnostics,
-  type FileMetaResource,
-  type FrontmatterParseError,
   type QueryFieldMeta,
-  type RealmResourceIdentifier,
   type RenderError,
   type ResolvedCodeRef,
   type ToolContext,
 } from '@cardstack/runtime-common';
 import { getFieldDefinitions } from '@cardstack/runtime-common/definitions';
+import {
+  runExtractChain,
+  type FileDefExtractResult,
+} from '@cardstack/runtime-common/file-extract/extract-chain';
+
+import { scheduleNativeTimeout } from './render-timer-stub';
 
 import type LoaderService from '../services/loader-service';
 import type NetworkService from '../services/network';
 import type { createAuthErrorGuard } from './auth-error-guard';
 import type { BaseDef } from '@cardstack/base/card-api';
 import type * as CardAPI from '@cardstack/base/card-api';
+
+// The waits between tries of a read that failed. They cover a failure that is
+// over in a moment. One that lasts longer is an error of the extract, and the
+// indexer reads the file again minutes later (`fileReadFailure`).
+const READ_RETRY_DELAYS_MS = [250, 1000];
+
+// A try that took longer than this to fail isn't followed by another. A server
+// that answers a database timeout with a 500 takes 10 s to do it, and the
+// extract shares the render's timeout with the card it belongs to, so waiting
+// that out again could cost the card its finished result too.
+const READ_RETRY_MAX_TRY_MS = 2000;
 
 export type FileDefExport = {
   extractAttributes: (
@@ -46,27 +55,8 @@ export type FileDefModule = Record<string, FileDefExport | undefined>;
 export type FileDefConstructor = {
   extractAttributes?: FileDefExport['extractAttributes'];
 };
-type FileDefExtractFields = {
-  searchDoc: Record<string, any> | null;
-  resource?: FileMetaResource;
-  displayNames?: string[];
-  deps: string[];
-  error?: RenderError;
-  mismatch?: true;
-  // The frontmatter YAML wouldn't parse. The extract still succeeds (the file
-  // indexes body-only); lifted out of the searchDoc here so the indexer can
-  // persist it onto `diagnostics.frontmatterParseError`. See markdown-file-def.
-  frontmatterParseError?: FrontmatterParseError;
-  // Diagnostics findings the frontmatter contributed (e.g. a skill's
-  // `toolSchemaErrors`). The extract still succeeds; the indexer merges the
-  // bag onto the row's `diagnostics`.
-  frontmatterDiagnostics?: Partial<Diagnostics>;
-};
-// A ready result always carries `types`, the ancestor chain of the class whose
-// extraction succeeded.
-export type FileDefExtractResult =
-  | (FileDefExtractFields & { status: 'ready'; types: string[] })
-  | (FileDefExtractFields & { status: 'error'; types?: string[] });
+export { buildFileResource } from '@cardstack/runtime-common/file-extract/extract-chain';
+export type { FileDefExtractResult };
 
 export class FileDefAttributesExtractor {
   #loaderService: LoaderService;
@@ -88,6 +78,8 @@ export class FileDefAttributesExtractor {
   #buildError: (url: string, error: unknown) => RenderError;
   #toolContext: ToolContext | undefined;
   #cancelAttempt: (() => Promise<void>) | undefined;
+  // Why a read of the file failed, once one has.
+  #readError: CardError | undefined;
 
   constructor({
     loaderService,
@@ -179,52 +171,11 @@ export class FileDefAttributesExtractor {
     }
 
     let deps = [this.#fileDefCodeRef.module];
-    let error: RenderError | undefined;
-    let mismatch = false;
-
-    let recordError = (err: unknown) => {
-      if (!error) {
-        error = this.#buildError(this.#fileURL, err);
-      }
-      if ((err as any)?.name === 'FileContentMismatchError') {
-        mismatch = true;
-      }
-    };
-
-    let tryExtract = async (
-      klass: FileDefConstructor,
-      missingMessage: string,
-    ) => {
-      if (!klass.extractAttributes) {
-        recordError(new Error(missingMessage));
-        return undefined;
-      }
-      try {
-        return await klass.extractAttributes(
-          this.#fileURL,
-          this.#getStreamForAttempt,
-          {
-            contentHash: this.#contentHash,
-            contentSize: this.#contentSize,
-            fileSizeLimitBytes: this.#fileSizeLimitBytes,
-            toolContext: this.#toolContext,
-          },
-        );
-      } catch (err) {
-        console.warn(
-          `[file-extract] ${(klass as any).displayName ?? (klass as any).name ?? 'unknown'}.extractAttributes failed for ${this.#fileURL}:`,
-          err,
-        );
-        recordError(err);
-        return undefined;
-      } finally {
-        await this.#cancelAttempt?.();
-        this.#cancelAttempt = undefined;
-      }
-    };
-
+    let priorErrors: unknown[] = [];
     if (!FileDefKlass) {
-      recordError(new Error('FileDef module did not export extractAttributes'));
+      priorErrors.push(
+        new Error('FileDef module did not export extractAttributes'),
+      );
     }
 
     let chain: FileDefConstructor[] = [];
@@ -251,98 +202,45 @@ export class FileDefAttributesExtractor {
       chain.push(BaseFileDef);
     }
 
-    for (let klass of chain) {
-      let missingMessage =
-        klass === BaseFileDef
-          ? 'Base FileDef module did not export extractAttributes'
-          : 'FileDef module did not export extractAttributes';
-      let searchDoc = await tryExtract(klass, missingMessage);
-      if (searchDoc) {
-        let typeCodeRefs = getTypes(klass);
-        let types = typeCodeRefs.map((type) =>
-          internalKeyFor(type, undefined, this.#network.virtualNetwork),
-        );
-        let displayNames = getDisplayNames(klass);
-        let adoptsFrom = typeCodeRefs[0] ?? this.#fileDefCodeRef;
-        let queryFieldDefs = await this.extractQueryFieldDefs(klass);
-        // `extractAttributes` may route per-field meta (the concrete subclass
-        // of a nested polymorphic field) via this global symbol. Lift it out so
-        // it lands in the resource's `meta.fields` and never in the flat
-        // `search_doc`. The base FileDef sets the same `Symbol.for` key.
-        let fieldMetaSymbol = Symbol.for('boxel:file-field-meta');
-        let cleanedDoc: Record<string, any> = { ...searchDoc };
-        let cleanedBag = cleanedDoc as Record<PropertyKey, any>;
-        let fieldsMeta = cleanedBag[fieldMetaSymbol] as
-          | NonNullable<FileMetaResource['meta']['fields']>
-          | undefined;
-        if (fieldsMeta) {
-          delete cleanedBag[fieldMetaSymbol];
-        }
-        // Same out-of-band lift for a frontmatter parse failure: keep it off
-        // the flat `search_doc` and hand it back so the indexer can persist it
-        // onto `diagnostics.frontmatterParseError`.
-        let frontmatterParseError = cleanedBag[
-          FRONTMATTER_PARSE_ERROR_SYMBOL
-        ] as FrontmatterParseError | undefined;
-        if (frontmatterParseError) {
-          delete cleanedBag[FRONTMATTER_PARSE_ERROR_SYMBOL];
-        }
-        // And for any diagnostics findings the frontmatter contributed,
-        // merged onto the row's `diagnostics` by the indexer.
-        let frontmatterDiagnostics = cleanedBag[
-          FRONTMATTER_DIAGNOSTICS_SYMBOL
-        ] as Partial<Diagnostics> | undefined;
-        if (frontmatterDiagnostics) {
-          delete cleanedBag[FRONTMATTER_DIAGNOSTICS_SYMBOL];
-        }
-        // A frontmatter value enriched for the index (e.g. a skill's
-        // generated tool definitions) replaces the resource's `frontmatter`
-        // only; the search doc keeps the value as authored, because multi-KB
-        // generated content must never land in `search_doc`.
-        let fileMetaFrontmatter = cleanedBag[
-          FRONTMATTER_FILE_META_VALUE_SYMBOL
-        ] as Record<string, unknown> | undefined;
-        if (fileMetaFrontmatter) {
-          delete cleanedBag[FRONTMATTER_FILE_META_VALUE_SYMBOL];
-        }
-        let resource = buildFileResource(
-          this.#fileURL,
-          cleanedDoc,
-          adoptsFrom,
-          queryFieldDefs,
-          fieldsMeta,
-          {
-            lastModified: this.#lastModified ?? this.#headerLastModified,
-            createdAt: this.#createdAt ?? this.#headerCreatedAt,
-          },
-        );
-        if (fileMetaFrontmatter) {
-          (resource.attributes as Record<string, unknown>).frontmatter =
-            fileMetaFrontmatter;
-        }
-        return {
-          status: 'ready',
-          searchDoc: cleanedDoc,
-          resource,
-          types,
-          displayNames,
-          deps,
-          ...(error ? { error } : {}),
-          ...(mismatch ? { mismatch: true } : {}),
-          ...(frontmatterParseError ? { frontmatterParseError } : {}),
-          ...(frontmatterDiagnostics ? { frontmatterDiagnostics } : {}),
-        };
-      }
-    }
-
-    return {
-      status: 'error',
-      searchDoc: null,
+    return await runExtractChain({
+      fileURL: this.#fileURL,
+      fileDefCodeRef: this.#fileDefCodeRef,
+      steps: chain.map((klass) => ({
+        extract: klass.extractAttributes
+          ? (url, getStream, options) =>
+              klass.extractAttributes!(url, getStream, options)
+          : undefined,
+        missingMessage:
+          klass === BaseFileDef
+            ? 'Base FileDef module did not export extractAttributes'
+            : 'FileDef module did not export extractAttributes',
+        label: (klass as any).displayName ?? (klass as any).name ?? 'unknown',
+        types: () => getTypes(klass),
+        displayNames: () => getDisplayNames(klass),
+        queryFieldDefs: () => this.extractQueryFieldDefs(klass),
+      })),
       deps,
-      error:
-        error ??
-        this.#buildError(this.#fileURL, new Error('File extract failed')),
-    };
+      priorErrors,
+      getStream: this.#getStreamForAttempt,
+      options: {
+        contentHash: this.#contentHash,
+        contentSize: this.#contentSize,
+        fileSizeLimitBytes: this.#fileSizeLimitBytes,
+        toolContext: this.#toolContext,
+      },
+      afterAttempt: async () => {
+        await this.#cancelAttempt?.();
+        this.#cancelAttempt = undefined;
+      },
+      stopError: () => this.#readError,
+      timestamps: () => ({
+        lastModified: this.#lastModified ?? this.#headerLastModified,
+        createdAt: this.#createdAt ?? this.#headerCreatedAt,
+      }),
+      buildError: (url, error) => this.#buildError(url, error),
+      typeKey: (type) =>
+        internalKeyFor(type, undefined, this.#network.virtualNetwork),
+    });
   }
 
   // Every attempt owns a fresh response. A tee or buffered retry would retain
@@ -364,6 +262,7 @@ export class FileDefAttributesExtractor {
         reader.releaseLock();
       }
     };
+    let noteReadError = (error: unknown) => this.#noteReadError(error);
     this.#cancelAttempt = async () => {
       if (released) return;
       try {
@@ -385,6 +284,7 @@ export class FileDefAttributesExtractor {
             } else controller.enqueue(value);
           } catch (err) {
             release();
+            noteReadError(err);
             controller.error(err);
           }
         },
@@ -402,6 +302,49 @@ export class FileDefAttributesExtractor {
   };
 
   async #fetch(): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      let startedAt = performance.now();
+      try {
+        return await this.#fetchOnce();
+      } catch (error) {
+        let delay = READ_RETRY_DELAYS_MS[attempt];
+        let failedSlowly =
+          performance.now() - startedAt > READ_RETRY_MAX_TRY_MS;
+        if (
+          delay === undefined ||
+          failedSlowly ||
+          !this.#isWorthRetrying(error, attempt)
+        ) {
+          this.#noteReadError(error);
+          throw error;
+        }
+        await new Promise<void>((resolve) =>
+          scheduleNativeTimeout(resolve, delay),
+        );
+      }
+    }
+  }
+
+  // Whether the same read can succeed a moment later: the server or the network
+  // failed it, or it was refused. Every 401 or 403 counts, because the auth
+  // guard can fail a read with a refusal that another request met before it.
+  // When the refusal is the read's own, the guard throws it once more in place
+  // of the second try, so the realm is asked twice. A network failure is tried
+  // again once, which is enough for a dropped connection. A server that is down
+  // refuses every file of the pass, and is down for longer than the waits. A
+  // 404 isn't tried again: when the file is there and the server doesn't see it
+  // yet, that lasts up to a minute.
+  #isWorthRetrying(error: unknown, attempt: number): boolean {
+    if (!isCardError(error)) {
+      return attempt === 0;
+    }
+    return (
+      !error.sessionExpired &&
+      (error.status >= 500 || Boolean(this.#authGuard?.isAuthError(error)))
+    );
+  }
+
+  async #fetchOnce(): Promise<Response> {
     let response: Response;
     try {
       let request = new Request(this.#fileURL, {
@@ -441,6 +384,23 @@ export class FileDefAttributesExtractor {
       response.headers.get('x-created'),
     );
     return response;
+  }
+
+  // Records why a read failed, so the extract ends with that error. Any failure
+  // but a refusal is marked as one that may pass. A 404 is too: the indexer
+  // read the file just before this, so it was removed since, or this server
+  // doesn't see it yet, and reading it again tells which.
+  #noteReadError(error: unknown) {
+    let readError = isCardError(error)
+      ? error
+      : new CardError(
+          `unable to fetch ${this.#fileURL}: ${(error as Error)?.message ?? error}`,
+          { id: this.#fileURL, status: 502 },
+        );
+    if (![401, 403].includes(readError.status)) {
+      readError.fileReadFailure = true;
+    }
+    this.#readError ??= readError;
   }
 
   // Extract query field definitions (linksTo/linksToMany with a query) from
@@ -485,51 +445,24 @@ export class FileDefAttributesExtractor {
   }
 }
 
+// `BaseDef` is the final element, matching the card-side getTypes
+// (routes/render/meta.ts) so a `{ type: baseRef }` filter spans file and card
+// rows. getDisplayNames below intentionally leaves it out.
 export function getTypes(klass: FileDefConstructor): CodeRef[] {
-  let types = [];
-  let current: FileDefConstructor | undefined = klass;
-
-  while (current) {
-    let ref = identifyCard(current as unknown as typeof BaseDef);
-    if (!ref) {
-      break;
-    }
-    types.push(ref);
-    // Include BaseDef as the final element then stop, matching the card-side
-    // getTypes (routes/render/meta.ts) so a `{ type: baseRef }` filter spans
-    // file and card rows. getDisplayNames below intentionally does not.
-    if (isEqual(ref, baseRef)) {
-      break;
-    }
-    current = Reflect.getPrototypeOf(current) as FileDefConstructor | undefined;
-  }
-  return types;
+  return identifyLineage(klass as unknown as typeof BaseDef).map(
+    ({ ref }) => ref,
+  );
 }
 
-// Walks the FileDef subclass prototype chain and collects each level's
-// `static displayName` (e.g. `MarkdownDef.displayName === 'Markdown'`).
+// Each level's `static displayName` in the FileDef subclass chain (e.g.
+// `MarkdownDef.displayName === 'Markdown'`), or its class name without one.
 // Mirrors the card-side getDisplayNames in routes/render/meta.ts so the same
 // `boxel_index.display_names` semantics apply to file rows.
 export function getDisplayNames(klass: FileDefConstructor): string[] {
-  let displayNames: string[] = [];
-  let current: FileDefConstructor | undefined = klass;
-  while (current) {
-    let ref = identifyCard(current as unknown as typeof BaseDef);
-    if (!ref || isEqual(ref, baseRef)) {
-      break;
-    }
-    let kAny = current as {
-      displayName?: string;
-      name?: string;
-    };
-    if (typeof kAny.displayName === 'string' && kAny.displayName) {
-      displayNames.push(kAny.displayName);
-    } else if (typeof kAny.name === 'string' && kAny.name) {
-      displayNames.push(kAny.name);
-    }
-    current = Reflect.getPrototypeOf(current) as FileDefConstructor | undefined;
-  }
-  return displayNames;
+  return identifyLineage(klass as unknown as typeof BaseDef)
+    .filter(({ ref }) => !isEqual(ref, baseRef))
+    .map(({ card }) => card.displayName || card.name)
+    .filter(Boolean);
 }
 
 // An RFC 7231 date header as epoch seconds — the form every producer of a
@@ -540,49 +473,4 @@ function headerEpochSeconds(value: string | null): number | undefined {
   }
   let ms = Date.parse(value);
   return Number.isNaN(ms) ? undefined : unixTime(ms);
-}
-
-export function buildFileResource(
-  fileURL: string,
-  attributes: Record<string, any>,
-  adoptsFrom: CodeRef,
-  queryFieldDefs?: Record<string, QueryFieldMeta>,
-  fieldsMeta?: NonNullable<FileMetaResource['meta']['fields']>,
-  // Stamped through `fileMetaTimestamps` like every other file-meta producer,
-  // so a FileDef hydrated from this resource reads them through the same
-  // `meta` keys as one hydrated from a served document. Left off entirely
-  // when neither is known.
-  timestamps?: { lastModified?: number; createdAt?: number },
-): FileMetaResource {
-  let name = new URL(fileURL).pathname.split('/').pop() ?? fileURL;
-  let baseAttributes = {
-    name: attributes.name ?? name,
-    url: attributes.url ?? fileURL,
-    sourceUrl: attributes.sourceUrl ?? fileURL,
-    contentType: attributes.contentType ?? inferContentType(name),
-  };
-  let mergedAttributes: Record<string, unknown> = { ...baseAttributes };
-  for (let [key, value] of Object.entries(attributes)) {
-    if (value !== undefined && !(key in mergedAttributes)) {
-      mergedAttributes[key] = value;
-    }
-  }
-  return {
-    id: fileURL as RealmResourceIdentifier,
-    type: 'file-meta',
-    attributes: mergedAttributes,
-    meta: {
-      adoptsFrom,
-      ...(timestamps?.lastModified !== undefined ||
-      timestamps?.createdAt !== undefined
-        ? fileMetaTimestamps(timestamps.lastModified, timestamps.createdAt)
-        : {}),
-      // Per-field subclass overrides for nested polymorphic fields (e.g.
-      // `frontmatter` → SkillFrontmatterField). Without this the field rehydrates
-      // as its declared base type. Supplied by `extractAttributes` (see below).
-      ...(fieldsMeta ? { fields: fieldsMeta } : {}),
-      ...(queryFieldDefs ? { queryFieldDefs } : {}),
-    },
-    links: { self: fileURL },
-  };
 }

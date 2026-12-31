@@ -16,6 +16,11 @@ import type {
   AutomationAdmissionChecks,
 } from '@cardstack/runtime-common/automation-admission';
 import { automationRef } from '@cardstack/runtime-common/automation-declaration';
+import {
+  setAutomationRunTelemetrySink,
+  type AutomationRunCapacityEvent,
+  type AutomationRunEvent,
+} from '@cardstack/runtime-common/automation-run-telemetry';
 import { runTokenSecret } from '@cardstack/runtime-common/run-token';
 import {
   createAutomationRun,
@@ -73,6 +78,7 @@ import {
   CachingDefinitionLookup,
   CardDocumentCache,
 } from '@cardstack/runtime-common';
+import type { ModuleCompiler } from '@cardstack/runtime-common/transpile';
 import { resetCatalogRealms } from '../../handlers/handle-fetch-catalog-realms.ts';
 import { dirSync, setGracefulCleanup, type DirResult } from 'tmp';
 import {
@@ -271,6 +277,32 @@ export function withRealmPath(
 export { testRealmHref, testRealmURL };
 
 const REALM_EVENT_TS_SKEW_BUFFER_MS = 2000;
+
+// Stores each card's own rendering of a realm everyone may read as its
+// publicly readable prerender too, current under the realm's epoch, which
+// is what that render stores for such a realm. For a module that adds a host
+// URL to an indexed realm and reads what the host URL serves, without making
+// each test render every card again.
+export async function storeRealmRenderingAsPubliclyReadable(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    `UPDATE prerendered_html AS ph SET
+       publicly_readable_prerender_isolated_html = ph.isolated_html,
+       publicly_readable_prerender_head_html = ph.head_html,
+       publicly_readable_prerender_atom_html = ph.atom_html,
+       publicly_readable_prerender_embedded_html = ph.embedded_html,
+       publicly_readable_prerender_fitted_html = ph.fitted_html,
+       publicly_readable_prerender_deps = ph.deps,
+       publicly_readable_prerender_status = 'rendered',
+       publicly_readable_prerender_epoch = COALESCE(
+         (SELECT epoch FROM realm_publicly_readable_prerender_epoch AS e
+           WHERE e.realm_url = ph.realm_url), 0)
+     WHERE ph.type = 'instance' AND ph.realm_url =`,
+    param(realmURL),
+  ]);
+}
 
 export async function waitUntil<T>(
   condition: () => Promise<T>,
@@ -809,6 +841,7 @@ async function cloneTestDBFromTemplate(
     if (e?.message?.includes('does not exist')) {
       throw new Error(
         `template database '${templateDatabaseName}' is missing. Run packages/realm-server/tests/scripts/prepare-test-pg.sh first.`,
+        { cause: e },
       );
     }
     throw e;
@@ -1519,40 +1552,6 @@ export function setupSecretsKeyring(hooks: NestedHooks) {
   });
 }
 
-// Indexes the catalog's default system card, which lists the models the AI
-// assistant offers, with a model configuration for each of `modelIds`: the
-// models an automation run's AI requests may name besides the default
-// `realm.resolve` model.
-export async function insertAutomationModels(
-  dbAdapter: DBAdapter,
-  modelIds: string[],
-): Promise<void> {
-  let insert = async (url: string, doc: Record<string, unknown>) =>
-    await dbAdapter.execute(
-      `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
-       VALUES ($1, $2, 'instance', 1, $3, $4)`,
-      {
-        bind: [
-          `${url}.json`,
-          url,
-          localCatalogRealm,
-          JSON.stringify({ type: 'card', ...doc }),
-        ],
-      },
-    );
-  let relationships: Record<string, unknown> = {};
-  for (let [index, modelId] of modelIds.entries()) {
-    let slug = modelId.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
-    await insert(`${localCatalogRealm}ModelConfiguration/${slug}`, {
-      attributes: { modelId },
-    });
-    relationships[`modelConfigurations.${index}`] = {
-      links: { self: `../ModelConfiguration/${slug}` },
-    };
-  }
-  await insert(`${localCatalogRealm}SystemCard/default`, { relationships });
-}
-
 // Adds proxy endpoints as the application writes them, each key sealed under
 // the installed keyring.
 export async function insertProxyEndpoints(
@@ -1777,6 +1776,7 @@ export async function createRealm({
   videoSizeLimitBytes,
   transpileCoordinator,
   transpilerIdentity,
+  moduleCompiler,
   fullIndexOnStartup,
   skipBootIndex,
   skipPrerenderHtml,
@@ -1817,6 +1817,9 @@ export async function createRealm({
   // Forwarded to the Realm constructor's `transpilerIdentity` option, so a
   // test can mount the same realm as two installations would.
   transpilerIdentity?: string;
+  // Forwarded to the Realm constructor's `moduleCompiler` option, such as a
+  // `ModuleCompilePool`'s. Absent, the realm compiles on the calling thread.
+  moduleCompiler?: ModuleCompiler;
   // Forwarded to the Realm constructor's `fullIndexOnStartup` option so
   // tests can exercise the bootstrap-realm code path in `Realm.#startup`
   // (the kind='bootstrap' branch that triggers the CS-11245 broadcast).
@@ -1961,6 +1964,7 @@ export async function createRealm({
         ),
       transpileCoordinator,
       transpilerIdentity,
+      ...(moduleCompiler ? { moduleCompiler } : {}),
       mediaCacheAdapter,
       cardDocumentCache,
       ...(history ? { history } : {}),
@@ -2042,10 +2046,12 @@ export async function runTestRealmServer({
   secureOriginURL,
   googleSignIn,
   connectEnabled,
+  hostURLCacheTTLMs,
   oauthProvider,
   oauthTestResources,
   oauthTestDocumentOrigins,
   mcpTestTools,
+  mcpProbe,
   oauthNewClientLimit,
   oauthUnconnectedClientCap,
   oauthAuthorizationLimit,
@@ -2060,6 +2066,7 @@ export async function runTestRealmServer({
   published,
   history,
   matrixAdmin,
+  moduleCompiler,
 }: {
   testRealmDir: string;
   realmsRootPath: string;
@@ -2090,11 +2097,15 @@ export async function runTestRealmServer({
   linkShapePolicy?: LinkShapePolicy;
   // The Synapse admin account the server uses; omit for the local default.
   matrixAdmin?: { username: string; password: string };
+  // Compiles the test realm's modules; absent, on the calling thread.
+  moduleCompiler?: ModuleCompiler;
   // Gives the server a secure origin (see `lib/secure-origin.ts`).
   secureOriginURL?: URL;
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
   // Turns Boxel Connect on (see `lib/boxel-connect.ts`).
   connectEnabled?: boolean;
+  // How long the server trusts a cached host URL lookup (`HostURLResolver`).
+  hostURLCacheTTLMs?: number;
   // Turns on the OAuth provider (see `lib/oauth-provider/`); needs
   // `secureOriginURL` too.
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
@@ -2109,6 +2120,8 @@ export async function runTestRealmServer({
   mcpTestTools?: ConstructorParameters<
     typeof RealmServer
   >[0]['__testOnlyMcpTools'];
+  // Serves the MCP probe at `/mcp` (`lib/mcp-probe.ts`).
+  mcpProbe?: boolean;
   // The provider's limit on new clients; omit for the production default.
   oauthNewClientLimit?: ConstructorParameters<
     typeof RealmServer
@@ -2203,6 +2216,7 @@ export async function runTestRealmServer({
     ...(cardDocumentCache ? { cardDocumentCache } : {}),
     ...(published ? { published: true as const } : {}),
     ...(history ? { history } : {}),
+    ...(moduleCompiler ? { moduleCompiler } : {}),
     // The realm is one of the Boxel API's controllers whenever the server
     // runs the OAuth provider, as in production.
     ...(oauthProvider
@@ -2283,6 +2297,7 @@ export async function runTestRealmServer({
     ...(secureOriginURL ? { secureOriginURL } : {}),
     ...(googleSignIn ? { googleSignIn } : {}),
     ...(connectEnabled ? { connectEnabled } : {}),
+    ...(hostURLCacheTTLMs !== undefined ? { hostURLCacheTTLMs } : {}),
     ...(oauthProvider ? { oauthProvider } : {}),
     ...(oauthTestResources
       ? { __testOnlyOAuthResources: oauthTestResources }
@@ -2291,6 +2306,7 @@ export async function runTestRealmServer({
       ? { __testOnlyOAuthDocumentOrigins: oauthTestDocumentOrigins }
       : {}),
     ...(mcpTestTools ? { __testOnlyMcpTools: mcpTestTools } : {}),
+    ...(mcpProbe ? { mcpProbe } : {}),
     ...(oauthNewClientLimit ? { oauthNewClientLimit } : {}),
     ...(oauthUnconnectedClientCap ? { oauthUnconnectedClientCap } : {}),
     ...(oauthAuthorizationLimit ? { oauthAuthorizationLimit } : {}),
@@ -2362,6 +2378,7 @@ export async function runTestRealmServerWithRealms({
   googleSignIn,
   oauthProvider,
   matrixModuleSecret,
+  rewriteRealmFiles,
 }: {
   realmsRootPath: string;
   realms: {
@@ -2411,6 +2428,10 @@ export async function runTestRealmServerWithRealms({
   // and the module endpoints, such as `/_invite-check`, answer that they
   // aren't configured.
   matrixModuleSecret?: string;
+  // How the worker's jobs rewrite a realm's files. Omit and they can't.
+  rewriteRealmFiles?: ConstructorParameters<
+    typeof Worker
+  >[0]['rewriteRealmFiles'];
 }) {
   stripTlsEnvVars();
   ensureDirSync(realmsRootPath);
@@ -2440,6 +2461,7 @@ export async function runTestRealmServerWithRealms({
     automationAdmissionChecks: testAutomationAdmissionChecks,
     mediaCacheAdapter,
     meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+    ...(rewriteRealmFiles ? { rewriteRealmFiles } : {}),
   });
   await worker.run();
 
@@ -2679,6 +2701,7 @@ export function setupPermissionedRealms(
   // environment (via register-realm-users.ts)
   let realms: PermissionedRealmsFixtureRealm[] = [];
   let _dbAdapter: PgAdapter;
+  let _runner: QueueRunner | undefined;
   setupDB(hooks, {
     templateDatabase: dbTemplateDatabase,
     [mode]: async (
@@ -2687,6 +2710,7 @@ export function setupPermissionedRealms(
       runner: QueueRunner,
     ) => {
       _dbAdapter = dbAdapter;
+      _runner = runner;
       ({ realms } = await startPermissionedRealmsFixture(
         dbAdapter,
         publisher,
@@ -2704,8 +2728,30 @@ export function setupPermissionedRealms(
   });
 
   hooks[mode === 'beforeEach' ? 'afterEach' : 'after'](async function () {
-    await teardownPermissionedRealmsFixture(realms);
-    realms = [];
+    // An index pass leaves its HTML rendering to a queue job, which can still
+    // be running when the test ends. The realms share one runner, so another
+    // realm's worker may be running it, reading this realm over HTTP. Let it
+    // finish while the servers are up: once they close, it retries each file it
+    // reads for about 11 seconds, and `setupDB` waits for it. The servers close
+    // even if the runner fails or a job overruns the wait, which is shorter
+    // than the hook's own time limit. Otherwise their ports would stay bound
+    // and the next test would fail too.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        _runner?.destroy(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 30_000);
+        }),
+      ]);
+    } catch {
+      // best-effort cleanup, as in `setupDB`
+    } finally {
+      clearTimeout(timer);
+      _runner = undefined;
+      await teardownPermissionedRealmsFixture(realms);
+      realms = [];
+    }
   });
 }
 
@@ -2761,6 +2807,8 @@ export function testPricingEnv(): Record<string, string> {
     PRICING_USD_PER_DOWNLOADED_GB: '0.045',
     PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
     PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
+    PRICING_USD_PER_FILE_READ_GB: '0.03',
+    PRICING_USD_PER_FILE_WRITTEN_GB: '0.06',
     PRICING_MARGIN: '2',
     PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
   };
@@ -3125,6 +3173,8 @@ type InternalPermissionedRealmSetupOptions = {
   cardDocumentCache?: CardDocumentCache;
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
   connectEnabled?: boolean;
+  hostURLCacheTTLMs?: number;
+  moduleCompiler?: ModuleCompiler;
 };
 
 async function startPermissionedRealmFixture(
@@ -3151,6 +3201,8 @@ async function startPermissionedRealmFixture(
     cardDocumentCache,
     oauthProvider,
     connectEnabled,
+    hostURLCacheTTLMs,
+    moduleCompiler,
   }: InternalPermissionedRealmSetupOptions,
 ): Promise<{
   testRealmServer: Awaited<ReturnType<typeof runTestRealmServer>>;
@@ -3227,8 +3279,10 @@ async function startPermissionedRealmFixture(
     cardDocumentCache,
     ...(oauthProvider ? { oauthProvider } : {}),
     ...(connectEnabled ? { connectEnabled } : {}),
+    ...(hostURLCacheTTLMs !== undefined ? { hostURLCacheTTLMs } : {}),
     ...(published ? { published: true as const } : {}),
     ...(history ? { history } : {}),
+    ...(moduleCompiler ? { moduleCompiler } : {}),
   });
 
   let request = supertest(testRealmServer.testRealmHttpServer);
@@ -3305,6 +3359,8 @@ export function setupPermissionedRealm(
     cardDocumentCache,
     oauthProvider,
     connectEnabled,
+    hostURLCacheTTLMs,
+    moduleCompiler,
   }: {
     permissions: RealmPermissions;
     realmURL?: URL;
@@ -3348,6 +3404,8 @@ export function setupPermissionedRealm(
     >[0]['oauthProvider'];
     // Turns Boxel Connect on (see `lib/boxel-connect.ts`).
     connectEnabled?: boolean;
+    // How long the server trusts a cached host URL lookup (`HostURLResolver`).
+    hostURLCacheTTLMs?: number;
     // Inject a cache configured for the test (e.g. one that holds its
     // computation open, so a second request is guaranteed to join rather than
     // race). Omit for the production default.
@@ -3355,6 +3413,9 @@ export function setupPermissionedRealm(
     // The change journal the realm's writes append to. Omit for a realm that
     // records no history.
     history?: RealmHistory;
+    // Compiles the realm's modules, such as a `ModuleCompilePool`'s. Omit to
+    // compile on the calling thread.
+    moduleCompiler?: ModuleCompiler;
   },
 ) {
   let testRealmServer: Awaited<ReturnType<typeof runTestRealmServer>>;
@@ -3391,7 +3452,9 @@ export function setupPermissionedRealm(
         cardDocumentCache,
         oauthProvider,
         connectEnabled,
+        hostURLCacheTTLMs,
         history,
+        moduleCompiler,
       });
       testRealmServer = server;
 
@@ -3446,8 +3509,8 @@ function permissionedRealmTemplateCacheKey(
     fileSizeLimitBytes: options.fileSizeLimitBytes ?? null,
     audioSizeLimitBytes: options.audioSizeLimitBytes ?? null,
     videoSizeLimitBytes: options.videoSizeLimitBytes ?? null,
-    // `readIndexDrainBudgetMs`, `linkShapePolicy`, `secureOriginURL` and
-    // `connectEnabled` are deliberately absent: each tunes request-time behavior on the live realm
+    // `readIndexDrainBudgetMs`, `linkShapePolicy`, `secureOriginURL`,
+    // `connectEnabled` and `hostURLCacheTTLMs` are deliberately absent: each tunes request-time behavior on the live realm
     // or server and leaves no trace in the template database, so keying on
     // any of them would only fragment the template cache.
     prerenderer: prerendererCacheKeyPart(options.prerenderer),
@@ -3756,7 +3819,7 @@ export async function withIndexProgressHeartbeat<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let beat = async () => {
     let elapsedS = Math.round((Date.now() - startedAt) / 1000);
-    let detail = '';
+    let detail: string;
     try {
       let rows = await dbAdapter.execute(
         `SELECT realm_url, COUNT(*)::int AS rows FROM boxel_index GROUP BY realm_url ORDER BY realm_url`,
@@ -4347,6 +4410,22 @@ export function createJWT(
     },
     '7d',
   );
+}
+
+// Collects the telemetry events automation runs emit, until the test clears
+// the sink with `setAutomationRunTelemetrySink(undefined)`. A `capacity`
+// event belongs to no run: the test prerender server, which runs in this
+// process, emits one on a timer while it holds a run's tab, including a tab
+// an earlier test module's run left open. So it can arrive during any test,
+// and is left out.
+export function collectAutomationRunEvents() {
+  let events: Exclude<AutomationRunEvent, AutomationRunCapacityEvent>[] = [];
+  setAutomationRunTelemetrySink((event) => {
+    if (event.kind !== 'capacity') {
+      events.push(event);
+    }
+  });
+  return events;
 }
 
 // Where `automationFixture` puts its Automation card in a realm, relative

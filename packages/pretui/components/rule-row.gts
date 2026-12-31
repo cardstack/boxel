@@ -28,7 +28,7 @@ const SEVERITY_OPTIONS: SelectOption[] = [
 // contract's "treat an unrecognised severity as an error".
 function severityHue(severity: string): string {
   if (severity === 'warning') {
-    return 'var(--warning, var(--boxel-warning))';
+    return 'var(--warning-ink)';
   }
   if (severity === 'info') {
     return 'var(--pretui-info, var(--boxel-blue))';

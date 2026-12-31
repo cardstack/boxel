@@ -7,6 +7,7 @@ import type {
 } from './resource-types.ts';
 import type { CodeRef, ResolvedCodeRef } from './code-ref.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
+import { internalKeyOf } from './internal-key.ts';
 import type { RenderRouteOptions } from './render-route-options.ts';
 import type { Definition } from './definitions.ts';
 import type { QueueClaim } from './jobs/queue-claim.ts';
@@ -130,34 +131,11 @@ export interface FrontmatterParseError {
   column?: number;
 }
 
-// Global symbol channel used by file-def `extractAttributes` implementations
-// to route a `FrontmatterParseError` back to the host file extractor without
-// it leaking into the flat `search_doc`. Producer and consumer must agree on
-// the exact string key — exported here so callers share one source of truth
-// and a typo can't silently break the handoff.
-export const FRONTMATTER_PARSE_ERROR_SYMBOL = Symbol.for(
-  'boxel:file-frontmatter-parse-error',
-);
-
-// Same symbol-channel pattern for a frontmatter value that must differ
-// between the search doc and the file-meta resource: when a
-// `FrontmatterField` subclass produces index-only enrichment (e.g. a skill's
-// generated tool definitions, which are multi-KB and must never land in
-// `search_doc`), `extractAttributes` routes the enriched copy under this key
-// and the host file extractor stamps it onto the resource, leaving the
-// search doc's `frontmatter` as authored.
-export const FRONTMATTER_FILE_META_VALUE_SYMBOL = Symbol.for(
-  'boxel:file-frontmatter-file-meta-value',
-);
-
-// Same symbol-channel pattern for the `Partial<Diagnostics>` a
-// `FrontmatterField` subclass contributes to the indexed row (e.g. a skill's
-// `toolSchemaErrors`); the host file extractor lifts it into the extract
-// result so the indexer can merge it onto the row's `diagnostics`. Which
-// keys the bag carries is the subclass's own knowledge.
-export const FRONTMATTER_DIAGNOSTICS_SYMBOL = Symbol.for(
-  'boxel:file-frontmatter-diagnostics',
-);
+export {
+  FRONTMATTER_DIAGNOSTICS_SYMBOL,
+  FRONTMATTER_FILE_META_VALUE_SYMBOL,
+  FRONTMATTER_PARSE_ERROR_SYMBOL,
+} from './file-extract/symbols.ts';
 
 // One tool a skill's frontmatter declared whose schema generation failed
 // during file extraction — the module wouldn't load, the export was missing,
@@ -1062,6 +1040,13 @@ export interface ModuleDefinitionResult {
   moduleURL: string; // node resolution w/o extension
   definition: Definition;
   types: string[];
+  // A Node entry's only: hashes of the sources its build read (the realms' and
+  // the base realm's apart) and of what
+  // definition parity compares, which a verdict records to tell what changed
+  // since the definition was checked (`node-definitions/definition-hashes.ts`).
+  sourceHash?: string;
+  platformHash?: string;
+  definitionHash?: string;
 }
 
 export interface ModulePrerenderModel {
@@ -1138,6 +1123,10 @@ export interface IndexVisitReadTimings {
   // HTTP requests the read made: one per URL tried plus one per retried
   // attempt.
   fetches?: number;
+  // Reading the file from the volume the realm's files sit on, inside
+  // `fileRead`, to a fraction of a millisecond. Absent for a file read over
+  // HTTP; `fetches` is then above 0.
+  disk?: number;
   // After a first read that found no file, the re-reads through the
   // realm's stale-view window (their waits included). Absent when the first
   // read served the file.
@@ -1205,6 +1194,52 @@ export interface IndexVisitClientTimings {
   // (a row cannot time its own INSERT); the job's aggregate write time lives on
   // the job result's `phaseTimings.writeMs` (`jobs.result.phaseTimings.writeMs`).
   bookkeeping?: number;
+}
+
+// Where the Node indexer spent its time on one file, and how much of the work
+// was already done. The phases don't overlap: `linksMs` leaves out the
+// definitions of the linked cards, and `evaluationMs` the links and definitions
+// a formula waited for. `fileReadMs` isn't one of them; `readWaitMs` is. What
+// `totalMs` has beyond them is reading the card's stored fields, serializing it, its search doc and its dependencies.
+export interface NodeIndexVisitTimings {
+  // From the visit being ready for its file to the row being ready: the Node
+  // indexer's per-card cost. A read made ahead, while earlier files were
+  // visited, is in it only for as long as the visit then waited for it.
+  totalMs: number;
+  // From the pass turning to the file to the visit starting, in whole
+  // milliseconds: the wait for the file's read, and what this process did for
+  // other files' reads meanwhile, such as parsing them. So over a pass, the
+  // work of reading is counted, though it can be in another file's row.
+  readWaitMs: number;
+  // The read stage, waited for or not: the file's bytes and parsing its JSON. It
+  // can be more than `totalMs`. For a file whose bytes were read before its
+  // batch began, it has only what was left of that read, and can be less than
+  // `diskReadMs`.
+  fileReadMs: number;
+  // Reading the file from the volume its realm's files sit on: opening it, its
+  // stats and its bytes. Absent when the file came over HTTP.
+  diskReadMs?: number;
+  // Looking up definitions and the modules behind them. One read ahead is in it
+  // only for as long as the visit waited for it.
+  definitionsMs: number;
+  // The definitions the visit used: those that were ready, in the definition
+  // cache or from an earlier visit of the pass, and those it had to build.
+  definitionHits: number;
+  definitionMisses: number;
+  // Running the formulas of the card's computed fields, and of those it reads
+  // from linked cards.
+  evaluationMs: number;
+  // Computed fields evaluated, and reads of one that an earlier evaluation in
+  // the pass answered.
+  evaluations: number;
+  memoHits: number;
+  // Reading linked cards and files, and checking the links nothing reads.
+  linksMs: number;
+  // Linked cards and files read, without those an earlier visit of the pass
+  // had read.
+  linkLoads: number;
+  // The file row's extract.
+  fileExtractMs: number;
 }
 
 // The shape persisted to the `diagnostics` columns — `boxel_index` for the
@@ -1447,9 +1482,16 @@ export interface Diagnostics
   // Omitted when nothing was measured (e.g. a resumed row promoted without a
   // fresh visit).
   indexVisitClientMs?: IndexVisitClientTimings;
+  // When the index visit that produced the row began, before it read the file or
+  // any linked card. `indexedAt` can't stand in for it: a buffered row is
+  // stamped when its buffer flushes, up to a hundred visits later. Absent on a
+  // row whose visit gave no output.
+  visitStartedAt?: number;
   // `indexVisitClientMs.read` split into its spans. See
   // `IndexVisitReadTimings`. Omitted when the visit made no read.
   indexVisitReadMs?: IndexVisitReadTimings;
+  // Set on a row the Node indexer computed. See `NodeIndexVisitTimings`.
+  nodeVisit?: NodeIndexVisitTimings;
 }
 
 // Flatten a prerender `response.meta` block into the shape persisted to
@@ -1514,6 +1556,10 @@ export type ModulePrerenderArgs = {
   url: string;
   auth: string;
   renderOptions?: RenderRouteOptions;
+  // Renders in a tab that serves only renders that ask for this, so that what
+  // the render does to its tab, such as `clearCache`, costs the realm's other
+  // renders nothing.
+  separateTab?: boolean;
   // Worker-job priority threaded through from the producer side.
   // Higher priority requests dequeue ahead of lower-priority pending
   // work on the prerender server (per-tab queues + per-affinity file-
@@ -1628,6 +1674,12 @@ export type CardSourceVisitArgs = {
   // milliseconds since the epoch. `Reader#readFile` parses the same header into
   // seconds, so a caller holding a `FileRef` multiplies by 1000.
   lastModified: number;
+  // The stored source of cards the render links to, keyed by the URL each
+  // card's id resolves to (no `.json`), which the render builds them from rather than reading them
+  // itself. Only the visitor's render carries these: it reads with no
+  // session, and such a visitor may be granted a linked card's `read`
+  // without its stored bytes.
+  linked?: Record<string, string>;
 };
 
 // Above this length a visit does not carry the card's source, and its render
@@ -2176,6 +2228,8 @@ export * from './commands.ts';
 export * from './realm-identifiers.ts';
 export * from './realm-prefixes.ts';
 export * from './bfm-card-references.ts';
+export * from './markdown-headings.ts';
+export * from './metadata-vocabularies.ts';
 export * from './bfm-math-render.ts';
 export * from './bfm-mermaid-render.ts';
 export * from './constants.ts';
@@ -2187,6 +2241,7 @@ export * from './session-token.ts';
 export * from './matrix-client.ts';
 export * from './anonymous-access.ts';
 export * from './anonymous-rate-limiter.ts';
+export * from './publicly-readable-prerender.ts';
 export * from './rate-limit-store.ts';
 export * from './queue.ts';
 export * from './host-shell-generation.ts';
@@ -2208,6 +2263,7 @@ export * from './infer-content-type.ts';
 export * from './index-query-engine.ts';
 export * from './index-writer.ts';
 export * from './index-structure.ts';
+export { fetchDefinitionIconFingerprint } from './definition-icons.ts';
 export * from './db.ts';
 export * from './tasks/index.ts';
 export * from './worker.ts';
@@ -2317,7 +2373,6 @@ export {
   isJsonContentType,
 } from './supported-mime-type.ts';
 export {
-  isUrlLike,
   VirtualNetwork,
   type ResponseWithNodeStream,
 } from './virtual-network.ts';
@@ -2813,20 +2868,12 @@ export function internalKeyFor(
   relativeTo: RealmResourceIdentifier | URL | undefined,
   virtualNetwork: VirtualNetwork,
 ): string {
-  if (!('type' in ref)) {
-    let resolved = virtualNetwork.resolveURL(ref.module, relativeTo).href;
-    let module: string = trimExecutableExtension(rri(resolved));
+  return internalKeyOf(ref, (module) => {
+    let resolved = virtualNetwork.resolveURL(module, relativeTo).href;
     // Use the prefix form (e.g. @cardstack/catalog/foo) as the canonical
     // internal key when a registered prefix mapping matches
-    module = virtualNetwork.unresolveURL(module);
-    return `${module}/${ref.name}`;
-  }
-  switch (ref.type) {
-    case 'ancestorOf':
-      return `${internalKeyFor(ref.card, relativeTo, virtualNetwork)}/ancestor`;
-    case 'fieldOf':
-      return `${internalKeyFor(ref.card, relativeTo, virtualNetwork)}/fields/${ref.field}`;
-  }
+    return virtualNetwork.unresolveURL(trimExecutableExtension(rri(resolved)));
+  });
 }
 
 export function codeRefFromInternalKey(
@@ -2917,3 +2964,4 @@ export * from './automation-run-telemetry.ts';
 export * from './ai-batches.ts';
 export * from './automation-files.ts';
 export * from './automation-storage-charge.ts';
+export * from './file-traffic-charge.ts';

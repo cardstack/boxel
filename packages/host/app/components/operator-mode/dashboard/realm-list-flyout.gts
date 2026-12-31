@@ -8,8 +8,9 @@ import { cached } from '@glimmer/tracking';
 
 import { Button } from '@cardstack/pretui/components/button';
 
-import { RealmIcon } from '@cardstack/boxel-ui/components';
 import { cssVar } from '@cardstack/boxel-ui/helpers';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import {
   isHostedRealm,
@@ -17,6 +18,7 @@ import {
 } from '@cardstack/host/lib/workspace-list';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
+import type RealmServerService from '@cardstack/host/services/realm-server';
 
 import HostedPill from './hosted-pill';
 import SectionCount from './section-count';
@@ -35,6 +37,7 @@ interface Signature {
 export default class RealmListFlyout extends Component<Signature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
+  @service declare private realmServer: RealmServerService;
 
   @cached
   private get realms() {
@@ -44,6 +47,7 @@ export default class RealmListFlyout extends Component<Signature> {
         url,
         info,
         isHosted: isHostedRealm(info),
+        isLegacyPublished: this.realmServer.isLegacyPublishedRealm(url),
         wallpaper: wallpaperImage(info.backgroundURL),
       };
     });
@@ -82,7 +86,15 @@ export default class RealmListFlyout extends Component<Signature> {
               aria-hidden='true'
             />
           </span>
-          <span class='realm-name'>{{realm.info.name}}</span>
+          <span class='realm-label'>
+            <span class='realm-name'>{{realm.info.name}}</span>
+            {{#if realm.isLegacyPublished}}
+              <span
+                class='realm-kind'
+                data-test-section-rail-realm-legacy-published
+              >Legacy published workspace</span>
+            {{/if}}
+          </span>
           {{#if realm.isHosted}}
             <HostedPill />
           {{/if}}
@@ -143,15 +155,26 @@ export default class RealmListFlyout extends Component<Signature> {
         inset-inline-start: var(--boxel-sp-5xs);
         bottom: var(--boxel-sp-5xs);
       }
-      .realm-name {
+      .realm-label {
         flex: 1;
+        display: flex;
+        flex-direction: column;
         min-width: 0;
-        overflow: hidden;
         text-align: start;
+      }
+      .realm-name,
+      .realm-kind {
+        overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      .realm-name {
         font-size: var(--boxel-font-size-sm);
         font-weight: 600;
+      }
+      .realm-kind {
+        color: var(--muted-foreground);
+        font-size: var(--boxel-font-size-2xs);
       }
       .flyout-empty {
         margin: 0;

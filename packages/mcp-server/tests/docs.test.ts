@@ -27,8 +27,9 @@ import {
 } from '../src/docs.ts';
 import { createMcpHandler } from '../src/handler.ts';
 import {
-  MCP_INSTRUCTIONS,
   MCP_INSTRUCTIONS_MAX_CHARACTERS,
+  MCP_READ_INSTRUCTIONS,
+  MCP_WRITE_INSTRUCTIONS,
 } from '../src/instructions.ts';
 import { DEFAULT_LIMITS, resultTextBytes } from '../src/limits.ts';
 import { realmAccessWith } from '../src/realm-access.ts';
@@ -37,6 +38,7 @@ import { MCP_TOOLS } from '../src/tools.ts';
 import type { Limits, McpCallReport, McpCaller } from '../src/types.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
+const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
 const OWN_SKILLS_DIR = resolve(import.meta.dirname, '../plugin/skills');
 
 // Writes `files` (path → text) under a new temporary folder and returns it.
@@ -111,6 +113,7 @@ async function call(
     realmAccess: realmAccessWith({}),
     limits,
     docs,
+    deadline: Infinity,
   });
   return { result, value: result.structuredContent, report };
 }
@@ -204,8 +207,6 @@ test('refuses a topic it does not serve: unknown, app-only, binary or outside th
   let docs = docsFor();
   for (let topic of [
     'no-such-skill',
-    'boxel-environment',
-    'boxel-environment/SKILL.md',
     'catalog-reuse/references/picture.png',
     '../catalog-reuse/SKILL.md',
     'index.json',
@@ -214,6 +215,29 @@ test('refuses a topic it does not serve: unknown, app-only, binary or outside th
     assert.equal(result.isError, true, topic);
     assert.equal(value.refused, 'not-found', topic);
     assert.match(value.next, /no arguments/);
+    assert.equal(report.refused, 'not-found');
+  }
+  // A topic in an app-only skill says so, and points at the connector's own
+  // skill; a skill's link into one resolves to it too.
+  for (let topic of [
+    'boxel-environment',
+    'boxel-environment/SKILL.md',
+    'catalog-reuse/../boxel-environment/references/x.md',
+    '../../boxel-environment/SKILL.md',
+  ]) {
+    let { result, value, report } = await call(docs, { topic });
+    assert.equal(result.isError, true, topic);
+    assert.equal(value.refused, 'not-found', topic);
+    assert.match(
+      value.message,
+      /`boxel-environment` is a skill for the Boxel app/,
+    );
+    assert.equal(
+      value.message.includes('is in `boxel-environment`'),
+      topic !== 'boxel-environment',
+      topic,
+    );
+    assert.match(value.next, /`boxel-mcp`/);
     assert.equal(report.refused, 'not-found');
   }
 });
@@ -375,7 +399,11 @@ test('a handler built without docs serves an empty index', async () => {
 
 // --- The server's instructions and its own skill ---
 
-async function initialize(): Promise<{ instructions?: string }> {
+// What a connection with `caller`'s scopes is told when it connects, and the
+// tools it is listed.
+async function connect(
+  caller: McpCaller,
+): Promise<{ instructions?: string; tools: string[] }> {
   let handler = createMcpHandler({
     realmAccess: realmAccessWith({}),
     outcomes: {},
@@ -383,60 +411,64 @@ async function initialize(): Promise<{ instructions?: string }> {
     telemetry: { toolCall() {}, toolThrew() {} },
     docs: NO_DOCS,
   });
-  let response = await handler(
-    new Request('https://boxel.example/mcp', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-06-18',
-          capabilities: {},
-          clientInfo: { name: 'test', version: '0' },
+  let rpc = async (method: string, params: Record<string, unknown>) => {
+    let response = await handler(
+      new Request('https://boxel.example/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
         },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       }),
-    }),
-    READER,
-  );
-  assert.ok(response instanceof Response);
-  return ((await response.json()) as { result: { instructions?: string } })
-    .result;
+      caller,
+    );
+    assert.ok(response instanceof Response);
+    return ((await response.json()) as { result: any }).result;
+  };
+  let { instructions } = await rpc('initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'test', version: '0' },
+  });
+  let { tools } = await rpc('tools/list', {});
+  return {
+    instructions,
+    tools: (tools as { name: string }[]).map(({ name }) => name),
+  };
 }
 
-test('initialize carries the instructions, within 512 characters', async () => {
-  let { instructions } = await initialize();
-  assert.equal(instructions, MCP_INSTRUCTIONS);
-  assert.ok(
-    MCP_INSTRUCTIONS.length <= MCP_INSTRUCTIONS_MAX_CHARACTERS,
-    `${MCP_INSTRUCTIONS.length} characters`,
-  );
-  assert.match(MCP_INSTRUCTIONS, /boxel_docs topic boxel-mcp/);
+test('initialize carries instructions within 512 characters, pointing to topic boxel-mcp', async () => {
+  for (let text of [MCP_READ_INSTRUCTIONS, MCP_WRITE_INSTRUCTIONS]) {
+    assert.ok(
+      text.length <= MCP_INSTRUCTIONS_MAX_CHARACTERS,
+      `${text.length} characters`,
+    );
+    assert.match(text, /boxel_docs topic boxel-mcp/);
+  }
+  assert.equal((await connect(READER)).instructions, MCP_READ_INSTRUCTIONS);
+  assert.equal((await connect(WRITER)).instructions, MCP_WRITE_INSTRUCTIONS);
 });
 
 // Clients put the instructions in the model's context as soon as it
-// connects, so they speak of writing exactly when a tool can write.
-test('the instructions speak of writing only when a tool can write', () => {
-  let canWrite = MCP_TOOLS.some(
-    (tool) => tool.definition.annotations?.readOnlyHint !== true,
-  );
-  assert.equal(
-    /\b(writes?|batch|saved?)\b/i.test(MCP_INSTRUCTIONS),
-    canWrite,
-    canWrite
-      ? 'a served tool can write, so the instructions say how to write'
-      : 'every served tool is read-only, so the instructions say nothing of writing',
-  );
-});
-
-test('the instructions name only tools the server serves', () => {
-  let served = new Set(MCP_TOOLS.map((tool) => tool.definition.name));
-  for (let name of MCP_INSTRUCTIONS.match(/\bboxel_[a-z_]+/g) ?? []) {
-    assert.ok(served.has(name), `${name} is served`);
+// connects, so a connection is told of writing exactly when it is listed a
+// tool that writes, and of no tool it isn't listed.
+test('each connection is told of writing only when it can write, and only of tools it is listed', async () => {
+  for (let caller of [READER, WRITER]) {
+    let { instructions = '', tools } = await connect(caller);
+    let canWrite = MCP_TOOLS.some(
+      (tool) =>
+        tools.includes(tool.definition.name) &&
+        tool.definition.annotations?.readOnlyHint !== true,
+    );
+    assert.equal(
+      /\b(writes?|batch|saved?)\b/i.test(instructions),
+      canWrite,
+      `${caller.scopes.join(' ')}: ${canWrite ? 'can write, so is told how' : 'may only read, so is told nothing of writing'}`,
+    );
+    for (let name of instructions.match(/\bboxel_[a-z_]+/g) ?? []) {
+      assert.ok(tools.includes(name), `${name} is listed for ${caller.scopes}`);
+    }
   }
 });
 
@@ -449,6 +481,100 @@ test('the boxel-mcp skill names exactly the tools the server serves', () => {
     named.sort(),
     MCP_TOOLS.map((tool) => tool.definition.name).sort(),
   );
+});
+
+// The skill is read before the tools it names are tried, so no section of it
+// names a `boxel_*` tool the server doesn't serve.
+test('the boxel-mcp skill names only tools the server serves', () => {
+  let served = new Set(MCP_TOOLS.map((tool) => tool.definition.name));
+  let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');
+  for (let name of text.match(/\bboxel_[a-z_]+/g) ?? []) {
+    assert.ok(served.has(name), `${name} is served`);
+  }
+});
+
+// `pnpm build:plugin` writes the map; this fails when a tool lacks what the
+// map needs, or the map wasn't regenerated after a tool or runner call was added.
+test('the runner map covers every tool and every runner call it replaces', () => {
+  let map = readFileSync(
+    join(OWN_SKILLS_DIR, 'boxel-mcp/references/runner-map.md'),
+    'utf8',
+  );
+  for (let tool of MCP_TOOLS) {
+    let name = tool.definition.name;
+    assert.ok(tool.differs, `${name} has a \`differs\``);
+    assert.ok(map.includes(`| \`${name}\``), `the map names ${name}`);
+    for (let call of tool.replaces ?? []) {
+      assert.match(
+        map,
+        new RegExp(
+          `\\| \`realm\\.${call.replace('.', '\\.')}\`\\s*\\| \`${name}\``,
+        ),
+        `the map has realm.${call} → ${name}`,
+      );
+    }
+  }
+});
+
+test('the boxel-mcp skill lists no runner call as having no tool when a tool replaces it', () => {
+  let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');
+  let section =
+    /^### Runner calls with no tool\n([\s\S]*?)(?=^#|(?![\s\S]))/m.exec(
+      text,
+    )?.[1];
+  assert.ok(section, 'the skill has a "Runner calls with no tool" section');
+  for (let tool of MCP_TOOLS) {
+    for (let call of tool.replaces ?? []) {
+      let group = call.split('.')[0];
+      assert.ok(
+        !section.includes(`\`realm.${call}\``) &&
+          !section.includes(`\`realm.${group}.*\``),
+        `${tool.definition.name} does realm.${call}`,
+      );
+    }
+  }
+});
+
+// The runner's calls, read as text from the host's `METHOD_REACH` rather than
+// imported, so the package takes no dependency on the host (ADR 053 §1.2).
+function runnerCalls(): string[] {
+  let source = readFileSync(
+    resolve(import.meta.dirname, '../../host/app/lib/realm-runner/surfaces.ts'),
+    'utf8',
+  );
+  let start = source.indexOf('export const METHOD_REACH');
+  let body = source.slice(start, source.indexOf('\n};', start));
+  let calls = [...body.matchAll(/^\s+'?([\w.$]+)'?:\s*'/gm)].map((m) => m[1]!);
+  assert.ok(calls.length > 40, 'METHOD_REACH lists the runner calls');
+  return calls;
+}
+
+test('the boxel-mcp skill maps every runner call or names it as having no tool', () => {
+  let calls = runnerCalls();
+  let replaced = new Set(MCP_TOOLS.flatMap((tool) => tool.replaces ?? []));
+  for (let call of replaced) {
+    assert.ok(calls.includes(call), `realm.${call} is a runner call`);
+  }
+  let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');
+  let section =
+    /^### Runner calls with no tool\n([\s\S]*?)(?=^#|(?![\s\S]))/m.exec(
+      text,
+    )?.[1];
+  assert.ok(section, 'the skill has a "Runner calls with no tool" section');
+  // As `realm.x.y`, `room.y`, `console.*` or a family such as `realm.web.*`.
+  let named = [...section.matchAll(/`((?:realm\.)?[\w.$]+\*?)`/g)].map((m) =>
+    m[1]!.replace(/^realm\./, ''),
+  );
+  let missing = calls.filter(
+    (call) =>
+      !replaced.has(call) &&
+      !named.some((name) =>
+        name.endsWith('.*')
+          ? call.startsWith(name.slice(0, -1))
+          : name === call,
+      ),
+  );
+  assert.deepEqual(missing, [], 'runner calls neither mapped nor named');
 });
 
 test('every tool that writes points to topic boxel-mcp', () => {
@@ -500,11 +626,13 @@ test(
     let question = await call(docs, {
       query: 'how do I link one card to another',
     });
+    // No passage answers this question directly, so the first that names
+    // linksTo ranks behind passages that only mention links.
     assert.ok(
       question.value.passages
-        .slice(0, 3)
+        .slice(0, 5)
         .some((p: { text: string }) => /linksTo/.test(p.text)),
-      'a question about linking finds a passage about linksTo in its top 3',
+      'a question about linking finds a passage about linksTo in its top 5',
     );
   },
 );

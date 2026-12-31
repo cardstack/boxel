@@ -36,6 +36,7 @@ import { DefinitionReadScope } from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import { FILE_META_RESERVED_KEYS } from './realm.ts';
 import { RealmPaths } from './paths.ts';
+import { readHostedAndEpoch } from './publicly-readable-prerender.ts';
 import type { RequestTimings } from './request-timings.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type {
@@ -232,6 +233,12 @@ type Options = {
   // or the membership: the same rows come back, each with its data. Read by
   // `searchEntries` alone.
   unshareableFormats?: readonly PrerenderedHtmlFormat[];
+  // The caller isn't signed in. Where the realm has a host URL, every entry's
+  // markup is the copy rendered as such a visitor (see
+  // `publicly-readable-prerender.ts`), and a card with no current copy is
+  // served no markup; elsewhere the markup is the realm's own. Read by
+  // `searchEntries` alone.
+  publiclyReadablePrerender?: boolean;
   // Per-request wall-clock collector, threaded from `searchRealms` when a
   // request carries a correlation id. The post-SQL stages here — the SQL
   // query and the `loadLinks` relationship assembly — stamp their elapsed
@@ -279,6 +286,14 @@ type Options = {
   // without one, as the realm's owner. The document then holds what that realm
   // let that reader have, so a cache must not hand it to anyone else.
   onCrossRealmRead?: () => void;
+  // Fires for each linked card in another realm that realm would not give
+  // `crossRealmReader`. The link is left naming it, without `data`.
+  onCrossRealmLinkWithheld?: (url: string) => void;
+  // The query a query field runs in this realm for the reader this document
+  // is served to, or undefined where it admits none of their rows. Absent, the
+  // field's query runs as it is declared, as the realm's owner. A query field
+  // in another realm is that realm's to answer, as `crossRealmReader`.
+  scopeQueryField?: (query: Query) => Promise<Query | undefined>;
 } & QueryOptions;
 
 // A reader a served read fetches cross-realm cards as: a signed-in user, or a
@@ -386,6 +401,7 @@ export class RealmIndexQueryEngine {
   #fetchFor: (reader?: CrossRealmReader) => typeof globalThis.fetch;
   #indexQueryEngine: IndexQueryEngine;
   #definitionLookup: DefinitionLookup;
+  #dbAdapter: DBAdapter;
   #log = logger('realm:index-query-engine');
 
   constructor({
@@ -412,6 +428,7 @@ export class RealmIndexQueryEngine {
       realm.virtualNetwork,
     );
     this.#definitionLookup = definitionLookup;
+    this.#dbAdapter = dbAdapter;
     this.#realm = realm;
     this.#fetchFor = fetchFor;
   }
@@ -480,9 +497,18 @@ export class RealmIndexQueryEngine {
       definitionReadScope:
         opts?.definitionReadScope ?? new DefinitionReadScope(),
     };
+    let prerenderScope =
+      opts?.publiclyReadablePrerender && fieldset.html
+        ? await readHostedAndEpoch(this.#dbAdapter, this.#realm.url)
+        : undefined;
     let engineOpts: Options = {
       ...opts,
       ...(cardUrls && cardUrls.length > 0 ? { cardUrls } : {}),
+      ...(prerenderScope?.hosted
+        ? {
+            publiclyReadablePrerenderEpoch: prerenderScope.epoch,
+          }
+        : {}),
     };
 
     // `scope` pins `boxel_index.type` directly. 'all' searches both kinds in one
@@ -567,7 +593,7 @@ export class RealmIndexQueryEngine {
         let fileHtmlIds: string[] | undefined;
         let fileIconId = collectIconId(
           fieldset.html ? file.types?.[0] : undefined,
-          fieldset.html ? (file.iconHtml ?? undefined) : undefined,
+          fieldset.html ? row : undefined,
           file.displayNames?.[0] ?? '',
           iconById,
         );
@@ -663,9 +689,7 @@ export class RealmIndexQueryEngine {
       // fallback row with no matching rendering still carries it.
       let iconId = collectIconId(
         fieldset.html ? (row.types as string[] | null)?.[0] : undefined,
-        fieldset.html
-          ? ((row.icon_html as string | null) ?? undefined)
-          : undefined,
+        fieldset.html ? row : undefined,
         (row.display_names as string[] | null)?.[0] ?? '',
         iconById,
       );
@@ -983,9 +1007,10 @@ export class RealmIndexQueryEngine {
     );
   }
 
-  async fetchCardTypeSummary() {
+  async fetchCardTypeSummary(opts?: { withStoredIcons?: boolean }) {
     let results = await this.#indexQueryEngine.fetchCardTypeSummary(
       new URL(this.#realm.url),
+      opts,
     );
 
     return results;
@@ -1092,6 +1117,14 @@ export class RealmIndexQueryEngine {
     opts?: QueryOptions,
   ): Promise<InstanceOrError | undefined> {
     return await this.#indexQueryEngine.getInstance(url, opts);
+  }
+
+  // The types of each instance `urls` names, in one read.
+  async instanceTypes(
+    urls: URL[],
+    opts?: QueryOptions,
+  ): Promise<Map<string, string[]>> {
+    return await this.#indexQueryEngine.getInstanceTypes(urls, opts);
   }
 
   // The dependencies the instance's HTML renders read, which `instance()`'s
@@ -1499,12 +1532,23 @@ export class RealmIndexQueryEngine {
       let realmResults: (CardResource<Saved> | FileMetaResource)[] = [];
       if (realm === this.realmURL.href) {
         try {
-          if (
-            await this.queryTargetsFileMeta(query.filter, opts, fileMetaTargets)
+          // Scoped before the page is filled, so the page and the count both
+          // describe the rows this reader may have rather than the realm's.
+          let localQuery = opts?.scopeQueryField
+            ? await opts.scopeQueryField(query)
+            : query;
+          if (!localQuery) {
+            addToTotal(0);
+          } else if (
+            await this.queryTargetsFileMeta(
+              localQuery.filter,
+              opts,
+              fileMetaTargets,
+            )
           ) {
             let { files, meta } = await this.#indexQueryEngine.searchFiles(
               this.realmURL,
-              query,
+              localQuery,
               opts,
             );
             realmResults = files.map((fileEntry) =>
@@ -1514,7 +1558,7 @@ export class RealmIndexQueryEngine {
           } else {
             let collection = await this.#indexQueryEngine.searchCards(
               this.realmURL,
-              query,
+              localQuery,
               opts,
             );
             realmResults = Array.isArray(collection.cards)
@@ -1953,6 +1997,7 @@ export class RealmIndexQueryEngine {
           this.#log.debug(
             `[loadLinks ${invocationId}] layer=${layerIndex} cross-realm fetch for ${url} not available to this reader status=${response.status}`,
           );
+          opts.onCrossRealmLinkWithheld?.(url);
           return undefined;
         }
         if (!response.ok) {
@@ -2842,14 +2887,15 @@ function relativizeResource(
 // internal key — and register the deduped resource carrying the type's icon,
 // display name, and code ref. Returns the id to hang the `entry` →
 // `icon` relationship on, or undefined when the row has no native type, no
-// `icon_html`, or an unparseable internal key. The same internal key collapses
+// icon, or an unparseable internal key. The same internal key collapses
 // every result of that type to one resource in `included`.
 function collectIconId(
   nativeKey: string | undefined,
-  iconHtml: string | undefined,
+  icon: { icon_html?: string | null; icon_version?: string } | undefined,
   displayName: string,
   iconById: Map<string, IconResource>,
 ): string | undefined {
+  let iconHtml = icon?.icon_html;
   if (!nativeKey || !iconHtml) {
     return undefined;
   }
@@ -2865,6 +2911,7 @@ function collectIconId(
         iconHtml,
         displayName,
         codeRef,
+        version: icon?.icon_version,
       }),
     );
   }

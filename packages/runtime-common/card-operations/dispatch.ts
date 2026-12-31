@@ -19,6 +19,7 @@ import {
 import { readAtRevisionOperation } from './read-at-revision.ts';
 import { dryRunRevertOperation } from './dry-run-revert.ts';
 import { revertHistoryOperation } from './revert-history.ts';
+import type { PolicyAuditOptions } from '../policy-share-audit.ts';
 import type { WriteContext } from '../realm-history.ts';
 import {
   hasTransforms,
@@ -76,6 +77,7 @@ import {
   isWrite,
   type BaseOperation,
   type OperationDefinition,
+  type OperationError,
   type OperationResult,
   type OperationRequest,
   type OperationSourceBody,
@@ -106,6 +108,7 @@ import type {
   SearchResult,
 } from '../realm-index-query-engine.ts';
 import type { SearchEntryQuery } from '../search-entry.ts';
+import type { Query } from '../query.ts';
 
 // ============================================================================
 // Running an operation.
@@ -317,6 +320,8 @@ export interface OperationIndexQueryEngine {
       skipLinkAssemblyBudget?: boolean;
       crossRealmReader?: CrossRealmReader;
       onCrossRealmRead?: () => void;
+      onCrossRealmLinkWithheld?: (url: string) => void;
+      scopeQueryField?: (query: Query) => Promise<Query | undefined>;
     },
   ): Promise<SearchResult | undefined>;
   instance(
@@ -353,6 +358,9 @@ export interface RunOperationOptions {
   // The context the request's writes carry, for an operation that commits
   // its own batch rather than one the envelope stages: a revert.
   writeContext?: WriteContext;
+  // The caller's policy audit, for the same operation's commit (see
+  // `CommitBatchOptions.policyAudit`).
+  policyAudit?: PolicyAuditOptions;
   // The metadata a response's headers are computed from, and no body: for a
   // `read` the four values the card+json headers rest on and no document, for
   // a `readSource` everything but the bytes. What a `HEAD`, or a conditional
@@ -381,6 +389,13 @@ export interface RunOperationOptions {
   // `CrossRealmReader`). Absent, another realm is read as this realm's owner.
   crossRealmReader?: CrossRealmReader;
   onCrossRealmRead?: () => void;
+  // Fires for each linked card in another realm that realm would not give the
+  // reader, which the document then names without carrying.
+  onCrossRealmLinkWithheld?: (url: string) => void;
+  // The query a query field of the document runs in this realm for its
+  // reader, or undefined where it admits none of their rows. Absent, it runs
+  // as declared (see `RealmIndexQueryEngine`'s option of the same name).
+  scopeQueryField?: (query: Query) => Promise<Query | undefined>;
   // The request this invocation arrived in is part of a render, which a
   // `callApi` refuses: a render is replayed and its output shared, so it may
   // not send requests on anyone's behalf. The realm sets it for a request
@@ -466,11 +481,18 @@ export interface OperationScope {
   // (see `OperationRequest.seal`). `resolveOperation` answers with it what the
   // gate grants.
   readonly seal: Error | undefined;
+  // Set where the gate judges a `read` of a card that failed to index by the
+  // type its stored document names, where that type still resolves, rather
+  // than refusing it for its error row (see `erroredCardSubject` in `gate.ts`). Only the indexing errors
+  // report sets it, for a writer the policy judges reading the cards their own
+  // write left in error.
+  readonly erroredCardsByStoredType: boolean;
   // A scope for another invocation in the same request, sharing this one's row
   // memo so the invocations of one request still cost one read of each row
-  // between them. The caller, the ACL's verdict, the seal and whether the
-  // request is advisory carry over unless named, and so does its route; a
-  // trace belongs to one invocation and never does.
+  // between them. The caller, the ACL's verdict, the seal, whether the
+  // request is advisory and how errored cards are read carry over unless
+  // named, and so does its route; a trace belongs to one invocation and never
+  // does.
   derive(invocation: ScopeInvocation): OperationScope;
 }
 
@@ -498,6 +520,7 @@ export interface ScopeInvocation {
   seal?: Error;
   advisory?: boolean;
   route?: PolicyRoute;
+  erroredCardsByStoredType?: boolean;
   // The request's anonymous admission, where its caller supplies the one its
   // records read from. Otherwise any grant that opens anything to callers who
   // aren't signed in may admit one, and acting users resolve through the
@@ -582,6 +605,7 @@ export function newOperationScope(
     seal: Error | undefined,
     advisory: boolean,
     route: PolicyRoute,
+    erroredCardsByStoredType: boolean,
   ): OperationScope => ({
     peekInstance,
     caller,
@@ -590,6 +614,7 @@ export function newOperationScope(
     seal,
     advisory,
     route,
+    erroredCardsByStoredType,
     anonymousRequest,
     derive: (next) =>
       scopeFor(
@@ -599,6 +624,7 @@ export function newOperationScope(
         next.seal ?? seal,
         next.advisory ?? advisory,
         next.route ?? route,
+        next.erroredCardsByStoredType ?? erroredCardsByStoredType,
       ),
   });
   return scopeFor(
@@ -608,6 +634,7 @@ export function newOperationScope(
     invocation.seal,
     invocation.advisory ?? false,
     invocation.route ?? INTERNAL_ROUTE,
+    invocation.erroredCardsByStoredType ?? false,
   );
 }
 
@@ -1129,11 +1156,21 @@ export interface GatedOperation {
 // `landing` says where a create's card will be stored, for the operation it
 // resolved to, which the gate matches a grant's paths against. `loaded` is the
 // realm's policy, where the caller already loaded it with `loadPolicyToGate`.
+//
+// `readOnly` says the call was cleared at read, as a batch sent as a `QUERY`
+// is, so it can't carry out an operation that needs the realm's write
+// permission whatever a grant says. For a caller the realm ACL declined
+// outright, such an operation is refused with the gate's own refusal as soon
+// as its definition resolves, before any grant is evaluated for it. So a write
+// the policy grants, one it doesn't and one on a card that doesn't exist are
+// all answered alike. A call cleared at read whose caller the ACL admits
+// reaches no policy, and the batch refuses their write itself.
 export interface GatedResolveOptions {
   asFile?: true;
   cardRoute?: true;
   landing?: LandingFor;
   loaded?: LoadedPolicy;
+  readOnly?: true;
 }
 
 export async function resolveGatedOperation(
@@ -1254,6 +1291,13 @@ async function resolveAndGate(
     throw refusal(e);
   }
   let { definition, typeDefinition, typeChain } = resolved;
+  if (
+    opts.readOnly &&
+    scope.coarseDeclined === 'all' &&
+    travelsAsWrite(definition.base)
+  ) {
+    throw notPermitted(target, name);
+  }
   // A refusal the gate's own reads raise is told as resolution's are: a
   // definition that is not ready names the type a stored document adopts,
   // which a caller the ACL declined may not learn.
@@ -1497,13 +1541,34 @@ async function resolveUngated(
     };
   }
   if (!isBaseOperation(name) || own(DECLARATION_ONLY, name)) {
-    throw new OperationFailure({
-      id: targetId(target),
-      status: 404,
-      code: 'unknown-operation',
-      title: 'Unknown operation',
-      detail: `there is no operation named "${name}" on ${describeTarget(target)}`,
-    });
+    throw new UnknownOperationFailure(
+      {
+        id: targetId(target),
+        status: 404,
+        code: 'unknown-operation',
+        title: 'Unknown operation',
+        detail: `there is no operation named "${name}" on ${describeTarget(target)}`,
+      },
+      target,
+      [
+        ...new Set([
+          ...Object.entries(definition?.operations ?? {})
+            .filter(
+              ([, declaredOne]) =>
+                !declaredOne.invalid &&
+                runsInBatchOn(target, declaredOne.base, declaredOne.of),
+            )
+            .map(([declaredName]) => declaredName),
+          ...(Object.keys(ALLOWED_BASE_OPERATIONS[kind]) as BaseOperation[])
+            .filter(
+              (builtIn) =>
+                !own(DECLARATION_ONLY, builtIn) &&
+                runsInBatchOn(target, builtIn, undefined),
+            )
+            .map(String),
+        ]),
+      ],
+    );
   }
   if (!carries(target, kind, name)) {
     throw notAllowed(target, name, kind, name);
@@ -2011,6 +2076,7 @@ async function runBaseOperation(
         canonical,
         opts.gated?.decision,
         opts.writeContext,
+        opts.policyAudit,
       );
     case 'explain':
       return await explainOperation(core, canonical);
@@ -2605,6 +2671,51 @@ function describeTarget(target: OperationTarget): string {
   return target.kind === 'instance'
     ? target.url
     : JSON.stringify(target.codeRef);
+}
+
+// The refusal of a name the target has no operation by. It also carries the
+// target and the names the target does have, its declared operations and the
+// built-ins its kind carries, which the operations envelope asks the
+// capability check about, so the refusal lists only those the caller may run.
+// Neither is on the wire: a name the caller may not run is not theirs to learn.
+export class UnknownOperationFailure extends OperationFailure {
+  readonly target: OperationTarget;
+  readonly candidates: readonly string[];
+
+  constructor(
+    error: OperationError,
+    target: OperationTarget,
+    candidates: readonly string[],
+  ) {
+    super(error);
+    this.target = target;
+    this.candidates = candidates;
+  }
+
+  withError(error: OperationError): UnknownOperationFailure {
+    return new UnknownOperationFailure(error, this.target, this.candidates);
+  }
+}
+
+// Whether an operation on `base` runs in an operations batch on this kind of
+// target, which is what a refusal of an unknown name in a batch offers in its
+// place. A saved search and a read of stored bytes never run in a batch
+// (`assertTravelsInEnvelope`). A type is only what a create mints from, and
+// every other behavior runs against a stored card or file, where a create
+// runs too when it names the type it mints (`of`): it reads the card for
+// context.
+function runsInBatchOn(
+  target: OperationTarget,
+  base: BaseOperation,
+  of: CodeRef | undefined,
+): boolean {
+  if (base === 'query' || base === 'readSource') {
+    return false;
+  }
+  if (target.kind === 'type') {
+    return base === 'create';
+  }
+  return base !== 'create' || of !== undefined;
 }
 
 function targetId(target: OperationTarget): string | undefined {

@@ -115,8 +115,10 @@ const MAX_MINUTES = Number(process.env.EVAL_MAX_MINUTES ?? 15);
 const STUCK_APPLYING_MS = 150_000;
 // A turn that shows "Generating results" with no new text for this long is a
 // stalled request between the ai-bot and the provider; the bot has no timeout
-// of its own for it.
-const STALLED_GENERATION_MS = 180_000;
+// of its own for it. A tool call that writes a whole app can stream for longer
+// than that without the panel's text growing, so a long build raises it.
+const STALLED_GENERATION_MS =
+  Number(process.env.EVAL_STALL_SECONDS ?? 180) * 1000;
 
 // One machine-readable line per state change, read by progress-reporter.ts to
 // print how far each model has got. Only changes are printed, so the list
@@ -1132,7 +1134,7 @@ async function waitForIndexedChange(
   timeoutMs = 60_000,
 ): Promise<string | undefined> {
   let deadline = Date.now() + timeoutMs;
-  let problem = 'it never indexed';
+  let problem: string;
   for (;;) {
     try {
       let doc = await client.getCard(realmUrl, seed.cardId);

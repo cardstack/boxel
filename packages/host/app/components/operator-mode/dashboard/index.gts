@@ -164,8 +164,9 @@ export default class Dashboard extends Component<Signature> {
   // What Show more and Show fewer control.
   private rowListId = `${guidFor(this)}-workspace-rows`;
 
-  // All, or only workspaces on the web (`isHostedRealm`), in Favorites, Your
-  // Workspaces and Catalogs.
+  // All, or only workspaces on the web, in Favorites, Your Workspaces and
+  // Catalogs: those with a host URL (`isHostedRealm`), and the legacy
+  // published workspaces, which All leaves out.
   @tracked private scope: Scope = 'all';
 
   private scopeOptions = SCOPE_OPTIONS;
@@ -346,10 +347,14 @@ export default class Dashboard extends Component<Signature> {
     return this.scope === 'hosted' ? urls.filter(this.isHosted) : urls;
   }
 
-  // In list order: `_realm-auth` lists realms newest-created first.
+  // In list order: `_realm-auth` lists realms newest-created first. Legacy
+  // published workspaces follow, under Hosted alone.
   @cached
   private get userRealmIdentifiers() {
-    return this.filterByScope(this.realmServer.userRealmIdentifiers);
+    let userRealms = this.filterByScope(this.realmServer.userRealmIdentifiers);
+    return this.scope === 'hosted'
+      ? [...userRealms, ...this.realmServer.legacyPublishedRealmIdentifiers]
+      : userRealms;
   }
 
   @cached

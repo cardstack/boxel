@@ -2,8 +2,12 @@ import { Component, primitive, FieldDef } from './card-api';
 import GlimmerComponent from '@glimmer/component';
 import { isValid, parse } from 'date-fns';
 import { fn } from '@ember/helper';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
-import { not, eq, formatDateTime } from '@cardstack/boxel-ui/helpers';
+import { fieldLabel } from './helpers/field-label';
+import { formatDateTime } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { Input } from '@cardstack/pretui/components/input';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import CalendarIcon from '@cardstack/boxel-icons/calendar';
 import {
   DateSerializer,
@@ -204,15 +208,36 @@ export default class DateField extends FieldDef {
 
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        type='date'
-        @value={{this.formatted}}
-        @onInput={{fn this.parseInput @set}}
-        @max='9999-12-31'
-        @disabled={{not @canEdit}}
-        data-test-date-field-editor
-      />
+      <Field @reserveMessage={{false}} class='date-field-edit'>
+        <:default as |controlId|>
+          <VisuallyHidden>
+            <label for={{controlId}}>{{this.label}}</label>
+          </VisuallyHidden>
+          <Input
+            @type='date'
+            @controlId={{controlId}}
+            @value={{this.formatted}}
+            @onInput={{fn this.parseInput @set}}
+            @disabled={{not @canEdit}}
+            max='9999-12-31'
+            data-test-date-field-editor
+          />
+        </:default>
+      </Field>
+      <style scoped>
+        /* the app's full control size, beside the edit form's other inputs */
+        .date-field-edit {
+          --pretui-field-h: var(--boxel-form-control-height);
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+      </style>
     </template>
+
+    // The form labels the field with an element that names no control, so the
+    // input gets a hidden label in the words the form shows.
+    get label() {
+      return fieldLabel(this.args.fieldName, 'Date');
+    }
 
     parseInput(set: Function, date: string) {
       if (!date?.length) {

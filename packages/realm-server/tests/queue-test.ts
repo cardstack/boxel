@@ -7,6 +7,7 @@ import {
 } from './helpers/index.ts';
 
 import {
+  describeQueueWait,
   PgAdapter,
   PgQueuePublisher,
   PgQueueRunner,
@@ -1271,6 +1272,86 @@ module(basename(import.meta.filename), function () {
       assert.false(
         (await pendingArgs(silentRealm)).realmEvents,
         'two silent passes merge into a silent pass',
+      );
+    });
+
+    test('a coalesce join records when it raises the pending job priority', async function (assert) {
+      await runner.destroy();
+      let realmURL = 'http://example.com/priority-raised-at/';
+      let pendingRow = async () => {
+        let rows = (await adapter.execute(
+          `SELECT priority, priority_raised_at FROM jobs
+           WHERE job_type = 'from-scratch-index'
+             AND concurrency_group = $1
+             AND status = 'unfulfilled'`,
+          { bind: [`indexing:${realmURL}`] },
+        )) as { priority: number; priority_raised_at: string | null }[];
+        assert.strictEqual(rows.length, 1, 'one pending pass');
+        return rows[0];
+      };
+
+      let sweepJob = await publishFromScratchIndexJob({
+        priority: systemInitiatedPriority,
+        args: { realmURL, realmUsername: 'owner' },
+      });
+      assert.strictEqual(
+        (await pendingRow()).priority_raised_at,
+        null,
+        'a new job has no raise time',
+      );
+
+      let sameTierJoin = await publishFromScratchIndexJob({
+        priority: systemInitiatedPriority,
+        args: { realmURL, realmUsername: 'owner' },
+      });
+      assert.strictEqual(sameTierJoin.id, sweepJob.id);
+      assert.strictEqual(
+        (await pendingRow()).priority_raised_at,
+        null,
+        'a join at the same priority records no raise time',
+      );
+
+      let userJoin = await publishFromScratchIndexJob({
+        priority: userInitiatedPriority,
+        args: { realmURL, realmUsername: 'owner' },
+      });
+      assert.strictEqual(userJoin.id, sweepJob.id);
+      let raised = await pendingRow();
+      assert.strictEqual(raised.priority, userInitiatedPriority);
+      assert.notStrictEqual(
+        raised.priority_raised_at,
+        null,
+        'a join that raises the priority records when',
+      );
+
+      let lowerJoin = await publishFromScratchIndexJob({
+        priority: systemInitiatedPriority,
+        args: { realmURL, realmUsername: 'owner' },
+      });
+      assert.strictEqual(lowerJoin.id, sweepJob.id);
+      let afterLowerJoin = await pendingRow();
+      assert.strictEqual(afterLowerJoin.priority, userInitiatedPriority);
+      assert.strictEqual(
+        String(afterLowerJoin.priority_raised_at),
+        String(raised.priority_raised_at),
+        'a join at a lower priority keeps the earlier raise time',
+      );
+    });
+    test('the claim log reports the wait since a raise only for a raised job', function (assert) {
+      assert.strictEqual(
+        describeQueueWait('1500', null, systemInitiatedPriority),
+        '1500ms in queue',
+        'a job never raised logs its wait as before',
+      );
+      assert.strictEqual(
+        describeQueueWait('7200000', '3000', userInitiatedPriority),
+        `7200000ms in queue (3000ms since its priority was raised to ${userInitiatedPriority})`,
+        'a raised job also logs its wait at its new priority',
+      );
+      assert.strictEqual(
+        describeQueueWait(null, 0, userInitiatedPriority),
+        `an unknown wait in queue (0ms since its priority was raised to ${userInitiatedPriority})`,
+        'a raise just now is still reported, and a missing wait is not read as 0',
       );
     });
 

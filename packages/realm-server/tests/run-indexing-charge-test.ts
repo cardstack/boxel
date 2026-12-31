@@ -45,6 +45,7 @@ import {
   setupPermissionedRealmCached,
   testPricing,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import { settlePrerenderHtmlJobs } from './helpers/indexing.ts';
 
 const testRealm = new URL('http://127.0.0.1:4444/test/');
@@ -110,6 +111,8 @@ module(basename(import.meta.filename), function (hooks) {
       dbAdapter = args.dbAdapter;
     },
   });
+
+  testRowParity(() => ({ realm, dbAdapter: dbAdapter as PgAdapter }));
 
   hooks.beforeEach(async function () {
     let user = await insertUser(

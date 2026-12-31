@@ -302,8 +302,9 @@ export class Button extends Component<ButtonSignature> {
       /* layered, so a caller's plain CSS wins without fighting specificity */
       @layer PretComponent {
         /* Each appearance only sets --pretui-btn-surface/-text/-edge (plus
-           their -hover twins); the rules below are the only ones that paint.
-           One border carries the edge, so fill and edge change together. */
+           their -hover twins and --pretui-btn-surface-open); the rules below
+           are the only ones that paint. One border carries the edge, so fill
+           and edge change together. */
         .pretui-btn {
           /* hover tints: the tone's lightness pulled toward --foreground, so a
              light tone (warning, a mint primary) still reads on a light card
@@ -316,6 +317,7 @@ export class Button extends Component<ButtonSignature> {
 
           --pretui-btn-surface: initial;
           --pretui-btn-surface-hover: initial;
+          --pretui-btn-surface-open: initial;
           --pretui-btn-text: initial;
           --pretui-btn-text-hover: initial;
           --pretui-btn-edge: initial;
@@ -338,7 +340,7 @@ export class Button extends Component<ButtonSignature> {
           color: var(--pretui-btn-text, inherit);
           box-shadow: var(--pretui-btn-elevation, none);
           font-family: inherit;
-          font-size: var(--pretui-size-m, var(--text-ui-md, 0.78rem));
+          font-size: var(--pretui-size-m, 0.78rem);
           font-weight: 500;
           letter-spacing: var(--track-ui, 0.01em);
           cursor: pointer;
@@ -354,16 +356,59 @@ export class Button extends Component<ButtonSignature> {
         @media (hover: hover) {
           .pretui-btn:hover:not(:disabled, [aria-disabled='true']) {
             background: var(
-              --pretui-btn-surface-hover,
-              var(--pretui-btn-surface, transparent)
+              --pretui-button-bg-hover,
+              var(
+                --pretui-btn-surface-hover,
+                var(--pretui-btn-surface, transparent)
+              )
             );
             border-color: var(
-              --pretui-btn-edge-hover,
-              var(--pretui-btn-edge, transparent)
+              --pretui-button-edge-hover,
+              var(--pretui-btn-edge-hover, var(--pretui-btn-edge, transparent))
             );
             color: var(
-              --pretui-btn-text-hover,
-              var(--pretui-btn-text, inherit)
+              --pretui-button-fg-hover,
+              var(--pretui-btn-text-hover, var(--pretui-btn-text, inherit))
+            );
+          }
+        }
+        /* A trigger keeps a fill while its popup is open. aria-expanded alone
+           would also match disclosure buttons, whose content can stay open
+           for good. BoxelDropdown's triggers have no aria-haspopup, so
+           data-ebd-id identifies those. */
+        .pretui-btn[aria-expanded='true']:is(
+            [aria-haspopup],
+            [data-ebd-id]
+          ):not(:disabled, [aria-disabled='true']) {
+          background-color: var(
+            --pretui-button-bg-hover,
+            var(
+              --pretui-btn-surface-open,
+              var(--pretui-btn-surface-hover, transparent)
+            )
+          );
+          border-color: var(
+            --pretui-button-edge-hover,
+            var(--pretui-btn-edge-hover, var(--pretui-btn-edge, transparent))
+          );
+          color: var(
+            --pretui-button-fg-hover,
+            var(--pretui-btn-text-hover, var(--pretui-btn-text, inherit))
+          );
+        }
+        /* the hover fill wins over the open one; an appearance with no hover
+           fill, such as outlined, keeps its open fill under the pointer */
+        @media (hover: hover) {
+          .pretui-btn[aria-expanded='true']:is(
+              [aria-haspopup],
+              [data-ebd-id]
+            ):hover:not(:disabled, [aria-disabled='true']) {
+            background-color: var(
+              --pretui-button-bg-hover,
+              var(
+                --pretui-btn-surface-hover,
+                var(--pretui-btn-surface-open, transparent)
+              )
             );
           }
         }
@@ -393,21 +438,21 @@ export class Button extends Component<ButtonSignature> {
         }
         /* size scale — font-size only; internals ride the em */
         .pretui-btn[data-size='xs'] {
-          font-size: var(--pretui-size-xs, var(--text-ui-xs, 0.66rem));
+          font-size: var(--pretui-size-xs, 0.66rem);
           /* keeps the 24px minimum target when the theme's xs step is small */
           min-height: max(var(--pretui-row-h, var(--pretui-button-h, 2.24em)), 1.5rem);
         }
         .pretui-btn[data-size='s'] {
-          font-size: var(--pretui-size-s, var(--text-ui-sm, 0.72rem));
+          font-size: var(--pretui-size-s, 0.72rem);
         }
         .pretui-btn[data-size='m'] {
-          font-size: var(--pretui-size-m, var(--text-ui-md, 0.78rem));
+          font-size: var(--pretui-size-m, 0.78rem);
         }
         .pretui-btn[data-size='l'] {
-          font-size: var(--pretui-size-l, var(--text-ui-lg, 0.875rem));
+          font-size: var(--pretui-size-l, 0.875rem);
         }
         .pretui-btn[data-size='xl'] {
-          font-size: var(--pretui-size-xl, var(--text-ui-xl, 1rem));
+          font-size: var(--pretui-size-xl, 1rem);
         }
         /* tone map — each tone only sets custom properties */
         .pretui-btn[data-tone='neutral'] {
@@ -500,6 +545,11 @@ export class Button extends Component<ButtonSignature> {
         }
         .pretui-btn[data-appearance='outlined'] {
           --pretui-btn-surface: var(--pretui-button-secondary-bg, transparent);
+          --pretui-btn-surface-open: color-mix(
+            in oklch,
+            var(--pretui-btn-tint) 10%,
+            var(--pretui-button-secondary-bg, transparent)
+          );
           --pretui-btn-edge: var(
             --pretui-button-edge,
             var(
@@ -566,6 +616,11 @@ export class Button extends Component<ButtonSignature> {
           --pretui-btn-surface-hover: color-mix(
             in oklch,
             var(--pretui-btn-tint) 18%,
+            transparent
+          );
+          --pretui-btn-surface-open: color-mix(
+            in oklch,
+            var(--pretui-btn-tint) 10%,
             transparent
           );
           --pretui-btn-text: var(

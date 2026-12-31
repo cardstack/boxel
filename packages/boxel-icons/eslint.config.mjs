@@ -3,7 +3,6 @@ import { createRequire } from 'node:module';
 import { defineConfig, globalIgnores } from 'eslint/config';
 
 import {
-  ESLINT_10_RECOMMENDED_OFF,
   NODE_GLOBALS,
   QUNIT_DOM_RECOMMENDED,
   boxel,
@@ -30,7 +29,6 @@ export default defineConfig([
     'coverage/',
   ]),
   js.configs.recommended,
-  ESLINT_10_RECOMMENDED_OFF,
   ...ts.configs.recommended,
   prettierRecommended,
   // `plugin:ember/recommended` applied to every file, not only .js and .ts.
@@ -39,6 +37,8 @@ export default defineConfig([
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
+      // Set for the reason `rootConfig` in `eslint/shared.mjs` sets it.
+      parserOptions: { tsconfigRootDir: import.meta.dirname },
       globals: globals.browser,
     },
     rules: {

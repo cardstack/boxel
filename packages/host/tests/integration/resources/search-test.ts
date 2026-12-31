@@ -91,6 +91,7 @@ async function waitForLiveRefresh(
       )} ms after the write; it holds ${JSON.stringify(
         search.instances.map((i) => i.id),
       )}, isLoading=${search.isLoading}: ${e}`,
+      { cause: e },
     );
   }
 }

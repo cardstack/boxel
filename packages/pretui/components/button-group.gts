@@ -10,7 +10,7 @@ import type { ButtonShape } from './button';
 // Transcribed from wa-button-group: related Pretui Buttons fused into one
 // visual unit — role='group' with a strongly-recommended label, horizontal
 // or vertical orientation, inner corners squared and adjacent hairlines
-// collapsed to one (the -1px overlap; hover/focus raise z-index so the
+// collapsed to one (the -1px overlap; hover/open/focus raise z-index so the
 // full ring of the active button always draws on top, WA's stacking rule).
 // Children are plain <Button>s and need NO args: the group's @tone rides
 // the same custom-prop channel Button's recipes already read (each rule
@@ -18,7 +18,7 @@ import type { ButtonShape } from './button';
 // `initial` so recipe fallbacks re-engage), while @appearance restates the
 // five recipe declarations at group specificity — appearance recipes are
 // attribute-selected in Button, so they cannot travel as inherited props;
-// the formulas are copied verbatim from button.gts and read the same
+// the formulas are copied from button.gts, except outlined's hover, and use its
 // tone vars. Dropped (wave-0): WA's slotted radio-button support and its
 // focus/hover class relay (CSS handles both here).
 
@@ -78,8 +78,8 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup :deep(.pretui-btn) {
           position: relative;
         }
-        /* the hovered / focused button draws on top of the shared edge */
-        .pretui-btngroup :deep(.pretui-btn:hover) {
+        /* the hovered / open / focused button draws on top of the shared edge */
+        .pretui-btngroup :deep(.pretui-btn:where(:hover, [aria-expanded='true']:is([aria-haspopup], [data-ebd-id]))) {
           z-index: 1;
         }
         .pretui-btngroup :deep(.pretui-btn:focus-visible) {
@@ -99,13 +99,13 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
            by class, so a non-button child (CopyButton's status region) does
            not count as a neighbor */
         .pretui-btngroup[data-orientation='horizontal'] :deep(.pretui-btn ~ .pretui-btn) {
-          margin-left: -1px;
-          border-top-left-radius: 0;
-          border-bottom-left-radius: 0;
+          margin-inline-start: -1px;
+          border-start-start-radius: 0;
+          border-end-start-radius: 0;
         }
         .pretui-btngroup[data-orientation='horizontal'] :deep(.pretui-btn:has(~ .pretui-btn)) {
-          border-top-right-radius: 0;
-          border-bottom-right-radius: 0;
+          border-start-end-radius: 0;
+          border-end-end-radius: 0;
         }
         .pretui-btngroup[data-orientation='vertical'] :deep(.pretui-btn ~ .pretui-btn) {
           margin-top: -1px;
@@ -166,12 +166,15 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         }
         /* ── appearance inheritance: Button's recipes restated at group
            specificity. They only set Button's paint vars, so the formulas
-           must stay identical to button.gts. ── */
+           must stay identical to button.gts, except outlined's hover: it
+           fills here, where a standalone button strengthens its edge. ── */
         .pretui-btngroup[data-appearance] :deep(.pretui-btn[data-appearance]) {
           --pretui-btn-surface: initial;
           --pretui-btn-surface-hover: initial;
+          --pretui-btn-surface-open: initial;
           --pretui-btn-text-hover: initial;
           --pretui-btn-edge: initial;
+          --pretui-btn-edge-hover: initial;
           --pretui-btn-elevation: initial;
         }
         .pretui-btngroup[data-appearance='accent'] :deep(.pretui-btn[data-appearance]) {
@@ -189,6 +192,7 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup[data-appearance='outlined'] :deep(.pretui-btn[data-appearance]) {
           --pretui-btn-surface: var(--pretui-button-secondary-bg, transparent);
           --pretui-btn-surface-hover: color-mix(in oklch, var(--pretui-btn-tint) 18%, var(--pretui-button-secondary-bg, transparent));
+          --pretui-btn-surface-open: color-mix(in oklch, var(--pretui-btn-tint) 10%, var(--pretui-button-secondary-bg, transparent));
           --pretui-btn-edge: var(--pretui-button-edge, var(--pretui-btn-hairline, color-mix(in oklch, var(--pretui-tone) 45%, var(--border))));
           --pretui-btn-text: var(--pretui-button-fg, var(--pretui-btn-ink, color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))));
           --pretui-btn-text-hover: var(--pretui-button-fg, var(--pretui-btn-ink, color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))));
@@ -203,6 +207,7 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup[data-appearance='plain'] :deep(.pretui-btn[data-appearance]) {
           --pretui-btn-text: var(--pretui-button-fg, var(--pretui-btn-ink-quiet, color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))));
           --pretui-btn-surface-hover: color-mix(in oklch, var(--pretui-btn-tint) 18%, transparent);
+          --pretui-btn-surface-open: color-mix(in oklch, var(--pretui-btn-tint) 10%, transparent);
           --pretui-btn-text-hover: var(--pretui-button-fg, var(--pretui-btn-ink, color-mix(in oklch, var(--pretui-tone) 30%, var(--foreground))));
         }
         .pretui-btngroup[data-appearance='link'] :deep(.pretui-btn[data-appearance]) {
@@ -224,21 +229,26 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup :deep(.pretui-btn[data-appearance='link']) {
           padding-inline: var(--pretui-button-px, 0.96em);
         }
-        /* ── size inheritance: font-size only, Button's own em scale rides ── */
+        /* ── size inheritance: Button's own em scale rides the font size, but
+           its xs 24px floor keys on the child's own size, so it is restated ── */
         .pretui-btngroup[data-size='xs'] :deep(.pretui-btn[data-size]) {
-          font-size: var(--pretui-size-xs, var(--text-ui-xs, 0.66rem));
+          font-size: var(--pretui-size-xs, 0.66rem);
+          min-height: max(var(--pretui-row-h, var(--pretui-button-h, 2.24em)), 1.5rem);
+        }
+        .pretui-btngroup[data-size='xs'] :deep(:is(.pretui-iconbtn, .pretui-btn[data-display='icon'])) {
+          width: max(var(--pretui-row-h, var(--pretui-button-h, 2.24em)), 1.5rem);
         }
         .pretui-btngroup[data-size='s'] :deep(.pretui-btn[data-size]) {
-          font-size: var(--pretui-size-s, var(--text-ui-sm, 0.72rem));
+          font-size: var(--pretui-size-s, 0.72rem);
         }
         .pretui-btngroup[data-size='m'] :deep(.pretui-btn[data-size]) {
-          font-size: var(--pretui-size-m, var(--text-ui-md, 0.78rem));
+          font-size: var(--pretui-size-m, 0.78rem);
         }
         .pretui-btngroup[data-size='l'] :deep(.pretui-btn[data-size]) {
-          font-size: var(--pretui-size-l, var(--text-ui-lg, 0.875rem));
+          font-size: var(--pretui-size-l, 0.875rem);
         }
         .pretui-btngroup[data-size='xl'] :deep(.pretui-btn[data-size]) {
-          font-size: var(--pretui-size-xl, var(--text-ui-xl, 1rem));
+          font-size: var(--pretui-size-xl, 1rem);
         }
       }
     </style>

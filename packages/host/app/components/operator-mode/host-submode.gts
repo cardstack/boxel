@@ -7,8 +7,13 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import ArrowsMaximize from '@cardstack/boxel-icons/arrows-maximize';
+import DeviceDesktop from '@cardstack/boxel-icons/device-desktop';
+import DeviceMobile from '@cardstack/boxel-icons/device-mobile';
+import DeviceTablet from '@cardstack/boxel-icons/device-tablet';
 import Globe from '@cardstack/boxel-icons/globe';
 import Refresh from '@cardstack/boxel-icons/refresh';
+import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 
 import { restartableTask } from 'ember-concurrency';
@@ -21,6 +26,10 @@ import { PublishSiteIcon } from '@cardstack/boxel-ui/icons';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
 
+import DevicePreview, {
+  DEVICES,
+  type Device,
+} from '@cardstack/host/components/operator-mode/host-submode/device-preview';
 import OpenSitePopover from '@cardstack/host/components/operator-mode/host-submode/open-site-popover';
 import PublishingRealmPopover from '@cardstack/host/components/operator-mode/host-submode/publishing-realm-popover';
 import HostURLManager from '@cardstack/host/components/operator-mode/host-url-manager';
@@ -33,6 +42,7 @@ import {
 import { loadHostURLs } from '@cardstack/host/resources/host-urls';
 
 import type HostModeService from '@cardstack/host/services/host-mode-service';
+import type MessageService from '@cardstack/host/services/message-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type StoreService from '@cardstack/host/services/store';
@@ -40,20 +50,27 @@ import type ToolService from '@cardstack/host/services/tool-service';
 import PublishRealmTool from '@cardstack/host/tools/publish-realm';
 import UnpublishRealmTool from '@cardstack/host/tools/unpublish-realm';
 
-import { idFromCardOrURL } from '@cardstack/host/utils/id-from-card-or-url';
 import type { SearchResultKind } from '@cardstack/host/utils/search/types';
-
-import HostModeContent from '../host-mode/content';
 
 import SubmodeLayout from './submode-layout';
 
 import type { PublishError } from './publish-realm-modal';
-import type { ViewCardFn } from '@cardstack/base/card-api';
 
 interface HostSubmodeSignature {
   Element: HTMLElement;
   Args: {};
 }
+
+// Fill draws the page across the whole pane; a device draws it in a frame
+// of that device's size.
+type PreviewSize = 'fill' | Device;
+
+const PREVIEW_SIZES = [
+  { value: 'fill', label: 'Fill the pane', icon: ArrowsMaximize },
+  { value: 'phone', label: DEVICES.phone.label, icon: DeviceMobile },
+  { value: 'tablet', label: DEVICES.tablet.label, icon: DeviceTablet },
+  { value: 'desktop', label: DEVICES.desktop.label, icon: DeviceDesktop },
+];
 
 export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -61,9 +78,43 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private realm: RealmService;
   @service declare private hostModeService: HostModeService;
   @service declare private toolService: ToolService;
+  @service declare private messageService: MessageService;
 
   @tracked isPublishingRealmPopoverOpen = false;
   @tracked isOpenSitePopoverOpen = false;
+  @tracked private previewSize: PreviewSize = 'fill';
+  // Counts the realm's index passes since host submode opened.
+  @tracked private realmChanges = 0;
+
+  private setPreviewSize = (size: string) => {
+    this.previewSize = size as PreviewSize;
+  };
+
+  // The page in the frame doesn't start the Matrix client, so it hears none
+  // of the realm's events and would keep showing a card as it was when the
+  // frame loaded. The preview draws the page again after each index pass
+  // instead, so an edit made elsewhere shows in it.
+  private watchRealm = modifier(
+    (_element: HTMLElement, [realmURL]: [string | undefined]) => {
+      if (!realmURL) {
+        return;
+      }
+      return this.messageService.subscribe(realmURL, (event) => {
+        if (
+          event.eventName === 'index' &&
+          (event.indexType === 'incremental' || event.indexType === 'full')
+        ) {
+          this.realmChanges++;
+        }
+      });
+    },
+  );
+
+  // Cards opened in the preview become the trail, so publishing and Open
+  // Site start from the page the person is on.
+  private followPreview = (primaryCardId: string | null, stack: string[]) => {
+    this.operatorModeStateService.setHostModeTrail(primaryCardId, stack);
+  };
 
   @action
   openPublishRealmModal() {
@@ -77,6 +128,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
   @action
   closePublishRealmModal() {
+    this.editedSites = undefined;
     this.hostModeService.publishDialogRealm = undefined;
   }
 
@@ -100,11 +152,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   }
 
   // The visible title asks "Where to?"; the name says what is published.
-  // With Host Mode v2 nothing is published: the dialog lists the realm's
-  // host URLs.
   private get publishDialogLabel() {
-    let name = this.realmName;
-    return this.isHostModeV2 ? `Host URLs for ${name}` : `Publish ${name}`;
+    return `Publish ${this.realmName}`;
   }
 
   private get realmName() {
@@ -118,10 +167,12 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     this.publishButton = element;
   });
 
+  private publishFocusTarget = () => ifConnected(this.publishButton);
+
   private get publishFocusTrapOptions() {
     return modalFocusTrapOptions(this.publishDialogId, {
       onClose: this.closePublishRealmModal,
-      returnFocusTarget: () => ifConnected(this.publishButton),
+      returnFocusTarget: this.publishFocusTarget,
     });
   }
 
@@ -209,48 +260,87 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     return this.hasPublishedSites ? 'Republish Site' : 'Publish Site';
   }
 
-  handlePublishTask = restartableTask(async (publishedRealmURLs: string[]) => {
-    try {
-      // Publish through the same command exposed to boxel-cli so the UI and
-      // headless callers share one path. The modal already enforces the
-      // publishability gate, so force past the command's redundant re-check.
-      let command = new PublishRealmTool(this.toolService.toolContext);
-      let result = await command.execute({
-        realmURL: this.realmURL,
-        publishedRealmURLs,
-        force: true,
-      });
+  // The sites the last publish left alone because someone edited them after
+  // they were last published, and the realm it published. The dialog of that
+  // realm asks before replacing those edits.
+  @tracked private editedSites:
+    | { realmURL: string; urls: string[] }
+    | undefined;
 
-      const errors = new Map<string, string>();
-      for (let target of result.results) {
-        if (
-          target.status === 'error' ||
-          target.status === 'published-pending'
-        ) {
-          errors.set(
-            target.publishedRealmURL,
-            target.error || 'Failed to publish to this domain',
-          );
+  private get editedSiteURLs(): string[] {
+    return this.editedSites?.realmURL === this.realmURL
+      ? this.editedSites.urls
+      : [];
+  }
+
+  private handlePublishTask = restartableTask(
+    async (publishedRealmURLs: string[], overwriteEdits: boolean) => {
+      let realmURL = this.realmURL;
+      this.editedSites = undefined;
+      try {
+        // Publish through the same command exposed to boxel-cli so the UI and
+        // headless callers share one path. The modal already enforces the
+        // publishability gate, so force past the command's redundant re-check.
+        let command = new PublishRealmTool(this.toolService.toolContext);
+        let result = await command.execute({
+          realmURL,
+          publishedRealmURLs,
+          force: true,
+          overwriteEdits,
+        });
+
+        const errors = new Map<string, string>();
+        for (let target of result.results) {
+          if (target.wasEdited) {
+            continue;
+          }
+          if (
+            target.status === 'error' ||
+            target.status === 'published-pending'
+          ) {
+            errors.set(
+              target.publishedRealmURL,
+              target.error || 'Failed to publish to this domain',
+            );
+          }
         }
-      }
 
-      if (errors.size > 0) {
-        const error = new Error(
-          'Failed to publish to some domains',
-        ) as PublishError;
-        error.urlErrors = errors;
-        throw error;
+        this.editedSites = {
+          realmURL,
+          urls: result.results
+            .filter(({ wasEdited }) => wasEdited)
+            .map(({ publishedRealmURL }) => publishedRealmURL),
+        };
+
+        if (errors.size > 0) {
+          const error = new Error(
+            'Failed to publish to some domains',
+          ) as PublishError;
+          error.urlErrors = errors;
+          throw error;
+        }
+      } finally {
+        // The popover goes with the publish it was opened for, whether it
+        // succeeds or fails.
+        this.isPublishingRealmPopoverOpen = false;
       }
-    } finally {
-      // The popover goes with the publish it was opened for, whether it
-      // succeeds or fails.
-      this.isPublishingRealmPopoverOpen = false;
-    }
-  });
+    },
+  );
 
   @action
   handlePublish(publishedRealmURLs: string[]) {
-    let promise = this.handlePublishTask.perform(publishedRealmURLs);
+    this.publish(publishedRealmURLs, false);
+  }
+
+  private replaceEdits = () => {
+    this.publish(this.editedSiteURLs, true);
+  };
+
+  private publish(publishedRealmURLs: string[], overwriteEdits: boolean) {
+    let promise = this.handlePublishTask.perform(
+      publishedRealmURLs,
+      overwriteEdits,
+    );
     // Catch the error so it doesn't bubble
     // to the browser (so error reporters like Bugsnag will see it).
     // TODO: remove this after this issue (https://github.com/machty/ember-concurrency/issues/40)
@@ -299,21 +389,6 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     // Otherwise, let the anchor navigate naturally
     this.isOpenSitePopoverOpen = false;
   }
-
-  private viewCard: ViewCardFn = (cardOrURL) => {
-    let cardId = idFromCardOrURL(cardOrURL);
-    if (!cardId) {
-      return;
-    }
-
-    this.operatorModeStateService.addToHostModeStack(
-      cardId.replace(/\.json$/, ''),
-    );
-  };
-
-  private removeCardFromStack = (cardId: string) => {
-    this.operatorModeStateService.removeFromHostModeStack(cardId);
-  };
 
   // Host submode has no search of its own; the dashboard opened over it does.
   // A result opens in interact submode, as the dashboard's other cards do.
@@ -402,6 +477,15 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
             />
           {{/unless}}
         </div>
+        <SegmentedControl
+          @label='Preview size'
+          @options={{PREVIEW_SIZES}}
+          @value={{this.previewSize}}
+          @onValueChange={{this.setPreviewSize}}
+          @display='icon'
+          class='preview-size'
+          data-test-preview-size
+        />
         {{#if this.showsOpenSiteButton}}
           <div
             class='open-site-button-container'
@@ -440,12 +524,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
       </:topBar>
       <:default as |layout|>
-        <HostModeContent
+        <DevicePreview
           @primaryCardId={{this.operatorModeStateService.hostModePrimaryCard}}
-          @stackItemCardIds={{this.operatorModeStateService.hostModeStack}}
-          @removeCardFromStack={{this.removeCardFromStack}}
+          @stack={{this.operatorModeStateService.hostModeStack}}
+          @device={{this.previewSize}}
+          @reloadKey={{this.realmChanges}}
+          {{this.watchRealm this.realmURL}}
+          @onNavigate={{this.followPreview}}
           @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
-          @viewCard={{this.viewCard}}
           class='host-submode-content'
         />
       </:default>
@@ -462,10 +548,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @realmName={{this.realmName}}
           @v1SiteURLs={{this.publishedRealmURLs}}
           @removeV1Site={{this.removeV1Site}}
-          aria-label={{this.publishDialogLabel}}
-          id={{this.publishDialogId}}
-          tabindex='-1'
-          {{focusTrap focusTrapOptions=this.publishFocusTrapOptions}}
+          @returnFocusTarget={{this.publishFocusTarget}}
         />
       {{else}}
         <PublishRealmModal
@@ -473,6 +556,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @onClose={{this.closePublishRealmModal}}
           @handlePublish={{this.handlePublish}}
           @publishError={{this.handlePublishError}}
+          @editedSiteURLs={{this.editedSiteURLs}}
+          @replaceEdits={{this.replaceEdits}}
           @handleUnpublish={{perform this.handleUnpublish}}
           aria-label={{this.publishDialogLabel}}
           id={{this.publishDialogId}}
@@ -550,6 +635,26 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
         margin-left: auto;
       }
 
+      /* Pret UI's control on the dark bar: a dark well, the chosen
+         segment a light face. */
+      .preview-size {
+        --inset: var(--boxel-dark);
+        --card: var(--boxel-light);
+        --card-foreground: var(--boxel-dark);
+        --muted-foreground: var(--boxel-300);
+        --border: transparent;
+        --border-strong: transparent;
+        --pretui-highlight-pill: var(--boxel-light);
+        --pretui-seg-active-ink: var(--boxel-dark);
+        /* As tall as the bar's buttons. */
+        --pretui-seg-h: 2.5rem;
+        --pretui-seg-px: var(--boxel-sp-xs);
+        /* The icons are 1em of the label size: near the 22px icons of the
+           bar's buttons. */
+        --boxel-ui-label-font-size: 1.125rem;
+        flex: none;
+      }
+
       .open-site-button {
         --boxel-button-padding: var(--boxel-sp-2xs) var(--boxel-sp-xs);
         --boxel-button-color: transparent;
@@ -589,6 +694,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           height: 1px;
           overflow: hidden;
           clip-path: inset(50%);
+        }
+      }
+
+      /* Too narrow for the size picker beside the bar's other controls. A
+         window this narrow shows about what Phone does anyway. */
+      @container (width < 32rem) {
+        .preview-size {
+          display: none;
         }
       }
 

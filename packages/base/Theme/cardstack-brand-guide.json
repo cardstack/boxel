@@ -73,7 +73,7 @@
       "rootVariables": {
         "card": "var(--boxel-light, #FFFFFF)",
         "ring": "var(--boxel-highlight, #00FFBA)",
-        "input": "var(--boxel-light, #FFFFFF)",
+        "input": "var(--boxel-border-color, #D3D3D3)",
         "muted": "var(--boxel-100, #F8F7FA)",
         "accent": "var(--boxel-200, #E8E8E8)",
         "border": "var(--boxel-border-color, #D3D3D3)",
@@ -179,7 +179,7 @@
       "darkModeVariables": {
         "card": "var(--boxel-650, #3B394B)",
         "ring": "var(--boxel-highlight, #00FFBA)",
-        "input": "var(--boxel-dark, #000000)",
+        "input": "var(--boxel-550, #525252)",
         "muted": "var(--boxel-575, #4F4B57)",
         "accent": "var(--boxel-450, #919191)",
         "border": "var(--boxel-550, #525252)",

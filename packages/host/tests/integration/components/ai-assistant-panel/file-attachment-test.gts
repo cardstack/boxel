@@ -12,6 +12,7 @@ import GlimmerComponent from '@glimmer/component';
 
 import { CardDef, Component, contains, field } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -80,9 +81,7 @@ module('Integration | ai-assistant-panel | file-attachment', function (hooks) {
       static displayName = 'Person';
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -97,9 +96,7 @@ module('Integration | ai-assistant-panel | file-attachment', function (hooks) {
       static displayName = 'Pet';
       @field petName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.petName;
-        },
+        computeVia: bxl(jq`.petName`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -233,6 +230,7 @@ module('Integration | ai-assistant-panel | file-attachment', function (hooks) {
     } catch (e: any) {
       throw new Error(
         `the upload of ${sourceUrl} did not reach the Matrix client within ${elapsedMs()} ms (${e.message}); ${describeAttachedFiles()}`,
+        { cause: e },
       );
     }
     let elapsed = elapsedMs();
@@ -258,6 +256,7 @@ module('Integration | ai-assistant-panel | file-attachment', function (hooks) {
     } catch (e: any) {
       throw new Error(
         `${e.message}; the upload started ${elapsed} ms after the attach; ${describeAttachedFiles()}`,
+        { cause: e },
       );
     }
   }

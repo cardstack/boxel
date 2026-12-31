@@ -229,6 +229,9 @@ function makeDefinitionLookup(): DefinitionLookup {
     async lookupCachedDefinitionEntry() {
       return { status: 'not-cached' as const };
     },
+    async lookupCachedModuleEntry() {
+      return undefined;
+    },
     async invalidate() {
       return [];
     },

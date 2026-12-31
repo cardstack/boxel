@@ -21,7 +21,12 @@ import {
   runGit,
   writeSizeOnlyEntry,
 } from '../src/repo-format.ts';
-import { sweepKind, walkRealm, type RecordedPath } from '../src/sweeper.ts';
+import {
+  STALE_READ_ATTEMPTS,
+  sweepKind,
+  walkRealm,
+  type RecordedPath,
+} from '../src/sweeper.ts';
 import { backfillKind } from '../src/backfill.ts';
 import type { RecordedRealm } from '../src/realms.ts';
 import {
@@ -29,6 +34,8 @@ import {
   insertRealm,
   setCursor,
   setupTestDatabase,
+  staleListingsAt,
+  staleReadsAt,
   type TestRealm,
 } from './helpers.ts';
 
@@ -127,6 +134,71 @@ module('sweeper: walking a realm', (hooks) => {
       ),
       { 'changed.json': BLOB_MODE, 'deleted.json': null, gone: null },
     );
+  });
+
+  test('a file another client replaces during every read is left as recorded, not read as deleted, and one replaced once is read again', async (assert) => {
+    await write('busy.json', '{"v":2}');
+    await write('settled.json', '{"v":2}');
+    let restoreBusy = staleReadsAt(
+      join(realmDir, 'busy.json'),
+      STALE_READ_ATTEMPTS,
+    );
+    let restoreSettled = staleReadsAt(join(realmDir, 'settled.json'), 1);
+    let walk;
+    try {
+      walk = await walkRealm({
+        directory: realmDir,
+        store,
+        recorded: new Map([
+          ['busy.json', recordedAs('{"v":1}')],
+          ['settled.json', recordedAs('{"v":1}')],
+        ]),
+      });
+    } finally {
+      restoreSettled();
+      restoreBusy();
+    }
+    assert.deepEqual(
+      Object.fromEntries(
+        [...walk.changes].map(([path, change]) => [
+          path,
+          change.entry?.mode ?? null,
+        ]),
+      ),
+      { 'settled.json': BLOB_MODE },
+    );
+    assert.strictEqual(
+      walk.changes.get('settled.json')?.fingerprint,
+      computeContentHash(Buffer.from('{"v":2}')),
+    );
+  });
+
+  test('a directory listing that fails with ESTALE is read again, and one that fails every time fails the walk', async (assert) => {
+    await write('Cards/a.json', '{"v":2}');
+    let cards = join(realmDir, 'Cards');
+    let recorded = new Map([['Cards/a.json', recordedAs('{"v":1}')]]);
+    let restore = staleListingsAt(cards, 1);
+    let walk;
+    try {
+      walk = await walkRealm({ directory: realmDir, store, recorded });
+    } finally {
+      restore();
+    }
+    assert.strictEqual(
+      walk.changes.get('Cards/a.json')?.entry?.mode,
+      BLOB_MODE,
+      'the file is read, not taken as deleted',
+    );
+
+    restore = staleListingsAt(cards, STALE_READ_ATTEMPTS);
+    try {
+      await assert.rejects(
+        walkRealm({ directory: realmDir, store, recorded }),
+        /Unknown system error/,
+      );
+    } finally {
+      restore();
+    }
   });
 
   test('a file above the whole-hash limit is fingerprinted from bounded reads, and read whole only when it differs', async (assert) => {
@@ -275,7 +347,11 @@ module('sweeper: the schedule', (hooks) => {
     await set(`last_swept_at = now()`);
     assert.false(await due(), 'one swept just now is not');
     assert.false(await kind.isDue!(recorded()));
-    await set(`sweep_requested_at = now() + interval '1 second'`);
+    await set(`sweep_requested_at = now() + interval '10 minutes'`);
+    assert.false(await due(), 'nor is one asked for later than now');
+    await set(
+      `last_swept_at = now() - interval '1 second', sweep_requested_at = now()`,
+    );
     assert.true(await due(), 'until a sweep is asked for after it');
     await set(
       `sweep_requested_at = NULL, last_swept_at = now() - interval '25 hours'`,

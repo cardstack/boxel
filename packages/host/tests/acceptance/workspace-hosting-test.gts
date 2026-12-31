@@ -3,6 +3,8 @@ import { click, waitFor, waitUntil } from '@ember/test-helpers';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
+import { PublishedCopyEditedError } from '@cardstack/runtime-common';
+
 import {
   realmConfigCardJSON,
   setupAcceptanceTestRealm,
@@ -13,6 +15,7 @@ import {
   testRealmURL,
   visitOperatorMode,
 } from '../helpers';
+import { setupFeatureFlag } from '../helpers/feature-flags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
 import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
@@ -187,6 +190,53 @@ module('Acceptance | workspace hosting', function (hooks) {
     assert
       .dom(`[data-test-unpublish-site="${publishedRealmURL}"]`)
       .exists('the destination is still listed after a republish');
+  });
+
+  test('Republish asks before it replaces edits made to the published copy', async function (assert) {
+    let overwrites: (boolean | undefined)[] = [];
+    let realmServer = getService('realm-server');
+    let publishRealm = realmServer.publishRealm;
+    realmServer.publishRealm = async (source, published, opts) => {
+      overwrites.push(opts?.overwriteEdits);
+      if (!opts?.overwriteEdits) {
+        throw new PublishedCopyEditedError(published);
+      }
+      return publishRealm(source, published);
+    };
+    await visitWorkspaceSettings();
+    // The realm service read the realm's info while the realm was set up,
+    // before it had a published site. A refused publish adds none to it, so the
+    // list read again afterwards would be empty.
+    getService('realm').info(testRealmURL).lastPublishedAt = {
+      [publishedRealmURL]: String(TEST_CLOCK_INSTANT),
+    };
+
+    await click('[data-test-republish]');
+    await waitFor('[data-test-edited-sites]');
+    assert
+      .dom('[data-test-edited-sites]')
+      .containsText('Someone edited the published copy at testuser.localhost');
+    assert.dom('[data-test-hosting-error]').doesNotExist();
+    await click('[data-test-keep-edits]');
+    assert.dom('[data-test-edited-sites]').doesNotExist();
+    assert.deepEqual(publishCalls, [], 'the edits are kept');
+
+    await click('[data-test-republish]');
+    await click('[data-test-replace-edits]');
+    await waitUntil(() => publishCalls.length > 0);
+    assert.deepEqual(overwrites, [false, false, true]);
+    assert.dom('[data-test-edited-sites]').doesNotExist();
+  });
+
+  module('with Host Mode v2', function (hooks) {
+    setupFeatureFlag(hooks, 'hostModeV2');
+
+    test('a published site can be unpublished, and not republished', async function (assert) {
+      await visitWorkspaceSettings();
+
+      assert.dom(`[data-test-unpublish-site="${publishedRealmURL}"]`).exists();
+      assert.dom('[data-test-republish]').doesNotExist();
+    });
   });
 
   test('either hosting action disables the other while it runs', async function (assert) {

@@ -3,6 +3,7 @@ import MarkdownField from '@cardstack/base/markdown';
 import StringField from '@cardstack/base/string';
 import DateTimeField from '@cardstack/base/datetime';
 import { FieldContainer } from '@cardstack/boxel-ui/components';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Comment extends FieldDef {
   static displayName = 'Comment';
@@ -10,9 +11,9 @@ export class Comment extends FieldDef {
   @field author = contains(StringField);
   @field datetime = contains(DateTimeField);
   @field title = contains(StringField, {
-    computeVia: function (this: Comment) {
-      return this.author?.trim() ?? 'Anonymous';
-    },
+    computeVia: bxl(
+      jq`((js_trim(.author)) as $value | if $value == null then "Anonymous" else $value end)`,
+    ),
   });
 
   static edit = class Edit extends Component<typeof Comment> {

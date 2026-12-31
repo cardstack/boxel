@@ -5,6 +5,7 @@ import Service, { service } from '@ember/service';
 import { isTesting } from '@embroider/macros';
 
 import {
+  reportFromCaughtError,
   reportFromErrorEvent,
   reportFromRejectionEvent,
   type ClientErrorKind,
@@ -22,6 +23,7 @@ import config from '@cardstack/host/config/environment';
 import {
   now,
   isDocumentHidden,
+  browserFamily,
   byteLength,
   supportedEntryTypes,
   nextTick,
@@ -32,6 +34,7 @@ import {
   codeRefURL,
 } from '@cardstack/host/lib/client-telemetry-labels';
 import { queueTimeOf } from '@cardstack/host/lib/request-limiter';
+import ToolCallTelemetry from '@cardstack/host/lib/tool-call-telemetry';
 
 import type MatrixService from './matrix-service';
 import type NetworkService from './network';
@@ -180,7 +183,7 @@ export interface KeepaliveEvent extends BaseEvent {
 export interface ClientErrorEvent extends BaseEvent {
   event_type: 'client-error';
   // Which channel surfaced the failure: a `window` error event (an uncaught
-  // throw) or an unhandled promise rejection.
+  // throw), an unhandled promise rejection, or an error the app caught.
   kind: ClientErrorKind;
   message: string;
   // Low-cardinality grouping key: the message with the parts that vary per
@@ -247,6 +250,72 @@ export interface CatalogSearchEvent extends BaseEvent {
   realm: TelemetryRealm;
 }
 
+// A step of a tool call the assistant asked for, as this tab handled it (see
+// lib/tool-call-telemetry.ts). The tab that recorded the step is the batch's
+// `agent_id`; `call_agent_id` is the tab the call was addressed to.
+export type ToolCallStep =
+  | 'received'
+  | 'waiting'
+  | 'still-waiting'
+  | 'validating'
+  | 'started'
+  | 'answered'
+  | 'skipped';
+// What a call waits on before it can start: an earlier drain pass, the room
+// to finish processing, its message to reach its finalized state, or its own
+// validation.
+export type ToolCallWait =
+  | 'queue'
+  | 'room-processing'
+  | 'message'
+  | 'validation';
+export type ToolCallSkipReason =
+  // Addressed to another tab (another agent id).
+  | 'another-tab'
+  // ai-bot runs it itself.
+  | 'run-by-ai-bot'
+  | 'already-running'
+  | 'already-run'
+  | 'already-answered'
+  | 'already-claimed'
+  | 'no-name'
+  // Valid, but waits for the user to run or approve it.
+  | 'needs-approval'
+  // The message never reached the room resource.
+  | 'message-missing'
+  // The room stayed busy processing, and the call is one the user runs by
+  // hand, so it was left for them.
+  | 'room-processing-stuck';
+
+export interface ToolCallEvent extends BaseEvent {
+  event_type: 'tool-call';
+  step: ToolCallStep;
+  tool_call_id: string;
+  room_id: string;
+  // The bot message carrying the call; null when the tab first heard of the
+  // call as it ran or was answered.
+  event_id: string | null;
+  tool_name: string | null;
+  call_agent_id: string | null;
+  // Set on `waiting` and `still-waiting`.
+  waiting_on: ToolCallWait | null;
+  // Set on `skipped`.
+  reason: ToolCallSkipReason | null;
+  // Set on `answered`: the result's status.
+  status: string | null;
+  // Since this tab first saw the call; null when it first heard of it later.
+  since_received_ms: number | null;
+  // The call was in room history the tab replayed (see REPLAY_AGE_MS).
+  replayed: boolean;
+}
+
+// The tab opened (telemetry started), was hidden or shown, or closed. A hidden
+// tab's timers are throttled, so a wait in one can run far past its bound.
+export interface TabEvent extends BaseEvent {
+  event_type: 'tab';
+  state: 'opened' | 'hidden' | 'shown' | 'closed';
+}
+
 export type TelemetryEvent =
   | ServerRequestEvent
   | DeserializeEvent
@@ -256,7 +325,9 @@ export type TelemetryEvent =
   | RealmEvent
   | KeepaliveEvent
   | ClientErrorEvent
-  | CatalogSearchEvent;
+  | CatalogSearchEvent
+  | ToolCallEvent
+  | TabEvent;
 
 // Distributive omit of `ts` — callers hand us the event minus its timestamp,
 // which the service stamps as it enters the ring buffer.
@@ -319,6 +390,9 @@ const MAX_PROFILER_SAMPLES = 400;
 // JS self-profiler sampling + harvest cadence.
 const PROFILER_SAMPLE_INTERVAL_MS = 50;
 const PROFILER_HARVEST_INTERVAL_MS = 2_000;
+// A tool call that has not started this long after it arrived records one
+// `still-waiting` step.
+const TOOL_CALL_STILL_WAITING_MS = isTesting() ? 500 : 30_000;
 
 interface LoafEntry {
   startTime: number;
@@ -346,6 +420,14 @@ export default class ClientTelemetryService
   // browsing session reads as one session server-side.
   #sessionId = uuidv4();
   #matrixUserId: string | null = null;
+  #browser = browserFamily();
+
+  // The steps of the assistant's tool calls in this tab.
+  readonly toolCalls = new ToolCallTelemetry(
+    (event) => this.recordEvent(event),
+    () => this.#started,
+    TOOL_CALL_STILL_WAITING_MS,
+  );
 
   #buffer: TelemetryEvent[] = [];
   #started = false;
@@ -361,7 +443,9 @@ export default class ClientTelemetryService
   #profiler: { stop(): Promise<unknown> } | undefined;
   #profilerSampled: boolean | undefined;
   #visibilityHandler: (() => void) | undefined;
-  #pagehideHandler: (() => void) | undefined;
+  #pagehideHandler: ((event?: Event) => void) | undefined;
+  // The page unloaded (a pagehide it won't come back from).
+  #closed = false;
   #errorHandler: ((event: Event) => void) | undefined;
   #rejectionHandler: ((event: Event) => void) | undefined;
 
@@ -469,6 +553,12 @@ export default class ClientTelemetryService
       // Telemetry must never break the path that emitted the event.
       console.error('client-telemetry recordEvent failed', e);
     }
+  }
+
+  // Reports an error the app caught and handled, which raises no `error` or
+  // `unhandledrejection` event for the instrument to hear.
+  reportCaughtError(error: unknown): void {
+    this.#reportError(() => reportFromCaughtError(error));
   }
 
   // Builds and records a server-request event from a completed fetch. Called
@@ -583,6 +673,7 @@ export default class ClientTelemetryService
     this.#startWedgeObservers();
     this.#startProfiler();
     this.#attachLifecycleListeners();
+    this.recordEvent({ event_type: 'tab', state: 'opened' });
   }
 
   private stop(): void {
@@ -628,6 +719,7 @@ export default class ClientTelemetryService
         .catch(() => {});
     }
     this.#detachLifecycleListeners();
+    this.toolCalls.clear();
     this.#loafHistory = [];
     this.#longtaskHistory = [];
     this.#profilerSamples = [];
@@ -661,6 +753,14 @@ export default class ClientTelemetryService
     } catch {
       // Matrix SDK not loaded yet / anonymous.
       this.#matrixUserId = null;
+    }
+  }
+
+  #agentId(): string | null {
+    try {
+      return this.matrixService.agentId ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -764,6 +864,10 @@ export default class ClientTelemetryService
     return JSON.stringify({
       v: 1,
       session_id: this.#sessionId,
+      // The tab's agent id, the one its Matrix events carry. Unlike the
+      // session id it survives a reload of the tab.
+      agent_id: this.#agentId(),
+      browser: this.#browser,
       matrix_user_id: this.#matrixUserId,
       env: config.hostedEnvironment,
       ...(appVersion ? { app_version: appVersion } : {}),
@@ -800,7 +904,7 @@ export default class ClientTelemetryService
     this.#errorEventsSinceFlush = this.#errorDedup.size;
   }
 
-  // ── Uncaught errors ──────────────────────────────────────────────────────
+  // ── Errors ───────────────────────────────────────────────────────────────
   #onWindowError(event: Event): void {
     // Only an ErrorEvent describes a throw. A failed subresource dispatches a
     // plain Event at its element, and those reach a window listener only in the
@@ -1095,8 +1199,8 @@ export default class ClientTelemetryService
   }
 
   #currentCardContext(): { cardId: string; realm: TelemetryRealm } {
-    let cardId = '';
-    let realm: TelemetryRealm = null;
+    let cardId: string;
+    let realm: TelemetryRealm;
     try {
       let items = this.operatorModeStateService.topMostStackItems();
       let top = items[items.length - 1];
@@ -1335,14 +1439,26 @@ export default class ClientTelemetryService
     if (typeof window === 'undefined' || !window.addEventListener) {
       return;
     }
-    this.#pagehideHandler = () => this.#flush('pagehide');
+    this.#pagehideHandler = (event?: Event) => {
+      // A page kept in the back-forward cache may be shown again; its hiding
+      // was already recorded.
+      if (!(event as PageTransitionEvent | undefined)?.persisted) {
+        this.#closed = true;
+        this.recordEvent({ event_type: 'tab', state: 'closed' });
+      }
+      this.#flush('pagehide');
+    };
     this.#visibilityHandler = () => {
-      if (typeof document === 'undefined') {
+      // An unloading page fires visibilitychange after pagehide: its last
+      // event stays `closed`, and nothing is left to send.
+      if (typeof document === 'undefined' || this.#closed) {
         return;
       }
       if (document.visibilityState === 'hidden') {
+        this.recordEvent({ event_type: 'tab', state: 'hidden' });
         this.#flush('hidden');
       } else {
+        this.recordEvent({ event_type: 'tab', state: 'shown' });
         // Resuming from hidden: discard the throttled hidden interval so the
         // first visible heartbeat gap isn't misread as a wedge, and fast-forward
         // the load-generation cursor past any background reloads that advanced

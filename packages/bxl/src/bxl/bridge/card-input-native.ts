@@ -1,21 +1,21 @@
 /**
- * The card-input builtins: `cardDisplayName`, `cardMeta`, `resolveURL`,
- * `formatNumber` and `markdownText`.
+ * The card-input builtins: `cardDisplayName`, `cardMeta`, `realmName`,
+ * `resolveURL`, `formatNumber` and `markdownText`.
  *
  * They are the platform inputs a computed field's JavaScript reached for and
  * BXL had no way to say: the display name of the card's type, the metadata
- * the realm keeps beside a card's fields, a URL resolved against the card it
- * sits on, a number formatted the way `toLocaleString` formats it, and the
- * plain text of a Markdown body. Each one reads only the value it is handed
- * and the card behind it, never the clock, the host's locale or zone, or the
- * network, so a field computed from them gets the same value in the indexer
- * as in any browser.
+ * the realm keeps beside a card's fields, the name of the card's realm, a URL
+ * resolved against the card it sits on, a number formatted the way
+ * `toLocaleString` formats it, and the plain text of a Markdown body. Each one
+ * reads only the value it is handed and the card behind it, never the clock,
+ * the host's locale or zone, or the network, so a field computed from them
+ * gets the same value in the indexer as in any browser.
  *
- * The three that read a card take it as their input, `.`. At the top of a
+ * The four that read a card take it as their input, `.`. At the top of a
  * formula that is the card the field is on; after a path it is whatever the
  * path reached, so `.customer | cardDisplayName()` names the linked card's
  * type. A value that isn't a card or field value reads as having no type, no
- * metadata and no location.
+ * metadata, no realm and no location.
  *
  * A card arrives in one of two shapes. A card-api instance carries its type
  * as its class, its metadata under the `cardstack-meta` symbol and, for a
@@ -30,13 +30,33 @@ import {
 } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
 import { JqArgumentError } from '../../jqtools/errors.ts';
 import { deepClone } from '../../jqtools/evaluate/utils/utils.ts';
+import { chargeWork } from '../../jqtools/evaluate/runtimeState.ts';
 import { cardBehind } from './card-input.ts';
 
 /** A stand-in card's display name, for a card that has no class to read. */
 export const CARD_DISPLAY_NAME = Symbol.for('cardstack.bxl.displayName');
 /** The card's metadata, under the symbol card-api keeps it under. */
 export const CARD_META = Symbol.for('cardstack-meta');
+/**
+ * What a card's realm says of itself, under the symbol card-api keeps it
+ * under. Reading it is what makes the card depend on its realm's
+ * `realm.json`, in card-api and in a stand-in alike.
+ */
+export const CARD_REALM_INFO = Symbol.for('cardstack-realm-info');
 const RELATIVE_TO = Symbol.for('cardstack-relative-to');
+
+/**
+ * The name of the realm a card is in. A field value has none: it is part of
+ * whatever card holds it, which it doesn't know.
+ */
+function realmNameOf(card: object): string | null {
+  const info = (card as Record<symbol, unknown>)[CARD_REALM_INFO];
+  const name =
+    info && typeof info === 'object'
+      ? (info as { name?: unknown }).name
+      : undefined;
+  return typeof name === 'string' ? name : null;
+}
 
 function displayNameOf(card: object): string | null {
   const own = (card as Record<symbol, unknown>)[CARD_DISPLAY_NAME];
@@ -65,7 +85,9 @@ function metaOf(card: object): Record<string, unknown> | null {
 // adds the others after the render (`resourceCreatedAt`), only to the
 // documents it serves (`generation`, `renderError`), or from its current
 // settings (`realmInfo`), so an indexed value of theirs would be `null` or
-// stale while the live card shows another.
+// stale while the live card shows another. `realmName` reads the one realm
+// setting a formula may, and a card that calls it is indexed again when that
+// changes.
 const STABLE_META_KEYS = ['lastModified'];
 
 function stableMetaValue(meta: Record<string, unknown>, key: string): unknown {
@@ -252,6 +274,10 @@ const WHITESPACE = /\s+/g;
  * whitespace collapsed to single spaces. `words(markdownText(Body))` counts
  * its words.
  */
+// Units of `chargeWork` per character `markdownText` reads: about 1.4µs at
+// about 50ns a unit.
+const MARKDOWN_WORK_PER_CHARACTER = 28;
+
 function markdownText(value: unknown): string | null {
   if (typeof value !== 'string') {
     return null;
@@ -327,6 +353,10 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     const meta = card ? metaOf(card) : null;
     yield meta ? stableMetaValue(meta, key) : null;
   },
+  'realmName/0': function* (input) {
+    const card = cardBehind(input);
+    yield card ? realmNameOf(card) : null;
+  },
   'resolveURL/1': function* (input, reference) {
     const card = cardBehind(input);
     yield resolveReference(reference, card ? baseOf(card) : null);
@@ -341,6 +371,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield formatNumber(value, decimals);
   },
   'markdownText/1': function* (_input, value) {
+    // Its regular expressions run in one call that the clock can't stop, at
+    // about 1.4µs per character on Node 24, so the call is charged by length
+    // before it runs and a body too long for the budget never starts.
+    if (typeof value === 'string') {
+      chargeWork(value.length * MARKDOWN_WORK_PER_CHARACTER);
+    }
     yield markdownText(value);
   },
 };

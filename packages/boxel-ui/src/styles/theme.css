@@ -156,7 +156,7 @@
   /* form + focus */
   --border: var(--boxel-border-color);
   --border-strong: var(--boxel-400);
-  --input: var(--boxel-400);
+  --input: var(--boxel-border-color);
   --ring: var(--boxel-highlight);
   --control-height: 2.5rem;
 
@@ -331,7 +331,7 @@
   --foreground: var(--boxel-light);
   --card: var(--boxel-650);
   --card-foreground: var(--boxel-light);
-  --popover: #4f4b57;
+  --popover: var(--boxel-700);
   --popover-foreground: var(--boxel-light);
   --primary: var(--boxel-highlight);
   --primary-foreground: var(--boxel-dark);
@@ -442,7 +442,7 @@
     --foreground: var(--boxel-light);
     --card: var(--boxel-650);
     --card-foreground: var(--boxel-light);
-    --popover: #4f4b57;
+    --popover: var(--boxel-700);
     --popover-foreground: var(--boxel-light);
     --primary: var(--boxel-highlight);
     --primary-foreground: var(--boxel-dark);

@@ -37,6 +37,11 @@
       ],
       "@cardstack/boxel-ui": ["../../boxel-ui/declarations"],
       "@cardstack/boxel-ui/*": ["../../boxel-ui/declarations/*"],
+      "@cardstack/pretui/*": [
+        "../../pretui/*.gts",
+        "../../pretui/*.ts",
+        "../../pretui/*"
+      ],
       "@cardstack/host/*": ["../../host/app/*"],
       "@cardstack/host/tests/*": [
         "../../host/tests/*",

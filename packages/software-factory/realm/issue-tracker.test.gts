@@ -331,6 +331,26 @@ export function runTests() {
           .doesNotExist('review column hidden');
       });
 
+      for (let format of ['isolated', 'edit'] as const) {
+        test(`a click on the hide-empty text toggles the switch once in ${format} format`, async function (assert) {
+          let text =
+            '[data-test-hide-empty-field] [data-test-boxel-field-label]';
+          await visitOperatorMode({ stacks: [[{ id: boardId, format }]] });
+          await waitFor(text);
+
+          await click(text);
+          assert
+            .dom('[data-test-hide-empty-switch]')
+            .hasAttribute('aria-checked', 'true')
+            .hasAria('label', 'Hide empty columns');
+
+          await click(text);
+          assert
+            .dom('[data-test-hide-empty-switch]')
+            .hasAttribute('aria-checked', 'false');
+        });
+      }
+
       test<TestContextWithSave>('collapsing a column updates the persisted collapsed state', async function (assert) {
         let savedBoardDocPromise = new Promise<any>((resolve) => {
           this.onSave((url, doc) => {
@@ -507,16 +527,15 @@ export function runTests() {
         await waitFor('[data-test-hidden-columns]');
 
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'on');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'true');
 
         // Turn hide-empty back off
         await click('[data-test-hide-empty-switch]');
-        await settled();
 
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'off', 'switch is off');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'false', 'switch is off');
         assert
           .dom('[data-kanban-column]')
           .exists({ count: 5 }, 'all columns visible again');
@@ -613,8 +632,8 @@ export function runTests() {
         await waitFor('[data-test-hidden-columns]');
 
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'on', 'switch is on');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'true', 'switch is on');
         assert
           .dom('[data-kanban-column]')
           .exists({ count: 3 }, 'two empty columns hidden');
@@ -636,16 +655,15 @@ export function runTests() {
 
         // Switch must still appear ON
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'on', 'switch still on');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'true', 'switch still on');
 
         // Turn off hide-empty — reveals only the empty-hidden columns
         await click('[data-test-hide-empty-switch]');
-        await settled();
 
         assert
-          .dom('[data-test-hide-empty-switch][data-test-switch-checked]')
-          .hasAttribute('data-test-switch-checked', 'off', 'switch now off');
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'false', 'switch now off');
         assert
           .dom(`[data-kanban-column="blocked"]`)
           .exists('blocked is visible again (was empty-hidden)');
@@ -703,7 +721,6 @@ export function runTests() {
         // Open sidebar and rename "To Do" → "Planning"
         await click('[data-test-configure-columns-btn]');
         await fillIn('[data-test-col-config-label="todo"]', 'Planning');
-        await settled();
 
         let afterLabelDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let columnsAfterRename = afterLabelDoc?.data?.attributes?.columns;
@@ -730,7 +747,6 @@ export function runTests() {
         ) as HTMLInputElement;
         colorInput.value = '#ff0000';
         await triggerEvent(colorInput, 'input');
-        await settled();
 
         let afterColorDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let columnsAfterRecolor = afterColorDoc?.data?.attributes?.columns;
@@ -776,7 +792,6 @@ export function runTests() {
 
         await click('[data-test-configure-columns-btn]');
         await click('[data-test-move-col-down-btn="todo"]');
-        await settled();
 
         let savedDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let savedColumns = savedDoc?.data?.attributes?.columns;
@@ -838,7 +853,6 @@ export function runTests() {
 
         await click('[data-test-configure-columns-btn]');
         await fillIn('[data-test-col-config-wip="todo"]', '3');
-        await settled();
 
         let savedDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let savedColumns = savedDoc?.data?.attributes?.columns;
@@ -938,7 +952,6 @@ export function runTests() {
 
         await click('[data-test-configure-columns-btn]');
         await fillIn('[data-test-col-config-label="high"]', 'Urgent');
-        await settled();
 
         let savedDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let savedColumns = savedDoc?.data?.attributes?.columns;
@@ -1116,7 +1129,6 @@ export function runTests() {
           document.querySelectorAll('.ember-power-select-option'),
         ).find((el) => el.textContent?.includes('In Progress'));
         await click(inProgressOption as HTMLElement);
-        await settled();
 
         assert
           .dom(
@@ -1171,7 +1183,6 @@ export function runTests() {
           'ArrowRight',
         );
         await triggerKeyEvent('[data-test-kanban-board]', 'keydown', ' ');
-        await settled();
 
         assert
           .dom(`[data-kanban-column="in_progress"] [data-test-issue-id]`)
@@ -1214,7 +1225,6 @@ export function runTests() {
           'ArrowDown',
         );
         await triggerKeyEvent('[data-test-kanban-board]', 'keydown', ' ');
-        await settled();
 
         assert.deepEqual(
           backlogIds(),
@@ -1404,7 +1414,6 @@ export function runTests() {
             );
           }
           await triggerKeyEvent('[data-test-kanban-board]', 'keydown', ' ');
-          await settled();
 
           assert
             .dom('[data-kanban-column="uncategorized"] [data-test-issue-id]')
@@ -1445,7 +1454,7 @@ export function runTests() {
           });
         });
 
-        test('seven issue-type columns are rendered and cards appear in the correct column', async function (assert) {
+        test('all twelve issue-type columns are rendered and cards appear in the correct column', async function (assert) {
           await visitOperatorMode({
             stacks: [[{ id: boardId, format: 'isolated' }]],
           });
@@ -1453,7 +1462,7 @@ export function runTests() {
 
           assert
             .dom('[data-kanban-column]')
-            .exists({ count: 7 }, 'exactly 7 issue type columns rendered');
+            .exists({ count: 12 }, 'exactly 12 issue type columns rendered');
           assert.dom('[data-kanban-column="bootstrap"]').exists();
           assert.dom('[data-kanban-column="feature"]').exists();
           assert.dom('[data-kanban-column="adjustment"]').exists();
@@ -1461,12 +1470,168 @@ export function runTests() {
           assert.dom('[data-kanban-column="task"]').exists();
           assert.dom('[data-kanban-column="research"]').exists();
           assert.dom('[data-kanban-column="infrastructure"]').exists();
+          assert.dom('[data-kanban-column="analysis"]').exists();
+          assert.dom('[data-kanban-column="design"]').exists();
+          assert.dom('[data-kanban-column="hardening"]').exists();
+          assert.dom('[data-kanban-column="enhancement"]').exists();
+          assert.dom('[data-kanban-column="defect"]').exists();
           assert
             .dom('[data-kanban-column="feature"] [data-test-issue-id]')
             .hasText('IT-1', 'IT-1 is in the feature column');
           assert
             .dom('[data-kanban-column="bug"] [data-test-issue-id]')
             .hasText('IT-2', 'IT-2 is in the bug column');
+        });
+      });
+
+      module('groupBy=issueType with saved columns', function (hooks) {
+        hooks.beforeEach(async function () {
+          await setupAcceptanceTestRealm({
+            realmURL: testRealmURL,
+            mockMatrixUtils,
+            contents: {
+              ...SYSTEM_CARD_FIXTURE_CONTENTS,
+              ...makeProject(),
+              ...makeIssueWithFields(
+                'IT-1',
+                { status: 'backlog', issueType: 'design' },
+                'Issues/issue-design.json',
+              ),
+              ...makeIssueWithFields(
+                'IT-2',
+                { status: 'backlog', issueType: 'feature' },
+                'Issues/issue-feature.json',
+              ),
+              ...makeBoard(
+                ['bootstrap', 'feature'].map((key, i) => ({
+                  key,
+                  label: key,
+                  color: null,
+                  wipLimit: null,
+                  collapsed: false,
+                  sortOrder: i + 1,
+                })),
+                'issueType',
+              ),
+            },
+          });
+        });
+
+        test('an issue whose type has no saved column is Uncategorized, not in the first column', async function (assert) {
+          await visitOperatorMode({
+            stacks: [[{ id: boardId, format: 'isolated' }]],
+          });
+          await waitFor('[data-test-issue-id]');
+
+          assert
+            .dom('[data-kanban-column="uncategorized"] [data-test-issue-id]')
+            .hasText('IT-1');
+          assert
+            .dom('[data-kanban-column="bootstrap"] [data-test-issue-id]')
+            .doesNotExist();
+        });
+
+        test<TestContextWithSave>('moving a card keeps the type of the Uncategorized ones', async function (assert) {
+          let savedTypes: Record<string, unknown> = {};
+          this.onSave((url, doc: any) => {
+            if (url.href.startsWith(`${testRealmURL}Issues/`)) {
+              savedTypes[url.href.slice(testRealmURL.length)] =
+                doc.data.attributes.issueType;
+            }
+          });
+          await visitOperatorMode({
+            stacks: [[{ id: boardId, format: 'isolated' }]],
+          });
+          await waitFor('[data-test-issue-id]');
+
+          let card = document
+            .querySelector(
+              '[data-kanban-column="feature"] [data-test-issue-id]',
+            )!
+            .closest('[data-card-index]')!;
+          await triggerKeyEvent(card, 'keydown', ' ');
+          await triggerKeyEvent(
+            '[data-test-kanban-board]',
+            'keydown',
+            'ArrowLeft',
+          );
+          await triggerKeyEvent('[data-test-kanban-board]', 'keydown', ' ');
+
+          assert
+            .dom('[data-kanban-column="bootstrap"] [data-test-issue-id]')
+            .hasText('IT-2');
+          assert.deepEqual(savedTypes, { 'Issues/issue-feature': 'bootstrap' });
+        });
+      });
+
+      module('groupBy=status with saved columns', function (hooks) {
+        hooks.beforeEach(async function () {
+          await setupAcceptanceTestRealm({
+            realmURL: testRealmURL,
+            mockMatrixUtils,
+            contents: {
+              ...SYSTEM_CARD_FIXTURE_CONTENTS,
+              ...makeProject(),
+              ...makeIssueWithFields(
+                'IT-1',
+                { status: 'blocked', issueType: 'feature' },
+                'Issues/issue-blocked.json',
+              ),
+              ...makeIssueWithFields(
+                'IT-2',
+                { status: 'in_progress', issueType: 'feature' },
+                'Issues/issue-in-progress.json',
+              ),
+              ...makeBoard(
+                ['backlog', 'in_progress', 'done'].map((key, i) => ({
+                  key,
+                  label: key,
+                  color: null,
+                  wipLimit: null,
+                  collapsed: false,
+                  sortOrder: i + 1,
+                })),
+                'status',
+              ),
+            },
+          });
+        });
+
+        test<TestContextWithSave>('moving a card keeps a status that has no column', async function (assert) {
+          let savedStatuses: Record<string, unknown> = {};
+          this.onSave((url, doc: any) => {
+            if (url.href.startsWith(`${testRealmURL}Issues/`)) {
+              savedStatuses[url.href.slice(testRealmURL.length)] =
+                doc.data.attributes.status;
+            }
+          });
+          await visitOperatorMode({
+            stacks: [[{ id: boardId, format: 'isolated' }]],
+          });
+          await waitFor('[data-test-issue-id]');
+          assert
+            .dom('[data-kanban-column="backlog"] [data-test-issue-id]')
+            .hasText('IT-1');
+
+          let card = document
+            .querySelector(
+              '[data-kanban-column="in_progress"] [data-test-issue-id]',
+            )!
+            .closest('[data-card-index]')!;
+          await triggerKeyEvent(card, 'keydown', ' ');
+          await triggerKeyEvent(
+            '[data-test-kanban-board]',
+            'keydown',
+            'ArrowRight',
+          );
+          await triggerKeyEvent('[data-test-kanban-board]', 'keydown', ' ');
+
+          assert
+            .dom('[data-kanban-column="done"] [data-test-issue-id]')
+            .hasText('IT-2');
+          assert.deepEqual(savedStatuses, {
+            'Issues/issue-in-progress': 'done',
+          });
         });
       });
 

@@ -342,8 +342,13 @@ export async function addToCreditsLedger(
 // The payer is not part of it: a run, a batch, or an automation's storage for
 // one day is charged once, to whoever pays when it is first charged. A retry
 // after the payer changes (an automation resumed by another direct writer)
-// reads as `already-charged` and bills no one a second time.
-function chargeIdentity(charge: SpendCharge): string | undefined {
+// reads as `already-charged` and bills no one a second time. File traffic is
+// the exception: each person owes their own part of a day's, so `userId` is
+// part of its identity.
+function chargeIdentity(
+  charge: SpendCharge,
+  userId: string,
+): string | undefined {
   switch (charge.kind) {
     case 'ai':
       return undefined;
@@ -354,12 +359,18 @@ function chargeIdentity(charge: SpendCharge): string | undefined {
       return `${charge.kind}:${charge.runId}:${charge.batchId}`;
     case 'storage':
       return `${charge.kind}:${charge.automationId}:${charge.day}`;
+    case 'file_traffic':
+      return `${charge.kind}:${charge.automationId}:${charge.day}:${userId}`;
   }
 }
 
-async function isCharged(q: Querier, charge: SpendCharge): Promise<boolean> {
+async function isCharged(
+  q: Querier,
+  charge: SpendCharge,
+  userId: string,
+): Promise<boolean> {
   let columns = ledgerColumns({
-    userId: '',
+    userId,
     creditAmount: 0,
     creditType: 'extra_credit_used',
     subscriptionCycleId: null,
@@ -367,9 +378,10 @@ async function isCharged(q: Querier, charge: SpendCharge): Promise<boolean> {
   });
   // `=` and `IS NULL` per column, never `IS NOT DISTINCT FROM`, which no index
   // serves: this way the lookup is an index scan on
-  // `credits_ledger_charge_once_idx`. The kind is written as a literal (it is
-  // one of the closed set `chargeIdentity` accepts) so the planner can match
-  // the index's partial predicate.
+  // `credits_ledger_charge_once_idx`, or on
+  // `credits_ledger_file_traffic_once_idx` for file traffic. The kind is
+  // written as a literal (it is one of the closed set `chargeIdentity`
+  // accepts) so the planner can match the index's partial predicate.
   let match = (column: string, value: string | null): Expression =>
     value === null
       ? [` AND ${column} IS NULL`]
@@ -380,6 +392,9 @@ async function isCharged(q: Querier, charge: SpendCharge): Promise<boolean> {
     ...match('batch_id', columns.batch_id),
     ...match('automation_id', columns.automation_id),
     ...match('charge_day', columns.charge_day),
+    ...(charge.kind === 'file_traffic'
+      ? match('user_id', columns.user_id)
+      : []),
     ` LIMIT 1`,
   ] as Expression);
   return rows.length > 0;
@@ -569,7 +584,7 @@ export async function recordPricingVersion(
 export interface CostCoverage {
   chargeKind: Extract<
     LedgerChargeKind,
-    'run' | 'run_indexing' | 'storage' | 'ai' | 'batched_ai'
+    'run' | 'run_indexing' | 'storage' | 'file_traffic' | 'ai' | 'batched_ai'
   >;
   // The version that priced a metered charge, or the version of the process
   // that wrote an AI charge; null when the charge records none.
@@ -1013,12 +1028,12 @@ export async function spendCredits(
   charge: SpendCharge = { kind: 'ai' },
   usage: ChargeUsage = {},
 ): Promise<SpendResult> {
-  if (charge.kind === 'storage' && !isCalendarDay(charge.day)) {
+  if ('day' in charge && !isCalendarDay(charge.day)) {
     throw new Error(
-      `a storage charge's day must be a YYYY-MM-DD date, got ${charge.day}`,
+      `a ${charge.kind} charge's day must be a YYYY-MM-DD date, got ${charge.day}`,
     );
   }
-  let identity = chargeIdentity(charge);
+  let identity = chargeIdentity(charge, userId);
   if (identity === undefined) {
     return await writeSpend(dbAdapter, userId, creditsToSpend, charge, usage);
   }
@@ -1030,7 +1045,7 @@ export async function spendCredits(
           param(`credits-ledger-charge:${identity}`),
           `, 0))`,
         ]);
-        if (await isCharged(tx, charge)) {
+        if (await isCharged(tx, charge, userId)) {
           return 'already-charged';
         }
         return await writeSpend(tx, userId, creditsToSpend, charge, usage);

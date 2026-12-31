@@ -31,10 +31,14 @@ function makeContext(): AgentContext {
 function makeFakeClient(sessionId: string) {
   let openEventStreams = 0;
   let sessionListCalls = 0;
+  let prompts: string[] = [];
   let client = {
     session: {
       create: async () => ({ data: { id: sessionId } }),
-      prompt: () => Promise.resolve({}),
+      prompt: async ({ body }: { body: { parts: { text: string }[] } }) => {
+        prompts.push(body.parts.map((part) => part.text).join(''));
+        return {};
+      },
       list: async () => {
         sessionListCalls++;
         return { data: [] };
@@ -72,29 +76,56 @@ function makeFakeClient(sessionId: string) {
   };
   return {
     client,
+    prompts,
     openEventStreams: () => openEventStreams,
     sessionListCalls: () => sessionListCalls,
   };
 }
 
+function makeAgent(fake: ReturnType<typeof makeFakeClient>) {
+  let agent = new OpencodeFactoryAgent(
+    {
+      model: 'test/model',
+      realmServerUrl: 'https://realms.example.test/',
+      client: {} as never,
+      workspaceDir: '/tmp/unused',
+    },
+    stubPromptLoader,
+  );
+  // Stand in for the subprocess `ensureStarted` would spawn.
+  Object.assign(agent, {
+    opencode: { url: 'http://127.0.0.1:1', close() {} },
+    client: fake.client,
+    resolvedWorkspaceDir: '/tmp/unused',
+  });
+  return agent;
+}
+
+module('factory-agent-opencode > prompt', function () {
+  test('sends validation warnings after the prompt the turn takes without them', async function (assert) {
+    let fake = makeFakeClient('ses_test');
+    let agent = makeAgent(fake);
+
+    await agent.run(makeContext(), []);
+    await agent.run(
+      {
+        ...makeContext(),
+        validationWarnings: 'card.gts:4 use a BXL formula',
+      },
+      [],
+    );
+
+    assert.deepEqual(fake.prompts, [
+      '[test prompt]',
+      '[test prompt]\n\n# Validation Warnings\n\ncard.gts:4 use a BXL formula\n',
+    ]);
+  });
+});
+
 module('factory-agent-opencode > event stream', function () {
   test('a turn closes its /event connection and stops polling when it ends', async function (assert) {
-    let agent = new OpencodeFactoryAgent(
-      {
-        model: 'test/model',
-        realmServerUrl: 'https://realms.example.test/',
-        client: {} as never,
-        workspaceDir: '/tmp/unused',
-      },
-      stubPromptLoader,
-    );
     let fake = makeFakeClient('ses_test');
-    // Stand in for the subprocess `ensureStarted` would spawn.
-    Object.assign(agent, {
-      opencode: { url: 'http://127.0.0.1:1', close() {} },
-      client: fake.client,
-      resolvedWorkspaceDir: '/tmp/unused',
-    });
+    let agent = makeAgent(fake);
 
     let result = await agent.run(makeContext(), []);
 

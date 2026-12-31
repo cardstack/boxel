@@ -43,7 +43,7 @@ What is right:
 
 - `<label for>` with a matching `labelId`, or a `<span>` in static display.
 - `describedBy` is **description first, then errors**, matching React Spectrum's order, and is `undefined` rather than an empty string when there is nothing — no dangling idrefs, which is exactly what `useSlotId` exists to prevent.
-- `invalid` in the control context is driven by _blocking_ issues only, so the caller sets `aria-invalid` from a value that already respects severity.
+- `invalid` in the control context is driven by _blocking_ issues only, so the caller sets `aria-invalid` from a value that already respects severity. It is false while the field is disabled, since a disabled field can't be fixed.
 - The required marking reaches the accessible name, not just the pixels.
 - **The live-region policy is deliberate and correct.** `role="alert"` interrupts; a field message that re-renders on every keystroke must never be a live region or a screen-reader user is talked over while typing. So `announce` is opt-in and FormField only turns it on for `record` mode, where an error is the result of one discrete commit. In `submit` mode the **ErrorSummary** announces by taking focus; in `live` mode nothing announces, and the message is still read whenever the field is focused because its id is already in `describedBy`. Most kits get this wrong in one direction or the other.
 - `@reserveMessageSpace` (default true) keeps side-by-side fields from jumping when an error appears.
@@ -58,7 +58,7 @@ Gaps and cautions:
 
 ## Theming
 
-`--field` and `--input` (repointed to `transparent` in readonly, and `--input` to `--destructive-ink` when invalid — the token channel is how the dress reaches caller-supplied controls without `:deep()`), `--foreground`, `--muted-foreground`, `--destructive`, `--pretui-field-disabled-opacity` (default `--boxel-disabled-opacity`, 0.45), `--inset`, `--border`, `--pretui-shadow-hairline`, plus the **Label** component's mono eyebrow tokens and **Token**'s tokens when `@showRuleId` is on.
+`--field` and `--input` (repointed to `transparent` in readonly, and `--input` to `--destructive-ink` when invalid or `--warning-ink` on a warning — the token channel is how the dress reaches caller-supplied controls without `:deep()`), `--foreground`, `--muted-foreground`, `--destructive`, `--pretui-field-disabled-opacity` (default `--boxel-disabled-opacity`, 0.45), `--inset`, `--border`, `--pretui-shadow-hairline`, plus the **Label** component's mono eyebrow tokens and **Token**'s tokens when `@showRuleId` is on.
 
 `data-readonly`, `data-disabled`, `data-static` and the layout/span attributes are all reflected on the root, so a stylesheet can hook any of them. Because the invalid dress travels by token, a custom control that reads `--field`/`--input` gets error styling for free — and one that hard-codes its colors will silently opt out.
 

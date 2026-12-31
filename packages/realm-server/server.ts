@@ -18,14 +18,11 @@ import {
   type DBAdapter,
   type QueuePublisher,
   type MediaCacheAdapter,
-  DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-  DEFAULT_CARD_SIZE_LIMIT_BYTES,
-  DEFAULT_FILE_SIZE_LIMIT_BYTES,
-  DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
   WRITE_CONTEXT_HEADERS,
 } from '@cardstack/runtime-common';
 import fsExtra from 'fs-extra';
 const { ensureDirSync } = fsExtra;
+import { sizeLimitsFromEnv } from './lib/size-limits.ts';
 import {
   httpLogging,
   instanceIdHeader,
@@ -327,6 +324,7 @@ function buildHttp2SecureServer(
   } catch (e) {
     throw new Error(
       `Unable to read TLS cert/key (${certFile}, ${keyFile}): ${(e as Error).message}`,
+      { cause: e },
     );
   }
   let tlsServer: http2.Http2SecureServer;
@@ -338,6 +336,7 @@ function buildHttp2SecureServer(
   } catch (e) {
     throw new Error(
       `Unable to construct HTTPS/h2 server (malformed cert?): ${(e as Error).message}`,
+      { cause: e },
     );
   }
   // Tear down wedged h2 sessions so a hung browser fetch rejects (and retries)
@@ -819,6 +818,7 @@ export class RealmServer {
     accountSwitcherEnabled = false,
     googleSignIn,
     connectEnabled = false,
+    hostURLCacheTTLMs,
     oauthProvider,
     oauthNewClientLimit,
     oauthUnconnectedClientCap,
@@ -829,6 +829,7 @@ export class RealmServer {
     __testOnlyOAuthResources,
     __testOnlyOAuthDocumentOrigins,
     __testOnlyMcpTools,
+    mcpProbe = false,
   }: {
     serverURL: URL;
     realms: Realm[];
@@ -911,6 +912,11 @@ export class RealmServer {
     googleSignIn?: GoogleSignInConfig;
     // Turns Boxel Connect on (see `lib/boxel-connect.ts`). Off unless set.
     connectEnabled?: boolean;
+    // How long a process trusts a host's cached host URLs without hearing of
+    // a change (`HostURLResolver`). Unset, the resolver's default. A test sets
+    // it short, since taking over a legacy address waits this long before it
+    // deletes the copy.
+    hostURLCacheTTLMs?: number;
     // Turns on Boxel's OAuth provider (see `lib/oauth-provider/`), whose
     // pages are on the secure origin, so it needs `secureOriginURL` too.
     // Unset, the provider is off and none of its routes are served.
@@ -945,6 +951,8 @@ export class RealmServer {
     // Tools a test adds to the MCP server at `/mcp`. main.ts never passes
     // it: the server's tools are declared in `@cardstack/mcp-server`.
     __testOnlyMcpTools?: readonly McpTool[];
+    // Serves the MCP probe at `/mcp` (`lib/mcp-probe.ts`). Off unless set.
+    mcpProbe?: boolean;
   }) {
     if (!matrixRegistrationSecret && !getRegistrationSecret) {
       throw new Error(
@@ -955,18 +963,11 @@ export class RealmServer {
     ensureDirSync(realmsRootPath);
 
     this.serverURL = serverURL;
-    this.cardSizeLimitBytes = Number(
-      process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
-    );
-    this.fileSizeLimitBytes = Number(
-      process.env.FILE_SIZE_LIMIT_BYTES ?? DEFAULT_FILE_SIZE_LIMIT_BYTES,
-    );
-    this.audioSizeLimitBytes = Number(
-      process.env.AUDIO_SIZE_LIMIT_BYTES ?? DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-    );
-    this.videoSizeLimitBytes = Number(
-      process.env.VIDEO_SIZE_LIMIT_BYTES ?? DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
-    );
+    let sizeLimits = sizeLimitsFromEnv();
+    this.cardSizeLimitBytes = sizeLimits.card;
+    this.fileSizeLimitBytes = sizeLimits.file;
+    this.audioSizeLimitBytes = sizeLimits.audio;
+    this.videoSizeLimitBytes = sizeLimits.video;
     this.virtualNetwork = virtualNetwork;
     this.matrixClient = matrixClient;
 
@@ -1008,6 +1009,7 @@ export class RealmServer {
     );
     this.hostURLResolver = new HostURLResolver(this.dbAdapter, {
       mayHaveHostURLs: hostURLDomainFilter(this.hostURLDomains),
+      ...(hostURLCacheTTLMs !== undefined ? { ttlMs: hostURLCacheTTLMs } : {}),
     });
     // Pass-by-reference: handlers and the reconciler both mutate this
     // array. Copying it would create two divergent views of mounted
@@ -1067,6 +1069,7 @@ export class RealmServer {
         testOnlyResources: __testOnlyOAuthResources,
         testOnlyDocumentOrigins: __testOnlyOAuthDocumentOrigins,
         testOnlyMcpTools: __testOnlyMcpTools,
+        ...(mcpProbe ? { mcpProbe: { assetsURL } } : {}),
       });
     }
   }
@@ -1093,7 +1096,7 @@ export class RealmServer {
   }
 
   private buildApp() {
-    let { serveIndex, serveHostApp } = createServeIndex({
+    let { serveIndex, serveHostApp, hostAppShell } = createServeIndex({
       serverURL: this.serverURL,
       assetsURL: this.assetsURL,
       realms: this.realms,
@@ -1248,6 +1251,7 @@ export class RealmServer {
           accountSwitcherEnabled: this.accountSwitcherEnabled,
           virtualNetwork: this.virtualNetwork,
           serveHostApp,
+          hostAppShell,
           serveIndex,
           serveFromRealm,
           sendEvent,

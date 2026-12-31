@@ -129,10 +129,16 @@ export class ValidationPipeline implements Validator {
    * Format all validation results for LLM context.
    * Delegates to each step runner's `formatForContext()`.
    * Returns a combined markdown string suitable for inclusion in the agent prompt.
+   * When every step passed, it holds only the steps with warnings, if any.
    */
   formatForContext(results: ValidationResults): string {
     if (results.passed && results.steps.every((s) => s.passed)) {
-      return 'All validation steps passed.';
+      let warned = this.formatSteps(
+        results.steps.filter((s) => s.warnings?.length),
+      );
+      return warned.length > 0
+        ? warned.join('\n\n')
+        : 'All validation steps passed.';
     }
 
     let sections: string[] = [];
@@ -144,10 +150,16 @@ export class ValidationPipeline implements Validator {
       `Validation: ${failedSteps.length} step(s) failed, ${passedSteps.length} passed.`,
     );
 
-    // Per-step details from runners
-    for (let i = 0; i < this.runners.length; i++) {
-      let runner = this.runners[i];
-      let stepResult = results.steps.find((s) => s.step === runner.step);
+    sections.push(...this.formatSteps(results.steps));
+
+    return sections.join('\n\n');
+  }
+
+  /** Per-step details from runners, leaving out steps with nothing to report. */
+  private formatSteps(steps: ValidationStepResult[]): string[] {
+    let sections: string[] = [];
+    for (let runner of this.runners) {
+      let stepResult = steps.find((s) => s.step === runner.step);
       if (!stepResult) {
         continue;
       }
@@ -157,8 +169,7 @@ export class ValidationPipeline implements Validator {
         sections.push(formatted);
       }
     }
-
-    return sections.join('\n\n');
+    return sections;
   }
 }
 

@@ -6,7 +6,7 @@
 //
 // Run with `boxel test`; deployment leaves `*.test.gts` off the realm.
 import { module, test } from 'qunit';
-import { render, click } from '@ember/test-helpers';
+import { render, click, settled } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { CheckboxCard } from './checkbox-card';
@@ -211,5 +211,30 @@ module('Pretui | components/checkbox-card', function (hooks) {
   test('CheckboxCard without a media block renders no media slot', async function (assert) {
     await render(<template><CheckboxCard @options={{ADDONS}} /></template>);
     assert.strictEqual(all('.pretui-optioncard-media').length, 0);
+  });
+
+  test('CheckboxCard: focus stays on its option when @options is replaced', async function (assert) {
+    const SSO = ['sso'];
+    class State {
+      @tracked options = ADDONS;
+    }
+    let state = new State();
+    await render(<template><CheckboxCard @options={{state.options}} @defaultValue={{SSO}} /></template>);
+    let focused = boxes()[1]!;
+    focused.focus();
+
+    state.options = state.options.map((option) => ({ ...option }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'equal options in new objects');
+
+    state.options = [{ ...state.options[2]! }, { ...state.options[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the options around it reordered and removed');
+    assert.deepEqual(boxes().map((input) => [input.value, input.checked]), [[state.options[0]!.value, false], [state.options[1]!.value, true]]);
+
+    state.options = [...state.options, { ...state.options[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'a second option with the same value');
+    assert.strictEqual(boxes().length, 3, 'which still draws its own row');
   });
 });

@@ -13,7 +13,7 @@
 //   `{{hrefTo category product}}`, `{{hrefTo row.id}}`). Every route that
 //   fits is a candidate, and the canonical one wins: the first in
 //   depth-first authored order, a route's children before its later
-//   siblings, never a route with `statusCode: 301`. A fixed card route is a
+//   siblings, never an alias (a route with a `statusCode`). A fixed card route is a
 //   candidate for its own card, with no levels.
 //   A route that can't tell yet whether the cards fit it, because a card or
 //   a value it reads isn't loaded, ends the search with its reason: a later
@@ -277,7 +277,7 @@ class Lookup {
       let route = chain[chain.length - 1]!;
       if (
         route.kind !== 'field-match' ||
-        route.statusCode === 301 ||
+        route.statusCode !== undefined ||
         !refs.some((ref) => this.sameType(ref, route.type))
       ) {
         continue;
@@ -819,7 +819,7 @@ export async function runHostRouteWalkAsync<C>(
 
 // The chains of the routes that can give a card its canonical address, in
 // canonical order: depth-first authored order, a route's children before its
-// later siblings. A redirect and a dynamic route with `statusCode: 301` (an
+// later siblings. A redirect and a dynamic route with a `statusCode` (an
 // alias) are never canonical, so they are left out. The caller decides
 // whether a card fits each chain, and the first that fits is canonical.
 export function canonicalCandidateChains(
@@ -830,7 +830,7 @@ export function canonicalCandidateChains(
     if (route.kind === 'redirect') {
       return false;
     }
-    return route.kind === 'fixed-card' || route.statusCode !== 301;
+    return route.kind === 'fixed-card' || route.statusCode === undefined;
   });
 }
 

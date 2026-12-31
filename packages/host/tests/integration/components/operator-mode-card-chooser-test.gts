@@ -1359,7 +1359,7 @@ module('Integration | operator-mode | card chooser', function (hooks) {
       )
       .hasClass('grid-view');
     await click(
-      '[data-test-search-result-header] [data-test-boxel-radio-option-id="strip"]',
+      '[data-test-search-result-header] [data-test-pretui-segmented-option="strip"]',
     );
     assert
       .dom(

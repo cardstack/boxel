@@ -29,9 +29,11 @@ import {
   CommandContextName,
   type getCard as GetCardType,
   type Query,
+  type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 
 import AccountSwitchFailed from '@cardstack/host/components/matrix/account-switch-failed';
+import ConfirmSignIn from '@cardstack/host/components/matrix/confirm-sign-in';
 import SecureSignIn from '@cardstack/host/components/matrix/secure-sign-in';
 
 import CodeSubmode from '@cardstack/host/components/operator-mode/code-submode';
@@ -45,6 +47,7 @@ import type ActionFailuresService from '@cardstack/host/services/action-failures
 import type MarkdownEmbedChooserService from '@cardstack/host/services/markdown-embed-chooser';
 import type MessageService from '@cardstack/host/services/message-service';
 
+import { SourceChangedError } from '../../services/open-file-saves';
 import CardChooserModal from '../card-chooser/modal';
 import FileChooserModal from '../file-chooser/modal';
 import HostToaster from '../host-toaster';
@@ -54,11 +57,18 @@ import { Submodes } from '../submode-switcher';
 
 import CardHistory from './card-history';
 import CreateListingModal from './create-listing-modal';
+import LegacyWorkspaceNotice from './legacy-workspace-notice';
+import OtherTabSwitched from './other-tab-switched';
 import PolicyAuditConfirmationModal from './policy-audit-confirmation-modal';
 
 import type CapabilitiesService from '../../services/capabilities';
 import type CardService from '../../services/card-service';
 import type MatrixService from '../../services/matrix-service';
+
+import type {
+  FileVersion,
+  default as OpenFileSavesService,
+} from '../../services/open-file-saves';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type { SerializedState as OperatorModeSerializedState } from '../../services/operator-mode-state-service';
 import type RealmServerService from '../../services/realm-server';
@@ -102,6 +112,7 @@ export default class OperatorModeContainer extends Component<Signature> {
   @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service declare matrixService: MatrixService;
+  @service declare private openFileSaves: OpenFileSavesService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private messageService: MessageService;
   @service declare private markdownEmbedChooser: MarkdownEmbedChooserService;
@@ -136,6 +147,29 @@ export default class OperatorModeContainer extends Component<Signature> {
       },
     });
   }
+  // Agree to the account a link's login token signs in as: the index model
+  // hook runs again and switches to it. It clears `pendingSignIn` once it is
+  // past the switch, so the page stays up meanwhile.
+  @action
+  private switchToPendingSignIn() {
+    let controller = this.operatorModeStateService.operatorModeController;
+    controller.confirmedSignIn = controller.pendingSignIn;
+    this.router.refresh();
+  }
+
+  // Keep the current account: end the session redeemed to name the other
+  // one, and run the index model hook again, which boots the current account,
+  // never torn down, and clears `pendingSignIn`.
+  @action
+  private declinePendingSignIn() {
+    let controller = this.operatorModeStateService.operatorModeController;
+    let pending = controller.pendingSignIn;
+    if (pending) {
+      this.matrixService.discardLogin(pending.auth);
+    }
+    this.router.refresh();
+  }
+
   @provide(GetCardContextName)
   // @ts-ignore "getCard" is declared but not used
   private get getCard(): GetCardType {
@@ -217,11 +251,24 @@ export default class OperatorModeContainer extends Component<Signature> {
     };
   }
 
-  private saveSource = task(async (url: URL, content: string) => {
-    await this.withTestWaiters(async () => {
-      await this.cardService.saveSource(url, content, 'editor');
-    });
-  });
+  private saveSource = task(
+    async (
+      id: RealmResourceIdentifier,
+      content: string,
+      version: FileVersion,
+    ) => {
+      await this.withTestWaiters(async () => {
+        try {
+          await this.openFileSaves.save(id, content, version);
+        } catch (error) {
+          // The service keeps the text and tells the person.
+          if (!(error instanceof SourceChangedError)) {
+            throw error;
+          }
+        }
+      });
+    },
+  );
 
   private async withTestWaiters<T>(cb: () => Promise<T>) {
     let token = waiter.beginAsync();
@@ -246,6 +293,20 @@ export default class OperatorModeContainer extends Component<Signature> {
     return this.operatorModeStateService.state?.submode === Submodes.Host;
   }
 
+  // A published copy the user edits, on screen: the dashboard covers it.
+  private get isLegacyWorkspaceOpen() {
+    if (
+      !this.matrixService.isLoggedIn ||
+      this.operatorModeStateService.workspaceChooserOpened
+    ) {
+      return false;
+    }
+    let { openRealmURL } = this.operatorModeStateService;
+    return openRealmURL
+      ? this.realmServer.isLegacyPublishedRealm(openRealmURL)
+      : false;
+  }
+
   <template>
     <div class='operator-mode' {{stampChromeTheme}} ...attributes>
       <FileChooserModal />
@@ -261,19 +322,38 @@ export default class OperatorModeContainer extends Component<Signature> {
         data-test-action-failure-toaster
       />
 
-      {{#if
-        this.operatorModeStateService.operatorModeController.accountSwitchFailed
-      }}
-        <AccountSwitchFailed @onBackToHome={{this.backToHome}} />
-      {{else if (not this.matrixService.isLoggedIn)}}
-        <SecureSignIn />
-      {{else if this.isCodeMode}}
-        <CodeSubmode @saveSourceOnClose={{perform this.saveSource}} />
-      {{else if this.isHostMode}}
-        <HostSubmode />
-      {{else}}
-        <InteractSubmode />
+      {{#if this.isLegacyWorkspaceOpen}}
+        <LegacyWorkspaceNotice />
       {{/if}}
+      <div class='submode-area'>
+        {{#if
+          this.operatorModeStateService.operatorModeController.accountSwitchFailed
+        }}
+          <AccountSwitchFailed @onBackToHome={{this.backToHome}} />
+        {{else if
+          this.operatorModeStateService.operatorModeController.pendingSignIn
+        }}
+          <ConfirmSignIn
+            @account={{this.operatorModeStateService.operatorModeController.pendingSignIn.auth.user_id}}
+            @currentAccount={{this.matrixService.persistedUserId}}
+            @onConfirm={{this.switchToPendingSignIn}}
+            @onCancel={{this.declinePendingSignIn}}
+          />
+        {{else if (not this.matrixService.isLoggedIn)}}
+          {{#if this.matrixService.otherTabAccount}}
+            {{! Signing in would navigate a tab that only the user may reload. }}
+            <OtherTabSwitched />
+          {{else}}
+            <SecureSignIn />
+          {{/if}}
+        {{else if this.isCodeMode}}
+          <CodeSubmode @saveSourceOnClose={{perform this.saveSource}} />
+        {{else if this.isHostMode}}
+          <HostSubmode />
+        {{else}}
+          <InteractSubmode />
+        {{/if}}
+      </div>
     </div>
 
     <style scoped>
@@ -322,6 +402,13 @@ export default class OperatorModeContainer extends Component<Signature> {
         right: 0;
         height: 100%;
         position: fixed;
+        display: flex;
+        flex-direction: column;
+      }
+      /* All of it, less the notice above it when there is one. */
+      .submode-area {
+        flex: 1;
+        min-height: 0;
       }
       .operator-mode > div {
         align-items: flex-start;

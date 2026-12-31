@@ -1,7 +1,10 @@
 import { getComponent, type CardContext, type CreateCardFn } from './card-api';
 import { isLiveRender } from './render-context';
+import { RealmConfigSection } from './components/realm-config-section';
 import { now } from './helpers/clock';
 import {
+  AUTOMATION_FILE_LIMIT,
+  AUTOMATION_FOLDER_FILE_LIMIT,
   ensureTrailingSlash,
   realmConfigCardURL,
   rri,
@@ -23,7 +26,6 @@ import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { EmptyState } from '@cardstack/pretui/components/empty-state';
-import { Field } from '@cardstack/pretui/components/field';
 import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
@@ -243,6 +245,7 @@ const PAUSED_BECAUSE: Record<string, string> = {
     'Boxel paused the automation because someone archived this workspace.',
   'repeated-failures':
     'Boxel paused the automation after the automation’s runs failed several times in a row.',
+  'too-many-files': `Boxel paused the automation because the automation’s runs created too many files. An automation can keep up to ${AUTOMATION_FOLDER_FILE_LIMIT.toLocaleString('en-US')} files in one folder, and ${AUTOMATION_FILE_LIMIT.toLocaleString('en-US')} files in all.`,
   'invalid-declaration':
     'Boxel paused the automation because the automation’s settings have problems.',
 };
@@ -269,6 +272,7 @@ const PAUSED_SHORT: Record<string, string> = {
     'Paused: someone deleted a workspace the automation reads or writes',
   'realm-archived': 'Paused: someone archived this workspace',
   'repeated-failures': 'Paused: the runs failed several times in a row',
+  'too-many-files': 'Paused: the runs created too many files',
   'invalid-declaration': 'Paused: the automation’s settings have problems',
 };
 
@@ -308,6 +312,21 @@ function workspaceList(realms: readonly string[]): string {
   return realms.length === 1
     ? realms[0]!
     : `${realms.slice(0, -1).join(', ')} and ${realms[realms.length - 1]}`;
+}
+
+// A sentence, after a space, naming the folder where the automation created the
+// most files, so the payer knows where to delete, or '' when the notice names
+// none.
+function fullestFolder({ folder }: AutomationNotice): string {
+  if (!folder) {
+    return '';
+  }
+  let where = folder.path
+    ? `the folder “${folder.path}”`
+    : 'the workspace’s top folder';
+  let workspace = folder.realm ? ` of ${workspaceList([folder.realm])}` : '';
+  let files = `${folder.files.toLocaleString('en-US')} ${folder.files === 1 ? 'file' : 'files'}`;
+  return ` The fullest is ${where}${workspace}, with ${files} the automation created.`;
 }
 
 // `realms` names the workspaces the runs can't read, for a pause about them.
@@ -390,6 +409,11 @@ export function automationNoticeText(
         fix: notice.credential
           ? credentialFix(notice)
           : 'The payer should fix what the runs fail on, check the fix with a Preview, and then resume the automation.',
+      };
+    case 'too-many-files':
+      return {
+        happened: `${paused(notice.reason)}${fullestFolder(notice)}`,
+        fix: 'The payer should delete files the automation created, change the automation so that the automation creates fewer files, and then resume the automation.',
       };
     case 'payer-lost-access':
       return {
@@ -476,7 +500,7 @@ export function automationNoticeText(
       };
     case 'waiting-for-credits':
       return {
-        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight and unsettled batched AI hold.`,
+        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight, unsettled batched AI and uncharged file traffic hold.`,
         fix: 'Boxel checks the payer’s available credits again each minute, and the automation runs again once they cover a run. The payer can add credits.',
       };
     case 'credential-rejected':
@@ -685,78 +709,6 @@ const SORT_FORMS: LayoutControlForm[] = [
 
 // How many automations the console lists on a page.
 const AUTOMATION_PAGE_SIZE = 10;
-
-interface AutomationsFrameSignature {
-  Args: { format: 'edit' | 'isolated' | undefined };
-  Blocks: { action: []; default: [] };
-}
-
-// The section as one of the config card's field rows, or as one of its
-// sections, around the same body, with the section's action (New automation)
-// leading the body in a field row and beside the title in a section.
-class AutomationsFrame extends GlimmerComponent<AutomationsFrameSignature> {
-  <template>
-    {{#if (eq @format 'edit')}}
-      {{! The body is a list rather than one control, so the label is a span
-          the body names itself by, and sits level with the body's first
-          line. }}
-      <Field
-        class='field'
-        @label='Automations'
-        @icon={{CalendarClockIcon}}
-        @orientation='horizontal'
-        @labelTag='span'
-        @reserveMessage={{false}}
-        data-test-field='automations'
-      >
-        <:default as |_controlId _messageId labelId|>
-          <div class='field-body' role='group' aria-labelledby={{labelId}}>
-            <div class='field-action'>{{yield to='action'}}</div>
-            {{yield}}
-          </div>
-        </:default>
-      </Field>
-    {{else}}
-      <header class='header'>
-        <h2 class='section-title'>Automations</h2>
-        {{yield to='action'}}
-      </header>
-      {{yield}}
-    {{/if}}
-    <style scoped>
-      /* The row lines up with the config card's other field rows, which
-         the edit scaffold draws: their content starts one outline width past
-         the label column, and their labels set in the body size. */
-      .field {
-        --pretui-field-label-offset: 0;
-        --pretui-field-column-gap: var(--boxel-outline-width);
-        --boxel-ui-label-font-size: var(--boxel-body-font-size);
-        --boxel-ui-label-line-height: 1.1;
-        --boxel-ui-label-letter-spacing: var(--boxel-lsp-xs);
-      }
-      .field-body {
-        display: grid;
-        gap: var(--boxel-sp-xs);
-      }
-      /* Whitespace-only text never counts as empty, so "holds no element"
-         is the test for an action cell with no action in it. */
-      .field-action:not(:has(*)) {
-        display: none;
-      }
-      .header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--boxel-sp-xs);
-      }
-      .section-title {
-        font-weight: 600;
-        font-size: var(--boxel-font-size);
-        margin: 0;
-      }
-    </style>
-  </template>
-}
 
 interface RealmAutomationsSignature {
   Args: {
@@ -1294,7 +1246,12 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       {{this.takeRevealRequest @revealRequest}}
     >
       {{#if this.visible}}
-        <AutomationsFrame @format={{@format}}>
+        <RealmConfigSection
+          @format={{@format}}
+          @title='Automations'
+          @icon={{CalendarClockIcon}}
+          data-test-field='automations'
+        >
           <:action>
             {{#if @createCard}}
               {{! Styled like the realm config's other section actions, such as
@@ -1585,7 +1542,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               </section>
             {{/unless}}
           </:default>
-        </AutomationsFrame>
+        </RealmConfigSection>
       {{/if}}
     </section>
     <style scoped>

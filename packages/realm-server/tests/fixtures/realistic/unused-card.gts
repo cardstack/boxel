@@ -5,13 +5,12 @@ import {
   CardDef,
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class UnusedCard extends CardDef {
   @field firstName = contains(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: UnusedCard) {
-      return this.firstName;
-    },
+    computeVia: bxl(jq`.firstName`),
   });
   static isolated = class Isolated extends Component<typeof this> {
     <template>

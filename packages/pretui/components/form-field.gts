@@ -54,7 +54,8 @@ export interface FormControlContext {
   descriptionId: string | undefined;
   /** id of the message region, if any issues are showing. */
   errorId: string | undefined;
-  /** True when a blocking issue is showing — set aria-invalid from this. */
+  /** True when a blocking issue is showing and the field is enabled — set
+   *  aria-invalid from this. */
   invalid: boolean;
   required: boolean;
   disabled: boolean;
@@ -255,9 +256,11 @@ export class FormField
       this.args.showAdvisory === false ? this.issues.filter(isBlocking) : this.issues;
     return this.holdErrors ? visible.filter((issue) => !isBlocking(issue)) : visible;
   }
+  // A disabled field can't be fixed, so it isn't announced as invalid.
   get invalid(): boolean {
     return (
-      Boolean(this.args.invalid) || this.visibleIssues.some(isBlocking)
+      !this.disabled &&
+      (Boolean(this.args.invalid) || this.visibleIssues.some(isBlocking))
     );
   }
   get topSeverity(): FormSeverity | undefined {
@@ -591,7 +594,7 @@ export class FormField
           --input: var(--destructive-ink);
         }
         .pretui-formfield[data-severity='warning'] {
-          --input: var(--warning, var(--boxel-warning));
+          --input: var(--warning-ink);
           --field: color-mix(in oklch, var(--warning, var(--boxel-warning)) 5%, var(--card));
         }
         /* SLDS `_readonly`: the chrome goes away, the value does not. Distinct

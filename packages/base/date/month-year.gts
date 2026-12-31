@@ -1,25 +1,61 @@
 import { FieldDef, Component, field, contains } from '../card-api';
 import StringField from '../string';
 import { action } from '@ember/object';
+import { parse } from 'date-fns';
 import CalendarEventIcon from '@cardstack/boxel-icons/calendar-event';
-import { formatDateTime, not } from '@cardstack/boxel-ui/helpers';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
+import { nowDate } from '../helpers/clock';
+import { fieldLabel } from '../helpers/field-label';
+import { formatDateTime } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { Input } from '@cardstack/pretui/components/input';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
+
+// Parsed in local time, the zone formatDateTime formats in: `new Date('2026-09-01')`
+// is UTC midnight, which is still August in timezones behind UTC.
+function formatMonthYear(value: string) {
+  return formatDateTime(parse(value, 'yyyy-MM', nowDate()), {
+    kind: 'monthYear',
+    fallback: value,
+  });
+}
 
 class MonthYearFieldEdit extends Component<typeof MonthYearField> {
+  // The form labels the field with an element that names no control, so the
+  // input gets a hidden label in the words the form shows.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'Month-Year');
+  }
+
   @action
   updateValue(value: string) {
     this.args.model.value = value;
   }
 
   <template>
-    <BoxelInput
-      @type='month'
-      @value={{@model.value}}
-      @onInput={{this.updateValue}}
-      @id='month-year-input'
-      @disabled={{not @canEdit}}
-      data-test-month-year-input
-    />
+    <Field @reserveMessage={{false}} class='month-year-field-edit'>
+      <:default as |controlId|>
+        <VisuallyHidden>
+          <label for={{controlId}}>{{this.label}}</label>
+        </VisuallyHidden>
+        <Input
+          @type='month'
+          @controlId={{controlId}}
+          @value={{@model.value}}
+          @onInput={{this.updateValue}}
+          @disabled={{not @canEdit}}
+          data-test-month-year-input
+        />
+      </:default>
+    </Field>
+
+    <style scoped>
+      /* the app's full control size, beside the edit form's other inputs */
+      .month-year-field-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+    </style>
   </template>
 }
 
@@ -34,15 +70,7 @@ export default class MonthYearField extends FieldDef {
       const value = this.args.model?.value;
       if (!value) return 'No month-year set';
 
-      try {
-        const date = new Date(value + '-01');
-        return formatDateTime(date, {
-          kind: 'monthYear',
-          fallback: value,
-        });
-      } catch {
-        return value;
-      }
+      return formatMonthYear(value);
     }
 
     <template>
@@ -71,15 +99,7 @@ export default class MonthYearField extends FieldDef {
       const value = this.args.model?.value;
       if (!value) return 'No month-year';
 
-      try {
-        const date = new Date(value + '-01');
-        return formatDateTime(date, {
-          kind: 'monthYear',
-          fallback: value,
-        });
-      } catch {
-        return value;
-      }
+      return formatMonthYear(value);
     }
 
     <template>

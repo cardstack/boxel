@@ -72,7 +72,7 @@ export class CueUsage extends GlimmerComponent {
           @name='tone'
           @options={{CUE_TONES}}
           @value={{this.tone}}
-          @description='Every tone but neutral adds a glyph, unless glyph is false.'
+          @description='Info, success and warning add a glyph, unless glyph is false.'
           @defaultValue='neutral'
           @onInput={{this.setTone}}
         />

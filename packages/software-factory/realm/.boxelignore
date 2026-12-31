@@ -1,0 +1,6 @@
+# Lint files that aren't part of the software factory realm. The deploy rsync
+# reads this list too (setup:software-factory-in-deployment), as filter rules:
+# keep to simple patterns and no `!` lines, which rsync reads as "clear the
+# list".
+eslint.config.mjs
+.eslintcache

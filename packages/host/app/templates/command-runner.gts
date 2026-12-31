@@ -2,8 +2,7 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import RouteTemplate from 'ember-route-template';
 
-import { CardContainer } from '@cardstack/boxel-ui/components';
-
+import CardContainer from '@cardstack/host/components/card-container';
 import CardRenderer from '@cardstack/host/components/card-renderer';
 
 import type { CommandRunnerModel } from '../routes/command-runner';

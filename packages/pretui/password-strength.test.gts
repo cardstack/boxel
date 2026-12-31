@@ -277,7 +277,7 @@ module('Pretui | password strength · PasswordInput', function (hooks) {
       null,
       'no meter — strength is opt-in (Law 9)',
     );
-    await click('.pretui-reveal');
+    await click('[data-test-pretui-password-reveal]');
     assert.strictEqual(
       (
         q('[data-test-pretui-password-input] input') as HTMLInputElement

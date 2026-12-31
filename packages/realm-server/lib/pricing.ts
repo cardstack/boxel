@@ -31,6 +31,8 @@ export const PRICING_VARIABLES = {
   usdPerDownloadedGb: 'PRICING_USD_PER_DOWNLOADED_GB',
   usdPerFileStorageGbMonth: 'PRICING_USD_PER_FILE_STORAGE_GB_MONTH',
   usdPerDatabaseStorageGbMonth: 'PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH',
+  usdPerFileReadGb: 'PRICING_USD_PER_FILE_READ_GB',
+  usdPerFileWrittenGb: 'PRICING_USD_PER_FILE_WRITTEN_GB',
   margin: 'PRICING_MARGIN',
   minimumBalanceFloorCredits: 'PRICING_MINIMUM_BALANCE_FLOOR_CREDITS',
 } as const;
@@ -64,6 +66,8 @@ const VALUE_KINDS: Record<PricingValueName, ValueKind> = {
   usdPerDownloadedGb: 'positive',
   usdPerFileStorageGbMonth: 'positive',
   usdPerDatabaseStorageGbMonth: 'positive',
+  usdPerFileReadGb: 'positive',
+  usdPerFileWrittenGb: 'positive',
   margin: 'margin',
   minimumBalanceFloorCredits: 'nonNegativeInteger',
 };

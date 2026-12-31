@@ -16,13 +16,16 @@
 // scopes, and logged as the same refusal (ADR 021 §1.3).
 //
 // Each tool call is logged on the `boxel:mcp` channel (`lib/mcp-telemetry.ts`),
-// a refused one included.
+// a refused one included, with the call id the lines of the procedures it
+// runs share (`withCallId`).
 //
 // It is stateless, with plain JSON responses: no session, and no event
 // stream. A body over `MCP_MAX_BODY_BYTES` is answered `413` unread, and the
 // MCP server answers a JSON-RPC batch `400`.
 
+import { randomUUID } from 'node:crypto';
 import type Koa from 'koa';
+import { withCallId } from '@cardstack/runtime-common/realm-procedures/call-telemetry';
 import {
   includedScopes,
   stepUpScopes,
@@ -32,8 +35,10 @@ import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
 import type { RealmAccess } from '@cardstack/mcp-server/src/realm-access';
 import type {
   Docs,
+  Downloads,
   Limits,
   McpHandlerOptions,
+  McpResource,
   McpTool,
 } from '@cardstack/mcp-server/src/types';
 import {
@@ -46,6 +51,7 @@ import {
   refusedRoute,
 } from '../lib/oauth-provider/events.ts';
 import {
+  mcpInputHasher,
   mcpTelemetry,
   type RealmServerMcpCaller,
 } from '../lib/mcp-telemetry.ts';
@@ -69,14 +75,20 @@ export function mcpHandler({
   issuer,
   resource,
   tools,
+  resources,
   limits,
   takeCall,
   realmAccess,
+  downloads,
   docs,
+  realmSecretSeed,
 }: {
   issuer: string;
   resource: OAuthResource;
   tools: readonly McpTool[];
+  // The resources it serves. Empty, it declares no `resources` capability,
+  // as when the probe is off (`lib/mcp-probe.ts`).
+  resources: readonly McpResource<RealmServerMcpCaller>[];
   // The size, time and rate limits each tool call is held to. The handler
   // applies the size and time limits, and takes each call's token from its
   // connection's `call` bucket through `takeCall`; `realmAccess` takes the
@@ -84,17 +96,24 @@ export function mcpHandler({
   limits: Limits;
   takeCall: McpHandlerOptions<RealmServerMcpCaller>['takeCall'];
   realmAccess: RealmAccess<RealmServerMcpCaller>;
+  // How a tool fetches a file the model names by URL (`lib/mcp-downloads.ts`).
+  downloads?: Downloads;
   // What `boxel_docs` serves (`lib/mcp-docs.ts`).
   docs: Docs;
+  // Keys the hash a write's input is logged as (`mcpInputHasher`).
+  realmSecretSeed: string;
 }): (ctxt: Koa.Context) => Promise<void> {
   let handle = createMcpHandler<RealmServerMcpCaller>({
     realmAccess,
+    ...(downloads ? { downloads } : {}),
     outcomes: {},
     limits,
     takeCall,
     telemetry: mcpTelemetry,
+    hashInput: mcpInputHasher(realmSecretSeed),
     docs,
     tools,
+    ...(resources.length > 0 ? { resources } : {}),
     // A `boxel:write` connection reads too, as its ceiling does.
     scopeIncludes: includedScopes(resource.scopes),
   });
@@ -116,11 +135,20 @@ export function mcpHandler({
       }
       throw error;
     }
-    let result = await handle(await fetchRequestFromContext(ctxt), {
-      scopes: caller.scopes,
-      oauthCaller: caller,
-      requester: requesterFromOAuthCaller(caller, resource),
-    });
+    // The request holds one tool call, whose lines share this id: its
+    // `boxel:mcp` line, and the lines of the procedures it runs and of the
+    // gate decisions they make. A write's `boxel:mcp` line also names its
+    // writeId.
+    let callId = randomUUID();
+    let request = await fetchRequestFromContext(ctxt);
+    let result = await withCallId(callId, () =>
+      handle(request, {
+        scopes: caller.scopes,
+        oauthCaller: caller,
+        requester: requesterFromOAuthCaller(caller, resource),
+        callId,
+      }),
+    );
     if (!(result instanceof Response)) {
       logCallerRefused(
         caller,

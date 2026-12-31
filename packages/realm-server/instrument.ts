@@ -14,6 +14,10 @@ if (process.env.REALM_SENTRY_DSN) {
     beforeSend: (event) => scrubRequestTelemetry(event),
     beforeSendTransaction: (event) => scrubRequestTelemetry(event),
     integrations: [guardedFetchIntegration()],
+    // Sentry's import hook otherwise wraps every module imported from here on.
+    // It hands Node a TypeScript module of a package with no `type` as plain
+    // JavaScript, so its types aren't stripped and the import throws.
+    registerEsmLoaderHooks: { onlyIncludeInstrumentedModules: true },
   });
 
   setErrorReporter(Sentry.captureException);

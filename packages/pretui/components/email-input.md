@@ -1,45 +1,47 @@
 ## What it is
 
-A text field that knows it holds an email address: format checking, debounced feedback, and errors that surface on blur rather than on every keystroke. Use it instead of `<Input @type='email'>` whenever the value is an address a user must get right. If you only need the mobile keyboard hint and nothing else, plain **Input** with `type='email'` is lighter. For a _list_ of addresses, this is not it — compose several, or use **MultiSelect** over known contacts.
+A text field that knows it holds an email address: format checking, with errors that appear when the user leaves the field rather than while they type. Use it instead of `<Input @type='email'>` whenever the value is an address a user must get right. If you only need the mobile keyboard hint and nothing else, plain **Input** with `type='email'` is lighter. For a _list_ of addresses, this is not it — compose several, or use **MultiSelect** over known contacts.
 
 ## The contract
 
 ```
-@value?, @placeholder?, @disabled?, @required?, @controlId?
+@value?, @placeholder? (default 'Enter email'), @disabled?, @required?, @controlId?, @describedBy?
 @onInput?(value: string)
 @onValidation?(error: string | null)
 ```
 
-**The two-callback split is the notable API decision.** boxel-ui's underlying control emits a single three-argument `onChange(value, validationError, event)`. Pretui splits that into `@onInput(value)` — the same signature as **Input**, **Textarea** and every other control in the kit — plus `@onValidation(error | null)`. So a call site that does not care about validation is written exactly like a plain Input, and one that does gets the error as its own channel rather than as a second positional argument it has to remember to read.
+Every keystroke, and the blur, calls `@onInput` with the trimmed entry and then `@onValidation` with what is wrong with it, or `null`. So a call site that doesn't care about validation is written like a plain **Input**, and one that stores only valid addresses waits for `@onValidation(null)` and stores the entry it last received.
 
-`@controlId` comes down from **Field**/**FormField**; the component mints no id of its own.
+**When the error shows** is a separate question from when it is reported. It waits until the user leaves the field, then stays, following the entry, until the address is valid. The next mistake waits for blur again. A `@value` that is already invalid shows its error from the start. An empty field is an error only with `@required`.
+
+**`@value` and the entry.** The field keeps what the user typed when the owner doesn't store it, and follows `@value` when it changes to something the field didn't report, such as a form reset.
+
+`@controlId` comes down from **Field**/**FormField**; the component mints no id of its own. Splatted attributes and modifiers land on the `<input>`.
 
 ## Prior art
 
-This is a **thin runtime wrap of boxel-ui's email input**, per the kit's standing reuse directive: the validation engine — format checks, debounced feedback, blur-gated error surfacing — is boxel-ui's, and only the cloth changes. The shared field wrapper, `FieldDress` (`<div class='pretui-inputwrap'>`), re-dresses the inner control through the **semantic-token + `--boxel-*` custom-property channel**; no Pretui CSS reaches into boxel-ui markup, so a boxel-ui upgrade cannot break the dress.
+**Web Awesome** has no email input: `wa-input type="email"` plus native constraint validation. **React Spectrum** uses `TextField type="email"` with a `validate` function. **shadcn** has none.
 
-Against the field: **Web Awesome** has no email input — `wa-input type="email"` plus native constraint validation, with `label`/`hint` props and slots. **React Spectrum** likewise has no dedicated email field; `TextField type="email"` with a `validate` function. **shadcn** has none.
+So the comparison is with native `type="email"` and the browser's own validation, and the difference is **when the error appears**. Native validation fires on submit and shows a bubble that can't be styled or positioned. Showing an error while someone is still typing "chris@" is the most common mistake a hand-rolled version makes.
 
-So the honest comparison is against native `type="email"` plus the browser's validation, and the difference is **when the error appears**. Native constraint validation fires on submit and shows a UA bubble that cannot be styled, positioned or announced consistently. The boxel engine's blur-gated, debounced feedback is the behavior every serious form eventually implements by hand — showing an error while someone is still typing "chris@" is the single most common form-UX mistake.
+EmailInput and **PhoneInput** share `internal/validated-control`, which holds the entry and decides when its error shows. Each adds its own format check on Input's `TextControl` and `FieldDress`.
 
-Where Pretui adds value over boxel-ui: the callback split (above) and API consistency with the rest of the typed-input family — **PhoneInput**, **UrlInput**, **NumberInput** and **PasswordInput** all take the same shape, so they are interchangeable at a call site.
-
-Where the whole family is behind Web Awesome: no `clearable`, no start/end slots, no `size` axis.
+It differs from boxel-ui's EmailInput in three ways: a valid entry shows no green check, as in the rest of the kit; the value is reported at once instead of after 300ms; and an error stays until the entry is fixed instead of clearing on the next keystroke.
 
 ## Accessibility
 
-Native `<input type="email">`; no APG pattern needed.
+Native `<input type="email">`; no APG pattern needed. The type gives mobile keyboards the `@` and `.` keys. `@required` sets the native attribute.
 
-What is right: the `type` gives mobile keyboards the `@` and `.` keys, and gives assistive tech the field's purpose. `@required` sets the native attribute.
+The error is wired as on **Input**: named in `aria-describedby`, after any `@describedBy` ids, and in `aria-errormessage`. It is announced politely when it appears, since the user has usually moved on by then.
 
-Gaps:
+What the caller supplies:
 
-- **The ARIA wiring is boxel-ui's, and this wrapper adds none.** Whether the validation error is announced — via `aria-describedby`, `aria-errormessage`, or a live region — depends on the boxel-ui version. Verify it rather than trusting this page. Note the ecosystem's settled position: `aria-errormessage` is still poorly supported, and React Aria carries an explicit code comment that it uses `aria-describedby` for error text "because `aria-errormessage` is unsupported using VoiceOver or NVDA".
-- **No accessible name of its own.** Outside **Field**/**FormField** and without an explicit `aria-label`, the field is unnamed. A placeholder is not a label.
-- **No `autocomplete`.** There is no arg, so `autocomplete="email"` — which is a **WCAG 1.3.5 Identify Input Purpose** (AA) requirement for a field collecting the user's own email — must be passed through `...attributes`. Every field in this family has the same hole, and it is the clearest family-wide fix.
-- **`@onValidation` is a callback, not rendered output.** Unlike **Input**, this component has no `@errorMessage`/`@helperText` args, so the error boxel-ui computed is handed to you and you decide where it goes. If you drop it on the floor, the field may show an invalid dress with nothing announced. Route it into a **FormField**.
-- **`@disabled` uses the native attribute**, so the field leaves the tab order. Use `readonly` via `...attributes` for focusable-but-fixed.
-- **Format validation is not correctness.** An address can be well-formed and wrong; do not present a passing check as confirmation.
+- **An accessible name.** Outside **Field**/**FormField** and without an `aria-label`, the field is unnamed. A placeholder is not a label.
+- **`autocomplete="email"`** when the field collects the user's own address, which **WCAG 1.3.5 Identify Input Purpose** (AA) requires. It isn't a default because many cards collect someone else's.
+
+`@disabled` uses the native attribute, so the field leaves the tab order. Pass `readonly` for a field that can be focused but not changed.
+
+A well-formed address can still be wrong, so don't present a passing check as confirmation.
 
 ## Theming
 
@@ -47,6 +49,6 @@ Input's field style: a `--field` face with `--foreground` text, an `--input` edg
 
 It wears Input's field dress (`internal/field-dress`), so its hover, invalid, disabled, read-only and focus states are Input's too; see **Input**'s Theming.
 
-An inline `style` carries the font inheritance, because the UA font on native controls is one of the two places the custom-property channel cannot reach. The invalid dress arrives through the token channel from an enclosing **Field** (`--border` → `--destructive-ink`), so it works here without the component knowing about it.
+The invalid dress also arrives from an enclosing **Field** by repointing `--border`/`--background`, so error styling is a theme concern defined once.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

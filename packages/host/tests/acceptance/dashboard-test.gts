@@ -26,6 +26,7 @@ import {
   clickScopeOption,
   markHosted,
   markMounted,
+  markPublished,
   nameFromTip,
   descriptionOf,
   pressKey,
@@ -478,13 +479,12 @@ module('Acceptance | dashboard', function (hooks) {
     ]);
   });
 
-  test("a hosted tile's site menu lists each published site and opens the one chosen", async function (assert) {
+  test("a hosted tile's site menu lists each site and opens the one chosen", async function (assert) {
     await visitOperatorMode({ workspaceChooserOpened: true });
-    let now = Date.now();
-    markHosted(realmURL, {
-      'https://older.example.com/': String(now - 60_000),
-      'https://newer.example.com/': String(now),
-    });
+    markHosted(realmURL, [
+      'https://first.example.com/',
+      'https://second.example.com/',
+    ]);
     await settled();
 
     let tile =
@@ -499,15 +499,15 @@ module('Acceptance | dashboard', function (hooks) {
 
       assert.deepEqual(
         findAll(menuItems).map((item) => item.textContent?.trim()),
-        ['newer.example.com', 'older.example.com'],
-        'every published site is listed, most recently published first',
+        ['first.example.com', 'second.example.com'],
+        'every site is listed, the canonical one first',
       );
 
       await click(findAll(menuItems)[1]);
 
       assert.deepEqual(windowOpen.calls, [
         {
-          url: 'https://older.example.com/',
+          url: 'https://second.example.com/',
           target: '_blank',
           features: 'noopener,noreferrer',
         },
@@ -517,11 +517,9 @@ module('Acceptance | dashboard', function (hooks) {
     }
   });
 
-  test("a hosted tile's site menu leads with its canonical host URL, then its other host URLs, then its published copies", async function (assert) {
+  test("a hosted tile's site menu leads with its canonical host URL, then its other host URLs, without its published copies", async function (assert) {
     await visitOperatorMode({ workspaceChooserOpened: true });
-    markHosted(realmURL, {
-      'https://published.example.com/': String(Date.now()),
-    });
+    markPublished(realmURL);
     markMounted(realmURL, [
       { url: 'https://other.boxel.site/', isCanonical: false },
       { url: 'https://canonical.boxel.site/', isCanonical: true },
@@ -533,12 +531,12 @@ module('Acceptance | dashboard', function (hooks) {
     let menuItems = `${tile} [data-test-pretui-menu-panel] [role="menuitem"]`;
     assert
       .dom(`${tile} [data-test-host-trigger]`)
-      .hasText(/canonical\.boxel\.site\s*\+2/);
+      .hasText(/canonical\.boxel\.site\s*\+1/);
 
     await click(`${tile} [data-test-host-trigger]`);
     assert.deepEqual(
       findAll(menuItems).map((item) => item.textContent?.trim()),
-      ['canonical.boxel.site', 'other.boxel.site', 'published.example.com'],
+      ['canonical.boxel.site', 'other.boxel.site'],
     );
     await click(`${tile} [data-test-host-trigger]`);
 
@@ -554,7 +552,7 @@ module('Acceptance | dashboard', function (hooks) {
       await click(`${tile} [data-test-host-trigger]`);
       assert.deepEqual(
         findAll(menuItems).map((item) => item.textContent?.trim()),
-        ['other.boxel.site', 'canonical.boxel.site', 'published.example.com'],
+        ['other.boxel.site', 'canonical.boxel.site'],
       );
 
       await click(findAll(menuItems)[0]);
@@ -570,20 +568,19 @@ module('Acceptance | dashboard', function (hooks) {
     }
   });
 
-  test("a desk's Hosted at link points at its most recently published site in a new tab", async function (assert) {
+  test("a desk's Hosted at link points at its canonical host URL in a new tab", async function (assert) {
     let matrixService = getService('matrix-service') as MatrixService;
     await visitOperatorMode({ workspaceChooserOpened: true });
     matrixService.workspaceFavorites = [realmURL];
-    let now = Date.now();
-    markHosted(realmURL, {
-      'https://older.example.com/': String(now - 60_000),
-      'https://newer.example.com/': String(now),
-    });
+    markHosted(realmURL, [
+      'https://first.example.com/',
+      'https://second.example.com/',
+    ]);
     await settled();
 
     assert
       .dom('[data-test-favorites-list] [data-test-desk-host-link]')
-      .hasAttribute('href', 'https://newer.example.com/')
+      .hasAttribute('href', 'https://first.example.com/')
       .hasAttribute('target', '_blank')
       .hasAttribute('rel', 'noopener noreferrer');
   });
@@ -592,19 +589,18 @@ module('Acceptance | dashboard', function (hooks) {
     let matrixService = getService('matrix-service') as MatrixService;
     await visitOperatorMode({ workspaceChooserOpened: true });
     matrixService.workspaceFavorites = [realmURL];
-    let now = Date.now();
-    markHosted(realmURL, {
-      'https://older.example.com/': String(now - 60_000),
-      'https://newer.example.com/': String(now),
-    });
+    markHosted(realmURL, [
+      'https://first.example.com/',
+      'https://second.example.com/',
+    ]);
     await settled();
 
     let desk = '[data-test-favorites-list] [data-test-workspace="Workspace A"]';
     let menuItems = `${desk} [data-test-pretui-menu-panel] [role="menuitem"]`;
     assert
       .dom(`${desk} [data-test-desk-host-link]`)
-      .hasText(/newer\.example\.com/)
-      .hasAttribute('title', 'https://newer.example.com/');
+      .hasText(/first\.example\.com/)
+      .hasAttribute('title', 'https://first.example.com/');
     assert
       .dom(`${desk} [data-test-desk-host-more]`)
       .hasText('+1')
@@ -628,7 +624,7 @@ module('Acceptance | dashboard', function (hooks) {
 
       assert.deepEqual(
         findAll(menuItems).map((item) => item.textContent?.trim()),
-        ['older.example.com'],
+        ['second.example.com'],
         'the menu holds as many sites as the +N says',
       );
 
@@ -636,7 +632,7 @@ module('Acceptance | dashboard', function (hooks) {
 
       assert.deepEqual(windowOpen.calls, [
         {
-          url: 'https://older.example.com/',
+          url: 'https://second.example.com/',
           target: '_blank',
           features: 'noopener,noreferrer',
         },
@@ -667,7 +663,7 @@ module('Acceptance | dashboard', function (hooks) {
       reindexError = message;
       await visitOperatorMode({ workspaceChooserOpened: true });
       await click(`${TILE} [data-test-workspace-menu-trigger]`);
-      await click('[data-test-boxel-menu-item-text="Re-index"]');
+      await click('[data-test-pretui-menu-item="Re-index"]');
       await waitFor(`${TILE} [data-test-reindex-error]`);
     }
 
@@ -706,7 +702,7 @@ module('Acceptance | dashboard', function (hooks) {
     await click(
       '[data-test-workspace-list] [data-test-workspace="Workspace A"] [data-test-workspace-menu-trigger]',
     );
-    await click('[data-test-boxel-menu-item-text="Realm Settings"]');
+    await click('[data-test-pretui-menu-item="Realm Settings"]');
 
     assert.dom('[data-test-dashboard]').doesNotExist();
     assert.false(operatorModeState().workspaceChooserOpened);
@@ -748,7 +744,7 @@ module('Acceptance | dashboard', function (hooks) {
       await click(
         '[data-test-workspace-list] [data-test-workspace="Workspace A"] [data-test-workspace-menu-trigger]',
       );
-      await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+      await click('[data-test-pretui-menu-item="Archive Workspace"]');
       await click('[data-test-confirm-archive-button]');
       assert
         .dom('[data-test-workspace-list] [data-test-workspace="Workspace A"]')
@@ -843,7 +839,7 @@ module('Acceptance | dashboard', function (hooks) {
 
     async function archiveRemovedWorkspace() {
       await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+      await click('[data-test-pretui-menu-item="Archive Workspace"]');
       await click('[data-test-confirm-archive-button]');
       // The row goes before the archive returns; the Archived list is
       // filled last, so the dashboard's handling of it follows from here.
@@ -857,7 +853,7 @@ module('Acceptance | dashboard', function (hooks) {
 
     async function deleteRemovedWorkspace() {
       await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+      await click('[data-test-pretui-menu-item="Delete Workspace"]');
       await click('[data-test-confirm-delete-button]');
       await waitUntil(
         () =>
@@ -1102,7 +1098,7 @@ module('Acceptance | dashboard', function (hooks) {
         });
 
         await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-        await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+        await click('[data-test-pretui-menu-item="Archive Workspace"]');
         await click('[data-test-confirm-archive-button]');
       } finally {
         registerRealmServerRoute(archivedRoute);
@@ -1156,7 +1152,7 @@ module('Acceptance | dashboard', function (hooks) {
         });
 
         await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-        await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+        await click('[data-test-pretui-menu-item="Archive Workspace"]');
         // Not awaited: the click settles only once the held request
         // returns.
         let confirmed = click('[data-test-confirm-archive-button]');
@@ -1208,7 +1204,9 @@ module('Acceptance | dashboard', function (hooks) {
       });
       await visitOperatorMode({ workspaceChooserOpened: true });
       // Deleting a workspace deletes its published copies with it.
-      markHosted(removedRealmURL, { [publishedCopyURL]: String(Date.now()) });
+      markPublished(removedRealmURL, {
+        [publishedCopyURL]: String(Date.now()),
+      });
       await operatorModeState().openWorkspace(publishedCopyURL);
       // With nothing else open, the copy is current as the one last opened.
       operatorModeState().clearStacks();
