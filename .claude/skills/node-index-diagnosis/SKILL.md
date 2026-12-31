@@ -434,7 +434,8 @@ The row "Promotion: Node definitions, and what holds the rest back" follows the 
 
 What to know before reading them:
 
-- **The two lookup panels are empty while no process passes the lookup its Node option**, and pre-warm builds every module in a tab until it writes `preWarmNodeModules`. A sweep from before `preWarmTabModules` was recorded isn't shown.
+- **The two lookup panels count the realm server's lookups only**, and are empty while it doesn't pass its lookup the Node option. A worker that passes it writes the same lines under `service="worker"`. Whole-module reads aren't counted.
+- **Pre-warm builds every module in a tab** until it writes `preWarmNodeModules`. A sweep from before `preWarmTabModules` was recorded isn't shown.
 - **"Definitions by route" counts a type once for each job that checked a card or file of it**, so read it as a share, not as how many definitions there are. Loki returns at most 500 series, which is too few to count definitions apart. A route isn't stored, so a line says what the verdicts gave when its job ended.
 - **"Hold back" is by what cards used, and a route by what a definition declares.** A type can route to the browser over a link that none of its cards fill. A card can also be held back by a subtype its own type doesn't declare.
 - **A row names one definition, though its card can use several that aren't trusted.** Mending the first can show the next. A definition rejected only for several others counts its cards under each, so `cards` doesn't add up over the rows.
