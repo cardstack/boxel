@@ -56,6 +56,7 @@ import {
   checkHostURLHomePage,
   listHostURLs,
   mountHostURL,
+  takeOverLegacyAddress,
   unmountHostURL,
   updateHostURL,
 } from '../realm-procedures/procedures/host-urls.ts';
@@ -80,6 +81,7 @@ import {
   deleteIncomingWebhook,
   rotateIncomingWebhookSecret,
 } from '../realm-procedures/procedures/incoming-webhooks.ts';
+import { openEditablePublishedRealms } from '../realm-procedures/procedures/editable-published-realms.ts';
 import { mintRealmSessions } from '../realm-procedures/procedures/mint-realm-sessions.ts';
 import { runCommand } from '../realm-procedures/procedures/run-command.ts';
 import { downloadRealm } from '../realm-procedures/procedures/download-realm.ts';
@@ -1154,6 +1156,7 @@ module(basename(import.meta.filename), function (hooks) {
         mountHostURL,
         updateHostURL,
         unmountHostURL,
+        takeOverLegacyAddress,
         claimBoxelDomain,
         releaseClaimedBoxelDomain,
         registerBot,
@@ -1166,6 +1169,7 @@ module(basename(import.meta.filename), function (hooks) {
         deleteIncomingWebhook,
         rotateIncomingWebhookSecret,
         mintRealmSessions,
+        openEditablePublishedRealms,
         runCommand,
         downloadRealm,
         requestForward,

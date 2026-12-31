@@ -1,12 +1,16 @@
 // A realm's host URLs, as procedures: listing them (`listHostURLs`), asking
-// whether the realm can be mounted (`checkHostURLHomePage`), and mounting,
+// whether the realm can be mounted (`checkHostURLHomePage`), mounting,
 // updating and unmounting one (`mountHostURL`, `updateHostURL`,
-// `unmountHostURL`). The work of `/_host-urls`, which the routes' adapters
-// (`handlers/handle-host-urls.ts`) and any caller in the process call alike.
+// `unmountHostURL`), and taking over the address of a site the realm
+// published with v1 (`takeOverLegacyAddress`), whose files it keeps as a
+// workspace. The work of `/_host-urls`,
+// which the routes' adapters (`handlers/handle-host-urls.ts`) and any caller
+// in the process call alike.
 //
 // Only an administrator of the realm, a user whose own permission row grants
 // `write`, may use them. A grant in the realm's policy does not admit them
-// (ADR 033 §1.6). None writes a permission or mints anything, so the Boxel
+// (ADR 033 §1.6). None changes who can reach an existing realm or mints
+// anything, and a takeover's new workspace is its caller's alone, so the Boxel
 // API admits an OAuth caller to them at its read or write scope (ADR 021
 // §1.6): each asks Clear for the realm's administrators at `read` or `write`
 // (`asAdministrator`), rather than at `administer`, which no scope reaches.
@@ -45,6 +49,11 @@ import {
   hostURLOfRow,
   hostURLsLockKey,
 } from '../../lib/realm-host-urls.ts';
+import {
+  forgetKeptCopy,
+  keepPublishedCopy,
+  type KeepPublishedCopyDeps,
+} from '../../lib/keep-published-copy.ts';
 import { renderAgainAfterHostURLChange } from '../../lib/host-url-rerender.ts';
 import { endConnectionsForHostURL } from '../../lib/boxel-connect.ts';
 import type {
@@ -64,6 +73,7 @@ import type {
 } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
 import { conflict, notFound, unprocessable } from '../work-refusals.ts';
+import { publishedRealmRow, removePublishedRealm } from './unpublish-realm.ts';
 
 const log = logger('realm-server:host-urls');
 
@@ -77,10 +87,20 @@ export interface HostURL {
   connect: boolean;
 }
 
-// The realm's host URLs, and the Boxel Space URL it can be mounted at.
+// A site the realm published with v1, and whether the caller can have the realm
+// take over its address: the realm could be mounted there
+// (`legacySiteAddress`), and no other user holds its site name.
+export interface LegacySite {
+  url: string;
+  canTakeOver: boolean;
+}
+
+// The realm's host URLs, the Boxel Space URL it can be mounted at, and the
+// sites it published with v1.
 export interface HostURLList {
   hostURLs: HostURL[];
   boxelSpaceURL?: string;
+  legacySites: LegacySite[];
 }
 
 // The realm turned the home page check's reads away for now (see
@@ -98,6 +118,13 @@ export type MountHostURLOutcome =
   | { mounted: HostURL }
   | HomePageCheckUnavailable;
 
+// `keptBy` is the user whose workspace holds the copy's files: the caller, or
+// another administrator who started the takeover before. It is absent when this
+// call kept nothing, as when another takeover finished meanwhile.
+export type TakeOverLegacyAddressOutcome =
+  | { mounted: HostURL; keptBy?: string }
+  | HomePageCheckUnavailable;
+
 export interface MountHostURLInput {
   url: URL;
 }
@@ -112,6 +139,11 @@ export interface UpdateHostURLInput {
 
 export interface UnmountHostURLInput {
   id: string;
+}
+
+export interface TakeOverLegacyAddressInput {
+  // The site's URL, the published realm's URL in the registry.
+  publishedRealmURL: string;
 }
 
 // The posture every host URL procedure is cleared with: a user who
@@ -160,6 +192,15 @@ export const unmountHostURLDescriptor: ServerDescriptor<'user'> = {
   posture: HOST_URLS_POSTURE,
 };
 
+// Cleared for the realm the site was published from, whose administrators
+// alone may unpublish it, as `unpublishRealm` is.
+export const takeOverLegacyAddressDescriptor: ServerDescriptor<'user'> = {
+  name: 'takeOverLegacyAddress',
+  level: 'write',
+  target: 'realm',
+  posture: HOST_URLS_POSTURE,
+};
+
 type ListReads = Pick<
   RealmServerDeps,
   'dbAdapter' | 'matrixServerName' | 'hostURLDomains' | 'serverURL'
@@ -172,6 +213,7 @@ type ChangeReads = Pick<
 type MountReads = ChangeReads &
   Pick<RealmServerDeps, 'hostURLDomains' | 'matrixServerName'>;
 type UpdateReads = ChangeReads & Pick<RealmServerDeps, 'connectEnabled'>;
+type TakeOverReads = MountReads & KeepPublishedCopyDeps;
 
 type Cleared = ServerClearance<AdmittedRequester<'user'>>;
 
@@ -209,6 +251,13 @@ export const unmountHostURL: ServerProcedure<
   'user',
   ChangeReads
 > = defineProcedure(unmountHostURLDescriptor, unmountHostURLRun);
+
+export const takeOverLegacyAddress: ServerProcedure<
+  TakeOverLegacyAddressInput,
+  TakeOverLegacyAddressOutcome,
+  'user',
+  TakeOverReads
+> = defineProcedure(takeOverLegacyAddressDescriptor, takeOverLegacyAddressRun);
 
 interface HostURLRow {
   id: string;
@@ -253,9 +302,20 @@ async function listHostURLsRun(
   let realm = administeredRealm(clearance);
   let rows = await hostURLsOf(dbAdapterQuerier(deps.dbAdapter), realm.id);
   let boxelSpaceURL = await boxelSpaceURLOf(deps, realm.url);
+  let legacySites: LegacySite[] = [];
+  for (let url of await legacySiteURLsOf(deps.dbAdapter, realm.url)) {
+    let address = await legacySiteAddress(deps, realm.url, url);
+    legacySites.push({
+      url,
+      canTakeOver:
+        'accepted' in address &&
+        !(await isHeldByAnotherUser(deps.dbAdapter, realm, address.accepted)),
+    });
+  }
   return {
     hostURLs: rows.map((row) => hostURLOf(row, realm.url, deps.serverURL)),
     ...(boxelSpaceURL ? { boxelSpaceURL } : {}),
+    legacySites,
   };
 }
 
@@ -325,7 +385,10 @@ async function mountHostURLRun(
     return checkUnavailable(report);
   }
   if (!report.anonymousCanView) {
-    return unprocessable(requester, homePageRefusal(report));
+    return unprocessable(
+      requester,
+      homePageRefusal(report, "The realm can't be mounted"),
+    );
   }
 
   let outcome = await changeHostURLs(
@@ -333,7 +396,9 @@ async function mountHostURLRun(
     realm.id,
     async (q): Promise<Outcome<HostURLRow>> => {
       if (accepted.kind === 'site-name') {
-        let bound = await bindSiteName(q, dbAdapter, realm, accepted.host);
+        let bound = await bindSiteName(q, dbAdapter, realm, accepted.host, {
+          claimIfFree: false,
+        });
         if ('refused' in bound) {
           return bound;
         }
@@ -389,6 +454,184 @@ async function mountHostURLRun(
     });
   }
   return { mounted: hostURLOf(outcome.ok, realm.url, deps.serverURL) };
+}
+
+// Takes over the address of a site the realm published with v1, a legacy
+// address, so the realm itself is served there. The copy is unpublished, and
+// its files are kept as a workspace that only the caller can open. The address
+// must not go offline on the way, and a refused takeover leaves the copy
+// serving:
+//
+// 1. Every check a mount makes runs first, and a refusal changes nothing: the
+//    address must be one the realm could be mounted at, and a visitor who
+//    isn't signed in must be able to view the realm's home page.
+// 2. The host URL is stored (claiming a site name nobody holds for the
+//    caller, as a client does before a mount) and announced. A request on
+//    the address is routed by its host URL before any realm is looked up
+//    (ADR 033 §1.2), so from then on a process that knows the host URL serves
+//    the realm there, and one that doesn't still serves the copy.
+// 3. The copy is left alone until every process knows the host URL: after
+//    the time a process trusts a cached lookup of a host without hearing of a
+//    change (`HostURLResolver.ttlMs`), which covers a process that missed the
+//    announcement. An edit can reach the copy until then, so its files are
+//    kept only now (`keepPublishedCopy`), and the copy is deleted after that.
+//
+// A takeover that stops after step 2 leaves the copy, with its edits, behind
+// the host URL, and a second takeover of the same address finishes the work.
+async function takeOverLegacyAddressRun(
+  { publishedRealmURL }: TakeOverLegacyAddressInput,
+  clearance: Cleared,
+  deps: TakeOverReads,
+): Promise<TakeOverLegacyAddressOutcome | Refusal> {
+  let { dbAdapter, hostURLResolver, reconciler } = deps;
+  let realm = administeredRealm(clearance);
+  let { requester } = realm;
+  if (realm.kind !== 'source') {
+    return unprocessable(
+      requester,
+      `Realm ${realm.url} is not a realm that can be mounted at a host URL`,
+    );
+  }
+  let published = await publishedRealmRow(dbAdapter, publishedRealmURL);
+  if (!published || new URL(published.source_url).href !== realm.url) {
+    return notFound(
+      requester,
+      `${publishedRealmURL} is not a site published from this workspace`,
+    );
+  }
+
+  let address = await legacySiteAddress(deps, realm.url, published.url);
+  if ('refused' in address) {
+    return unprocessable(
+      requester,
+      `The site at ${displayAddress(published.url)} can't keep its address: ${address.refused}. Mount the workspace at a new address instead. The old site keeps working until you remove it.`,
+    );
+  }
+  let accepted = address.accepted;
+
+  let mounted = await reconciler.lookupOrMount(realm.url);
+  if (!mounted) {
+    return notFound(requester, `Realm not found: ${realm.url}`);
+  }
+  let report = await checkAnonymousHomePage(mounted);
+  if (report.temporarilyRefused) {
+    return checkUnavailable(report);
+  }
+  if (!report.anonymousCanView) {
+    return unprocessable(
+      requester,
+      homePageRefusal(report, "The address can't be used yet"),
+    );
+  }
+
+  let outcome = await changeHostURLs(
+    dbAdapter,
+    realm.id,
+    async (q): Promise<Outcome<{ row: HostURLRow; added: boolean }>> => {
+      let existing = await hostURLsOf(q, realm.id);
+      // A takeover that stopped before the copy was deleted stored this
+      // host URL already.
+      let stored = existing.find(
+        (row) =>
+          row.host === accepted.host && row.path_prefix === accepted.pathPrefix,
+      );
+      if (stored) {
+        return { ok: { row: stored, added: false } };
+      }
+      if (accepted.kind === 'site-name') {
+        let bound = await bindSiteName(q, dbAdapter, realm, accepted.host, {
+          claimIfFree: true,
+        });
+        if ('refused' in bound) {
+          return bound;
+        }
+      }
+      // The realm's first host URL is canonical (ADR 033 §1.4).
+      let rows = (await q([
+        `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) VALUES (`,
+        param(realm.id),
+        `,`,
+        param(accepted.kind),
+        `,`,
+        param(accepted.host),
+        `,`,
+        param(accepted.pathPrefix),
+        `,`,
+        param(existing.length === 0),
+        `,`,
+        param(realm.administrator),
+        `) ON CONFLICT (host, path_prefix) DO NOTHING`,
+        `RETURNING id, realm_id, kind, host, path_prefix, is_canonical, connect_enabled`,
+      ])) as unknown as HostURLRow[];
+      if (rows.length === 0) {
+        return {
+          refused: conflict(
+            requester,
+            `Another realm is mounted at ${accepted.host}${accepted.pathPrefix}`,
+          ),
+        };
+      }
+      return { ok: { row: rows[0], added: true } };
+    },
+  );
+  if ('refused' in outcome) {
+    return outcome.refused;
+  }
+  let { row, added } = outcome.ok;
+  if (added) {
+    await announceHostURLChanges(dbAdapter, hostURLResolver, [row.host]);
+    await tellAppsHostURLsChanged(realm.url, reconciler);
+    if (row.is_canonical) {
+      await renderAgainAfterHostURLChange({
+        realmURL: realm.url,
+        dbAdapter,
+        queue: deps.queue,
+        reconciler,
+      });
+    }
+  }
+
+  await waitForEveryProcessToKnowHostURLs(hostURLResolver);
+  let match = await hostURLResolver.resolve(new URL(published.url));
+  if (match?.realmURL !== realm.url) {
+    throw new Error(
+      `${published.url} does not resolve to ${realm.url} after its host URL was stored, so its published copy is kept`,
+    );
+  }
+  let keptBy: string | undefined;
+  // One takeover at a time, so that two calls don't keep the copy twice.
+  await dbAdapter.withWriteLock(`takeover:${published.url}`, async () => {
+    // Read again: a takeover or an unpublish that ran meanwhile may have
+    // deleted the copy.
+    let copy = await publishedRealmRow(dbAdapter, published.url);
+    if (!copy) {
+      return;
+    }
+    let { name } = await mounted.getRealmInfo();
+    keptBy = await keepPublishedCopy(
+      copy,
+      { owner: realm.administrator, sourceName: name },
+      deps,
+    );
+    await removePublishedRealm(copy, deps);
+    await forgetKeptCopy(copy, deps);
+    // The realm's info lists its published copies, so the apps read it again.
+    await tellAppsHostURLsChanged(realm.url, reconciler);
+  });
+  return { mounted: hostURLOf(row, realm.url, deps.serverURL), keptBy };
+}
+
+// Waits until every process has dropped any lookup of a host it cached
+// before the last host URL change: a process that heard the announcement
+// dropped it at once, and one that missed it trusts its lookup no longer than
+// the resolver's `ttlMs`, counted from when that lookup started. The extra
+// second is a margin for timers that fire late.
+async function waitForEveryProcessToKnowHostURLs(
+  hostURLResolver: RealmServerDeps['hostURLResolver'],
+): Promise<void> {
+  await new Promise((resolve) =>
+    setTimeout(resolve, hostURLResolver.ttlMs + 1000),
+  );
 }
 
 // Marks a host URL canonical, turns its Connect switch on or off, or both.
@@ -484,7 +727,7 @@ async function updateHostURLRun(
 async function unmountHostURLRun(
   { id: givenId }: UnmountHostURLInput,
   clearance: Cleared,
-  { dbAdapter, hostURLResolver, queue, reconciler }: ChangeReads,
+  { dbAdapter, hostURLResolver, queue, reconciler, serverURL }: ChangeReads,
 ): Promise<void | Refusal> {
   // The database returns a uuid in lowercase, and accepts one in any case.
   let id = givenId.toLowerCase();
@@ -505,6 +748,25 @@ async function unmountHostURLRun(
           refused: unprocessable(
             requester,
             'This host URL is canonical. Mark another host URL canonical before you remove this one.',
+          ),
+        };
+      }
+      // A takeover that stopped before it deleted the copy leaves the copy
+      // at the host URL's address. Unmounting would let the copy answer there
+      // again, where a removed host URL must answer 404 (ADR 033 §1.3), so the
+      // takeover is finished or the copy removed first.
+      let address = hostURLOfRow(row, serverURL);
+      let [copy] = (await q([
+        `SELECT url FROM realm_registry WHERE kind = 'published' AND url =`,
+        param(address),
+        `AND source_url =`,
+        param(realm.url),
+      ])) as { url: string }[];
+      if (copy) {
+        return {
+          refused: unprocessable(
+            requester,
+            `The legacy workspace at ${displayAddress(address)} is still there. Unpublish it before you unmount this address.`,
           ),
         };
       }
@@ -712,14 +974,18 @@ async function boxelSpaceRefusal(
 
 // A site name must be claimed by the caller, or already bound to this realm
 // (ADR 033 §1.6). Mounting at a site name the caller claimed binds the claim
-// to this realm. The claims are locked until the transaction ends, so a claim
-// released while the mount runs is either seen as released here, or waits for
-// the mount and then sees its host URL.
+// to this realm. With `claimIfFree`, a site name nobody holds is claimed for
+// the caller and bound to the realm, as a client claims one before a mount:
+// a legacy site's name can be held by nobody, and a takeover keeps it. The
+// claims are locked until the transaction ends, so a claim released while
+// the mount runs is either seen as released here, or waits for the mount and
+// then sees its host URL.
 async function bindSiteName(
   q: Querier,
   dbAdapter: DBAdapter,
   realm: AdministeredRealm,
   host: string,
+  { claimIfFree }: { claimIfFree: boolean },
 ): Promise<Outcome<true>> {
   let claims = (await q([
     `SELECT id, user_id, realm_id FROM claimed_domains_for_sites WHERE removed_at IS NULL AND hostname IN (`,
@@ -732,6 +998,22 @@ async function bindSiteName(
     return { ok: true };
   }
   let user = await getUserByMatrixUserId(dbAdapter, realm.administrator);
+  if (claimIfFree && user && claims.length === 0) {
+    await q([
+      `INSERT INTO claimed_domains_for_sites (user_id, hostname, realm_id, source_realm_url, claimed_at) VALUES (`,
+      param(user.id),
+      `,`,
+      param(host),
+      `,`,
+      param(realm.id),
+      `,`,
+      param(realm.url),
+      `,`,
+      param(Math.floor(Date.now() / 1000)),
+      `)`,
+    ]);
+    return { ok: true };
+  }
   let own = user
     ? claims.find((claim) => claim.user_id === user.id)
     : undefined;
@@ -756,6 +1038,77 @@ async function bindSiteName(
   return { ok: true };
 }
 
+// Where the realm can take over a legacy site's address: the host URL the realm
+// would be mounted at there, or why it can't be. These are the mount's own
+// checks of a host URL's domain and, in a Boxel Space, of its Space and path.
+// A site at the root of a Space, or published under another name than the
+// realm's (an Unlisted Link), can't keep its address.
+async function legacySiteAddress(
+  deps: Pick<
+    RealmServerDeps,
+    'dbAdapter' | 'matrixServerName' | 'hostURLDomains'
+  >,
+  realmURL: string,
+  siteURL: string,
+): Promise<{ accepted: AcceptedHostURL } | { refused: string }> {
+  let check = deps.hostURLDomains.check(new URL(siteURL), realmURL);
+  if ('refused' in check) {
+    return check;
+  }
+  if (check.accepted.kind === 'boxel-space') {
+    let refused = await boxelSpaceRefusal(deps, realmURL, check.accepted);
+    if (refused) {
+      return { refused };
+    }
+  }
+  return check;
+}
+
+// Whether the address is a site name that another user claimed, which a
+// takeover refuses (`bindSiteName`).
+async function isHeldByAnotherUser(
+  dbAdapter: DBAdapter,
+  realm: AdministeredRealm,
+  accepted: AcceptedHostURL,
+): Promise<boolean> {
+  if (accepted.kind !== 'site-name') {
+    return false;
+  }
+  let claims = (await query(dbAdapter, [
+    `SELECT user_id, realm_id FROM claimed_domains_for_sites WHERE removed_at IS NULL AND hostname IN (`,
+    param(accepted.host),
+    `,`,
+    param(domainHostFromKey(accepted.host).hostname),
+    `)`,
+  ])) as { user_id: string; realm_id: string | null }[];
+  if (
+    claims.length === 0 ||
+    claims.some((claim) => claim.realm_id === realm.id)
+  ) {
+    return false;
+  }
+  let user = await getUserByMatrixUserId(dbAdapter, realm.administrator);
+  return !claims.some((claim) => claim.user_id === user?.id);
+}
+
+// The URLs of the sites the realm published with v1.
+async function legacySiteURLsOf(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<string[]> {
+  let rows = (await query(dbAdapter, [
+    `SELECT url FROM realm_registry WHERE kind = 'published' AND source_url =`,
+    param(realmURL),
+    `ORDER BY url`,
+  ])) as { url: string }[];
+  return rows.map(({ url }) => url);
+}
+
+// An address as a person reads it: without its scheme.
+function displayAddress(url: string): string {
+  return url.replace(/^https?:\/\//, '');
+}
+
 async function isPublishedRealmAddress(
   dbAdapter: DBAdapter,
   accepted: AcceptedHostURL,
@@ -773,9 +1126,12 @@ async function isPublishedRealmAddress(
 
 // Names what keeps a visitor who isn't signed in from seeing the realm's home
 // page.
-function homePageRefusal(report: AnonymousHomePageReport): string {
+function homePageRefusal(
+  report: AnonymousHomePageReport,
+  lead: string,
+): string {
   if (report.redirectTo) {
-    return `The realm can't be mounted: its root redirects to ${report.redirectTo}, so it serves no home page.`;
+    return `${lead}: its root redirects to ${report.redirectTo}, so it serves no home page.`;
   }
   let missing: string[] = [];
   if (!report.homeCardReadable) {
@@ -790,7 +1146,7 @@ function homePageRefusal(report: AnonymousHomePageReport): string {
         .join(', ')}`,
     );
   }
-  return `The realm can't be mounted: a visitor who is not signed in can't ${missing.join(', or ')}. Let visitors who are not signed in read the home card and its modules first.`;
+  return `${lead}: a visitor who is not signed in can't ${missing.join(', or ')}. Let visitors who are not signed in read the home card and its modules first.`;
 }
 
 function hostURLOf(

@@ -4,27 +4,26 @@ import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
   SupportedMimeType,
+  param,
+  query,
   rri,
   type QueuePublisher,
   type QueueRunner,
   type Realm,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
-import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
+import {
+  ANONYMOUS_VISITOR,
+  VISITOR_RULE_SOURCE,
+  type VisitorAccessRule,
+} from '@cardstack/runtime-common/visitor-rules';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import {
   anonymousStatus,
   checkAnonymousHomePage,
 } from '../lib/anonymous-home-page.ts';
-import {
-  ANONYMOUS_VISITOR,
-  TS_FILE_DEF,
-  VISITOR_RULE_SOURCE,
-  visitorAccess,
-  type VisitorAccessRule,
-} from '../lib/visitor-access.ts';
-import { visitorHostRouteLookups } from '../lib/host-route-lookups.ts';
+import { visitorAccess } from '../lib/visitor-access.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   closeServer,
@@ -38,33 +37,16 @@ import {
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 
-// Realms that hold the same small site, readable only by their owner:
-// - Site names no policy. The tests read what it can open to visitors who
-//   aren't signed in.
-// - Opened holds the same cards, and its policy holds exactly the rules the
-//   dialog proposes for "the home card and the cards it leads to", and two
-//   rules someone wrote by hand. One opens a folder of drafts, where a draft
-//   links to an author stored outside every opened folder; the other's
-//   condition the preview can't judge. The tests read what a visitor who isn't
-//   signed in may read under them.
-// - Routed holds the site with a field-match route for posts and a card id
-//   route for people, and names no policy.
-// - Routed Opened holds the same, and its policy holds exactly the rules the
-//   dialog proposes for it.
-// - Querying holds the site with a home card whose query-backed field names
-//   the second author, and its policy lets a visitor read the home card.
+// Two realms that hold the same small site, readable only by their owner. Site
+// names no policy. Opened holds a policy with the wizard's own rules, and one
+// someone wrote by hand that opens the second post to signed-in users.
 //
-// The home card links to two posts, each post links to its author, and a
-// draft post and a second author are linked from nothing.
+// The home card links to two posts, a photo and a document, and a query-backed
+// field of it finds an author. The first post links to another author, and a
+// draft is linked from nothing.
 const SITE = 'http://127.0.0.1:4444/visitor-site/';
 const OPENED = 'http://127.0.0.1:4444/visitor-opened/';
-const ROUTED = 'http://127.0.0.1:4444/visitor-routed/';
-const ROUTED_OPENED = 'http://127.0.0.1:4444/visitor-routed-opened/';
-const QUERYING = 'http://127.0.0.1:4444/visitor-querying/';
 const OWNER = '@owner:localhost';
-// The address the realm server sets on a visitor's request. The realm refuses
-// a visitor who isn't signed in when the request has no address.
-const VISITOR_HEADERS = { [CLIENT_IP_HEADER]: '192.0.2.10' };
 
 const REALM_POLICY = {
   module: rri('@cardstack/catalog/realm-policy/realm-policy'),
@@ -72,77 +54,78 @@ const REALM_POLICY = {
 };
 
 const AUTHOR_MODULE = `
-  import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
   export class Author extends CardDef {
     @field name = contains(StringField);
-    static embedded = class Embedded extends Component<typeof this> {
-      <template><@fields.name /></template>
-    };
   }
 `;
 
 const POST_MODULE = `
-  import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
+  import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
   import { Author } from "./author";
   export class Post extends CardDef {
     @field headline = contains(StringField);
     @field author = linksTo(Author);
-    static embedded = class Embedded extends Component<typeof this> {
-      <template><h2><@fields.headline /></h2><@fields.author /></template>
-    };
+    @field cardTitle = contains(StringField, {
+      computeVia: function (this: Post) {
+        return this.headline;
+      },
+    });
+  }
+`;
+
+const NOTE_MODULE = `
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  export class Note extends CardDef {
+    @field text = contains(StringField);
   }
 `;
 
 const HOME_MODULE = `
-  import { contains, field, linksToMany, CardDef, Component } from "@cardstack/base/card-api";
+  import { contains, field, linksTo, linksToMany, CardDef, Component, FileDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
-  import { Post } from "./post";
-  export class Home extends CardDef {
-    @field headline = contains(StringField);
-    @field posts = linksToMany(Post);
-    static isolated = class Isolated extends Component<typeof this> {
-      <template>
-        <h1><@fields.headline /></h1>
-        <@fields.posts />
-      </template>
-    };
-  }
-`;
-
-// A home card whose query-backed field names an author that nothing links to.
-const QUERYING_HOME_MODULE = `
-  import { contains, field, linksToMany, CardDef, Component } from "@cardstack/base/card-api";
-  import StringField from "@cardstack/base/string";
-  import { Post } from "./post";
+  import ImageDef from "@cardstack/base/image-file-def";
   import { Author } from "./author";
+  import { Post } from "./post";
   export class Home extends CardDef {
     @field headline = contains(StringField);
     @field posts = linksToMany(Post);
+    @field photo = linksTo(ImageDef);
+    @field terms = linksTo(FileDef);
     @field featured = linksToMany(() => Author, {
       query: { filter: { eq: { name: 'Bob' } } },
     });
     static isolated = class Isolated extends Component<typeof this> {
       <template>
         <h1><@fields.headline /></h1>
+        <@fields.photo />
         <@fields.posts />
       </template>
     };
   }
 `;
 
+const PHOTO = `<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" /></svg>`;
+
 function card(
   module: string,
   name: string,
   attributes: Record<string, unknown>,
-  relationships: Record<string, { links: { self: string } }> = {},
+  links: Record<string, string> = {},
 ) {
   return JSON.stringify({
     data: {
       type: 'card',
       attributes,
-      relationships,
+      relationships: Object.fromEntries(
+        Object.entries(links).map(([field, self]) => [
+          field,
+          { links: { self } },
+        ]),
+      ),
       meta: { adoptsFrom: { module, name } },
     },
   });
@@ -159,152 +142,74 @@ function siteFiles(realmJSON: string) {
       'Home',
       { headline: 'Welcome' },
       {
-        'posts.0': { links: { self: './posts/first' } },
-        'posts.1': { links: { self: './posts/second' } },
+        'posts.0': './posts/first',
+        'posts.1': './posts/second',
+        photo: './photos/hero.svg',
+        terms: './terms.md',
       },
     ),
+    'photos/hero.svg': PHOTO,
+    'terms.md': '# Terms\n',
     'posts/first.json': card(
       '../post',
       'Post',
       { headline: 'First' },
-      { author: { links: { self: '../people/ada' } } },
+      { author: '../people/ada' },
     ),
-    'posts/second.json': card(
-      '../post',
-      'Post',
-      { headline: 'Second' },
-      { author: { links: { self: '../people/ada' } } },
-    ),
+    'posts/second.json': card('../post', 'Post', { headline: 'Second' }),
     'posts/draft.json': card('../post', 'Post', { headline: 'Draft' }),
     'people/ada.json': card('../author', 'Author', { name: 'Ada' }),
-    'secret/bob.json': card('../author', 'Author', { name: 'Bob' }),
+    'people/bob.json': card('../author', 'Author', { name: 'Bob' }),
   };
 }
 
-// The routes of the routed realms: a field-match route that finds a post by
-// its headline, and a card id route for the cards under `people/`.
-const HOST_ROUTING_RULES = [
-  {
-    path: '/posts/:headline',
-    type: { module: './post', name: 'Post' },
-    match: { headline: ':headline' },
-  },
-  { path: '/people/:id', card: './people/:id' },
-];
-
-function routedRealmJSON(name: string, policy?: string) {
-  return JSON.stringify({
-    data: {
-      type: 'card',
-      attributes: {
-        cardInfo: { name },
-        hostRoutingRules: HOST_ROUTING_RULES,
-        ...(policy ? { policy } : {}),
-      },
-      meta: {
-        adoptsFrom: {
-          module: rri('@cardstack/base/realm-config'),
-          name: 'RealmConfig',
-        },
-      },
-    },
-  });
+function rule(
+  module: string,
+  name: string,
+  paths: string[],
+  operation: 'read' | 'readSource',
+): VisitorAccessRule {
+  return {
+    targetType: { module, name },
+    paths,
+    // Once for a visitor who isn't signed in, and once for a signed-in user.
+    grants: [{ operation, where: ANONYMOUS_VISITOR }, { operation }],
+    source: VISITOR_RULE_SOURCE,
+  };
 }
 
-// The dialog writes each grant once for a visitor who isn't signed in and once
-// with no condition, for a signed-in user.
-function grant(operation: 'read' | 'query' | 'readSource') {
-  return [{ operation, where: ANONYMOUS_VISITOR }, { operation }];
-}
-
-// The rules the dialog proposes for "the home card and the cards it leads
-// to" in a realm holding the site.
-function linkedRules(realmURL: string): VisitorAccessRule[] {
-  let source = VISITOR_RULE_SOURCE;
+// The rules that open a realm's home card and its code, and with them its photo.
+function homeAndCode(realmURL: string) {
   return [
-    {
-      targetType: { module: `${realmURL}author`, name: 'Author' },
-      paths: ['people/'],
-      grants: grant('read'),
-      source,
-    },
-    {
-      targetType: { module: `${realmURL}home`, name: 'Home' },
-      paths: ['index.json'],
-      grants: grant('read'),
-      source,
-    },
-    {
-      targetType: { module: `${realmURL}post`, name: 'Post' },
-      paths: ['posts/'],
-      grants: grant('read'),
-      source,
-    },
-    {
-      targetType: TS_FILE_DEF,
-      paths: ['author.gts', 'home.gts', 'post.gts'],
-      grants: grant('readSource'),
-      source,
-    },
+    rule(`${realmURL}home`, 'Home', ['index.json'], 'read'),
+    rule(
+      '@cardstack/base/ts-file-def',
+      'TsFileDef',
+      ['author.gts', 'home.gts', 'post.gts'],
+      'readSource',
+    ),
+  ];
+}
+function homePageRules(realmURL: string) {
+  return [
+    ...homeAndCode(realmURL),
+    rule(
+      '@cardstack/base/card-api',
+      'ImageDef',
+      ['photos/hero.svg'],
+      'readSource',
+    ),
   ];
 }
 
-// The rules the dialog proposes in a realm holding the routed site: the
-// field-match route's type can be searched, and the card id route's folder
-// is opened whatever its cards' types.
-function routedRules(realmURL: string): VisitorAccessRule[] {
-  let source = VISITOR_RULE_SOURCE;
-  return [
-    {
-      targetType: { module: `${realmURL}author`, name: 'Author' },
-      paths: ['people/'],
-      grants: grant('read'),
-      source,
-    },
-    {
-      targetType: { module: `${realmURL}home`, name: 'Home' },
-      paths: ['index.json'],
-      grants: grant('read'),
-      source,
-    },
-    {
-      targetType: { module: `${realmURL}post`, name: 'Post' },
-      paths: ['posts/'],
-      grants: [...grant('read'), ...grant('query')],
-      source,
-    },
-    {
-      targetType: { module: '@cardstack/base/card-api', name: 'CardDef' },
-      paths: ['people/'],
-      grants: grant('read'),
-      source,
-    },
-    {
-      targetType: TS_FILE_DEF,
-      paths: ['author.gts', 'home.gts', 'post.gts'],
-      grants: grant('readSource'),
-      source,
-    },
-  ];
-}
+const POST = { module: './post', name: 'Post' };
 
-// Rules someone wrote by hand in Opened's policy, which carry no source: one
-// opens the drafts folder, and one's condition names a visitor who isn't
-// signed in in a way the preview doesn't judge.
-function handWrittenRules(realmURL: string) {
-  return [
-    {
-      targetType: { module: `${realmURL}post`, name: 'Post' },
-      paths: ['drafts/'],
-      grants: [{ operation: 'read', where: ANONYMOUS_VISITOR }],
-    },
-    {
-      targetType: { module: `${realmURL}author`, name: 'Author' },
-      paths: ['people/'],
-      grants: [{ operation: 'read', where: 'actor() != "anonymous"' }],
-    },
-  ];
-}
+// The second post is for signed-in users.
+const SIGNED_IN_ONLY = {
+  targetType: POST,
+  paths: ['posts/second.json'],
+  grants: [{ operation: 'read' }],
+};
 
 function policyJSON(rules: unknown[]) {
   return JSON.stringify({
@@ -356,50 +261,9 @@ module(basename(import.meta.filename), function (hooks) {
                 policy: `${OPENED}policy`,
               }),
             ),
-            'drafts/wip.json': card(
-              '../post',
-              'Post',
-              { headline: 'Work in progress' },
-              { author: { links: { self: '../secret/bob' } } },
-            ),
             'policy.json': policyJSON([
-              ...linkedRules(OPENED),
-              ...handWrittenRules(OPENED),
-            ]),
-          },
-          permissions: { ...ownerOnly },
-        },
-        {
-          realmURL: new URL(ROUTED),
-          fileSystem: siteFiles(routedRealmJSON('Routed')),
-          permissions: { ...ownerOnly },
-        },
-        {
-          realmURL: new URL(ROUTED_OPENED),
-          fileSystem: {
-            ...siteFiles(
-              routedRealmJSON('Routed Opened', `${ROUTED_OPENED}policy`),
-            ),
-            'policy.json': policyJSON(routedRules(ROUTED_OPENED)),
-          },
-          permissions: { ...ownerOnly },
-        },
-        {
-          realmURL: new URL(QUERYING),
-          fileSystem: {
-            ...siteFiles(
-              realmConfigCardJSON({
-                name: 'Querying',
-                policy: `${QUERYING}policy`,
-              }),
-            ),
-            'home.gts': QUERYING_HOME_MODULE,
-            'policy.json': policyJSON([
-              {
-                targetType: { module: `${QUERYING}home`, name: 'Home' },
-                paths: ['index.json'],
-                grants: [{ operation: 'read', where: ANONYMOUS_VISITOR }],
-              },
+              SIGNED_IN_ONLY,
+              ...homePageRules(OPENED),
             ]),
           },
           permissions: { ...ownerOnly },
@@ -441,223 +305,197 @@ module(basename(import.meta.filename), function (hooks) {
     afterEach: stop,
   });
 
-  test('a realm with no policy is reported as closed, with no policy card', async function (assert) {
-    let report = await visitorAccess(realm(SITE), db);
+  // The status a visitor who isn't signed in gets for a card or file.
+  function visitorRead(path: string, accept?: string) {
+    return anonymousStatus(
+      realm(OPENED),
+      `${OPENED}${path}`,
+      accept ?? SupportedMimeType.CardJson,
+    );
+  }
 
-    assert.strictEqual(report.homeCardId, `${SITE}index`);
-    assert.false(report.everyoneCanRead);
+  // The status a signed-in user who isn't a member of the realm gets.
+  async function strangerRead(path: string) {
+    let response = await realm(OPENED).handle(
+      new Request(`${OPENED}${path}`, {
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          Authorization: `Bearer ${createJWT(realm(OPENED), '@stranger:localhost')}`,
+        },
+      }),
+    );
+    response?.nodeStream?.destroy();
+    await response?.body?.cancel().catch(() => undefined);
+    return response?.status;
+  }
+
+  async function reportOf(realmURL: string) {
+    let report = await visitorAccess(realm(realmURL), db);
+    if ('refused' in report) {
+      throw new Error(report.refused);
+    }
+    return report;
+  }
+
+  // The titles of the cards the report warns about in Opened, under a policy
+  // with these rules.
+  async function hiddenUnder(rules: unknown[]) {
+    await realm(OPENED).write('policy.json', policyJSON(rules));
+    return (await reportOf(OPENED)).hiddenCards.map(({ title }) => title);
+  }
+
+  test('with no policy, the rules open the home page alone, and what it shows is hidden', async function (assert) {
+    let report = await reportOf(SITE);
+
     assert.strictEqual(report.policyCard, undefined);
     assert.false(report.policyCardInRealm);
-  });
-
-  test('"the home card and the cards it leads to" opens the linked cards by type and folder, and their code', async function (assert) {
-    let report = await visitorAccess(realm(SITE), db);
-    let linked = report.options.linked!;
-
-    assert.deepEqual(linked.rules, linkedRules(SITE));
+    assert.deepEqual(report.homePageRules, homePageRules(SITE));
     assert.deepEqual(
-      linked.preview.opened.map(({ id }) => id),
+      report.hiddenCards
+        .map(({ id, title }) => [id.slice(SITE.length), title])
+        .sort(),
       [
-        `${SITE}index`,
-        `${SITE}people/ada`,
-        `${SITE}posts/draft`,
-        `${SITE}posts/first`,
-        `${SITE}posts/second`,
+        ['people/bob', 'Untitled Card'],
+        ['posts/first', 'First'],
+        ['posts/second', 'Second'],
+        ['terms.md', 'terms.md'],
       ],
-      'the linked cards are opened, and so is a card stored beside them',
+      'what it links to and what its query field finds, but not the photo the rules open or a link of a linked card',
     );
-    assert.deepEqual(
-      linked.preview.private.map(({ id }) => id),
-      [`${SITE}secret/bob`],
-      'a card of an opened type in another folder stays private',
-    );
-    assert.deepEqual(linked.preview.refusedLinks, []);
-    assert.false(linked.preview.truncated);
-    assert.strictEqual(linked.preview.unjudgedGrants, 0);
+    assert.strictEqual(report.hiddenCardCount, 4);
   });
 
-  test('a field-match route is opened to searches, and the cards the routes serve are walked', async function (assert) {
-    let report = await visitorAccess(realm(ROUTED), db);
-    let linked = report.options.linked!;
-
-    assert.deepEqual(linked.rules, routedRules(ROUTED));
-    assert.deepEqual(
-      linked.preview.opened.map(({ id }) => id),
-      [
-        `${ROUTED}index`,
-        `${ROUTED}people/ada`,
-        `${ROUTED}posts/draft`,
-        `${ROUTED}posts/first`,
-        `${ROUTED}posts/second`,
-      ],
-    );
-  });
-
-  test('under the proposed rules, a visitor can search the type a field-match route serves', async function (assert) {
-    let post = { module: rri(`${ROUTED_OPENED}post`), name: 'Post' };
-    let { search } = visitorHostRouteLookups({
-      realm: realm(ROUTED_OPENED),
-      visitorHeaders: VISITOR_HEADERS,
-    });
-    let found = await search({
-      type: post,
-      filter: { on: post, eq: { headline: 'First' } },
-      linkFields: [],
-    });
-    assert.deepEqual(
-      found.map(({ cardHref }) => cardHref),
-      [`${ROUTED_OPENED}posts/first`],
-      'the route finds its post',
-    );
-  });
-
-  test('a realm whose policy holds the proposed rules lets a visitor read the linked cards and nothing else', async function (assert) {
-    let opened = realm(OPENED);
-
-    let check = await checkAnonymousHomePage(opened);
-    assert.true(
-      check.anonymousCanView,
-      `the home page passes the check (${JSON.stringify(check)})`,
-    );
-
-    let read = (path: string) =>
-      anonymousStatus(opened, `${OPENED}${path}`, SupportedMimeType.CardJson);
-    assert.strictEqual(await read('posts/first'), 200, 'a linked post');
-    assert.strictEqual(await read('people/ada'), 200, 'its author');
-    assert.notStrictEqual(
-      await read('secret/bob'),
-      200,
-      'an author stored outside the opened folders',
-    );
-
-    // A signed-in user who isn't a member of the realm sees what a visitor
-    // who isn't signed in sees.
-    let signedInRead = async (path: string) => {
-      let response = await opened.handle(
-        new Request(`${OPENED}${path}`, {
-          headers: {
-            Accept: SupportedMimeType.CardJson,
-            Authorization: `Bearer ${createJWT(opened, '@stranger:localhost')}`,
-          },
-        }),
-      );
-      response?.nodeStream?.destroy();
-      await response?.body?.cancel().catch(() => undefined);
-      return response?.status;
-    };
-    assert.strictEqual(
-      await signedInRead('posts/first'),
-      200,
-      'a signed-in user reads a linked post',
-    );
-    assert.notStrictEqual(
-      await signedInRead('secret/bob'),
-      200,
-      'but not an author stored outside the opened folders',
-    );
-
-    let report = await visitorAccess(opened, db);
+  test('a linked card a policy rule names is not listed as hidden', async function (assert) {
+    let report = await reportOf(OPENED);
     assert.strictEqual(report.policyCard, `${OPENED}policy`);
     assert.true(report.policyCardInRealm);
-    assert.false(
-      report.options.linked!.preview.opened.some(
-        ({ id }) => id === `${OPENED}policy`,
-      ),
-      'the policy card is not counted among the cards',
-    );
-    assert.false(
-      report.options.linked!.preview.private.some(
-        ({ id }) => id === `${OPENED}policy`,
-      ),
-      'nor among the private ones',
-    );
-  });
-
-  test('a card a visitor may read leaves out the cards it links to that they may not read, which the preview counts as private', async function (assert) {
-    let opened = realm(OPENED);
-
-    let response = await opened.handle(
-      new Request(`${OPENED}drafts/wip`, {
-        headers: { ...VISITOR_HEADERS, Accept: SupportedMimeType.CardJson },
-      }),
-    );
-    assert.strictEqual(response?.status, 200, 'the hand-opened draft');
-    let doc = JSON.parse(await response!.text()) as {
-      included?: { id: string }[];
-    };
-    assert.false(
-      (doc.included ?? []).some(({ id }) => id === `${OPENED}secret/bob`),
-      'its author, whom a visitor may not read, is left out',
-    );
-    assert.notStrictEqual(
-      await anonymousStatus(
-        opened,
-        `${OPENED}secret/bob`,
-        SupportedMimeType.CardJson,
-      ),
-      200,
-      'the author can not be read on its own',
-    );
-
-    let preview = (await visitorAccess(opened, db)).options.linked!.preview;
-    let openedIds = preview.opened.map(({ id }) => id);
-    assert.true(
-      openedIds.includes(`${OPENED}drafts/wip`),
-      'the hand-written rule is judged with the proposed ones',
-    );
-    assert.false(
-      openedIds.includes(`${OPENED}secret/bob`),
-      'a linked card a visitor may not read is not seen',
-    );
-    assert.true(
-      preview.private.some(({ id }) => id === `${OPENED}secret/bob`),
-      'it is counted as private',
-    );
-    assert.deepEqual(preview.refusedLinks, [
-      { from: `${OPENED}drafts/wip`, to: `${OPENED}secret/bob` },
+    assert.deepEqual(report.hiddenCards.map(({ title }) => title).sort(), [
+      'First',
+      'Untitled Card',
+      'terms.md',
     ]);
-    assert.strictEqual(
-      preview.unjudgedGrants,
-      1,
-      'the grant whose condition the preview does not judge is counted',
+    assert.deepEqual(
+      report.homePageRules,
+      homePageRules(OPENED),
+      'the wizard proposes its own rules again',
     );
   });
 
-  test("a card a visitor may read answers its query-backed fields with what the visitor's own search finds, and the proposed rules open what they name", async function (assert) {
-    let querying = realm(QUERYING);
+  test('a default home page shows every card, so each one no rule names is hidden', async function (assert) {
+    for (let [module, name] of [
+      ['@cardstack/base/workspace', 'Workspace'],
+      ['@cardstack/base/cards-grid', 'CardsGrid'],
+    ]) {
+      await realm(OPENED).write('index.json', card(module, name, {}));
+      let { hiddenCards, hiddenCardCount } = await reportOf(OPENED);
+      assert.deepEqual(
+        hiddenCards.map(({ id }) => id.slice(OPENED.length)),
+        ['people/ada', 'people/bob', 'posts/draft', 'posts/first'],
+        `${name}: not the page itself, the realm’s settings, its policy or the post a rule names`,
+      );
+      assert.strictEqual(hiddenCardCount, 4);
+    }
+  });
 
-    let response = await querying.handle(
-      new Request(`${QUERYING}index`, {
-        headers: { ...VISITOR_HEADERS, Accept: SupportedMimeType.CardJson },
-      }),
+  test('under the rules, a visitor sees the home page and its photo, and nothing it links to', async function (assert) {
+    let check = await checkAnonymousHomePage(realm(OPENED));
+    assert.true(check.anonymousCanView, JSON.stringify(check));
+    assert.strictEqual(
+      await visitorRead('photos/hero.svg', SupportedMimeType.All),
+      200,
     );
-    assert.strictEqual(response?.status, 200, 'the home card');
-    let doc = JSON.parse(await response!.text()) as {
-      included?: { id: string }[];
-    };
-    let sent = (doc.included ?? []).map(({ id }) => id);
-    assert.false(
-      sent.includes(`${QUERYING}secret/bob`),
-      "the author its query-backed field names isn't sent, since a visitor's search doesn't find it",
+    for (let path of ['posts/first', 'posts/second', 'posts/draft']) {
+      assert.notStrictEqual(await visitorRead(path), 200, path);
+    }
+    assert.notStrictEqual(
+      await visitorRead('terms.md', SupportedMimeType.All),
+      200,
     );
+  });
 
-    let linked = (await visitorAccess(querying, db)).options.linked!;
-    let privateIds = linked.preview.private.map(({ id }) => id);
+  test('the home page’s rules don’t warn about the code of other cards', async function (assert) {
+    // A card whose code the home page doesn't load, so no rule opens it.
+    await realm(OPENED).write('note.gts', NOTE_MODULE);
+    await realm(OPENED).write(
+      'notes/one.json',
+      card('../note', 'Note', { text: 'One' }),
+    );
+    let { homePageRules: proposed } = await reportOf(OPENED);
+    await realm(OPENED).write('policy.json', policyJSON(proposed));
+    let issues = (await realm(OPENED).getCompiledPolicy())?.issues ?? [];
     assert.deepEqual(
-      sent.filter((id) => privateIds.includes(id)),
+      issues.filter(({ code }) => code === 'module-not-granted'),
       [],
-      'no card the read sends is listed as private',
     );
-    assert.true(
-      linked.preview.opened.some(({ id }) => id === `${QUERYING}secret/bob`),
-      'the author is listed as seen',
+  });
+
+  test('a rule for signed-in users holds for a card the home page links to', async function (assert) {
+    assert.strictEqual(await strangerRead('index'), 200);
+    assert.strictEqual(await strangerRead('posts/second'), 200);
+    assert.notStrictEqual(await strangerRead('posts/first'), 200);
+  });
+
+  test('a rule names a card whatever it allows, and more when its type or path can’t be read', async function (assert) {
+    let cases: [object, string[], string][] = [
+      [
+        { targetType: POST },
+        ['Untitled Card', 'terms.md'],
+        'a rule that allows nothing',
+      ],
+      [
+        { targetType: null, paths: ['posts/'] },
+        ['Untitled Card', 'terms.md'],
+        'any type',
+      ],
+      [
+        { targetType: POST, paths: ['a/*'] },
+        ['Untitled Card', 'terms.md'],
+        'any path',
+      ],
+      [
+        { targetType: null, paths: [] },
+        ['First', 'Second', 'Untitled Card', 'terms.md'],
+        'a blank rule names nothing',
+      ],
+    ];
+    for (let [rule, hidden, why] of cases) {
+      assert.deepEqual(
+        (await hiddenUnder([{ ...rule, grants: [] }])).sort(),
+        hidden,
+        why,
+      );
+    }
+  });
+
+  test('a photo another rule names is left to that rule', async function (assert) {
+    await hiddenUnder([
+      {
+        targetType: { module: '@cardstack/base/card-api', name: 'FileDef' },
+        paths: ['photos/'],
+        grants: [{ operation: 'readSource' }],
+      },
+    ]);
+    assert.deepEqual(
+      (await reportOf(OPENED)).homePageRules,
+      homeAndCode(OPENED),
     );
-    assert.true(
-      linked.rules.some(
-        ({ targetType, paths }) =>
-          targetType.name === 'Author' && paths.includes('secret/'),
-      ),
-      'the proposed rules open the author where it is stored',
-    );
+  });
+
+  test('a workspace everyone can read hides nothing', async function (assert) {
+    await query(db, [
+      `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner) VALUES (`,
+      param(SITE),
+      `, '*', true, false, false)`,
+    ]);
+    assert.deepEqual((await reportOf(SITE)).hiddenCards, []);
+  });
+
+  test('a policy card that can’t be read is refused', async function (assert) {
+    await query(db, [
+      `DELETE FROM boxel_index WHERE url =`,
+      param(`${OPENED}policy.json`),
+    ]);
+    let report = await visitorAccess(realm(OPENED), db);
+    assert.deepEqual(Object.keys(report), ['refused']);
   });
 });

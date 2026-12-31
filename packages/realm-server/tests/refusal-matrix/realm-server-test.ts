@@ -110,6 +110,15 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSON,
   },
   {
+    // It mints sessions as `/_realm-auth` does, and may give its caller
+    // `write` on a copy, so Clear admits a user's own session at write.
+    label: 'POST /_editable-published-realms (write, no OAuth scope maps it)',
+    lands: 'POST /_editable-published-realms',
+    method: 'POST',
+    path: '/_editable-published-realms',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     label: 'GET /_archived-realms (read)',
     lands: 'GET /_archived-realms',
     method: 'GET',
@@ -594,6 +603,28 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
         data: {
           type: 'host-url',
           attributes: { realmURL, url: 'ftp://nowhere.example/' },
+        },
+      }),
+  },
+  {
+    // The realm is read from the body, then Clear checks that the caller
+    // administers it, holding an OAuth token to write. The site named isn't
+    // one the realm published, so a caller it admits is answered 404 and
+    // nothing changes.
+    label: 'POST /_host-urls/take-over-legacy-address (realm-owner, write)',
+    lands: 'POST /_host-urls/take-over-legacy-address',
+    method: 'POST',
+    path: '/_host-urls/take-over-legacy-address',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: {
+          type: 'legacy-address-takeover',
+          attributes: {
+            realmURL,
+            publishedRealmURL: 'http://nowhere.example/not-a-copy/',
+          },
         },
       }),
   },

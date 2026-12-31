@@ -1972,6 +1972,7 @@ export default class MatrixService extends Service {
         await Promise.all([
           this.realmServer.fetchCatalogRealms(),
           this.realmServer.setAvailableRealmIdentifiers(userRealmURLs.map(ri)),
+          this.realmServer.fetchLegacyPublishedRealms(),
         ]);
         // After both lists above, so a realm the user added as a catalog that
         // is also a server catalog or one of their own realms is listed once.
@@ -2026,6 +2027,11 @@ export default class MatrixService extends Service {
         if (isTesting()) console.warn('[start-phase] prefetchRealmInfos');
         await this.realm.prefetchRealmInfos(
           this.realmServer.availableRealmIdentifiers,
+        );
+        // Apart from the batch above, which is refused whole when one of its
+        // realms is. Only the dashboard shows these, so the boot doesn't wait.
+        void this.realm.prefetchRealmInfos(
+          this.realmServer.legacyPublishedRealmIdentifiers,
         );
 
         if (isTesting()) console.warn('[start-phase] initSlidingSync');
@@ -2335,6 +2341,7 @@ export default class MatrixService extends Service {
         realmServers = [this.realmServer.url.href];
       }
       await this.applyTrustedRealmServersAccountData(realmServers);
+      await this.realmServer.fetchLegacyPublishedRealms();
       if (this.realmServer.isArchivedRealmsFetched) {
         await this.realmServer.fetchArchivedRealms({ force: true });
       }

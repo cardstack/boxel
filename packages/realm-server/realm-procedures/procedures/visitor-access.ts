@@ -1,13 +1,16 @@
-// `visitorAccess`: what the Host URLs dialog could open to visitors who
-// aren't signed in, and what each choice would show them, as a procedure. The
-// work of `GET /_host-urls/visitor-access`, which the route's adapter
+// What the Host URLs wizard reads, as a procedure: the policy rules that make a
+// realm's home page public, and the cards the page shows that visitors
+// still can't see (`lib/visitor-access.ts`). The work of
+// `GET /_host-urls/visitor-access`, which the route's adapter
 // (`handlers/handle-host-urls.ts`) and any caller in the process call alike.
+// It writes nothing.
 //
-// The report names the realm's cards, its policy card and the rules its
-// policy holds, so only someone who administers the realm may read it, as
-// only they may change its host URLs.
+// It names the realm's policy card and cards that visitors can't see, so only
+// someone who administers the realm may read it, as only they may change its
+// host URLs.
 
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import {
   visitorAccess as readVisitorAccess,
   type VisitorAccessReport,
@@ -19,10 +22,13 @@ import type {
   ServerProcedure,
 } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
+import { unprocessable } from '../work-refusals.ts';
 
-// What the procedure reads: the database, and the realms it mounts the
-// target realm from.
+// What the procedure reads: the database, and the realms it mounts the target
+// realm from.
 type Reads = Pick<RealmServerDeps, 'dbAdapter' | 'reconciler'>;
+
+type Cleared = ServerClearance<AdmittedRequester<'user'>>;
 
 // The realm is registered but this server can't mount it.
 export type VisitorAccessOutcome = VisitorAccessReport | { notMounted: string };
@@ -56,18 +62,25 @@ export const visitorAccess: ServerProcedure<
 
 async function visitorAccessRun(
   _input: Record<string, never>,
-  clearance: ServerClearance<AdmittedRequester<'user'>>,
+  clearance: Cleared,
   { dbAdapter, reconciler }: Reads,
-): Promise<VisitorAccessOutcome> {
-  if (clearance.subject.kind !== 'realm') {
-    throw new Error(
-      'visitorAccess was cleared for something other than a realm',
-    );
-  }
-  let realmURL = clearance.subject.realm;
+): Promise<VisitorAccessOutcome | Refusal> {
+  let realmURL = clearedRealmURL(clearance);
   let realm = await reconciler.lookupOrMount(realmURL);
   if (!realm) {
     return { notMounted: realmURL };
   }
-  return await readVisitorAccess(realm, dbAdapter);
+  let report = await readVisitorAccess(realm, dbAdapter);
+  return 'refused' in report
+    ? unprocessable(clearance.requester, report.refused)
+    : report;
+}
+
+function clearedRealmURL({ subject }: Cleared): string {
+  if (subject.kind !== 'realm') {
+    throw new Error(
+      'the visitor access procedure was cleared for something other than a realm',
+    );
+  }
+  return subject.realm;
 }

@@ -48,6 +48,7 @@ import {
   RealmOperationError,
   refusalReason,
   setCanonicalHostURL as setCanonicalHostURLOperation,
+  takeOverLegacyAddress as takeOverLegacyAddressOperation,
   unmountHostURL as unmountHostURLOperation,
   visitorAccess as visitorAccessOperation,
   type HostURL,
@@ -181,6 +182,12 @@ export default class RealmServerService
   private userCatalogPickList = new TrackedArray<string>([]);
   private archivedRealmsList = new TrackedArray<ArchivedRealmInfo>([]);
   private archivedRealmsFetched = false;
+  // The published copies of workspaces that the user may edit (see
+  // `legacyPublishedRealmIdentifiers`).
+  private legacyPublishedRealmList = new TrackedArray<string>([]);
+  // Every copy that list has held since the user signed in (see
+  // `wasLegacyPublishedRealm`).
+  private legacyPublishedRealmsSeen = new Set<string>();
   // Trusted servers whose `_realm-auth` call failed at boot assembly (network
   // error, timeout, or non-2xx). Tracked so the UI can surface an unobtrusive
   // "couldn't reach <server>" notice; entries clear as a retry recovers each
@@ -249,6 +256,11 @@ export default class RealmServerService
     // reference) is what makes the getter recompute to the empty list.
     this.archivedRealmsList.splice(0, this.archivedRealmsList.length);
     this.archivedRealmsFetched = false;
+    this.legacyPublishedRealmList.splice(
+      0,
+      this.legacyPublishedRealmList.length,
+    );
+    this.legacyPublishedRealmsSeen.clear();
     this.unreachableRealmServersList.splice(
       0,
       this.unreachableRealmServersList.length,
@@ -424,6 +436,10 @@ export default class RealmServerService
       console.error(err);
       throw new Error(err);
     }
+    // The realm's published copies are deleted with it.
+    if (this.legacyPublishedRealmList.length > 0) {
+      await this.fetchLegacyPublishedRealms();
+    }
   }
 
   // Archive a realm via the administrator-only `POST /_archive-realm` endpoint. On
@@ -571,6 +587,11 @@ export default class RealmServerService
       url: baseRealm.url,
     });
     this.userCatalogPickList.splice(0, this.userCatalogPickList.length);
+    this.legacyPublishedRealmList.splice(
+      0,
+      this.legacyPublishedRealmList.length,
+    );
+    this.legacyPublishedRealmsSeen.clear();
     this.unreachableRealmServersList.splice(
       0,
       this.unreachableRealmServersList.length,
@@ -840,9 +861,36 @@ export default class RealmServerService
     return this.archivedRealmsFetched;
   }
 
+  // The published copies of workspaces that the user may edit, most recently
+  // published first. Each is a realm of its own, whose URL is its site's
+  // address. The dashboard lists them as legacy published workspaces. They
+  // aren't in `availableRealmIdentifiers`, so that no search or default offers
+  // one beside the workspace it was made from, which has the same name and the
+  // same cards (ADR 033 §1.10).
+  @cached
+  get legacyPublishedRealmIdentifiers(): RealmIdentifier[] {
+    return this.legacyPublishedRealmList.map(ri);
+  }
+
+  isLegacyPublishedRealm(realmURL: string): boolean {
+    return this.legacyPublishedRealmList.includes(
+      ensureTrailingSlash(realmURL),
+    );
+  }
+
+  // Whether the URL was a published copy's at some time since the user signed
+  // in. Its cards can still be open in this tab once the copy is gone.
+  wasLegacyPublishedRealm(realmURL: string): boolean {
+    return this.legacyPublishedRealmsSeen.has(ensureTrailingSlash(realmURL));
+  }
+
+  // The index cards of every realm the user can open as a workspace.
   @cached
   get availableRealmIndexCardIds() {
-    return this.availableRealmIdentifiers.map((url) => `${url}index`);
+    return [
+      ...this.availableRealmIdentifiers,
+      ...this.legacyPublishedRealmIdentifiers,
+    ].map((url) => `${url}index`);
   }
 
   async authenticateToAllAccessibleRealms() {
@@ -1183,6 +1231,70 @@ export default class RealmServerService
       ...archived,
     );
     this.archivedRealmsFetched = true;
+  }
+
+  // Reads the list of published copies the user may edit, and takes up the
+  // session that writes each. A copy that left the list, as an unpublished one
+  // does, leaves the app too, its session with it.
+  // Best effort: the rest of the app works without the list, so a failure is
+  // logged and the list stays as it was.
+  async fetchLegacyPublishedRealms(): Promise<void> {
+    try {
+      await this.login();
+      let user = this.signedInUser;
+      let response = await this.network.fetch(
+        `${this.url.href}_editable-published-realms`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: SupportedMimeType.JSONAPI,
+            Authorization: `Bearer ${this.token}`,
+          },
+        },
+      );
+      if (!response.ok) {
+        throw new Error(`${response.status} - ${await response.text()}`);
+      }
+      let { data } = (await response.json()) as {
+        data: { id: string; attributes: { session: string } }[];
+      };
+      // The answer is for the user who asked. They may have signed out since.
+      if (!user || this.signedInUser !== user) {
+        return;
+      }
+      let listed = data.map(({ id }) => ensureTrailingSlash(id));
+      let left = this.legacyPublishedRealmList.filter(
+        (url) => !listed.includes(url),
+      );
+      this.legacyPublishedRealmList.splice(
+        0,
+        this.legacyPublishedRealmList.length,
+        ...listed,
+      );
+      for (let url of listed) {
+        this.legacyPublishedRealmsSeen.add(url);
+      }
+      for (let url of left) {
+        this.realm.removeRealm(url);
+      }
+      for (let { id, attributes } of data) {
+        let resource = this.realm.getOrCreateRealmResource(
+          ensureTrailingSlash(id),
+          attributes.session,
+          { exact: true },
+        );
+        // A session minted before the user could write the copy is refused.
+        if (resource.token !== attributes.session) {
+          resource.token = attributes.session;
+        }
+      }
+    } catch (error) {
+      console.warn(`Failed to fetch legacy published workspaces: ${error}`);
+    }
+  }
+
+  private get signedInUser(): string | undefined {
+    return this.auth.type === 'logged-in' ? this.auth.claims.user : undefined;
   }
 
   async fetchRealmInfos(realmUrls: string[]): Promise<{
@@ -1966,17 +2078,30 @@ export default class RealmServerService
     };
   }
 
-  async publishRealm(sourceRealmURL: string, publishedRealmURL: string) {
+  // Refused with `PublishedCopyEditedError` when the published copy was edited
+  // after its last publish, unless `overwriteEdits` is set.
+  async publishRealm(
+    sourceRealmURL: string,
+    publishedRealmURL: string,
+    { overwriteEdits = false }: { overwriteEdits?: boolean } = {},
+  ) {
     await this.login();
-    return publishRealmOperation(this.realmClient, {
+    let published = await publishRealmOperation(this.realmClient, {
       sourceRealmURL,
       publishedRealmURL,
+      refuseIfEdited: !overwriteEdits,
     });
+    await this.fetchLegacyPublishedRealms();
+    return published;
   }
 
   async unpublishRealm(publishedRealmURL: string) {
     await this.login();
-    return unpublishRealmOperation(this.realmClient, { publishedRealmURL });
+    let unpublished = await unpublishRealmOperation(this.realmClient, {
+      publishedRealmURL,
+    });
+    await this.fetchLegacyPublishedRealms();
+    return unpublished;
   }
 
   // Polls <publishedRealmURL>_readiness-check until the published realm is
@@ -2040,6 +2165,21 @@ export default class RealmServerService
       realmURL,
       url: hostURL,
     });
+  }
+
+  async takeOverLegacyAddress(
+    realmURL: string,
+    publishedRealmURL: string,
+  ): Promise<{ hostURL: HostURL; keptBy?: string }> {
+    let takenOver = await this.hostURLOperation(
+      takeOverLegacyAddressOperation,
+      {
+        realmURL,
+        publishedRealmURL,
+      },
+    );
+    await this.fetchLegacyPublishedRealms();
+    return takenOver;
   }
 
   async setCanonicalHostURL(id: string): Promise<HostURL> {

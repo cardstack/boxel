@@ -203,6 +203,8 @@ import { runPostDeployment } from './realm-procedures/procedures/post-deployment
 import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-check-boxel-domain-availability.ts';
 import { realmAuthCodec } from './handlers/handle-realm-auth.ts';
 import { mintRealmSessions } from './realm-procedures/procedures/mint-realm-sessions.ts';
+import { editablePublishedRealmsCodec } from './handlers/handle-editable-published-realms.ts';
+import { openEditablePublishedRealms } from './realm-procedures/procedures/editable-published-realms.ts';
 import { realmEventRoomsCodec } from './handlers/handle-realm-event-rooms.ts';
 import { findRealmEventRooms } from './realm-procedures/procedures/realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
@@ -225,6 +227,7 @@ import {
   handleHostURLHomePageCheck,
   visitorAccessCodec,
   handleListHostURLs,
+  handleTakeOverLegacyAddress,
   handleMountHostURL,
   handleUnmountHostURL,
   handleUpdateHostURL,
@@ -1488,6 +1491,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     serve(mintRealmSessions, server, realmAuthCodec),
   );
   router.post(
+    '/_editable-published-realms',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(openEditablePublishedRealms, server, editablePublishedRealmsCodec),
+  );
+  router.post(
     '/_realm-event-rooms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     serve(findRealmEventRooms, server, realmEventRoomsCodec),
@@ -1549,6 +1557,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_host-urls',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMountHostURL(server),
+  );
+  router.post(
+    '/_host-urls/take-over-legacy-address',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleTakeOverLegacyAddress(server),
   );
   router.patch(
     '/_host-urls/:id',
