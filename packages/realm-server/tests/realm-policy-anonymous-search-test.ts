@@ -6,16 +6,19 @@ import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
   archiveRealm,
+  CLIENT_IP_HEADER,
   MAX_REALMS_PER_SEARCH_REQUEST,
   parseAddressRanges,
   rri,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
 import type {
+  Prerenderer,
   QueuePublisher,
   QueueRunner,
   Realm,
   RealmPermissions,
+  VisitRealmInfo,
 } from '@cardstack/runtime-common';
 import {
   setAnonymousRequestSink,
@@ -29,6 +32,7 @@ import {
   closeServer,
   createJWT,
   createVirtualNetwork,
+  getTestPrerenderer,
   matrixURL,
   realmConfigCardJSON,
   runTestRealmServerWithRealms,
@@ -279,6 +283,12 @@ module(basename(import.meta.filename), function (hooks) {
   let request: SuperTest<Test>;
   let server: Server;
   let records: AnonymousRequestEvent[];
+  // The realm info each index visit of a card was handed, by the card's URL.
+  let handedRealmInfo: Map<string, VisitRealmInfo | undefined>;
+  // The address the worker's requests come from. They reach these realms in
+  // this process, so they have none unless a test gives them one, and a realm
+  // admits no caller who isn't signed in without one.
+  let workerAddress: string | undefined;
 
   setupCatalogTestSubset(hooks);
 
@@ -291,8 +301,27 @@ module(basename(import.meta.filename), function (hooks) {
     publisher: QueuePublisher;
     runner: QueueRunner;
   }) {
+    let prerenderer = await getTestPrerenderer();
+    handedRealmInfo = new Map();
+    let recordingPrerenderer: Prerenderer = {
+      ...prerenderer,
+      async prerenderVisit(args) {
+        if (args.cardSource) {
+          handedRealmInfo.set(args.url, args.cardSource.realmInfo);
+        }
+        return await prerenderer.prerenderVisit(args);
+      },
+    };
+    let virtualNetwork = createVirtualNetwork();
+    virtualNetwork.mount(async (req) => {
+      if (workerAddress && !req.headers.has(CLIENT_IP_HEADER)) {
+        req.headers.set(CLIENT_IP_HEADER, workerAddress);
+      }
+      return null;
+    });
     let result = await runTestRealmServerWithRealms({
-      virtualNetwork: createVirtualNetwork(),
+      prerenderer: recordingPrerenderer,
+      virtualNetwork,
       realmsRootPath: join(dirSync().name, 'realm_server_1'),
       clientAddress: {
         trustedProxyHops: 1,
@@ -375,6 +404,7 @@ module(basename(import.meta.filename), function (hooks) {
     },
     afterEach: async () => {
       setAnonymousRequestSink(undefined);
+      workerAddress = undefined;
       await stop();
     },
   });
@@ -634,6 +664,32 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(blocked?.outcome, 'blocked');
     assert.strictEqual(blocked?.blockReason, 'blocklist-invalid');
     assert.strictEqual(blocked?.grant, ANONYMOUS_ARTICLE_GRANT);
+  });
+
+  test('an index pass whose worker has not signed in hands its visits the realm’s info in full', async function (assert) {
+    let shown = await request
+      .get(`${new URL(NEWSROOM).pathname}_info`)
+      .set('Accept', SupportedMimeType.RealmInfo)
+      .set('X-Forwarded-For', VISITOR);
+    assert.strictEqual(shown.status, 200, shown.text);
+    assert.strictEqual(
+      shown.body.data.attributes.visibility,
+      'private',
+      'precondition: the realm shows a caller who isn’t signed in only part of its info',
+    );
+
+    workerAddress = OUR_SERVICES;
+    await newsroom.write(
+      'articles/published.json',
+      article('Newsroom republished', 'published'),
+    );
+    await newsroom.indexing();
+
+    let handed = handedRealmInfo.get(`${NEWSROOM}articles/published.json`);
+    assert.strictEqual(handed?.info.name, 'Newsroom');
+    assert.strictEqual(handed?.info.visibility, 'shared');
+    assert.ok(handed?.info.realmUserId, 'the info names the realm’s user');
+    assert.false(handed?.isPublic);
   });
 
   test('a search across realms answers such a caller with what each realm admits, alongside a realm anyone reads', async function (assert) {
