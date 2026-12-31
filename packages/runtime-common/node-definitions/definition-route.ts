@@ -155,6 +155,39 @@ export class DefinitionRoutes {
     );
   }
 
+  // What keeps one card on the browser though its definition routes to Node.
+  //
+  // A field or link can hold a value of a subtype, which only the card that
+  // holds it says, and a card saved a moment ago can be the first to hold one.
+  // `used` is every definition the card's Node visit used, as its result names
+  // them, so it has the types of the values and of the linked cards that were
+  // read, and none behind a link that wasn't. The visit's result can't be used
+  // when this gives a blocker.
+  async blockerOfCard(
+    used: readonly CodeRef[],
+  ): Promise<RouteBlocker | undefined> {
+    let inherited: RouteBlocker | undefined;
+    for (let ref of used) {
+      let { definition } = await this.#find(ref);
+      let path: RouteStep[] = [];
+      for (let reached of [ref, ...(definition?.extends ?? [])]) {
+        if (reached !== ref) {
+          path = [{ by: 'ancestor', definition: reached }];
+        }
+        let { notReady } = await this.#find(reached);
+        if (notReady) {
+          let { isInherited, ...why } = notReady;
+          let blocker = { definition: reached, ...why, path };
+          if (!isInherited) {
+            return blocker;
+          }
+          inherited ??= blocker;
+        }
+      }
+    }
+    return inherited;
+  }
+
   async #routeOf(codeRef: CodeRef): Promise<DefinitionRoute> {
     let { definition } = await this.#find(codeRef);
     let blocker = await this.#blockerOf(codeRef, definition);

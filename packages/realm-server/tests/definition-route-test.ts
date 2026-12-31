@@ -10,7 +10,10 @@ import {
   rri,
   type CodeRef,
   type DefinitionBuilder,
+  type LooseCardResource,
 } from '@cardstack/runtime-common';
+import type { IndexVisitInput } from '@cardstack/runtime-common/index-runner/index-visit-producer';
+import type { LinkedCardReader } from '@cardstack/runtime-common/index-runner/linked-card-reader';
 import { checkDefinitionParity } from '@cardstack/runtime-common/node-definitions/definition-parity';
 import {
   DefinitionRoutes,
@@ -18,6 +21,7 @@ import {
   type RouteStep,
 } from '@cardstack/runtime-common/node-definitions/definition-route';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
+import { NodeIndexVisitProducer } from '@cardstack/runtime-common/node-indexer/index-visit';
 import type { PgAdapter } from '@cardstack/postgres';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import { REPO_REALMS } from './helpers/definition-resolver.ts';
@@ -220,6 +224,41 @@ const FILES: Record<string, string> = {
       @field link = linksTo(Unknown);
     }
   `,
+  // The declared types, which are ready whatever happens to the targets.
+  'declared.gts': `${IMPORTS}
+    export class Address extends FieldDef {
+      static displayName = "Address";
+      @field name = contains(StringField);
+    }
+    export class Person extends CardDef {
+      static displayName = "Person";
+      @field name = contains(StringField);
+      @field address = contains(Address);
+    }
+    export class Holds extends CardDef {
+      static displayName = "Holds";
+      @field address = contains(Address);
+      @field past = containsMany(Address);
+      @field owner = linksTo(Person);
+      @field ownerName = contains(StringField, { computeVia: bxl(jq\`.owner.name\`) });
+      @field shown = linksTo(Person, { searchable: true });
+      @field stored = linksTo(Person);
+    }
+  `,
+  'subtypes.gts': `${IMPORTS}
+    import { Address, Person } from "./declared";
+    export class CanadianAddress extends Address {
+      static displayName = "Canadian address";
+      @field province = contains(StringField);
+    }
+    export class QuebecAddress extends CanadianAddress {
+      static displayName = "Quebec address";
+    }
+    export class Employee extends Person {
+      static displayName = "Employee";
+      @field badge = contains(StringField);
+    }
+  `,
   'unexported.gts': `${IMPORTS}
     import { TargetField } from "./target";
     class Hidden extends FieldDef {
@@ -347,9 +386,11 @@ module(basename(import.meta.filename), function (hooks) {
   // definition, as shadow jobs that find no difference do.
   async function matchAll(...modules: string[]) {
     let nodeDefinitions = makeNodeDefinitions();
-    let built = await nodeDefinitions.build(
-      modules.map((name) => `${REALM}${name}.gts`),
-    );
+    let built = await nodeDefinitions.build([
+      ...modules.map((name) => `${REALM}${name}.gts`),
+      // The type of a card's own file.
+      `${baseRealm.url}json-file-def.gts`,
+    ]);
     if (built.failed || built.errors) {
       throw new Error(`could not build ${modules.join(', ')}`);
     }
@@ -692,6 +733,206 @@ module(basename(import.meta.filename), function (hooks) {
       reasons: [],
       path: [],
     });
+  });
+
+  // The blocker of a card of `Holds` that a Node visit has just indexed.
+  // `cards` are those its links name.
+  async function blockerOfHolds(
+    resource: Partial<LooseCardResource>,
+    cards: Record<string, LooseCardResource> = {},
+  ) {
+    let nodeDefinitions = makeNodeDefinitions();
+    let pass = new DefinitionRoutes(dbAdapter, nodeDefinitions);
+    let holds = ref('declared', 'Holds');
+    if ((await pass.routeOf(holds)).route !== 'node') {
+      throw new Error('the definition of the card is held back itself');
+    }
+    let virtualNetwork = createVirtualNetwork();
+    let producer = new NodeIndexVisitProducer({
+      version: VERSION,
+      definitions: nodeDefinitions.definitionsFor('@owner:localhost'),
+      unresolveURL: (url) => virtualNetwork.unresolveURL(url),
+      resolveURL: (reference, base) =>
+        virtualNetwork.resolveURL(reference, base),
+      iconsURL: 'https://icons.test',
+    });
+    let card = {
+      type: 'card',
+      ...resource,
+      meta: { adoptsFrom: holds, ...resource.meta },
+    } as LooseCardResource;
+    let content = JSON.stringify({ data: card });
+    let visit = await producer.produce({
+      url: new URL(`${REALM}holds.json`),
+      realmURL: new URL(REALM),
+      claimedAt: Date.now(),
+      fileRead: {
+        localPath: 'holds.json',
+        content,
+        bytes: new TextEncoder().encode(content),
+        parsedCardResource: card,
+        lastModified: 0,
+        resourceCreatedAt: 0,
+        isModule: false,
+        fileContentHash: undefined,
+        fileContentSize: undefined,
+        readSteps: {},
+        startedAt: 0,
+        endedAt: 0,
+      },
+      links: {
+        async read(id) {
+          let data = cards[id.slice(REALM.length)];
+          return data
+            ? {
+                status: 'found',
+                fileURL: `${id}.json`,
+                content: JSON.stringify({ data }),
+                sourceContentHash: null,
+                types: null,
+                offSnapshot: false,
+              }
+            : { status: 'not-found' };
+        },
+        async readFile() {
+          return { status: 'not-found' };
+        },
+        async realmOf() {
+          return REALM;
+        },
+        async linkStatuses(targets) {
+          return targets.map(() => ({ status: 'found' }));
+        },
+        offSnapshotReads: [],
+        crossRealmReads: [],
+        sameRealmReads: [],
+      } as LinkedCardReader,
+    } as IndexVisitInput);
+    return await pass.blockerOfCard(visit.definitions);
+  }
+
+  function cardOf(
+    module: string,
+    name: string,
+    more: Partial<LooseCardResource> = {},
+  ) {
+    return {
+      type: 'card',
+      attributes: { name: 'A' },
+      ...more,
+      meta: { adoptsFrom: ref(module, name), ...more.meta },
+    } as LooseCardResource;
+  }
+
+  const canadian = ref('subtypes', 'CanadianAddress');
+  const employee = ref('subtypes', 'Employee');
+  const linkTo = (field: string) => ({
+    relationships: { [field]: { links: { self: `${REALM}ann` } } },
+  });
+  // How a card holds a value of a subtype, and which subtype.
+  const HOLDINGS: Record<
+    string,
+    {
+      subtype: CodeRef;
+      card: Partial<LooseCardResource>;
+      cards?: Record<string, LooseCardResource>;
+    }
+  > = {
+    'a contained value': {
+      subtype: canadian,
+      card: {
+        attributes: { address: { name: 'A' } },
+        meta: { fields: { address: { adoptsFrom: canadian } } } as any,
+      },
+    },
+    'an item of a list': {
+      subtype: canadian,
+      card: {
+        attributes: { past: [{ name: 'A' }, { name: 'B' }] },
+        meta: { fields: { past: [{}, { adoptsFrom: canadian }] } } as any,
+      },
+    },
+    'a linked card a formula reads': {
+      subtype: employee,
+      card: linkTo('owner'),
+      cards: { ann: cardOf('subtypes', 'Employee') },
+    },
+    'a linked card a route expands': {
+      subtype: employee,
+      card: linkTo('shown'),
+      cards: { ann: cardOf('subtypes', 'Employee') },
+    },
+    'a value in a linked card': {
+      subtype: canadian,
+      card: linkTo('shown'),
+      cards: {
+        ann: cardOf('declared', 'Person', {
+          attributes: { address: { name: 'A' } },
+          meta: { fields: { address: { adoptsFrom: canadian } } } as any,
+        }),
+      },
+    },
+  };
+
+  test('a card that holds a value of a subtype stays on Node only when the subtype is ready', async function (assert) {
+    await matchAll('declared', 'subtypes');
+    let rejected = FILES['subtypes.gts'].replace(
+      /@field (province|badge)/g,
+      `${CLOCK} @field $1`,
+    );
+    for (let [how, { subtype, card, cards }] of Object.entries(HOLDINGS)) {
+      await edit('subtypes.gts', FILES['subtypes.gts']);
+      assert.strictEqual(await blockerOfHolds(card, cards), undefined, how);
+
+      await onVerdicts(['CanadianAddress', 'Employee'], `verdict = 'mismatch'`);
+      assert.deepEqual(
+        await blockerOfHolds(card, cards),
+        { definition: subtype, cause: 'mismatch', reasons: [], path: [] },
+        `${how}, mismatched`,
+      );
+      await onVerdicts(['CanadianAddress', 'Employee'], `verdict = 'match'`);
+
+      await edit('subtypes.gts', rejected);
+      let blocker = await blockerOfHolds(card, cards);
+      assert.deepEqual(blocker?.definition, subtype, `${how}, rejected`);
+      assert.strictEqual(blocker?.cause, 'rejected');
+      assert.deepEqual(blocker?.reasons, ['reads-clock']);
+      assert.strictEqual(
+        await blockerOfHolds({ attributes: {} }),
+        undefined,
+        'the other cards of the definition stay on Node',
+      );
+    }
+  });
+
+  test('a subtype behind a link that nothing reads doesn’t hold a card back', async function (assert) {
+    await matchAll('declared', 'subtypes');
+    await onVerdicts(['Employee'], `verdict = 'mismatch'`);
+    assert.strictEqual(
+      await blockerOfHolds(linkTo('stored'), {
+        ann: cardOf('subtypes', 'Employee'),
+      }),
+      undefined,
+    );
+  });
+
+  test('a card is held back by what its subtype extends', async function (assert) {
+    await matchAll('declared', 'subtypes');
+    await onVerdicts(['CanadianAddress'], `verdict = 'mismatch'`);
+    assert.deepEqual(
+      await blockerOfHolds({
+        attributes: { address: { name: 'A' } },
+        meta: {
+          fields: { address: { adoptsFrom: ref('subtypes', 'QuebecAddress') } },
+        } as any,
+      }),
+      {
+        definition: canadian,
+        cause: 'mismatch',
+        reasons: [],
+        path: [{ by: 'ancestor', definition: canadian }],
+      },
+    );
   });
 
   test('a definition that is not there routes to the browser', async function (assert) {
