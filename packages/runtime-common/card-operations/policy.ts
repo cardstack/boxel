@@ -385,11 +385,14 @@ export interface RealmPolicyCacheEnvironment extends PolicyCompileEnvironment {
 // rather than on the request that follows it. A read that finds the cache cold
 // compiles on demand.
 //
-// An entry is also revalidated once it has gone `MAX_UNVALIDATED_MS` without
-// one. The signals below are best-effort, and a move that never reaches this
-// process would otherwise leave the entry answered as it is for good,
-// including a grant that has since been removed. The bound makes a lost
-// signal cost one revalidation rather than an unending stale policy.
+// An entry is never answered once it has gone `MAX_UNVALIDATED_MS` without a
+// revalidation. The signals below are best-effort, and a move that never
+// reaches this process would otherwise leave the entry answered as it is for
+// good, including a grant that has since been removed. The bound makes a lost
+// signal cost one revalidation rather than an unending stale policy. A read
+// that finds the entry past `REFRESH_AHEAD_MS` starts that revalidation in the
+// background and is answered from memory, so reads that keep coming never wait
+// for it.
 //
 // Moves reach the cache from `noteRealmIndexMoved`. The realm calls it for its
 // own index swaps. The realm server calls it for the swaps of realms it has not
@@ -474,6 +477,11 @@ export class RealmPolicyCache {
   // When `#current` was last known to match the index: the moment the read
   // that built or revalidated it began.
   #validatedAt = 0;
+  // When a request last read the policy, and the revalidation scheduled to
+  // run ahead of the staleness bound while requests keep reading it.
+  #lastReadAt = 0;
+  #previousReadAt = 0;
+  #keepWarmTimer: ReturnType<typeof setTimeout> | undefined;
   // The latest visit this cache asked for of a card whose visit was withheld.
   // `settledAt` is unset while the visit runs.
   #revisit: { card: string; settledAt?: number } | undefined;
@@ -496,6 +504,25 @@ export class RealmPolicyCache {
 
   // The realm's compiled policy, or undefined for a realm that has no policy.
   async get(): Promise<CompiledRealmPolicy | undefined> {
+    this.#previousReadAt = this.#lastReadAt;
+    this.#lastReadAt = now();
+    return await this.#load();
+  }
+
+  // Whether the policy is in use: read at least twice, the latest read within
+  // `KEEP_WARM_MS` of now and of the one before. A single read keeps nothing
+  // warm, so a policy read only now and then pays one revalidation per read,
+  // as it always has, rather than one every `REFRESH_AHEAD_MS` for half a
+  // minute.
+  #inUse(): boolean {
+    return (
+      this.#previousReadAt > 0 &&
+      this.#lastReadAt - this.#previousReadAt < KEEP_WARM_MS &&
+      now() - this.#lastReadAt < KEEP_WARM_MS
+    );
+  }
+
+  async #load(): Promise<CompiledRealmPolicy | undefined> {
     let card = await this.#env.policyCard();
     if (!card) {
       this.#current = undefined;
@@ -505,16 +532,64 @@ export class RealmPolicyCache {
     }
     let current = this.#current;
     let screened = this.#screened;
+    let age = now() - this.#validatedAt;
     if (
       current &&
       screened &&
       current.compiled.card === card &&
       !this.#stale &&
-      now() - this.#validatedAt < MAX_UNVALIDATED_MS
+      age < MAX_UNVALIDATED_MS
     ) {
+      if (age >= REFRESH_AHEAD_MS) {
+        this.#refreshAhead(card);
+      } else {
+        this.#keepWarm();
+      }
       return screened;
     }
     return await this.#refresh(card);
+  }
+
+  #refreshAhead(card: string): void {
+    this.#refresh(card).catch((e: unknown) => {
+      log.warn(
+        `revalidating the compiled policy ${card} ahead of its staleness bound failed: ${e}`,
+      );
+    });
+  }
+
+  // Schedules the next revalidation ahead of the staleness bound, while the
+  // policy is in use (see `#inUse`). Each refresh that keeps its result
+  // schedules the next, so the entry stays inside the bound for as long as
+  // reads keep coming, however far apart they land in this process. A refresh
+  // that fails schedules none, so the next read past the bound waits for one,
+  // and fails as it does.
+  //
+  // The timer loads the policy as a read does, short of counting as one, so it
+  // reads the realm's pointer again and follows it to another card.
+  #keepWarm(): void {
+    if (this.#keepWarmTimer !== undefined || !this.#current || !this.#inUse()) {
+      return;
+    }
+    let timer = setTimeout(
+      () => {
+        this.#keepWarmTimer = undefined;
+        // A stale entry has a refresh in flight already, started by the move
+        // that made it stale, and that refresh schedules the next.
+        if (!this.#current || this.#stale || !this.#inUse()) {
+          return;
+        }
+        this.#load().catch((e: unknown) => {
+          log.warn(
+            `revalidating the compiled policy ahead of its staleness bound failed: ${e}`,
+          );
+        });
+      },
+      Math.max(0, this.#validatedAt + REFRESH_AHEAD_MS - now()),
+    );
+    // Never what keeps a Node process alive.
+    (timer as { unref?(): void }).unref?.();
+    this.#keepWarmTimer = timer;
   }
 
   // Which operations this realm's policy lets unauthenticated callers run.
@@ -607,7 +682,7 @@ export class RealmPolicyCache {
       return;
     }
     this.#stale = true;
-    this.get().catch((e: unknown) => {
+    this.#load().catch((e: unknown) => {
       log.warn(
         `refreshing the compiled policy ${current.compiled.card} after ${realmURL} was indexed failed: ${e}`,
       );
@@ -634,6 +709,10 @@ export class RealmPolicyCache {
     this.#stale = false;
     this.#joinable = undefined;
     this.#revisit = undefined;
+    this.#lastReadAt = 0;
+    this.#previousReadAt = 0;
+    clearTimeout(this.#keepWarmTimer);
+    this.#keepWarmTimer = undefined;
     this.stats.compiles = 0;
     this.stats.revalidations = 0;
     this.stats.revisits = 0;
@@ -641,8 +720,14 @@ export class RealmPolicyCache {
   }
 
   #refresh(card: string): Promise<CompiledRealmPolicy> {
+    // Joined only while the refresh began within the staleness bound, so a
+    // read is never answered from a card read older than the bound allows.
     let joinable = this.#joinable;
-    if (joinable && joinable.refresh.card === card) {
+    if (
+      joinable &&
+      joinable.refresh.card === card &&
+      now() - joinable.refresh.startedAt < MAX_UNVALIDATED_MS
+    ) {
       return joinable.promise;
     }
     if (!this.#registered) {
@@ -652,6 +737,7 @@ export class RealmPolicyCache {
     let current = this.#current;
     let refresh: Refresh = {
       card,
+      startedAt: now(),
       inputs: current?.compiled.card === card ? [...current.inputs] : [card],
       moved: [],
     };
@@ -667,8 +753,7 @@ export class RealmPolicyCache {
   }
 
   async #run(refresh: Refresh): Promise<CompiledRealmPolicy> {
-    let { card } = refresh;
-    let startedAt = now();
+    let { card, startedAt } = refresh;
     let started = performance.now();
     let row = await this.#env.readCard(new URL(card));
     let current = this.#current;
@@ -709,12 +794,14 @@ export class RealmPolicyCache {
     // Kept only when no move landed under one of its inputs while this ran. A
     // kept entry is answered from memory until the next move, so keeping one
     // built from a read that a later move superseded would keep serving what
-    // that move replaced. Answered either way: it is the policy as this read
-    // found it.
+    // that move replaced. Nor is one kept over an entry a later refresh
+    // already validated, which a refresh too old to join can leave behind.
+    // Answered either way: it is the policy as this read found it.
     let inputs = compilation.inputs;
     let stands = () =>
       !refresh.rescreened &&
-      !refresh.moved.some((moved) => readsFrom(inputs, moved));
+      !refresh.moved.some((moved) => readsFrom(inputs, moved)) &&
+      startedAt >= this.#validatedAt;
     let screened = this.#env.screen
       ? await this.#env.screen(compiled, stands)
       : compiled;
@@ -723,6 +810,7 @@ export class RealmPolicyCache {
       this.#screened = screened;
       this.#stale = false;
       this.#validatedAt = startedAt;
+      this.#keepWarm();
     }
     return screened;
   }
@@ -827,9 +915,24 @@ function logIssues(card: string, issues: PolicyIssue[]): void {
 // grants' filters read a field, a read of the governed realm's summary of the
 // types it holds cards of. Only when that has changed does it also read the
 // types the realm holds under each such rule's type, which reads every card
-// of the type. A steady stream of reads pays a revalidation once per interval
-// rather than once per read.
+// of the type.
 const MAX_UNVALIDATED_MS = 5_000;
+
+// How old an entry is when it is revalidated in the background, while reads
+// are still answered from memory. A read that finds it this old starts the
+// revalidation, and so does the timer `#keepWarm` sets.
+const REFRESH_AHEAD_MS = MAX_UNVALIDATED_MS / 2;
+
+// How long after the last read the entry is kept revalidated ahead of the
+// bound. A realm server runs several tasks behind one load balancer, so a
+// client polling every couple of seconds reaches each task only every few
+// polls, often more than `MAX_UNVALIDATED_MS` apart. Keeping the entry warm
+// between those reads means none of them waits for a revalidation. Only a
+// read after a quieter spell than this, or after a background revalidation
+// failed, waits for one. Kept warm, an entry costs one revalidation every
+// `REFRESH_AHEAD_MS`, off the request path. It takes two reads within this
+// long to start, so a policy read only now and then pays nothing extra.
+const KEEP_WARM_MS = 30_000;
 
 // Every realm's policy cache in this process. A move in one realm has to
 // reach a cache held by another realm, and a realm server mounts realms
@@ -914,6 +1017,9 @@ const UNREADABLE = 'unreadable';
 
 interface Refresh {
   card: string;
+  // When it began, which is when the entry it keeps was last known to match
+  // the index.
+  startedAt: number;
   // The URLs this refresh is known to read so far. The modules its rules
   // name are learned as it compiles.
   inputs: string[];

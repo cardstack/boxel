@@ -926,6 +926,8 @@ async function readHelperModule({
   let { program, templates } = await parseProgram(source);
   let { bindings } = program.scope;
   setTemplateNames(program.scope, templates);
+  // Babel's scope leaves out an enum and a namespace, which are values too.
+  let names = new Set(Object.keys(bindings));
   let found: [string, HelperNode][] = [];
   let constants = new Map<string, ConstantValue>();
   let add = (local: string, value: t.Node | null | undefined) => {
@@ -962,6 +964,13 @@ async function readHelperModule({
       }
     } else if (declaration?.type === 'FunctionDeclaration') {
       add(declaration.id?.name ?? 'default', declaration);
+    } else if (
+      (declaration?.type === 'TSEnumDeclaration' ||
+        declaration?.type === 'TSModuleDeclaration') &&
+      !declaration.declare &&
+      declaration.id.type === 'Identifier'
+    ) {
+      names.add(declaration.id.name);
     } else if (isDefault) {
       add('default', declaration);
     }
@@ -990,7 +999,7 @@ async function readHelperModule({
     },
   });
   let taken = new Set([
-    ...Object.keys(bindings),
+    ...names,
     ...ir.exports.map(({ exported }) => exported),
     ...classNames,
   ]);
@@ -1009,7 +1018,7 @@ async function readHelperModule({
   return {
     ir,
     source,
-    bindings: new Set(Object.keys(bindings)),
+    bindings: names,
     functions: new Map(
       found.map(([local, node]) => [
         local,

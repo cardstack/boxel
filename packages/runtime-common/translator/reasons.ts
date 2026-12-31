@@ -55,7 +55,7 @@ export const TRANSLATOR_REASONS = {
   'strict-nullish-equality':
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` or `indexOf` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
-    'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
+    "An operator the translator does not map: `in`, `void`, unary `+`, `**`, a bitwise operator, the comma operator, `instanceof` a class other than JavaScript's `Date`, or `typeof` other than compared by `===` or `!==` with 'string', 'number', 'boolean' or 'bigint'.",
   'new-expression':
     'The body constructs an object with `new` other than the value of its field, or of a class other than the type its field declares.',
   callback:

@@ -1093,6 +1093,9 @@ await check(
             'if $rate == null then 0 else $rate end',
         ),
         truthy: translated('if js_truthy(.tax) then "taxed" else "free" end'),
+        isText: translated('(js_typeof(.tax) == "string")'),
+        isDate: translated('js_is_date(.tax)'),
+        isList: translated('(js_typeof([.tax]) != "string")'),
         label: translated('js_add("Total "; .total)'),
         whenTotal: translated('if js_truthy(.plain) then 1 else 2 end'),
         authored: {

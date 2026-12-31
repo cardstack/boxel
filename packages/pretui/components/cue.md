@@ -16,7 +16,8 @@ One component for all four, because they differ in _role_ rather than in appeara
 @id?      — pin the cue's id so an external control can aria-describedby it.
             Otherwise the id is per-instance and unique
 @decorative? — purely decorative; hidden from assistive tech entirely
-@glyph? — false drops the tone glyph, for a caller whose control already shows the tone (default true). Danger has no glyph
+@glyph? — false drops the tone glyph, for a caller whose control already shows the tone (default true). Danger has no glyph here; Field's `@statusIcon='field'` draws one inside the control
+@glyphStyle? — 'filled' (default) draws the glyph on a background in the tone; 'outline' draws it with none, in the tone's -ink
 
 <:default> — the cue's content when it needs markup
 ```
@@ -48,7 +49,7 @@ Where it is thinner: no icon slot, no dismissal, and no multi-line structure —
 
 ## Theming
 
-A neutral cue is `--muted-foreground` text. Each other tone's text is its `-ink` (`--info-ink`, `--success-ink`, `--warning-ink`, `--destructive-ink`), and its glyph, on every tone but danger, is filled in the tone with the paired `-foreground`. Text is `--boxel-font-size-2xs` at `--boxel-lsp` on a `--pretui-cue-line-height` line (1rem by default), and a `'label'` cue reads the label role (`--boxel-ui-label-*`), in `--foreground` unless it has a tone. Success draws Alert's boxel-icons check, warning a filled triangle with a dark exclamation, and info the text `i`. An error is text alone: its wording says what is wrong. Text in any tone but neutral is medium weight, except in a label. The glyph's size, type size and weight, and the toned text's weight, are the `--pretui-cue-glyph-size`, `-glyph-font-size`, `-glyph-font-weight` and `-emphasis-font-weight` knobs on the cue; the glyph is 1rem, as tall as the message's line. Only `--pretui-cue-line-height` can be set on an ancestor; the other four are declared on the cue, so set them on the cue itself. Position and kind are structural.
+A neutral cue is `--muted-foreground` text. Each other tone's text is its `-ink` (`--info-ink`, `--success-ink`, `--warning-ink`, `--destructive-ink`), and its glyph, on every tone but danger, is filled in the tone with the paired `-foreground`, or drawn in the `-ink` with `@glyphStyle='outline'`. Text is `--boxel-font-size-2xs` at `--boxel-lsp` on a `--pretui-cue-line-height` line (1rem by default), and a `'label'` cue reads the label role (`--boxel-ui-label-*`), in `--foreground` unless it has a tone. The glyph is a **StatusIcon**, whose page shows both sets. An error is text alone: its wording says what is wrong. Text in any tone but neutral is medium weight, except in a label. The glyph's size, type size and weight, and the toned text's weight, are the `--pretui-cue-glyph-size`, `-glyph-font-size`, `-glyph-font-weight` and `-emphasis-font-weight` knobs on the cue; the glyph is 1rem, as tall as the message's line. Only `--pretui-cue-line-height` can be set on an ancestor; the other four are declared on the cue, so set them on the cue itself. Position and kind are structural.
 
 There is no cue-specific palette, which is what keeps an error beside a field the same red as an error anywhere else in the theme.
 

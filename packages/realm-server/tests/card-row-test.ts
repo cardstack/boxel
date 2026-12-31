@@ -1740,6 +1740,40 @@ export class Contact extends CardDef {
     assert.strictEqual(listed.searchDoc.first, 'Oslo');
   });
 
+  test('tests the types of stored values as the JavaScript does', async function (assert) {
+    let modules = {
+      'task.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import BigIntegerField from '@cardstack/base/big-integer';
+import DateField from '@cardstack/base/date';
+import NumberField from '@cardstack/base/number';
+export class Task extends CardDef {
+  @field due = contains(DateField);
+  @field size = contains(NumberField);
+  @field serial = contains(BigIntegerField);
+  @field types = contains(StringField, {
+    computeVia: function (this: Task) {
+      return [
+        this.due instanceof Date ? 'date' : typeof this.due === 'string' ? 'text' : 'none',
+        typeof this.size === 'number' ? 'number' : 'none',
+        typeof this.serial === 'bigint' ? 'bigint' : 'none',
+      ].join(' ');
+    },
+  });
+}
+`,
+    };
+    let rowOf = (attributes: Record<string, unknown>) =>
+      computeCardRow(
+        inputFor('a.json', card('./task', 'Task', attributes), modules),
+      );
+    let full = await rowOf({ due: '2026-12-30', size: 0, serial: '10' });
+    assert.strictEqual(full.searchDoc.types, 'date number bigint');
+    let empty = await rowOf({});
+    assert.strictEqual(empty.searchDoc.types, 'none none none');
+    assert.deepEqual(empty.undefinedReads, []);
+  });
+
   test('leaves out a computed field that depends on a query', async function (assert) {
     let { attributes } = await cellsOf('computeds/full.json');
     assert.false('similarCount' in attributes);
