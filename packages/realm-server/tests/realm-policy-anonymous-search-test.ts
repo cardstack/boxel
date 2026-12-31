@@ -49,6 +49,10 @@ const LIBRARY = 'http://127.0.0.1:4444/library/';
 const FORUM = 'http://127.0.0.1:4444/forum/';
 // A realm anyone may read, which a search reads outright.
 const WIRE = 'http://127.0.0.1:4444/wire/';
+// A realm nobody may read without signing in, whose policy opens its Boards to
+// such callers, and the Note a Board links to only to addresses its
+// `blockedAddresses` setting leaves out.
+const BULLETIN = 'http://127.0.0.1:4444/bulletin/';
 const ORG = 'http://127.0.0.1:4444/org/';
 const NEWSROOM_POLICY = `${ORG}policies/newsroom`;
 const GAZETTE_POLICY = `${ORG}policies/gazette`;
@@ -268,12 +272,112 @@ function forumIds(name: ForumType, ...cards: string[]) {
   return cards.map((card) => `${FORUM}${folder}/${card}`).sort();
 }
 
+const BULLETIN_POLICY = `${ORG}policies/bulletin`;
+
+const NOTE_MODULE = `
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  export class Note extends CardDef {
+    @field body = contains(StringField);
+  }
+`;
+
+const BOARD_MODULE = `
+  import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { Note } from "./note";
+  export class Board extends CardDef {
+    @field headline = contains(StringField);
+    @field note = linksTo(() => Note);
+  }
+`;
+
+function bulletinType(name: 'Board' | 'Note') {
+  return { module: `${BULLETIN}${name.toLowerCase()}`, name };
+}
+
+// Opens the Bulletin's Boards, and the modules that draw them, to callers who
+// aren't signed in whatever their address. Only its Note's `read` grant
+// refuses the addresses the Bulletin's `blockedAddresses` setting names, so
+// two such callers pass the same `query` grant, and so are composed the same
+// filters, but not the same grants.
+function bulletinPolicyCard() {
+  return JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: {
+        rules: [
+          {
+            targetType: bulletinType('Board'),
+            grants: [
+              { operation: 'read', where: 'actor() == "anonymous"' },
+              { operation: 'query', where: 'actor() == "anonymous"' },
+            ],
+          },
+          {
+            targetType: bulletinType('Note'),
+            grants: [
+              {
+                operation: 'read',
+                where: 'actor() == "anonymous"',
+                blocklist: 'realmConfig("blockedAddresses")',
+              },
+            ],
+          },
+          {
+            targetType: {
+              module: rri('@cardstack/base/ts-file-def'),
+              name: 'TsFileDef',
+            },
+            grants: [
+              {
+                operation: 'readSource',
+                where: 'actor() == "anonymous"',
+                paths: ['board.gts', 'note.gts'],
+              },
+            ],
+          },
+        ],
+      },
+      meta: { adoptsFrom: REALM_POLICY },
+    },
+  });
+}
+
+function bulletinFiles() {
+  return {
+    'realm.json': realmConfigCardJSON({
+      name: 'Bulletin',
+      policy: BULLETIN_POLICY,
+      config: { blockedAddresses: `${BLOCKED_VISITOR}/32` },
+    }),
+    'note.gts': NOTE_MODULE,
+    'board.gts': BOARD_MODULE,
+    'notes/pinned.json': JSON.stringify({
+      data: {
+        type: 'card',
+        attributes: { body: 'Pinned' },
+        meta: { adoptsFrom: { module: '../note', name: 'Note' } },
+      },
+    }),
+    'boards/front.json': JSON.stringify({
+      data: {
+        type: 'card',
+        attributes: { headline: 'Front' },
+        relationships: { note: { links: { self: '../notes/pinned' } } },
+        meta: { adoptsFrom: { module: '../board', name: 'Board' } },
+      },
+    }),
+  };
+}
+
 module(basename(import.meta.filename), function (hooks) {
   let newsroom: Realm;
   let gazette: Realm;
   let library: Realm;
   let wire: Realm;
   let forum: Realm;
+  let bulletin: Realm;
   let org: Realm;
   let db: PgAdapter;
   let request: SuperTest<Test>;
@@ -320,6 +424,11 @@ module(basename(import.meta.filename), function (hooks) {
           permissions: { '*': ['read'], [EDITOR]: ['read', 'write'] },
         },
         {
+          realmURL: new URL(BULLETIN),
+          fileSystem: bulletinFiles(),
+          permissions: { [EDITOR]: ['read', 'write', 'realm-owner'] },
+        },
+        {
           realmURL: new URL(ORG),
           fileSystem: {
             'realm.json': realmConfigCardJSON({ name: 'Org' }),
@@ -327,6 +436,7 @@ module(basename(import.meta.filename), function (hooks) {
             'policies/gazette.json': policyCard(GAZETTE, true),
             'policies/library.json': policyCard(LIBRARY, false),
             'policies/forum.json': forumPolicyCard(),
+            'policies/bulletin.json': bulletinPolicyCard(),
           },
           permissions: { [ORG_ADMIN]: ['read', 'write', 'realm-owner'] },
         },
@@ -345,11 +455,20 @@ module(basename(import.meta.filename), function (hooks) {
     library = realm(LIBRARY);
     wire = realm(WIRE);
     forum = realm(FORUM);
+    bulletin = realm(BULLETIN);
     org = realm(ORG);
   }
 
   async function stop() {
-    for (let realm of [newsroom, gazette, library, wire, forum, org]) {
+    for (let realm of [
+      newsroom,
+      gazette,
+      library,
+      wire,
+      forum,
+      bulletin,
+      org,
+    ]) {
       realm.__testOnlyClearCaches();
       realm.unsubscribe();
     }
@@ -940,6 +1059,40 @@ module(basename(import.meta.filename), function (hooks) {
         [FORUM, forumGrant('Story')],
         [NEWSROOM, ANONYMOUS_ARTICLE_GRANT],
       ],
+    );
+  });
+
+  test('a search across realms is answered by the grants the address passes, so an address refused a linked card is not sent the answer cached for one that may read it', async function (assert) {
+    let search = (from: string) =>
+      request
+        .post('/_federated-search')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('X-Forwarded-For', from)
+        .send({
+          filter: { 'item.on': bulletinType('Board') },
+          fields: { entry: ['item'] },
+          realms: [BULLETIN],
+        });
+    let included = (response: Response) => {
+      assert.strictEqual(response.status, 200, response.text);
+      return ((response.body.included ?? []) as { id: string }[])
+        .map(({ id }) => id)
+        .sort();
+    };
+
+    let allowed = included(await search(VISITOR));
+    let blocked = included(await search(BLOCKED_VISITOR));
+    assert.deepEqual(
+      allowed,
+      [`${BULLETIN}boards/front`, `${BULLETIN}notes/pinned`],
+      'an address the Note grant admits is sent the Board and the Note it links to',
+    );
+    assert.deepEqual(
+      blocked,
+      [`${BULLETIN}boards/front`],
+      'the same search from an address the Note grant refuses, asked after it, is sent the Board alone',
     );
   });
 });
