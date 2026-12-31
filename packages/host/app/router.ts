@@ -19,6 +19,9 @@ Router.map(function () {
     this.route('error');
   });
   this.route('module', { path: '/module/:id/:nonce/:options' });
+  this.route('definition-icon', {
+    path: '/definition-icon/:id/:name/:nonce/:options',
+  });
   this.route('connect', { path: '/connect/:origin' });
   this.route('standby', { path: '/_standby' });
   // Where boxel-cli sends the browser to authorize a machine. Declared ahead

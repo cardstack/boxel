@@ -9,6 +9,7 @@ import {
   namedRealmUsers,
   type RealmAction,
   SupportedMimeType,
+  withRealmPermissionsLock,
 } from '@cardstack/runtime-common';
 import {
   sendResponseForBadRequest,
@@ -130,17 +131,25 @@ export default function handleUpsertRealmUserPermission({
     }
     // The upsert writes every permission column, so the realm owner's flag is
     // carried over: it names the user the realm is indexed as (ADR 006 §1.2).
-    // Every upsert grants `read`, which the owner keeps.
-    let currentPermissions = await fetchRealmPermissions(
+    // Every upsert grants `read`, which the owner keeps. Under the realm's
+    // permissions lock, so an administrator's change made at the same moment
+    // is judged against the rows this upsert leaves.
+    let realmURL = new URL(normalizedRealmHref);
+    let currentPermissions = await withRealmPermissionsLock(
       dbAdapter,
-      new URL(normalizedRealmHref),
+      realmURL,
+      async (q) => {
+        let current = await fetchRealmPermissions(dbAdapter, realmURL, q);
+        let granted: RealmAction[] = current[user]?.includes('realm-owner')
+          ? [...actions, 'realm-owner']
+          : actions;
+        await insertPermissions(dbAdapter, realmURL, { [user]: granted }, q);
+        return current;
+      },
     );
     if (currentPermissions[user]?.includes('realm-owner')) {
       actions.push('realm-owner');
     }
-    await insertPermissions(dbAdapter, new URL(normalizedRealmHref), {
-      [user]: actions,
-    });
     if (user === '*') {
       await dropCachesOfEveryoneGrant(
         { dbAdapter, reconciler },

@@ -101,6 +101,12 @@ export function renewedRenderSessions(
       ...(prerenderer.prerenderCapture
         ? { prerenderCapture: (args) => prerenderer.prerenderCapture!(args) }
         : {}),
+      ...(prerenderer.prerenderDefinitionIcon
+        ? {
+            prerenderDefinitionIcon: (args) =>
+              prerenderer.prerenderDefinitionIcon!(args),
+          }
+        : {}),
     },
   };
 }

@@ -36,8 +36,9 @@ export interface ModuleIR {
   icons: Record<string, string>;
   // Every marker, in source order, including those also referenced in place.
   unread: Unread[];
-  // Present only when the module doesn't parse at all; every other list is
-  // then empty.
+  // Present only when the module doesn't parse at all, or is past a limit of the
+  // parser's (`isPastLimit`); every other list is then empty, but for the
+  // `loads` of a module that is too large.
   parseError?: { message: string; span: Span };
 }
 

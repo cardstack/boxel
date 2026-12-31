@@ -452,6 +452,48 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a module too large to read rejects only the definitions that use what it exports', async function (assert) {
+    let sources: Record<string, string> = {
+      [`${clinic}bundle.ts`]: `export function format(price) { return price; }
+export class Base {}
+${'f(1);'.repeat(150_000)}`,
+      [`${clinic}uses-bundle.gts`]: `
+        import { CardDef, StringField, field, contains } from "@cardstack/base/card-api";
+        import { format, Base } from "./bundle";
+        export class Formats extends CardDef {
+          @field price = contains(StringField);
+          @field label = contains(StringField, {
+            computeVia: function (this: Formats) { return format(this.price); },
+          });
+        }
+        export class Extends extends Base {
+          @field price = contains(StringField);
+        }
+        export class Plain extends CardDef {
+          @field price = contains(StringField);
+        }
+      `,
+    };
+    onFetch = async (url) =>
+      sources[url]
+        ? new Response(sources[url], {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let built = await nodeDefinitions.build([`${clinic}uses-bundle.gts`]);
+    assert.strictEqual(built.errors, 0, 'no errors');
+    let row = await nodeRow(`${clinic}uses-bundle.gts`);
+    assert.deepEqual(
+      ['Formats', 'Extends', 'Plain'].map(
+        (name) =>
+          (definitionIn(row, name)!.definition as ResolvedDefinition)
+            .translation.status,
+      ),
+      ['rejected', 'rejected', 'authored'],
+    );
+    assert.true(row!.deps.includes(`${clinic}bundle`), 'the bundle is a dep');
+  });
+
   test('a definition holds its icon, and one the platform does not have is the 404 icon, as it is in a tab', async function (assert) {
     let source = (icon: string) => `
       import { CardDef } from "@cardstack/base/card-api";
@@ -1918,6 +1960,24 @@ module(basename(import.meta.filename), function (hooks) {
         Number(second.node_built_at) > Number(first.node_built_at),
         'the Node builder tried again',
       );
+      assert.strictEqual(rendered.length, 1);
+    });
+
+    test('a definition in a module too large for Node to read is rejected, not a mismatch', async function (assert) {
+      shadowFetch = async (url) =>
+        url === `${clinic}visit.gts`
+          ? new Response('f(1);'.repeat(150_000), {
+              headers: { 'content-type': 'application/vnd.card+source' },
+            })
+          : undefined;
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      let [first] = await verdicts(clinic);
+      assert.strictEqual(first.verdict, 'rejected');
+      assert.deepEqual(first.reasons, ['module-past-limit']);
+      assert.strictEqual(rendered.length, 1, 'a tab confirms it once');
+
+      await expireErrors();
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.strictEqual(rendered.length, 1);
     });
 

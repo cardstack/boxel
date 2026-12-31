@@ -41,10 +41,11 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // `js_round`, `js_floor`, `js_ceil`, `js_trunc`, `js_abs`, `js_pow`, `js_max`
 // and `js_min` for `Math`, `js_date` and `js_date_utc` for `new Date(value)`
 // and `Date.UTC`, the builtins in `GLOBAL_FUNCTIONS`, `js_index` for a numeric
-// or computed key, `js_length` for `.length`, `js_join` for `join`, `js_sort`
-// for `sort`, `js_spread` for a spread and the list a `for…of` goes through,
-// and the builtins in `VALUE_METHODS` for the other methods. The type name,
-// `this.constructor.displayName`, is `cardDisplayName`.
+// or computed key and for each name in a list pattern, `js_length` for
+// `.length`, `js_join` for `join`, `js_sort` for `sort`, `js_spread` for a
+// spread, the value a list pattern takes apart and the list a `for…of` goes
+// through, and the builtins in `VALUE_METHODS` for the other methods. The type
+// name, `this.constructor.displayName`, is `cardDisplayName`.
 //
 // A body whose result is a compound value it builds, `new Money({ … })` or an
 // object literal, becomes a jq object, and `as` names the class that
@@ -423,8 +424,8 @@ class TooLarge extends Error {}
 // always may be one.
 // `primitive` is true for a value of kind `value` that is a number, a string
 // or a boolean, or is `null` only where the JavaScript has `undefined`, so
-// `===` never compares it by identity and never tells its `null` from
-// another's.
+// `===` never compares it by identity and never tells its `null` from that of
+// another such value.
 // `number` is true for a value that is always a number, never a bigint. `list`
 // is true for a value that is always a list or `null`. `fresh` is true for a
 // value that, when it is a list, is one the body itself just built, which no
@@ -494,8 +495,9 @@ export interface Held {
   // constant holds. `missing` alone says that it can be `undefined`.
   among?: ConstantValue[];
   // Whether it can be the `undefined` JavaScript gives for a key a table
-  // doesn't have. BXL gives `null`, which converts differently, so only code
-  // that treats the two alike may use it.
+  // doesn't have, or for a name in a list pattern past the end of the list. BXL
+  // gives `null`, which converts differently, so only code that treats the two
+  // alike may use it, unless it has a `scalar`.
   missing?: boolean;
   // When it can be the `undefined` JavaScript gives for something the card's
   // JSON omits, or for a function that ends without a value. Unlike `missing`,
@@ -507,8 +509,15 @@ export interface Held {
   unset?: Unset;
   // Where the card has it, when it is a value read from there.
   path?: FieldPath;
+  // Set for a number, a string or a boolean, which is `null` only where the
+  // JavaScript has `undefined`. It is `number` when it is never text or a
+  // boolean. A `missing` one can be converted to a number, since its `null` then
+  // stands for `NaN`.
+  scalar?: 'number' | 'any';
   // What is known of a list's items.
   items?: Held;
+  // How many items a list the body writes out is sure to have.
+  atLeast?: number;
 }
 
 // The parts of a list method's result, kept so the next method in the chain
@@ -1527,7 +1536,7 @@ class Translator {
         omitted: [`${index}[]`],
         items: { omitted: [`${index}[][]`] },
       };
-      if (param.type === 'ObjectPattern') {
+      if (param.type === 'ObjectPattern' || param.type === 'ArrayPattern') {
         // JavaScript can't destructure `undefined`.
         this.needs.add(index);
       }
@@ -1564,7 +1573,7 @@ class Translator {
     let names = list.flatMap((statement) =>
       statement.type === 'VariableDeclaration' && statement.kind !== 'var'
         ? statement.declarations.flatMap((declarator) =>
-            bindingNames(declarator.id),
+            this.patternNames(declarator.id),
           )
         : (statement.type === 'FunctionDeclaration' ||
               statement.type === 'ClassDeclaration') &&
@@ -2205,7 +2214,7 @@ class Translator {
         let constant = left.kind === 'const';
         if (id.type === 'Identifier') {
           this.bindName(inner, id, item, constant);
-        } else if (id.type === 'ObjectPattern') {
+        } else if (id.type === 'ObjectPattern' || id.type === 'ArrayPattern') {
           bindings = this.destructure(id, item, inner, constant);
         } else {
           this.reject(id, 'destructuring');
@@ -2465,12 +2474,28 @@ class Translator {
     }
   }
 
-  // A value JavaScript converts to text or a number. It converts `undefined`,
-  // which a lookup that found nothing gives, differently from `null`, and BXL
-  // holds both as `null`.
-  private converted(node: t.Node, scope: Scope): Out {
+  // A value JavaScript converts, to text unless `kind` says otherwise.
+  private converted(node: t.Node, scope: Scope, kind?: DifferenceKind): Out {
     let out = this.assigned(node, scope);
-    return out.missing ? this.reject(node, 'computed-member') : out;
+    return this.found(node, out, kind !== undefined && kind !== 'text');
+  }
+
+  // `out`, which JavaScript converts. It converts `undefined`, which a lookup
+  // that found nothing gives, differently from `null`, and BXL holds both as
+  // `null`. With `asNumber`, for a number, a date or a comparison, `undefined`
+  // is `NaN`, so a `null` that always stands for `undefined` becomes that.
+  private found(node: t.Node, out: Out, asNumber: boolean): Out {
+    if (!out.missing) {
+      return out;
+    }
+    if (!asNumber || !out.scalar) {
+      return this.reject(node, 'computed-member');
+    }
+    return {
+      ...this.choose('??', out, literal('nan')),
+      primitive: true,
+      number: out.scalar === 'number',
+    };
   }
 
   // A value that is converted or goes into a list, whose elements may be
@@ -2500,10 +2525,16 @@ class Translator {
         this.zeroAlike.add(unwrap(rightNode));
       }
     }
-    let left = this.converted(leftNode, scope);
-    let right = this.converted(rightNode, scope);
+    let left = this.assigned(leftNode, scope);
+    let right = this.assigned(rightNode, scope);
     let concatenates =
       operator === '+' && (left.kind === 'string' || right.kind === 'string');
+    // `+` adds only when neither side is text.
+    let adds = (other: Out) => operator !== '+' || scalarOf(other) === 'number';
+    [left, right] = [
+      this.found(leftNode, left, adds(right)),
+      this.found(rightNode, right, adds(left)),
+    ];
     if (!concatenates) {
       this.throwsOnBigInt(node);
     }
@@ -2629,6 +2660,15 @@ class Translator {
         bindings.push(
           ...this.destructure(id, base, inner, statement.kind === 'const'),
         );
+      } else if (id.type === 'ArrayPattern' && declarator.init) {
+        bindings.push(
+          ...this.destructure(
+            id,
+            this.receiver(declarator.init, inner),
+            inner,
+            statement.kind === 'const',
+          ),
+        );
       } else {
         this.reject(id, 'destructuring');
         this.within(inner, declarator.init);
@@ -2644,7 +2684,7 @@ class Translator {
   // the card when `base` is undefined, and returns the jq bindings. Without
   // `bind`, each name stands for the read itself.
   private destructure(
-    pattern: t.ObjectPattern,
+    pattern: t.ObjectPattern | t.ArrayPattern,
     base: Out | undefined,
     inner: Map<string, Out>,
     constant = false,
@@ -2652,6 +2692,9 @@ class Translator {
   ): string[] {
     if (base) {
       this.throwsOnNull(pattern, base);
+    }
+    if (pattern.type === 'ArrayPattern') {
+      return this.destructureList(pattern, base!, inner, constant, bind);
     }
     let bindings: string[] = [];
     for (let property of pattern.properties) {
@@ -2692,6 +2735,55 @@ class Translator {
       Object.assign(variable, heldOf(value));
       bindings.push(`${term(value)} as ${variable.code}`);
     }
+    return bindings;
+  }
+
+  // The same for a list pattern, whose names are the items of a list, or the
+  // characters of a string, by place.
+  private destructureList(
+    pattern: t.ArrayPattern,
+    base: Out,
+    inner: Map<string, Out>,
+    constant: boolean,
+    bind: boolean,
+  ): string[] {
+    let bindings: string[] = [];
+    let source = base;
+    if (!bind) {
+      source = call('js_spread', base);
+    } else if (!isList(base) || !base.cheap) {
+      source = this.variable('list', base);
+      bindings.push(
+        isList(base)
+          ? `${term(base)} as ${source.code}`
+          : `(js_spread(${base.code})) as ${source.code}`,
+      );
+    }
+    pattern.elements.forEach((element, index) => {
+      if (!element) {
+        return;
+      }
+      if (element.type !== 'Identifier') {
+        this.reject(element, 'destructuring');
+        for (let name of this.patternNames(element)) {
+          inner.set(name, this.variable(name));
+        }
+        return;
+      }
+      let value: Out = {
+        ...call('js_index', source, literal(String(index))),
+        hidesUndefined: hidesUndefined(base),
+        ...heldAt(base, index),
+      };
+      value.primitive = value.scalar !== undefined;
+      if (!bind) {
+        inner.set(element.name, value);
+        return;
+      }
+      let variable = this.variable(element.name, value);
+      this.bindName(inner, element, variable, constant);
+      bindings.push(`${term(value)} as ${variable.code}`);
+    });
     return bindings;
   }
 
@@ -2832,7 +2924,7 @@ class Translator {
         ) {
           return `${discriminant.code} == ${value.code}`;
         }
-        if (!isPrimitive(discriminant) || !isPrimitive(value)) {
+        if (!areComparable(discriminant, value)) {
           this.reject(test!, 'equality-without-literal');
           return 'false';
         }
@@ -3122,6 +3214,7 @@ class Translator {
     return {
       ...list(`[${codes.join(', ')}]`, hides),
       items: items.length > 0 ? items.reduce(either) : undefined,
+      atLeast: elements.filter(({ type }) => type !== 'SpreadElement').length,
     };
   }
 
@@ -3219,7 +3312,13 @@ class Translator {
     if (!node.optional) {
       this.throwsOnNull(node, base);
     }
-    let value = this.property(base, key, node.property, node.optional);
+    let value = this.property(
+      base,
+      key,
+      node.property,
+      node.optional,
+      isOptional(node),
+    );
     let skipped = this.skippedWhen(node, base);
     return {
       ...value,
@@ -3230,12 +3329,14 @@ class Translator {
   }
 
   // The property of a value that `node` names. JavaScript gives `undefined` for
-  // one of `null` only when the read is `optional`, and throws otherwise.
+  // one of `null` only when the read is `optional`, or `skippable` by a `?.`
+  // before it, and throws otherwise.
   private property(
     value: Out,
     key: string | number,
     node: t.Node,
     optional: boolean | null = false,
+    skippable = false,
   ): Out {
     if (!value.among) {
       let item = typeof key === 'number' ? value.items : undefined;
@@ -3246,7 +3347,7 @@ class Translator {
         ...(typeof key === 'number'
           ? { omitted: true, unset: true, path: undefined }
           : {}),
-        missing: value.missing || item?.missing || !!item?.among,
+        missing: (skippable && value.missing) || item?.missing || !!item?.among,
       };
     }
     if (value.among.some((held) => inherits(held, key))) {
@@ -3437,7 +3538,7 @@ class Translator {
       }
       if (args.length === 1 && args[0].type !== 'SpreadElement') {
         this.throwsOnBigInt(node);
-        let given = this.converted(args[0], scope);
+        let given = this.converted(args[0], scope, 'date');
         this.differs('date', given);
         return {
           ...call('js_date', given),
@@ -3509,6 +3610,9 @@ class Translator {
       return undefined;
     }
     let { out, rejected } = this.argument(args[0], scope);
+    if (fn.numeric && out.scalar) {
+      out = this.found(args[0], out, true);
+    }
     if (fn.rejects?.(out) && !rejected) {
       this.reject(args[0], 'nullable-argument');
     } else if (fn.numeric && out.missing) {
@@ -3553,7 +3657,7 @@ class Translator {
     // translated only for the reasons they hold.
     let leading = (count: number, kind: DifferenceKind) => {
       let outs = args.slice(0, count).map((arg) => {
-        let out = this.converted(arg, scope);
+        let out = this.converted(arg, scope, kind);
         this.differs(kind, out);
         return out;
       });
@@ -3566,7 +3670,7 @@ class Translator {
         return leading(1, 'number');
       }
       this.zeroAlike.add(unwrap(args[0]));
-      let out = this.converted(args[0], scope);
+      let out = this.converted(args[0], scope, 'number');
       this.within(scope, ...args.slice(1));
       return [out];
     };
@@ -3961,7 +4065,9 @@ class Translator {
           ? itemsOf(receiver)
           : builtin === 'js_flat'
             ? this.flatItems(node, receiver, given[0], scope)
-            : undefined,
+            : builtin === 'js_split'
+              ? { scalar: 'any' }
+              : undefined,
     };
   }
 
@@ -4277,7 +4383,8 @@ class Translator {
     if (!value.cheap) {
       value = this.bindList(value, bindings);
     }
-    let [first] = parameters(helper?.node ?? fn);
+    let params = parameters(helper?.node ?? fn);
+    let [first] = params;
     let item = {
       ...this.parameter(first, 'item', hidesUndefined(value)),
       ...items,
@@ -4290,10 +4397,13 @@ class Translator {
       return NULL;
     }
     let { keys, order } = comparator;
-    let code = bound(
-      bindings,
-      `js_sort(${value.code}; [${term(value)}[] as ${item.code} | [${keys.join(', ')}]]; ${stringLiteral(order)})`,
-    );
+    let ordered = `js_sort(${value.code}; [${term(value)}[] as ${item.code} | [${keys.join(', ')}]]; ${stringLiteral(order)})`;
+    if (params.some(({ type }) => type === 'ArrayPattern')) {
+      // JavaScript never calls the comparator for fewer than two items, so one
+      // that isn't a list is no error.
+      ordered = `if (${value.code} | length) < 2 then ${value.code} else ${ordered} end`;
+    }
+    let code = bound(bindings, ordered);
     return sorted(bindings.length > 0 ? `(${code})` : code);
   }
 
@@ -4329,7 +4439,10 @@ class Translator {
     for (let param of params) {
       if (param.type === 'Identifier') {
         inner.set(param.name, item);
-      } else if (param.type === 'ObjectPattern') {
+      } else if (
+        param.type === 'ObjectPattern' ||
+        param.type === 'ArrayPattern'
+      ) {
         this.destructure(param, item, inner, false, false);
       } else {
         return reject();
@@ -4620,7 +4733,10 @@ class Translator {
       }
       if (param.type === 'Identifier') {
         this.bindName(inner, param, value);
-      } else if (param.type === 'ObjectPattern') {
+      } else if (
+        param.type === 'ObjectPattern' ||
+        param.type === 'ArrayPattern'
+      ) {
         bindings.push(...this.destructure(param, value, inner));
       } else {
         this.reject(param, 'destructuring');
@@ -4723,7 +4839,7 @@ class Translator {
         if (isAlike) {
           this.zeroAlike.add(argument);
         }
-        let negated = this.converted(argument, scope);
+        let negated = this.converted(argument, scope, 'number');
         if (!isAlike) {
           this.differs('number', negated);
         }
@@ -4758,8 +4874,8 @@ class Translator {
         this.zeroAlike.add(unwrap(node.left));
         this.zeroAlike.add(unwrap(node.right));
       }
-      let left = this.converted(node.left, scope);
-      let right = this.converted(node.right, scope);
+      let left = this.converted(node.left, scope, 'comparison');
+      let right = this.converted(node.right, scope, 'comparison');
       if (!isAlike) {
         this.differs('comparison', left);
         this.differs('comparison', right);
@@ -4802,8 +4918,8 @@ class Translator {
         // compare by value. Two non-literals could be objects, which
         // JavaScript compares by identity. `null` and `undefined` are the
         // exception: JavaScript tells an omitted field from a stored `null`,
-        // and BXL holds both as `null`. Without a literal, neither side may
-        // be an object, and `js_eq` compares them.
+        // and BXL holds both as `null`. Without a literal, `js_eq` compares
+        // two values that `areComparable`.
         if (
           this.isNullish(node.left, scope) ||
           this.isNullish(node.right, scope)
@@ -4821,7 +4937,7 @@ class Translator {
         let left = this.expression(node.left, scope);
         let right = this.expression(node.right, scope);
         if (!hasLiteral) {
-          if (!isPrimitive(left) || !isPrimitive(right)) {
+          if (!areComparable(left, right)) {
             return this.reject(node, 'equality-without-literal');
           }
           let equal: Out = { ...call('js_eq', left, right), kind: 'bool' };
@@ -5277,20 +5393,6 @@ export function parameters(fn: t.Node): t.Node[] {
   return ((fn as HelperNode).params as t.Node[]).filter(
     (param) => param.type !== 'Identifier' || param.name !== 'this',
   );
-}
-
-function bindingNames(id: t.Node): string[] {
-  if (id.type === 'Identifier') {
-    return [id.name];
-  }
-  if (id.type === 'ObjectPattern') {
-    return id.properties.flatMap((property) =>
-      property.type === 'ObjectProperty' && property.value.type === 'Identifier'
-        ? [property.value.name]
-        : [],
-    );
-  }
-  return [];
 }
 
 // A literal on one side of `===` makes jq's `==` agree with JavaScript.
@@ -5768,20 +5870,47 @@ function isOptional(node: t.Node): boolean {
   );
 }
 
-function heldOf({ among, missing, omitted, unset, path, items }: Held): Held {
-  return { among, missing, omitted, unset, path, items };
+function heldOf(value: Held | Out): Held {
+  let { among, missing, omitted, unset, path, items, atLeast } = value;
+  let scalar = scalarOf(value);
+  return { among, missing, omitted, unset, path, scalar, items, atLeast };
+}
+
+// `Held.scalar` of a value. A lookup in a constant that may find nothing has
+// none, so converting it stays rejected.
+function scalarOf(value: Held & Partial<Out>): Held['scalar'] {
+  let { scalar, missing, among, kind = 'value' } = value;
+  if (scalar || missing) {
+    return scalar;
+  }
+  if (value.number || among?.every((held) => typeof held === 'number')) {
+    return 'number';
+  }
+  return kind === 'string' ||
+    kind === 'bool' ||
+    value.primitive ||
+    among?.every((held) => isScalar(held) && held !== null)
+    ? 'any'
+    : undefined;
 }
 
 // What is known of a value that is one of two.
 function either(a: Held, b: Held): Held {
   let [items, others] = [itemsOf(a), itemsOf(b)];
+  let scalars = [scalarOf(a), scalarOf(b)];
   return {
     among: a.among && b.among && distinct([...a.among, ...b.among]),
     missing: a.missing || b.missing || undefined,
     omitted: anyOmitted(a.omitted, b.omitted),
     unset: anyWhen(a.unset, b.unset),
     path: a.path === b.path ? a.path : undefined,
+    scalar: scalars.every((scalar) => scalar === 'number')
+      ? 'number'
+      : scalars.every(Boolean)
+        ? 'any'
+        : undefined,
     items: items || others ? either(items ?? {}, others ?? {}) : undefined,
+    atLeast: Math.min(a.atLeast ?? 0, b.atLeast ?? 0) || undefined,
   };
 }
 
@@ -5799,10 +5928,11 @@ function shallow(held: Held, depth: number): Held {
 }
 
 // `values` with one of each, so that what is known of a variable stops growing
-// once a loop has given it every value it can have.
+// once a loop has given it every value it can have. `JSON.stringify` would take
+// `Infinity` for `null`.
 function distinct(values: ConstantValue[]): ConstantValue[] {
   return [
-    ...new Map(values.map((value) => [JSON.stringify(value), value])).values(),
+    ...new Map(values.map((value) => [jqLiteral(value), value])).values(),
   ];
 }
 
@@ -5825,6 +5955,33 @@ function elementsOf({ among, items }: Held): Held | undefined {
     typeof value === 'string' || Array.isArray(value) ? [...value] : [],
   );
   return items ?? (elements && { among: elements });
+}
+
+// What is known of the item a list pattern takes from a place in `list`, which
+// may be past the end unless `list` is a constant or the body writes it out.
+function heldAt(list: Out, index: number): Held {
+  if (!list.among) {
+    let items = elementsOf(list);
+    if (index < (list.atLeast ?? 0)) {
+      return { ...items, path: undefined };
+    }
+    return {
+      ...(list.kind === 'string' ? { scalar: 'any' } : items),
+      missing: true,
+      omitted: true,
+      unset: true,
+      path: undefined,
+    };
+  }
+  let lists = list.among.flatMap((value) =>
+    typeof value === 'string' || Array.isArray(value)
+      ? [[...value] as ConstantValue[]]
+      : [],
+  );
+  return {
+    among: propertiesOf(lists, index),
+    missing: lists.some(({ length }) => index >= length),
+  };
 }
 
 // What is known of the items of a list flattened by `depth` levels.
@@ -6128,6 +6285,26 @@ function isPrimitive(out: Out): boolean {
     out.primitive === true ||
     // A key the table lacks is `undefined` in JavaScript.
     (out.among?.every((value) => isScalar(value) && value !== null) ?? false)
+  );
+}
+
+// Whether `===` between two values gives the same in BXL. Identity decides it
+// only for two objects, so one side that never is one is enough. A `null` on
+// each side is equal in BXL, where JavaScript may have `null` on one and
+// `undefined` on the other, unless both have it only for `undefined`.
+function areComparable(a: Out, b: Out): boolean {
+  let [isA, isB] = [isPrimitive(a), isPrimitive(b)];
+  return (isA && isB) || ((isA || isB) && (isNeverNull(a) || isNeverNull(b)));
+}
+
+// Whether a value can't be `null`, going by the constants it can be as well. A
+// callback that may end without a value gives one that is only `omitted`.
+function isNeverNull(out: Out): boolean {
+  return (
+    isNonNull(out) ||
+    (!out.missing &&
+      !out.omitted &&
+      (out.among?.every((value) => value !== null) ?? false))
   );
 }
 

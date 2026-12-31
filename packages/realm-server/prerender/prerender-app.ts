@@ -16,6 +16,7 @@ import {
   type DeclaredCaptureVisitArgs,
   type PrerenderVisitType,
   type RenderRouteOptions,
+  type DefinitionIconRenderResponse,
   type ModuleRenderResponse,
   type RenderVisitResponse,
   type RunCommandResponse,
@@ -658,6 +659,8 @@ export function buildPrerenderApp(options: {
     separateTab?: boolean;
   };
 
+  type DefinitionIconRouteArgs = PrerenderArgs & { name: string };
+
   type RunCommandRouteArgs = RouteBaseArgs & {
     // `realm` only for an automation run, whose auth is its run token.
     affinityType: 'user' | 'realm';
@@ -773,6 +776,30 @@ export function buildPrerenderApp(options: {
       } url=${(rawUrl as string | undefined) ?? '<missing>'} authProvided=${
         typeof rawAuth === 'string' && rawAuth.trim().length > 0
       }`,
+    };
+  };
+
+  let parseDefinitionIconAttributes = (
+    attrs: any,
+  ): RouteParseResult<DefinitionIconRouteArgs> => {
+    let parsed = parseDefaultPrerenderAttributes(attrs);
+    let { name } = attrs;
+    let missing = [
+      ...parsed.missing,
+      ...missingAttrs([{ value: name, name: 'name' }]),
+    ];
+    let target = `${parsed.logTarget}/${name ?? '<missing>'}`;
+    return {
+      ...parsed,
+      args:
+        parsed.args && missing.length === 0
+          ? { ...parsed.args, name }
+          : undefined,
+      missing,
+      missingMessage: `${parsed.missingMessage}, name`,
+      logTarget: target,
+      responseId: target,
+      rejectionLogDetails: `${parsed.rejectionLogDetails} name=${name ?? '<missing>'}`,
     };
   };
 
@@ -1170,6 +1197,28 @@ export function buildPrerenderApp(options: {
       }
     },
   });
+
+  registerPrerenderRoute<DefinitionIconRenderResponse, DefinitionIconRouteArgs>(
+    '/prerender-definition-icon',
+    {
+      requestDescription: 'definition icon prerender request',
+      responseType: 'prerender-definition-icon-result',
+      infoLabel: 'definition icon prerendered',
+      warnTimeoutMessage: (target) =>
+        `definition icon render of ${target} timed out`,
+      errorContext: '/prerender-definition-icon',
+      parseAttributes: parseDefinitionIconAttributes,
+      execute: (args, { signal }) =>
+        prerenderer.prerenderDefinitionIcon({ ...args, signal }),
+      afterResponse: (target, response) => {
+        if (response.error) {
+          log.debug(
+            `definition icon render of ${target} resulted in error doc:\n${JSON.stringify(response.error, null, 2)}`,
+          );
+        }
+      },
+    },
+  );
 
   registerPrerenderRoute<RunCommandResponse, RunCommandRouteArgs>(
     '/run-command',

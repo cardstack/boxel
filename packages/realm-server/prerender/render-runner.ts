@@ -7,6 +7,7 @@ import {
   type RenderError,
   type RenderResponse,
   type RenderTimeoutDiagnostics,
+  type DefinitionIconRenderResponse,
   type ModuleRenderResponse,
   type FileExtractResponse,
   type FileRenderResponse,
@@ -26,6 +27,7 @@ import {
   VISIT_PASS_ORDER,
   serializeRenderRouteOptions,
   logger,
+  rri,
 } from '@cardstack/runtime-common';
 import type { SerializedError } from '@cardstack/runtime-common/error';
 import { inMemorySessionsGlobal } from '@cardstack/runtime-common/in-memory-sessions';
@@ -277,6 +279,46 @@ export function stackHeaderForConsoleErrorEntry(
     return entry.revoked ? 'UncaughtExceptionRevoked' : 'UncaughtException';
   }
   return entry.type === 'assert' ? 'AssertionError' : 'ConsoleError';
+}
+
+// What the responses of the host's module-driven routes have in common.
+export type ModuleRouteResponse = Pick<
+  ModuleRenderResponse,
+  'id' | 'nonce' | 'status' | 'error' | 'meta'
+>;
+
+export interface ModuleAttemptArgs {
+  affinityType: AffinityType;
+  affinityValue: string;
+  realm: string;
+  url: string;
+  auth: string;
+  opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
+  renderOptions?: RenderRouteOptions;
+  separateTab?: boolean;
+  // Priority threaded from the producer side. Stamped into
+  // `response.meta.diagnostics.priority` for telemetry, and honored
+  // by PagePool's tab queue / per-affinity admission semaphore /
+  // global render semaphore for priority-aware dequeue.
+  priority?: number;
+  signal?: AbortSignal;
+  // Fires once this attempt has a page and that page's console/exception
+  // bucket has been reset for this render. The Prerenderer uses it to flip
+  // `affinitySnapshot.sameAffinityActivity[*].state` from `queued` to
+  // `running`. The reset comes first so that a test that seeds the bucket
+  // here, via `Prerenderer.__test_seedRevokedException`, keeps its seed.
+  onTabAcquired?: (info: { pageId: string }) => void;
+}
+
+// One of the host's module-driven routes, and what a render of it that got no
+// answer from the page responds with.
+interface ModuleRouteRender<R extends ModuleRouteResponse> {
+  // Names the render in logs and error messages.
+  label: string;
+  route: string;
+  // The route's segments ahead of its nonce and options.
+  routeParams: string[];
+  errorResponse(nonce: string, error: RenderError): R;
 }
 
 export class RenderRunner {
@@ -1448,43 +1490,61 @@ export class RenderRunner {
     return { resource: extract.resource };
   }
 
-  async prerenderModuleAttempt({
-    affinityType,
-    affinityValue,
-    realm,
-    url,
-    auth,
-    opts,
-    renderOptions,
-    separateTab,
-    priority,
-    signal,
-    onTabAcquired,
-  }: {
-    affinityType: AffinityType;
-    affinityValue: string;
-    realm: string;
-    url: string;
-    auth: string;
-    opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
-    renderOptions?: RenderRouteOptions;
-    separateTab?: boolean;
-    priority?: number;
-    signal?: AbortSignal;
-    // Fires after `getPageForAffinity` resolves AND the per-page
-    // console/exception bucket has been reset — i.e. when this attempt
-    // has a page AND the bucket is empty for THIS render. The reset
-    // happens before the callback so a test fixture that seeds the
-    // bucket via `Prerenderer.__test_seedRevokedException` doesn't
-    // get its seed wiped out by reset. Originally introduced as a
-    // CS-10872 diagnostic hook (used by the Prerenderer to flip
-    // `affinitySnapshot.sameAffinityActivity[*].state` from `queued`
-    // to `running`); the post-reset position adds a fraction of a
-    // ms to that transition but keeps the deadlock fingerprint
-    // accurate.
-    onTabAcquired?: (info: { pageId: string }) => void;
-  }): Promise<{
-    response: ModuleRenderResponse;
+  async prerenderModuleAttempt(args: ModuleAttemptArgs) {
+    return await this.#attemptModuleRender<ModuleRenderResponse>(args, {
+      label: 'module',
+      route: 'module',
+      routeParams: [args.url],
+      errorResponse: (nonce, error) => ({
+        id: args.url,
+        status: 'error',
+        nonce,
+        isShimmed: false,
+        lastModified: 0,
+        createdAt: 0,
+        deps: error.error.deps ?? [],
+        definitions: {},
+        error,
+      }),
+    });
+  }
+
+  async prerenderDefinitionIconAttempt({
+    name,
+    ...args
+  }: ModuleAttemptArgs & { name: string }) {
+    return await this.#attemptModuleRender<DefinitionIconRenderResponse>(args, {
+      label: 'definition icon',
+      route: 'definition-icon',
+      routeParams: [args.url, name],
+      errorResponse: (nonce, error) => ({
+        id: rri(args.url),
+        name,
+        status: 'error',
+        nonce,
+        iconHTML: null,
+        error,
+      }),
+    });
+  }
+
+  async #attemptModuleRender<R extends ModuleRouteResponse>(
+    {
+      affinityType,
+      affinityValue,
+      realm,
+      url,
+      auth,
+      opts,
+      renderOptions,
+      separateTab,
+      priority,
+      signal,
+      onTabAcquired,
+    }: ModuleAttemptArgs,
+    { label, route, routeParams, errorResponse }: ModuleRouteRender<R>,
+  ): Promise<{
+    response: R;
     timings: Timings;
     pool: PoolInfo;
   }> {
@@ -1496,7 +1556,7 @@ export class RenderRunner {
       separateTab,
     });
     log.info(
-      `module prerendering url ${url}, nonce=${this.#nonce} affinity=${affinityKey} realm=${realm} loaderEpoch=${renderOptions?.loaderEpoch ?? 'none'}`,
+      `${label} prerendering url ${routeParams.join('/')}, nonce=${this.#nonce} affinity=${affinityKey} realm=${realm} loaderEpoch=${renderOptions?.loaderEpoch ?? 'none'}`,
     );
 
     const { page, reused, launchMs, waits, pageId, release } =
@@ -1565,67 +1625,53 @@ export class RenderRunner {
         async () => {
           await transitionTo(
             page,
-            'module',
-            url,
+            route,
+            ...routeParams,
             String(this.#nonce),
             serializedOptions,
           );
           return await captureModule(page, captureOptions);
         },
         opts?.timeoutMs,
-        this.#profileContext(affinityKey, url, 'module'),
+        this.#profileContext(affinityKey, url, label),
         signal,
       );
 
-      let response: ModuleRenderResponse;
+      let response: R;
       if (isRenderError(capture)) {
         let renderError = capture as RenderError;
         renderError.type = 'module-error';
         markTimeout(renderError);
-        if (await this.#maybeEvict(affinityKey, 'module render', renderError)) {
+        if (
+          await this.#maybeEvict(affinityKey, `${label} render`, renderError)
+        ) {
           poolInfo.evicted = true;
         }
-        response = {
-          id: url,
-          status: 'error',
-          nonce: String(this.#nonce),
-          isShimmed: false,
-          lastModified: 0,
-          createdAt: 0,
-          deps: renderError.error.deps ?? [],
-          definitions: {},
-          error: renderError,
-        };
+        response = errorResponse(String(this.#nonce), renderError);
       } else {
         let moduleCapture = capture as ModuleCapture;
         try {
-          response = JSON.parse(moduleCapture.value) as ModuleRenderResponse;
+          response = JSON.parse(moduleCapture.value) as R;
           if (response.status !== moduleCapture.status) {
             let renderError = buildInvalidModuleResponseError(
               url,
-              `module prerender status mismatch (${moduleCapture.status} vs ${response.status})`,
+              `${label} prerender status mismatch (${moduleCapture.status} vs ${response.status})`,
               { title: 'Invalid module response', evict: true },
             );
             markTimeout(renderError);
             if (
-              await this.#maybeEvict(affinityKey, 'module render', renderError)
+              await this.#maybeEvict(
+                affinityKey,
+                `${label} render`,
+                renderError,
+              )
             ) {
               poolInfo.evicted = true;
             }
-            response = {
-              id: url,
-              status: 'error',
-              nonce: moduleCapture.nonce ?? String(this.#nonce),
-              isShimmed: false,
-              lastModified: 0,
-              createdAt: 0,
-              deps: renderError.error.deps ?? [],
-              definitions: {},
-              error: {
-                type: 'module-error',
-                error: renderError.error,
-              },
-            };
+            response = errorResponse(
+              moduleCapture.nonce ?? String(this.#nonce),
+              renderError,
+            );
           } else if (
             // A module error the route reports leaves the tab usable, except
             // one caused by a host chunk the tab failed to import: that
@@ -1635,7 +1681,7 @@ export class RenderRunner {
             this.failedHostChunkImport(response.error) &&
             (await this.#maybeEvict(
               affinityKey,
-              'module render',
+              `${label} render`,
               response.error,
             ))
           ) {
@@ -1644,26 +1690,19 @@ export class RenderRunner {
         } catch (_e) {
           let renderError = buildInvalidModuleResponseError(
             url,
-            `module prerender returned invalid payload: ${moduleCapture.value}`,
+            `${label} prerender returned invalid payload: ${moduleCapture.value}`,
             { title: 'Invalid module response' },
           );
           markTimeout(renderError);
           if (
-            await this.#maybeEvict(affinityKey, 'module render', renderError)
+            await this.#maybeEvict(affinityKey, `${label} render`, renderError)
           ) {
             poolInfo.evicted = true;
           }
-          response = {
-            id: url,
-            status: 'error',
-            nonce: moduleCapture.nonce ?? String(this.#nonce),
-            isShimmed: false,
-            lastModified: 0,
-            createdAt: 0,
-            deps: renderError.error.deps ?? [],
-            definitions: {},
-            error: renderError,
-          };
+          response = errorResponse(
+            moduleCapture.nonce ?? String(this.#nonce),
+            renderError,
+          );
         }
       }
 
@@ -1674,7 +1713,7 @@ export class RenderRunner {
         // requests name the URL and the `net::ERR_*` reason, which a retry
         // that succeeds would otherwise lose.
         log.error(
-          `module render of ${url} failed a fetch after ${
+          `${label} render of ${url} failed a fetch after ${
             Date.now() - renderStart
           }ms: ${fetchFailure}; failedRequests=${JSON.stringify(
             getFailedNetworkRequests(page, renderStart),
@@ -3248,7 +3287,7 @@ export class RenderRunner {
   shouldRetryWithClearCache(
     response:
       | RenderResponse
-      | ModuleRenderResponse
+      | ModuleRouteResponse
       | FileExtractResponse
       | FileRenderResponse,
   ): readonly string[] | undefined {
@@ -3316,7 +3355,7 @@ export class RenderRunner {
   // every render. `TRANSIENT_MODULE_FAILURE_LIMIT` bounds how long a
   // definition lookup reads that as transient.
   moduleFetchFailure(result: {
-    response: ModuleRenderResponse;
+    response: ModuleRouteResponse;
     pool: PoolInfo;
   }): string | undefined {
     let { response, pool } = result;
