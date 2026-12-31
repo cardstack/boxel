@@ -1448,6 +1448,13 @@ module(basename(import.meta.filename), function (hooks) {
       )) as unknown as VerdictRow[];
     }
 
+    async function ageVerdicts(minutes: number) {
+      await dbAdapter.execute(
+        `UPDATE shadow_definitions SET checked_at = checked_at - $1::bigint`,
+        { bind: [minutes * 60 * 1000] },
+      );
+    }
+
     async function tabRow(url: string) {
       return (await rows('tab')).find((row) => row.url === url);
     }
@@ -1737,11 +1744,22 @@ module(basename(import.meta.filename), function (hooks) {
       );
 
       onRendered = undefined;
+      let count = rendered.length;
+      await ageVerdicts(9);
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      assert.strictEqual(
+        rendered.length,
+        count,
+        'a job soon after passes over the module',
+      );
+      assert.strictEqual((await verdicts(clinic))[0].verdict, 'mismatch');
+
+      await ageVerdicts(2);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.strictEqual(
         (await verdicts(clinic))[0].verdict,
         'match',
-        'a later job checks it again, though neither the module nor Node’s definition changed',
+        'a job after ten minutes checks it again, though neither the module nor Node’s definition changed',
       );
       assert.deepEqual(await trust(`${clinic}visit.gts`, 'Visit'), {
         trusted: true,

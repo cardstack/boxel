@@ -53,6 +53,11 @@ export type UntrustedReason =
   // was checked.
   | 'chain-changed';
 
+// How long a `mismatch` stands before a job that reaches its module checks it
+// again. Long enough that a run of saves doesn't build a module in a tab each
+// time, and short enough that one found during a deploy is gone soon after.
+const MISMATCH_RECHECK_MS = 10 * 60 * 1000;
+
 // A definition's latest verdict, as `shadow_definitions` has it.
 export interface StoredVerdict {
   name: string;
@@ -63,6 +68,7 @@ export interface StoredVerdict {
   indexerVersion: string;
   confirmedVersions: string[];
   nodeBuiltAt: number;
+  checkedAt: number;
   sourceHash: string | null;
   definitionHash: string | null;
   platformHash: string | null;
@@ -81,8 +87,8 @@ export async function readVerdicts(
 ): Promise<Map<string, StoredVerdict>> {
   let rows = (await query(dbAdapter, [
     `SELECT name, verdict, reasons, indexer_version, confirmed_versions,
-            node_built_at, source_hash, definition_hash, platform_hash,
-            types, builder_changed_version, sources_changed_at
+            node_built_at, checked_at, source_hash, definition_hash,
+            platform_hash, types, builder_changed_version, sources_changed_at
      FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
     'AND module_url =',
@@ -94,6 +100,7 @@ export async function readVerdicts(
     indexer_version: string;
     confirmed_versions: string[] | null;
     node_built_at: string;
+    checked_at: string;
     source_hash: string | null;
     definition_hash: string | null;
     platform_hash: string | null;
@@ -111,6 +118,7 @@ export async function readVerdicts(
         indexerVersion: row.indexer_version,
         confirmedVersions: row.confirmed_versions ?? [],
         nodeBuiltAt: Number(row.node_built_at),
+        checkedAt: Number(row.checked_at),
         sourceHash: row.source_hash,
         definitionHash: row.definition_hash,
         platformHash: row.platform_hash,
@@ -260,9 +268,10 @@ function isKnownVersion(verdict: StoredVerdict, indexerVersion: string) {
 // error, or no definitions, says nothing of that, so its verdicts are current
 // when they were checked against that very entry.
 //
-// A `mismatch` is never current: what differs can be the tab's side, whose
-// changes no hash here covers. During a deploy the tab can also read modules
-// that an outgoing realm server compiled. Passed over, the definition would
+// For an entry with definitions, a `mismatch` is current only for
+// `MISMATCH_RECHECK_MS`: what differs can be the tab's side, whose changes no
+// hash here covers. During a deploy the tab can also read modules that an
+// outgoing realm server compiled. Passed over for good, the definition would
 // stay untrusted after both sides agree.
 export function verdictsAreCurrent(
   node: ModuleEntry,
@@ -289,7 +298,8 @@ export function verdictsAreCurrent(
     // Those of exports only the tab's entry has too.
     [...verdicts.values()].every(
       (verdict) =>
-        verdict.verdict !== 'mismatch' &&
+        (verdict.verdict !== 'mismatch' ||
+          Date.now() - verdict.checkedAt < MISMATCH_RECHECK_MS) &&
         verdict.sourceHash === sourceHash &&
         verdict.platformHash === platformHash,
     )

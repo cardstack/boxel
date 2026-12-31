@@ -316,6 +316,29 @@ module('Acceptance | prerender | meta', function (hooks) {
             meta: { adoptsFrom: { module: '../person', name: 'Person' } },
           },
         },
+        'club.gts': `
+          import { CardDef, field, linksToMany } from '@cardstack/base/card-api';
+          import { Person } from './person';
+          export class Club extends CardDef {
+            @field members = linksToMany(() => Person, { searchable: true });
+          }
+        `,
+        'Club/first.json': {
+          data: {
+            relationships: {
+              'members.0': { links: { self: '../Person/student' } },
+            },
+            meta: { adoptsFrom: { module: '../club', name: 'Club' } },
+          },
+        },
+        'Club/second.json': {
+          data: {
+            relationships: {
+              'members.0': { links: { self: '../Person/student' } },
+            },
+            meta: { adoptsFrom: { module: '../club', name: 'Club' } },
+          },
+        },
         'Person/solo.json': {
           data: {
             attributes: {
@@ -975,6 +998,15 @@ module('Acceptance | prerender | meta', function (hooks) {
     assert.true(
       (await depsOf('Person/fourth.json', false, 2)).includes(student),
       'when an earlier render has loaded it',
+    );
+
+    assert.true(
+      (await depsOf('Club/first.json', true, 3)).includes(student),
+      'when the search doc loads a card of a `linksToMany`',
+    );
+    assert.true(
+      (await depsOf('Club/second.json', false, 4)).includes(student),
+      'when an earlier render has loaded a card of a `linksToMany`',
     );
   });
 
