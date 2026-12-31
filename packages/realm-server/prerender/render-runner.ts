@@ -27,6 +27,7 @@ import {
   VISIT_PASS_ORDER,
   serializeRenderRouteOptions,
   logger,
+  rri,
 } from '@cardstack/runtime-common';
 import type { SerializedError } from '@cardstack/runtime-common/error';
 import { inMemorySessionsGlobal } from '@cardstack/runtime-common/in-memory-sessions';
@@ -1517,7 +1518,7 @@ export class RenderRunner {
       route: 'definition-icon',
       routeParams: [args.url, name],
       errorResponse: (nonce, error) => ({
-        id: args.url,
+        id: rri(args.url),
         name,
         status: 'error',
         nonce,

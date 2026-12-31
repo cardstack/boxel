@@ -53,10 +53,11 @@ export default class DefinitionIconRoute extends ModuleRenderRoute<
   RouteParams
 > {
   protected async buildModel(
-    { id, name, nonce }: RouteParams,
+    { id: moduleParam, name, nonce }: RouteParams,
     renderOptions: RenderRouteOptions,
     context: ModuleModelContext,
   ): Promise<DefinitionIconPrerenderModel> {
+    let id = rri(moduleParam);
     let params = { id, nonce, renderOptions };
     let failed = ({ error }: ModuleModel): DefinitionIconPrerenderModel => ({
       id,
@@ -73,10 +74,7 @@ export default class DefinitionIconRoute extends ModuleRenderRoute<
         let step = 'loading';
         try {
           let { loader } = context.loaderService;
-          let definition = await loadCardDef(
-            { module: rri(id), name },
-            { loader },
-          );
+          let definition = await loadCardDef({ module: id, name }, { loader });
           step = 'rendering the icon of';
           let { BaseDef } = await loader.import<typeof CardAPI>(
             '@cardstack/base/card-api',

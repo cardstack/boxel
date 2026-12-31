@@ -1081,7 +1081,7 @@ export interface ModuleRenderResponse extends ModulePrerenderModel {
 // The icon of one definition, rendered from its class without a card.
 export interface DefinitionIconPrerenderModel {
   // The definition's module and the name it is exported as.
-  id: string;
+  id: RealmResourceIdentifier;
   name: string;
   nonce: string;
   status: 'ready' | 'error';
