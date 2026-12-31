@@ -62,11 +62,12 @@ due a check, since the tab may now build it differently. The shadow SHOULD
 check modules with definitions due a check before others. A check that finds a
 difference MUST end the trust.
 
-An edit that changes what decides access MUST end the trust until the shadow
-checks the change. Two parts of a definition do. `types`, the adoption chain
-recorded beside it, decides which rules of an operation-permission policy
-apply. `operations` says which operations no policy may grant, and what each
-one does. A chain or operations no tab has confirmed MUST NOT decide access.
+An edit that changes a definition's `types` or `operations` MUST end the trust
+until the shadow checks the change. `types`, the adoption chain recorded beside
+it, decides which rules of an operation-permission policy apply. `operations`
+says which operations no policy may grant, and what each one does. A chain or
+operations no tab has confirmed MUST NOT decide access. An edit to its fields
+alone keeps the trust, though a policy's predicates read them (§2).
 The verdict MUST record the chain and the operations hash it checked, and an
 edit that puts both back brings the trust back. A verdict that lacks either
 MUST NOT be trusted, and the shadow MUST check its definition again. The shadow
@@ -119,6 +120,12 @@ a rule wouldn't otherwise give, such as by dropping an operation's
 `nonGrantable`, and a grant can't be taken back once made, while waiting only
 sends that type's cards back to the browser's definition until the check. Edits
 that change either are rare, so authors keep fast edits nearly always.
+
+Fields bear on access too: a policy's predicate reads a card's fields, and
+whether a field is computed or a query decides what the predicate may read. A
+builder bug there can make a predicate answer wrongly until the check. Fields
+are what most edits change, though, so ending the trust for them would make
+authors wait for nearly every edit.
 
 What changed is judged from what the Node builder made of the edit. A builder
 bug that drops the change whole, so that Node's chain and operations are the

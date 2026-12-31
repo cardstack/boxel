@@ -614,7 +614,7 @@ SELECT d.module_url, d.name,
  ORDER BY reason, d.module_url, d.name;
 ```
 
-Matches whose Node entry differs from what was checked: `chain-changed` when the sources changed and with them the chain (compare `e.value->'types'` with `d.types` to see how), `operations-changed` when the operations did and the chain didn't (`e.value->'definition'->'operations'` has the new ones; the verdict keeps only a hash of those checked), `due` when the sources changed (still trusted, unless the entry's `indexer_version` is not the verdict's, which is `new-builder`), `rejected` when Node now rejects it, `builder-changed` when the same sources give another definition (found and recorded the next time anything asks). Add `AND m.indexer_version = '<indexer_version>'` to look at one version's entries:
+Matches whose Node entry differs from what was checked: `chain-changed` when the sources changed and with them the chain (compare `e.value->'types'` with `d.types` to see how), `operations-changed` when the operations did and the chain didn't (`e.value->'definition'->'operations'` has the new ones; the verdict keeps only a hash of those checked), `due` when the sources changed (still trusted, unless the entry's `indexer_version` is neither the verdict's nor one of its `confirmed_versions`, which is `new-builder`), `rejected` when Node now rejects it, `builder-changed` when the same sources give another definition (found and recorded the next time anything asks). Add `AND m.indexer_version = '<indexer_version>'` to look at one version's entries:
 
 ```sql
 SELECT d.module_url, d.name, m.indexer_version,
@@ -624,7 +624,8 @@ SELECT d.module_url, d.name, m.indexer_version,
             WHEN e.value->>'sourceHash' <> d.source_hash
              AND e.value->>'operationsHash' <> d.operations_hash THEN 'operations-changed'
             WHEN e.value->>'sourceHash' <> d.source_hash
-             AND m.indexer_version <> d.indexer_version THEN 'new-builder'
+             AND m.indexer_version <> d.indexer_version
+             AND NOT d.confirmed_versions ? m.indexer_version THEN 'new-builder'
             WHEN e.value->>'sourceHash' <> d.source_hash THEN 'due'
             ELSE 'builder-changed' END AS state,
        to_timestamp(d.checked_at / 1000) AS checked_at,

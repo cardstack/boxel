@@ -14,11 +14,10 @@ import type { ModuleEntry } from './node-definitions.ts';
 // the shadow checks the new source, and stops being trusted if that check
 // finds a difference. So an author doesn't wait for the browser to index
 // again after each edit, at the cost that a Node builder bug reaches readers
-// until the check. The exception is an edit that changes what decides access:
-// `types`, the adoption chain, from which operation-permission policies decide
-// which rules apply, or the definition's operations, which say what no policy
-// may grant. It isn't trusted until the shadow has checked the change. ADR 075
-// records the rule.
+// until the check. The exception is an edit that changes `types`, the adoption
+// chain, from which operation-permission policies decide which rules apply, or
+// the definition's operations, which say what no policy may grant. It isn't
+// trusted until the shadow has checked the change. ADR 075 records the rule.
 //
 // `due` says that the sources changed since the verdict, and the shadow
 // hasn't checked them yet.
@@ -301,7 +300,8 @@ export function verdictsAreCurrent(
         verdict !== undefined &&
         verdict.builderChangedVersion !== indexerVersion &&
         verdict.definitionHash === definition.definitionHash &&
-        // Differs only on a verdict recorded before verdicts had it.
+        // Differs only on a verdict recorded, or updated since, by a version
+        // that doesn't record it.
         verdict.operationsHash === definition.operationsHash &&
         outcomeOf(verdict) === outcomeOf(definition)
       );

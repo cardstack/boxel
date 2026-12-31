@@ -35,6 +35,7 @@ import {
   DEFINITION_CODES,
   FIELD_CODES,
   definitionHash,
+  operationsHash,
 } from '@cardstack/runtime-common/node-definitions/definition-hashes';
 import {
   PgQueuePublisher,
@@ -2481,6 +2482,19 @@ ${'f(1);'.repeat(150_000)}`,
         'no policy may grant the operation now',
       );
 
+      await edit(
+        'pet.gts',
+        pet(nonGrantable).replace(
+          'export class Pet extends CardDef',
+          'class Creature extends CardDef {} export class Pet extends Creature',
+        ),
+      );
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: false, reason: 'chain-changed' },
+        'an edit that changes the chain too is named for the chain',
+      );
+
       await edit('pet.gts', pet('', 'Companion'));
       assert.deepEqual(
         await trust(`${clinic}pet.gts`, 'Pet'),
@@ -2743,6 +2757,21 @@ ${'f(1);'.repeat(150_000)}`,
       ),
       hash,
       'key order and an undefined key do not count',
+    );
+    let operationsOf = (rename: object) =>
+      operationsHash({
+        ...definition,
+        operations: { rename },
+      } as unknown as typeof definition);
+    assert.strictEqual(
+      operationsOf({ base: 'transform', set: { a: 1, b: 2 } }),
+      operationsOf({ set: { b: 2, a: 1 }, base: 'transform', on: undefined }),
+      'nor do they in the hash of the operations alone',
+    );
+    assert.notStrictEqual(
+      operationsOf({ base: 'transform' }),
+      operationsOf({ base: 'transform', nonGrantable: true }),
+      'which covers what each operation declares',
     );
     assert.strictEqual(
       changed((d) => {
