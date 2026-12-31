@@ -4,6 +4,7 @@ import {
   PUBLISHED_DIRECTORY_NAME,
   ensureTrailingSlash,
   insertPermissions,
+  isPermissionSubject,
   logger,
   param,
   query,
@@ -159,7 +160,7 @@ async function upsertBootstrapRealms(
   return seen;
 }
 
-// Mirror every standard-mode realm_user_permissions row (public read,
+// Mirror the standard-mode realm_user_permissions rows (public read,
 // realm-owner, named-user read/write) onto each bootstrap realm at the
 // env-mode URL by path-matching. Static-URL permission migrations
 // (`http://localhost:4201/<endpoint>/`, canonical base URL) don't match
@@ -237,6 +238,14 @@ async function seedEnvironmentPermissionParity(
     for (let row of sourceRows) {
       if (row.realm_url === realmURL.href) {
         continue; // skip rows already at the env URL
+      }
+      // A row under a name that is not `*`, `users` or a Matrix id grants
+      // nothing, so it is not copied.
+      if (!isPermissionSubject(row.username)) {
+        log.warn(
+          `skipped env-mode permission parity for ${JSON.stringify(row.username)} on ${realmURL.href}: not *, users or a Matrix id`,
+        );
+        continue;
       }
       let existing = coalesced.get(row.username) ?? {
         read: false,

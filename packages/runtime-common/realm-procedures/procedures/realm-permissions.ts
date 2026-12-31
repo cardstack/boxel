@@ -9,7 +9,7 @@
 // decides that; the work judges only what a change asks for.
 
 import type { RealmPermissions } from '../../index.ts';
-import { isMatrixUserId } from '../../matrix-client.ts';
+import { isPermissionSubject } from '../../db-queries/realm-permission-queries.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
 import type {
@@ -173,7 +173,7 @@ function assertRealmPermissions(
       // A row grants to everyone (`*`), to every signed-in user (`users`),
       // or to one user by their full Matrix id. Removing a row names no one
       // new, so a row stored under any other name can still be removed.
-      if (user !== '*' && user !== 'users' && !isMatrixUserId(user)) {
+      if (!isPermissionSubject(user)) {
         throw new Error(
           `${JSON.stringify(user)} is not a user: name a user by their full Matrix id, such as @someone:example.com, or use * or users`,
         );

@@ -77,9 +77,6 @@ export interface NodeIndexVisitOptions extends Pick<
   // The running build's `indexer_version`.
   version: string;
   definitions: VisitDefinitions;
-  // What the realm says of itself. Its name is what a card reads when the
-  // realm's `realm.json` can't be read.
-  realmInfo: Record<string, unknown>;
   // A URL in the prefix form of the realm it is in, when that realm has one.
   unresolveURL(url: string): string;
   // Where the host's icon modules are served, without a trailing slash.
@@ -274,6 +271,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     let { resolveURL, unresolveURL } = this.#options;
     let card: CardSource = {
       id: rri(unresolveURL(url.href.replace(/\.json$/, ''))),
+      realmURL,
       resource,
       lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
     };

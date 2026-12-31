@@ -239,6 +239,11 @@ export type SearchOpts = {
   // rows (ADR 062 §1.5). Read by `Realm.searchEntries` alone, for the one
   // realm it admitted them to.
   anonymousVisitor?: AnonymousCaller;
+  // The caller reaches this realm only through its policy, signed in or not,
+  // so the results carry no `ownRealm` link to its config (ADR 077 §1.6).
+  // Read by `Realm.searchEntries` alone, for the one realm whose policy
+  // scoped the search.
+  withholdOwnRealmConfig?: true;
 };
 
 // Indirection so a host integration test can deterministically capture

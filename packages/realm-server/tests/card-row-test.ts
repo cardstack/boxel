@@ -1227,7 +1227,7 @@ function linksOf(
         : { status: 'not-found' };
     },
     async realmOf() {
-      return { url: REALM, isIndexingRealm: true };
+      return REALM;
     },
     // Only the fixture realm serves its files' metadata.
     async readFile() {
@@ -1305,7 +1305,6 @@ function passOf(
     resolveURL,
     links,
     unresolveURL,
-    realmInfo: { name: REALM_NAME },
   });
 }
 
@@ -1325,9 +1324,6 @@ const cellsOf = async (file: string) => {
   let row = await computeCardRow(inputFor(file));
   return { ...row, attributes: row.serialized.data.attributes! };
 };
-
-// What a realm that isn't given a name is called.
-const REALM_NAME = 'Unnamed Workspace';
 
 // Where JavaScript's `undefined` gives another value than BXL's `null`.
 const UNDEFINED_READS: Record<string, string[]> = {

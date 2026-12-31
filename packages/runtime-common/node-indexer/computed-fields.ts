@@ -12,13 +12,12 @@ import {
   type LinkedFieldDefinition,
   type LinkedFields,
   type LinkedFormula,
-  type LinkedRealmRead,
   type LinkedStoredFields,
 } from '@cardstack/bxl';
 import { RuntimeLimitError } from '@cardstack/bxl/jqtools/evaluate/runtimeState';
 
 import type { CodeRef } from '../code-ref.ts';
-import type { DefinitionKind } from '../definitions.ts';
+import type { DefinitionKind, FieldDefinition } from '../definitions.ts';
 import type {
   ComputedField,
   ResolvedDefinition,
@@ -39,7 +38,6 @@ import { internalKeyOf } from '../internal-key.ts';
 import { isPlainObject } from '../is-plain-object.ts';
 import type { BrokenLinkSummary } from '../index.ts';
 import { resolveRRIReference, rri } from '../realm-identifiers.ts';
-import { realmNameIn, UNNAMED_REALM } from '../realm-name.ts';
 import type { LooseCardResource } from '../resource-types.ts';
 import { baseComputed, type ComputedFieldContext } from './base-computeds.ts';
 import { DefinitionUnsupportedError } from './definition-errors.ts';
@@ -120,8 +118,7 @@ export interface ComputedFieldFacts {
   // Every link target the card's computed fields and searchable routes read,
   // found, missing or broken, in the order first read, then the target of each
   // broken link that nothing read, as `computeCardDeps` takes them. Each joins
-  // the row's index deps. The `realm.json` of each realm whose name a field
-  // read is one, without a resource: the row takes nothing from its type.
+  // the row's index deps.
   linkedReads: LinkedRead[];
   // The targets whose files no longer hold the bytes their committed rows were
   // built from. They read as broken, so a comparison with the browser's row
@@ -148,9 +145,6 @@ export interface ComputedFieldsPassOptions
   // Where the pass reads linked cards. Without one, every link reads as one
   // that couldn't be loaded.
   links?: SnapshotLinkedCardReader;
-  // What the indexed realm says of itself. Its `name` is what a card there
-  // reads when `links` can't read the realm's `realm.json`.
-  realmInfo?: Record<string, unknown>;
   // A URL in the prefix form of the realm it is in, when that realm has one,
   // which is how a card there spells its own id. Defaults to the URL as it is.
   unresolveURL?(url: string): string;
@@ -264,7 +258,6 @@ export class ComputedFieldsPass {
     this.#options = options;
     this.#pass = createLinkedEvaluationPass({
       read: (id) => this.#load(id),
-      readRealm: (cardId) => this.#readRealm(cardId),
     });
   }
 
@@ -512,7 +505,7 @@ export class ComputedFieldsPass {
       throw new Error(`${internalKeyOf(codeRef)} does not have '${name}'`);
     }
     let field = fieldDefs[fields[name]];
-    if (!field.isComputed || id === evaluation.input.id) {
+    if (!isEvaluated(field) || id === evaluation.input.id) {
       return stored.queryDependent.has(name)
         ? 'omitted'
         : stored.values.get(name);
@@ -633,37 +626,6 @@ export class ComputedFieldsPass {
     return load;
   }
 
-  // The name of the realm a card is in, from that realm's `realm.json`. It is
-  // read through the same view as linked cards are, so that a name newer than
-  // the row being compared shows as a superseded read.
-  async #readRealm(cardId: string): Promise<LinkedRealmRead> {
-    let { links, realmInfo, unresolveURL } = this.#options;
-    let realm = await links?.realmOf(cardId);
-    if (!links || !realm) {
-      return { name: null };
-    }
-    let url = `${realm.url}realm`;
-    let source = unresolveURL?.(url) ?? url;
-    let read = await links.read(source);
-    if (read.status === 'superseded') {
-      this.#superseded.add(source);
-    } else if (read.status === 'error') {
-      this.#noteError(source, read);
-    }
-    if (read.status === 'not-found' || read.status === 'error') {
-      this.#broken.set(source, read.status);
-    }
-    let name: unknown;
-    if (read.status === 'found') {
-      name = realmNameIn(JSON.parse(read.content));
-    } else if (read.status === 'not-found') {
-      name = UNNAMED_REALM;
-    } else if (realm.isIndexingRealm) {
-      name = realmInfo?.name;
-    }
-    return { name: typeof name === 'string' ? name : null, source };
-  }
-
   // The id a link's target has for itself, which the link may spell another
   // way: with `.json`, or by the URL of a realm that has a prefix. A file keeps
   // its extension.
@@ -695,8 +657,10 @@ export class ComputedFieldsPass {
       case 'found': {
         let resource = (JSON.parse(read.content) as { data: LooseCardResource })
           .data;
+        let realm = await links.realmOf(id);
         return await this.#hold(id, resource, {
           id: rri(id),
+          ...(realm ? { realmURL: new URL(realm) } : {}),
           lookupDefinition,
         });
       }
@@ -780,7 +744,7 @@ export class ComputedFieldsPass {
     let { fields, fieldDefs } = stored.definition;
     for (let [name, id] of Object.entries(fields)) {
       let field: ResolvedFieldDefinition = fieldDefs[id];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         let result = await this.#evaluateField(
           evaluation,
           card,
@@ -803,7 +767,7 @@ export class ComputedFieldsPass {
       }
     }
     for (let [name, value] of stored.values) {
-      let isComputed = fieldDefs[fields[name]].isComputed;
+      let isComputed = isEvaluated(fieldDefs[fields[name]]);
       if (isComputed && depth === MAX_COMPUTED_DEPTH) {
         throw new Error(`computed field '${name}' computes values without end`);
       }
@@ -1001,7 +965,7 @@ export class ComputedFieldsPass {
       ...(field.query || field.computed?.tainted?.reason === 'unresolved-read'
         ? { tainted: true }
         : {}),
-      ...(field.isComputed
+      ...(isEvaluated(field)
         ? { computed: await this.#computedOf(name, field, definition, context) }
         : {}),
     };
@@ -1086,7 +1050,7 @@ export class ComputedFieldsPass {
     let fields: LinkedStoredFields = {};
     for (let [name, value] of values) {
       let field = definition.fieldDefs[definition.fields[name]];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         continue;
       }
       let targetOf = async (reference: string | null) =>
@@ -1225,7 +1189,7 @@ export class ComputedFieldsPass {
     let values: StoredFields['values'] = new Map();
     for (let [fieldName, id] of Object.entries(definition.fields)) {
       let field = definition.fieldDefs[id];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         continue;
       }
       let held = Object.hasOwn(compound.fields, fieldName)
@@ -1269,7 +1233,7 @@ function* linksIn({ definition, values, base }: StoredFields): Generator<{
   for (let [name, fieldId] of Object.entries(fields)) {
     let value = values.get(name);
     let field = fieldDefs[fieldId];
-    if (!value || field.isComputed || field.query) {
+    if (!value || isEvaluated(field) || field.query) {
       continue;
     }
     switch (value.kind) {
@@ -1293,6 +1257,12 @@ function* linksIn({ definition, values, base }: StoredFields): Generator<{
         break;
     }
   }
+}
+
+// Whether evaluating the card gives the field its value. An `ownRealm` link is
+// computed, but has its target from `readStoredFields`, as a stored link does.
+function isEvaluated({ isComputed, ownRealm }: FieldDefinition): boolean {
+  return isComputed && !ownRealm;
 }
 
 // A card's id as the pass keys what it holds: without `.json`, which a link

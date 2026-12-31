@@ -9,7 +9,6 @@ import {
   RealmPaths,
   type JobInfo,
   type Realm,
-  type RealmInfo,
 } from '@cardstack/runtime-common';
 import {
   BrowserIndexVisitProducer,
@@ -61,7 +60,6 @@ export class IndexVisits {
   readonly ownerUserId: string;
   #realm: Realm;
   #dbAdapter: PgAdapter;
-  #realmInfo: RealmInfo;
   #auth: string;
 
   static async of({
@@ -77,7 +75,6 @@ export class IndexVisits {
       realm,
       dbAdapter,
       ownerUserId,
-      await realm.getRealmInfo(),
       await authFor(dbAdapter, ownerUserId, realm.url),
     );
   }
@@ -86,12 +83,10 @@ export class IndexVisits {
     realm: Realm,
     dbAdapter: PgAdapter,
     ownerUserId: string,
-    realmInfo: RealmInfo,
     auth: string,
   ) {
     this.#realm = realm;
     this.#dbAdapter = dbAdapter;
-    this.#realmInfo = realmInfo;
     this.#auth = auth;
     this.ownerUserId = ownerUserId;
     this.definitions = new NodeDefinitions({
@@ -116,7 +111,6 @@ export class IndexVisits {
     return new NodeIndexVisitProducer({
       version: NODE_INDEXER_VERSION,
       definitions,
-      realmInfo: { ...this.#realmInfo },
       unresolveURL: (url) => virtualNetwork.unresolveURL(url),
       resolveURL: (reference, base) =>
         virtualNetwork.resolveURL(reference, base),

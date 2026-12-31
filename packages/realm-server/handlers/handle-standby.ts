@@ -1,6 +1,6 @@
 import type Koa from 'koa';
 import { fullRequestURL } from '../middleware/index.ts';
-import { guardOf, tagGuard } from '../lib/route-guards.ts';
+import { standsInFor } from '../lib/route-guards.ts';
 import { requestHostURL } from '../lib/realm-host-urls.ts';
 import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
 import type { AdmittedRequester } from '../realm-procedures/procedure.ts';
@@ -40,9 +40,5 @@ export function onlyForHostAppPage(
     }
     await page(ctxt, next);
   };
-  let guard = guardOf(page);
-  if (!guard) {
-    throw new Error('the host app page handler carries no guard tag');
-  }
-  return tagGuard(handler, guard);
+  return standsInFor(page, handler);
 }

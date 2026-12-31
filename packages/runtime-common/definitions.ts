@@ -27,6 +27,10 @@ export interface FieldDefinition {
   // and definition-build validation — not a pre-resolved plan. Persisted as
   // plain JSON in `modules.definitions`; omitted when the field declares none.
   searchable?: Searchable;
+  // A `linksTo` whose target is the `realm.json` of the realm its card is in.
+  // `isComputed` is true for one, since a card's file doesn't hold it and a
+  // write can't set it, but it has no formula.
+  ownRealm?: true;
 }
 
 // Which of the three `BaseDef` families a definition describes. A card has its
@@ -104,6 +108,7 @@ export function getFieldDefinitions(
           : undefined,
       query: queryDefinition,
       searchable: field.searchable,
+      ...(field.ownRealm ? { ownRealm: true } : {}),
     };
     entries.push([fieldName, def]);
   }

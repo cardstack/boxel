@@ -610,6 +610,9 @@ export interface RealmProcedureHost extends MatrixSignIn {
       // The caller isn't signed in and the realm's policy scoped their search
       // (see `SearchOpts.anonymousVisitor`).
       anonymousVisitor?: AnonymousCaller;
+      // The realm's policy scoped the search (see
+      // `SearchOpts.withholdOwnRealmConfig`).
+      withholdOwnRealmConfig?: true;
       signal?: AbortSignal;
     },
   ): Promise<EntryCollectionDocument>;

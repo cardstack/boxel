@@ -9,7 +9,6 @@ import {
   query,
   rri,
   separatedByCommas,
-  SupportedMimeType,
   type DBAdapter,
   type Expression,
   type JobInfo,
@@ -502,7 +501,6 @@ async function checkAndRecordRows(
     realmURL,
     realmUserId: owner,
     fetch,
-    realmInfo: await fetchRealmInfo(fetch, realmURL),
     nodeDefinitions,
     settings,
     jobInfo,
@@ -575,21 +573,6 @@ async function checkAndRecordRows(
     }
   }
   return done;
-}
-
-async function fetchRealmInfo(
-  fetch: typeof globalThis.fetch,
-  realmURL: string,
-): Promise<Record<string, unknown>> {
-  let response = await fetch(`${realmURL}_info`, {
-    headers: { Accept: SupportedMimeType.RealmInfo },
-  });
-  if (!response.ok) {
-    throw new Error(
-      `could not read the info of ${realmURL}: ${response.status}`,
-    );
-  }
-  return (await response.json()).data.attributes;
 }
 
 type RecordedCheck = RowCheck & {

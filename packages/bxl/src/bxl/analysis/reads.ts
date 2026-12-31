@@ -167,7 +167,6 @@ const TESTS_INPUT = new Set([
   'cardMeta/0',
   'keys/0',
   'keys_unsorted/0',
-  'realmName/0',
   'type/0',
 ]);
 // The same, for those that answer with a number or a boolean.

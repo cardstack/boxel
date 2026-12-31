@@ -410,11 +410,13 @@ module(basename(import.meta.filename), function () {
 
       test('mirrors realm-owner, write, and named-user rows from the matching standard-mode URL', async function (assert) {
         // Stand in for the migration seed: realm-owner + read + write for the
-        // realm bot, read+write for a writer, and public read.
+        // realm bot, read+write for a writer, and public read. A row under a
+        // name that is no Matrix id grants nothing, so it is not mirrored.
         await insertPermissions(dbAdapter, new URL(stdProbeURL), {
           '@probe_realm:localhost': ['read', 'write', 'realm-owner'],
           '@probe_writer:localhost': ['read', 'write'],
           '*': ['read'],
+          mary: ['read', 'write'],
         });
         const bootstrapPath = join(dir.name, 'probe-realm');
         seedRealmJson(bootstrapPath, { name: 'probe-realm' });

@@ -390,6 +390,114 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        test('includes the realm config an ownRealm link leads to, and what the config links to only for an ordinary link', async function (assert) {
+          let { testRealm: realm, request } = getRealmSetup();
+          let instance = (
+            name: string,
+            relationships: Record<string, { links: { self: string } }> = {},
+          ) =>
+            JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: {},
+                relationships,
+                meta: { adoptsFrom: { module: './office', name } },
+              },
+            });
+          await realm.writeMany(
+            new Map<string, string>([
+              [
+                'office.gts',
+                `
+                import { CardDef, field, linksTo } from "@cardstack/base/card-api";
+                import { RealmConfig } from "@cardstack/base/realm-config";
+
+                export class Office extends CardDef {
+                  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+                  @field settings = linksTo(() => RealmConfig);
+                  @field branch = linksTo(() => Office);
+                }
+              `,
+              ],
+              [
+                'realm.json',
+                JSON.stringify({
+                  data: {
+                    type: 'card',
+                    attributes: { cardInfo: { name: 'Harbor' } },
+                    relationships: {
+                      'cardInfo.theme': { links: { self: './config-theme' } },
+                    },
+                    meta: {
+                      adoptsFrom: {
+                        module: '@cardstack/base/realm-config',
+                        name: 'RealmConfig',
+                      },
+                    },
+                  },
+                }),
+              ],
+              [
+                'config-theme.json',
+                JSON.stringify({
+                  data: {
+                    type: 'card',
+                    attributes: { cardInfo: { name: 'Sea' } },
+                    meta: {
+                      adoptsFrom: {
+                        module: '@cardstack/base/card-api',
+                        name: 'Theme',
+                      },
+                    },
+                  },
+                }),
+              ],
+              ['office.json', instance('Office')],
+              [
+                'office-settings.json',
+                instance('Office', {
+                  settings: { links: { self: './realm' } },
+                }),
+              ],
+              // Its own link reaches the config a layer before its branch's
+              // ordinary one does.
+              [
+                'office-branch.json',
+                instance('Office', {
+                  branch: { links: { self: './office-settings' } },
+                }),
+              ],
+            ]),
+          );
+          let includedIn = async (path: string) => {
+            let response = await request
+              .get(path)
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(response.status, 200, `${path} is served`);
+            let doc = response.body as LooseSingleCardDocument;
+            assert.strictEqual(
+              (doc.data.relationships?.realmConfig as Relationship)?.links
+                ?.self,
+              './realm',
+              `${path} links to its realm's config`,
+            );
+            return (doc.included ?? [])
+              .map(({ id }) => id!.replace(testRealmHref, ''))
+              .sort();
+          };
+
+          assert.deepEqual(await includedIn('/office'), ['realm']);
+          assert.deepEqual(await includedIn('/office-settings'), [
+            'config-theme',
+            'realm',
+          ]);
+          assert.deepEqual(await includedIn('/office-branch'), [
+            'config-theme',
+            'office-settings',
+            'realm',
+          ]);
+        });
+
         test('includes FileDef resources for file links in included payload', async function (assert) {
           let { testRealm: realm, request, dir: testDir } = getRealmSetup();
 

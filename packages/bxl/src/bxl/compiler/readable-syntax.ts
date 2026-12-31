@@ -517,7 +517,6 @@ const CARD_INPUT_HELPERS = new Map(
     'cardMeta',
     'formatNumber',
     'markdownText',
-    'realmName',
     'resolveURL',
   ].map((name) => [name.toLowerCase(), name]),
 );
