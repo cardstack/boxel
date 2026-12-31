@@ -724,8 +724,14 @@ export async function watchRealms(
     }
   } else {
     sigintHandler = () => {
-      if (!quiet) console.log(`\n${FG_CYAN}\u21c5 Watch stopped${RESET}`);
-      void cleanup();
+      if (!quiet) {
+        console.log(
+          `\n${FG_CYAN}\u21c5 Stopping: saving what was downloaded (Ctrl+C again to quit now)${RESET}`,
+        );
+      }
+      void cleanup().then(() => {
+        if (!quiet) console.log(`${FG_CYAN}\u21c5 Watch stopped${RESET}`);
+      });
     };
     sigtermHandler = sigintHandler;
     process.on('SIGINT', sigintHandler);
