@@ -126,12 +126,13 @@ export interface DefinitionVerdictEvent {
   // are in all.
   differences: string[];
   differenceCount: number;
-  // For the first check since a definition that matched, and stayed trusted,
-  // changed: how long Node's definition could be read unchecked, from the first
-  // Node entry with the change to this verdict, and whether an edit or a deploy
-  // of the base realm's modules made the change.
+  // For the first check since a definition that matched changed, when it was
+  // still trusted until this check: how long Node's definition could be read
+  // unchecked, from the first Node entry with a change to this verdict, and
+  // whether an edit, a deploy of the base realm's modules, or both made the
+  // changes. With both, the time can have started at either.
   uncheckedMs?: number;
-  uncheckedChange?: 'edit' | 'deploy';
+  uncheckedChange?: 'edit' | 'deploy' | 'both';
   indexerVersion: string;
 }
 
@@ -160,7 +161,8 @@ export interface DefinitionRouteEvent {
 // `unserved-realm`  no realm on this server holds the module, or its owner is
 //                   on another homeserver, and the Node builder reads neither;
 // `not-built`       the Node entry holds an error or lacks the export, as when
-//                   the Node build failed;
+//                   the Node build failed, or a lookup that only reads the
+//                   cache found no Node entry there;
 // `node-failed`     reading or building the Node entry, or its trust, threw or
 //                   took longer than the lookup waits; a build that threw
 //                   isn't tried again for 30 s.
@@ -191,7 +193,8 @@ export interface DefinitionAnswerEvent {
 }
 
 // How many lookups one process answered in the same way for the definitions of
-// one realm, over about a minute.
+// one realm, over about a minute. A lookup that found no definition isn't
+// counted.
 export interface DefinitionLookupsEvent extends Pick<
   DefinitionAnswerEvent,
   'realmURL' | 'builder' | 'due' | 'reason' | 'indexerVersion'

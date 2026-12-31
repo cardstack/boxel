@@ -352,6 +352,11 @@ module(basename(import.meta.filename), function (hooks) {
       await lookup.lookupDefinition(targetCard);
       await lookup.lookupDefinition(targetCard);
       await lookup.lookupCachedDefinition(targetCard);
+      assert.strictEqual(
+        await lookup.lookupCachedDefinition(targetField),
+        undefined,
+        'the tab has not built this one, so the lookup finds nothing to count',
+      );
       await lookup.lookupDefinition(targetField);
       assert.deepEqual(counts(), [], 'not on each lookup');
 
@@ -360,6 +365,14 @@ module(basename(import.meta.filename), function (hooks) {
         { realmURL: REALM, builder: 'node', due: false, lookups: 3 },
         { realmURL: REALM, builder: 'tab', reason: 'rejected', lookups: 1 },
       ]);
+
+      await lookup.lookupCachedDefinition(targetField);
+      clock.tick(60_000);
+      assert.deepEqual(
+        counts(),
+        [{ realmURL: REALM, builder: 'tab', reason: 'rejected', lookups: 1 }],
+        'a cached lookup the tab’s entry answers is counted',
+      );
 
       clock.tick(60_000);
       assert.deepEqual(counts(), [], 'nothing while there are no lookups');

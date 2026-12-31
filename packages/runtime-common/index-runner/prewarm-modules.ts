@@ -222,7 +222,9 @@ export interface PreWarmModulesTableArgs {
 // still fire on demand if pre-warm misses a module. Returns the number of
 // modules pre-warmed (0 when there are no candidates or the cache context is
 // unresolvable), which the caller folds into the job's `totalFiles`, and how
-// many of them a tab built during the sweep, the rest being cached already.
+// many of them a tab built during the sweep. The rest were cached already, or
+// have no entry to cache: a module whose render ends in an error stores none
+// here, so each sweep renders it again.
 export async function preWarmModulesTable({
   realmURL,
   invalidations,

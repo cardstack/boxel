@@ -1578,6 +1578,19 @@ ${'f(1);'.repeat(150_000)}`,
       await realm.incrementalIndexing();
     }
 
+    // The latest verdict event on a definition, from this call on.
+    function listenForVerdictOn(name: string) {
+      let info = sinon.stub(logger(NODE_INDEX_CHANNEL), 'info');
+      return () =>
+        info.args
+          .map(([line]) => JSON.parse(line))
+          .filter(
+            (event) =>
+              event.event === 'definition-verdict' && event.name === name,
+          )
+          .at(-1);
+    }
+
     function visitSource(displayName: string) {
       return `
         import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
@@ -2408,7 +2421,7 @@ ${'f(1);'.repeat(150_000)}`,
         `UPDATE shadow_definitions SET sources_changed_at = $1`,
         { bind: [Date.now() - 60_000] },
       );
-      let info = sinon.stub(logger(NODE_INDEX_CHANNEL), 'info');
+      let verdictEvent = listenForVerdictOn('Visit');
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.strictEqual((await verdicts(clinic))[0].verdict, 'match');
       assert.deepEqual(
@@ -2416,9 +2429,7 @@ ${'f(1);'.repeat(150_000)}`,
         { trusted: true, due: false },
         'the check is current',
       );
-      let { uncheckedMs, uncheckedChange } = info.args
-        .map(([line]) => JSON.parse(line))
-        .find(({ name }) => name === 'Visit');
+      let { uncheckedMs, uncheckedChange } = verdictEvent();
       assert.strictEqual(uncheckedChange, 'edit');
       assert.true(
         uncheckedMs >= 60_000,
@@ -2459,9 +2470,21 @@ ${'f(1);'.repeat(150_000)}`,
         'an edit that puts back the chain that was checked brings the trust back',
       );
 
+      await edit('pet.gts', pet('Creature').replace('"Pet"', '"Animal"'));
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: true, due: true },
+        'an edit that keeps the chain keeps the trust',
+      );
       await edit('pet.gts', pet('CardDef'));
+      let verdictEvent = listenForVerdictOn('Pet');
       await runShadowJob(true, clinic, `${clinic}pet.gts`);
       assert.strictEqual((await verdicts(clinic))[0].verdict, 'match');
+      assert.strictEqual(verdictEvent().verdict, 'match');
+      assert.notOk(
+        'uncheckedMs' in verdictEvent(),
+        'its event gives no time unchecked, as the trust ended before the check',
+      );
       assert.deepEqual(
         await trust(`${clinic}pet.gts`, 'Pet'),
         { trusted: true, due: false },
@@ -2613,6 +2636,7 @@ ${'f(1);'.repeat(150_000)}`,
         due: true,
       });
 
+      let verdictEvent = listenForVerdictOn('Address');
       await runShadowJob(true, clinic, `${clinic}address.gts`);
       assert.notStrictEqual(
         (await verdicts(clinic))[0].platform_hash,
@@ -2623,6 +2647,19 @@ ${'f(1);'.repeat(150_000)}`,
         trusted: true,
         due: false,
       });
+      assert.strictEqual(verdictEvent().uncheckedChange, 'deploy');
+
+      await dbAdapter.execute(
+        `UPDATE shadow_definitions SET platform_hash = 'before the deploy'`,
+      );
+      await trust(`${clinic}address.gts`, 'Address');
+      await edit('address.gts', addressSource.replace('city', 'town'));
+      await runShadowJob(true, clinic, `${clinic}address.gts`);
+      assert.strictEqual(
+        verdictEvent().uncheckedChange,
+        'both',
+        'an edit after a deploy isn’t taken for an edit alone, as its time can start at the deploy',
+      );
     });
 
     test('a job checks the modules due a check first, and counts those it passes over', async function (assert) {

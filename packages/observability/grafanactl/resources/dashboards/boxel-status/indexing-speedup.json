@@ -2065,7 +2065,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Definitions Node can't be trusted with, by how many other definitions have a card that used one when the shadow last checked it. `cards` are those cards, the definition's own included, and the Realm picker limits them, not the definitions. The time range doesn't apply. `why` is the reason of the card's latest check. When a definition is rejected only for others it reaches, those are listed in its place, and a card held by several counts under each. A card's check names one definition it used, so mending that one can show another behind it.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "description": "Definitions Node can't be trusted with, by how many other definitions have a card that used one when the shadow last checked it. `cards` are those cards, the definition's own included, and the Realm picker limits them, not the definitions. The time range doesn't apply. `why` is the reason of the card's latest check. When a definition is rejected only for others it reaches, those are listed in its place, and a card held by several counts under each. A class its module doesn't export goes by what uses it: `<card>/ancestor` is that card's parent, and `<card>/fields/<field>` the type of its field. A card's check names one definition it used, so mending that one can show another behind it.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2129,7 +2129,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH latest AS MATERIALIZED (\n  SELECT DISTINCT ON (s.realm_url, s.url) s.realm_url, s.url, s.verdict, s.reason, s.definition\n    FROM shadow_index s\n   WHERE ('__all' IN ($realm) OR s.realm_url IN ($realm))\n   ORDER BY s.realm_url, s.url, s.checked_at DESC, s.id DESC\n), held AS MATERIALIZED (\n  SELECT l.realm_url, l.definition, regexp_replace(l.reason, '^definition-', '') AS why, i.types->>0 AS type, count(*) AS cards\n    FROM latest l\n    JOIN boxel_index i ON i.realm_url = l.realm_url AND i.url = l.url AND i.type = 'instance' AND i.is_deleted IS NOT TRUE\n   WHERE l.verdict = 'rejected' AND l.reason LIKE 'definition-%' AND l.definition IS NOT NULL\n   GROUP BY 1, 2, 3, 4\n), inherited AS MATERIALIZED (\n  SELECT DISTINCT k.key AS definition, coalesce((r.reason->'at'->>'module') || '/' || (r.reason->'at'->>'name'), r.reason->>'module') AS source\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n    CROSS JOIN LATERAL (VALUES (d.module_url || '/' || d.name),\n                               (CASE WHEN rr.kind = 'bootstrap' THEN regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name END)) AS k(key)\n    CROSS JOIN LATERAL jsonb_array_elements(d.translation->'reasons') AS r(reason)\n   WHERE d.verdict = 'rejected' AND k.key IS NOT NULL\n     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.translation->'reasons') AS own(reason) WHERE NOT own.reason ? 'at')\n)\nSELECT regexp_replace(coalesce(n.source, h.definition), '^https?://', '') AS definition,\n       h.why,\n       count(DISTINCT h.type) FILTER (WHERE h.type <> coalesce(n.source, h.definition)) AS holds_back,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.realm_url) AS card_realms\n  FROM held h\n  LEFT JOIN inherited n ON n.definition = h.definition AND h.why = 'rejected'\n GROUP BY 1, 2\n ORDER BY holds_back DESC, cards DESC\n LIMIT 200;",
+            "rawSql": "WITH latest AS MATERIALIZED (\n  SELECT DISTINCT ON (s.realm_url, s.url) s.realm_url, s.url, s.verdict, s.reason, s.definition\n    FROM shadow_index s\n   WHERE ('__all' IN ($realm) OR s.realm_url IN ($realm))\n   ORDER BY s.realm_url, s.url, s.checked_at DESC, s.id DESC\n), held AS MATERIALIZED (\n  SELECT l.realm_url, l.definition, regexp_replace(l.reason, '^definition-', '') AS why, i.types->>0 AS type, count(*) AS cards\n    FROM latest l\n    JOIN boxel_index i ON i.realm_url = l.realm_url AND i.url = l.url AND i.type = 'instance' AND i.is_deleted IS NOT TRUE\n   WHERE l.verdict = 'rejected' AND l.reason LIKE 'definition-%' AND l.definition IS NOT NULL\n   GROUP BY 1, 2, 3, 4\n), inherited AS MATERIALIZED (\n  SELECT DISTINCT k.key AS definition, (jsonb_path_query_first(r.reason->'at', 'strict $.**.module') #>> '{}') || '/' || (jsonb_path_query_first(r.reason->'at', 'strict $.**.name') #>> '{}')\n         || coalesce((SELECT string_agg(CASE s.ref->>'type' WHEN 'fieldOf' THEN '/fields/' || (s.ref->>'field') ELSE '/ancestor' END, '' ORDER BY s.n DESC)\n                        FROM jsonb_path_query(r.reason->'at', 'strict $.** ? (exists (@.type))') WITH ORDINALITY AS s(ref, n)), '') AS source\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n    CROSS JOIN LATERAL (VALUES (d.module_url || '/' || d.name),\n                               (CASE WHEN rr.kind = 'bootstrap' THEN regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name END)) AS k(key)\n    CROSS JOIN LATERAL jsonb_array_elements(d.translation->'reasons') AS r(reason)\n   WHERE d.verdict = 'rejected' AND k.key IS NOT NULL\n     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.translation->'reasons') AS own(reason) WHERE NOT own.reason ? 'at')\n)\nSELECT regexp_replace(coalesce(n.source, h.definition), '^https?://', '') AS definition,\n       h.why,\n       count(DISTINCT h.type) FILTER (WHERE h.type <> coalesce(n.source, h.definition)) AS holds_back,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.realm_url) AS card_realms\n  FROM held h\n  LEFT JOIN inherited n ON n.definition = h.definition AND h.why = 'rejected'\n GROUP BY 1, 2\n ORDER BY holds_back DESC, cards DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2349,7 +2349,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "The realm server's lookups of single definitions, by the builder whose definition answered. `node, check due` is one whose sources changed since the shadow last checked it. Counted only where the realm server may answer with Node's definitions, so there is nothing to show while that is off. The Realm picker means the realm that holds the definition.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "description": "The realm server's lookups of single definitions, by the builder whose definition answered. A lookup that finds no definition isn't counted. `node, check due` is one whose sources changed since the shadow last checked it. Counted only where the realm server may answer with Node's definitions, so there is nothing to show while that is off. The Realm picker means the realm that holds the definition.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2467,7 +2467,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "The lookups the tab's definition answered, by why Node's couldn't: the definition isn't trusted (`rejected`, `mismatch`, `never-checked`, `builder-changed` or `new-builder` after a deploy, `chain-changed` after an edit), the Node build gave none (`not-built`) or failed (`node-failed`), or no realm on this server holds the module (`unserved-realm`).\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "description": "The lookups the tab's definition answered, by why Node's couldn't: the definition isn't trusted (`rejected`, `mismatch`, `never-checked`, `builder-changed` or `new-builder` after a deploy, `chain-changed` after an edit), the Node build gave none, or a lookup that only reads the cache found none there (`not-built`), the build failed (`node-failed`), or no realm on this server holds the module (`unserved-realm`).\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2660,7 +2660,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Modules the pre-warm sweep of a full reindex built, in Node and in a prerender tab, bucketed by when the `prerender_html` job finished. A module already in the cache isn't built and doesn't count.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "description": "Modules the pre-warm sweep of a full reindex built, in Node and in a prerender tab, bucketed by when the `prerender_html` job finished. A module already in the cache isn't built and doesn't count. Nor does one whose build ends in an error, though each sweep tries it again.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2761,7 +2761,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Definitions that stayed trusted through an edit, so that Node's definition could be used before the shadow checked it, and whose check came in the range. The wait runs from the first Node entry built from the edit to its verdict. `Found a difference` are the checks that didn't match: until then readers could have been given a wrong definition. Definitions due a check because a deploy changed the base realm are left out.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "description": "Definitions that stayed trusted through an edit, so that Node's definition could be used before the shadow checked it, and whose check came in the range. The wait runs from the first Node entry built from the edit to its verdict. `Found a difference` are the checks that didn't match: until then readers could have been given a wrong definition. Left out are definitions that a deploy of the base realm changed too, since their wait can have started at the deploy, and those that a later edit made untrusted before the check.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2931,7 +2931,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Trusted definitions whose sources changed, or whose base realm a deploy changed, and that the shadow hasn't checked since, now rather than over the range. A count that stays up means shadow jobs aren't reaching them.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
+        "description": "Trusted definitions whose sources changed, or whose base realm a deploy changed, and that the shadow hasn't checked since, now rather than over the range. A count that stays up means shadow jobs aren't reaching them. A change counts only once a shadow job, or a lookup that may answer with Node's definitions, has seen it, so 0 doesn't show that nothing waits: when shadow jobs have stopped, \"Shadow jobs waiting\" says so.\n\nRead with `node-index-diagnosis`, \"The dashboard's promotion panels\".",
         "fieldConfig": {
           "defaults": {
             "color": {

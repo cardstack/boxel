@@ -175,7 +175,8 @@ export interface PrerenderHtmlPassResult {
   // spawned pass outside the browser). Surfaces on the job result so
   // dashboards attribute the sweep to the job that pays it.
   preWarmMs?: number;
-  // How many modules a tab built during the sweep. The rest were cached.
+  // How many modules a tab built an entry for during the sweep. The rest were
+  // cached, or gave no entry, as when their render ends in an error.
   preWarmTabModules?: number;
   // The swap's wall-clock, its transaction's attempt counts, and the
   // post-commit cleanup of the pending tables (see `BatchDoneResult`),

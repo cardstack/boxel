@@ -4,6 +4,7 @@ import {
   type DefinitionLookup,
 } from '../definition-lookup.ts';
 import { param, query } from '../expression.ts';
+import type { ModuleDefinitionResult } from '../index.ts';
 import { logger } from '../log.ts';
 import {
   emitNodeIndex,
@@ -19,6 +20,7 @@ import {
   definitionTrust,
   nodeDefinitionsOf,
   readVerdicts,
+  trustOf,
   verdictsAreCurrent,
   type StoredVerdict,
 } from './definition-trust.ts';
@@ -140,13 +142,17 @@ export async function checkDefinitionParity(
         identity.realmURL,
         identity.moduleURL,
       );
-      let sourceHash = hashesOf(node).sourceHash;
+      let definitions = nodeDefinitionsOf(node);
       for (let check of checks) {
         checked.verdicts[check.verdict]++;
         emitVerdict(
           identity,
           check,
-          uncheckedSince(recorded.get(check.name), sourceHash),
+          uncheckedSince(
+            recorded.get(check.name),
+            definitions.get(check.name),
+            indexerVersion,
+          ),
           jobId,
         );
       }
@@ -423,19 +429,28 @@ async function recordVerdicts(
   ]);
 }
 
-// How long a definition that matched went unchecked after it changed, given its
-// verdict until now. Nothing when it didn't stay trusted through the change, or
-// an earlier check already covered it.
+// How long a trusted definition went unchecked after it changed, given its
+// verdict until now and the definition just checked. Nothing when it wasn't
+// trusted any more by the time of the check, as after an edit that changed its
+// chain, since that ended the time it could be used at a moment not on record.
 function uncheckedSince(
   previous: StoredVerdict | undefined,
-  sourceHash: string | null,
+  current: ModuleDefinitionResult | undefined,
+  indexerVersion: string,
 ): Pick<DefinitionVerdictEvent, 'uncheckedMs' | 'uncheckedChange'> {
-  return previous?.verdict === 'match' && previous.sourcesChangedAt !== null
-    ? {
-        uncheckedMs: Math.max(0, Date.now() - previous.sourcesChangedAt),
-        uncheckedChange: previous.sourceHash === sourceHash ? 'deploy' : 'edit',
-      }
-    : {};
+  if (!previous || previous.sourcesChangedAt === null || !current) {
+    return {};
+  }
+  let trust = trustOf(previous, current, indexerVersion);
+  if (!trust.trusted || !trust.due) {
+    return {};
+  }
+  let edited = previous.sourceHash !== current.sourceHash;
+  let deployed = previous.platformHash !== current.platformHash;
+  return {
+    uncheckedMs: Math.max(0, Date.now() - previous.sourcesChangedAt),
+    uncheckedChange: edited && deployed ? 'both' : edited ? 'edit' : 'deploy',
+  };
 }
 
 function emitVerdict(
