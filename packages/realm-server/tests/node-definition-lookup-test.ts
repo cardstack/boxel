@@ -12,13 +12,17 @@ import {
   notifyDefinitionTrustChanged,
   rri,
   trimExecutableExtension,
+  Worker,
   type DefinitionBuilder,
   type DefinitionBuildRequest,
   type DefinitionBuildResult,
+  type ModuleDefinitionResult,
   type RealmPermissions,
   type ResolvedCodeRef,
+  type SerializedError,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
+import { IndexBackedDependencyErrors } from '@cardstack/runtime-common/index-runner/index-backed-dependency-errors';
 import { checkDefinitionParity } from '@cardstack/runtime-common/node-definitions/definition-parity';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -58,6 +62,35 @@ const ONE_REJECTED = TARGET.replace(
   `export class TargetField extends FieldDef {${CLOCK}`,
 );
 
+// Links to a card that holds a field of a third module. A tab loads all three
+// to build the first. Node reads the third only for the second.
+const LINKING = {
+  'target.gts': `${IMPORTS}
+    import { linksTo } from "@cardstack/base/card-api";
+    import { LinkedCard } from "./linked";
+    export class TargetCard extends CardDef {
+      static displayName = "Target";
+      @field linked = linksTo(() => LinkedCard);
+    }
+  `,
+  'linked.gts': `${IMPORTS}
+    import { PartField } from "./part";
+    export class LinkedCard extends CardDef {
+      static displayName = "Linked";
+      @field part = contains(PartField);
+    }
+  `,
+  'part.gts': `${IMPORTS}
+    export class PartField extends FieldDef {
+      static displayName = "Part";
+      @field name = contains(StringField);
+    }
+  `,
+};
+
+const UNPARSABLE =
+  'export class PartField extends FieldDef { this is not a class';
+
 const targetCard = ref('TargetCard');
 const targetField = ref('TargetField');
 
@@ -67,7 +100,8 @@ function ref(name: string): ResolvedCodeRef {
 
 // Builds a module's definitions as a prerender tab would, counting each build.
 // Every export is a card named for the tab, so an answer says which builder
-// made it.
+// made it. As a tab does, it fails a module when one it imports, however far
+// away, is UNPARSABLE.
 class TabBuilder implements DefinitionBuilder {
   readonly name = 'tab';
   readonly version = '';
@@ -105,9 +139,30 @@ class TabBuilder implements DefinitionBuilder {
       };
     }
     let module = trimExecutableExtension(rri(moduleURL));
+    let loaded = this.#loadedBy(moduleURL.slice(REALM.length));
+    let deps = loaded
+      .slice(1)
+      .map((path) => trimExecutableExtension(rri(`${REALM}${path}`)));
+    let broken = loaded.find((path) => this.#files()[path] === UNPARSABLE);
+    if (broken) {
+      return {
+        status: 'error',
+        deps,
+        definitions: {},
+        error: {
+          type: 'module-error',
+          error: {
+            message: `tab: ${broken} does not parse`,
+            status: 406,
+            deps,
+            additionalErrors: null,
+          },
+        },
+      };
+    }
     return {
       status: 'ready',
-      deps: [],
+      deps,
       definitions: Object.fromEntries(
         [...source.matchAll(/export class (\w+)/g)].map(([, name]) => [
           internalKeyFor({ module, name }, undefined, this.#virtualNetwork),
@@ -126,6 +181,20 @@ class TabBuilder implements DefinitionBuilder {
         ]),
       ),
     };
+  }
+  // The realm's modules that loading one loads, itself first.
+  #loadedBy(path: string): string[] {
+    let loaded = [path];
+    for (let each of loaded) {
+      for (let [, name] of (this.#files()[each] ?? '').matchAll(
+        /from "\.\/([\w-]+)"/g,
+      )) {
+        if (!loaded.includes(`${name}.gts`)) {
+          loaded.push(`${name}.gts`);
+        }
+      }
+    }
+    return loaded;
   }
 }
 
@@ -219,12 +288,18 @@ module(basename(import.meta.filename), function (hooks) {
     return lookup;
   }
 
-  // Builds the module and all it reaches, and records a match on every
+  async function buildInNode() {
+    return await nodeDefinitions.build(
+      Object.keys(files).map((path) => `${REALM}${path}`),
+    );
+  }
+
+  // Builds the modules and all they reach, and records a match on every
   // definition, as shadow jobs that find no difference do.
   async function matchAll() {
-    let built = await nodeDefinitions.build([`${REALM}target.gts`]);
+    let built = await buildInNode();
     if (built.failed || built.errors) {
-      throw new Error(`could not build target.gts`);
+      throw new Error(`could not build the realm's modules`);
     }
     await dbAdapter.execute(`
       INSERT INTO shadow_definitions
@@ -299,6 +374,251 @@ module(basename(import.meta.filename), function (hooks) {
       'a whole-module read answers with the tab’s entry',
     );
   });
+
+  // What each kind of whole-module read answers for target.gts: the display
+  // names of its definitions, or undefined when there is no entry.
+  async function wholeModuleReads(lookup: CachingDefinitionLookup) {
+    let namesIn = (
+      entry: Awaited<ReturnType<typeof lookup.getCachedDefinitions>>,
+    ) =>
+      entry &&
+      Object.values(entry.definitions).map(
+        (found) => 'definition' in found && found.definition.displayName,
+      );
+    return {
+      batch: namesIn(
+        (await readBatch(lookup, [`${REALM}target`]))[`${REALM}target`],
+      ),
+      cached: namesIn(await lookup.lookupCachedModuleEntry(`${REALM}target`)),
+      built: namesIn(await lookup.getCachedDefinitions(`${REALM}target`)),
+    };
+  }
+
+  // As a worker's index pass reads them.
+  async function readBatch(
+    lookup: CachingDefinitionLookup,
+    moduleUrls: string[],
+  ) {
+    return await lookup.getCachedDefinitionsBatch({
+      moduleUrls,
+      cacheScope: 'public',
+      authUserId: '',
+      resolvedRealmURL: REALM,
+    });
+  }
+
+  // Gives every module of the realm its tab entry.
+  async function buildInTab() {
+    let lookup = makeLookup({ node: null });
+    for (let path of Object.keys(files)) {
+      await lookup.getCachedDefinitions(`${REALM}${path}`);
+    }
+    tab.builds = [];
+  }
+
+  for (let withTabEntries of [true, false]) {
+    let given = withTabEntries ? 'with tab entries' : 'without tab entries';
+
+    test(`a whole-module read answers with the Node entry of a promoted module, ${given}`, async function (assert) {
+      files = { ...LINKING };
+      await matchAll();
+      if (withTabEntries) {
+        await buildInTab();
+      }
+      assert.deepEqual(await wholeModuleReads(makeLookup()), {
+        batch: ['Target'],
+        cached: ['Target'],
+        built: ['Target'],
+      });
+      assert.deepEqual(tab.builds, [], 'no tab rendered the module');
+    });
+
+    test(`a whole-module read answers with the tab’s entry of a module with one export that isn’t trusted, ${given}`, async function (assert) {
+      files['target.gts'] = ONE_REJECTED;
+      await matchAll();
+      if (withTabEntries) {
+        await buildInTab();
+      }
+      let ofTab = ['tab TargetCard', 'tab TargetField'];
+      assert.deepEqual(await wholeModuleReads(makeLookup()), {
+        // The Node entry is all there is, and it isn't trusted.
+        batch: withTabEntries ? ofTab : [],
+        cached: withTabEntries ? ofTab : undefined,
+        built: ofTab,
+      });
+    });
+
+    test(`a card reports a broken module its definition reaches through a promoted one, until it is fixed, ${given}`, async function (assert) {
+      files = { ...LINKING };
+      await matchAll();
+      files['part.gts'] = UNPARSABLE;
+      let lookup = makeLookup();
+      await lookup.invalidate(`${REALM}part.gts`);
+      await buildInNode();
+      if (withTabEntries) {
+        await buildInTab();
+      }
+      assert.deepEqual(
+        (await wholeModuleReads(lookup)).batch,
+        ['Target'],
+        'the module the card adopts from is still promoted',
+      );
+      let expected = withTabEntries
+        ? [/^tab: part\.gts does not parse$/]
+        : [/of module ".*\/linked\.gts"/, /of module ".*\/part\.gts"/];
+      assertErrors(assert, await errorsForwardedTo('target', lookup), expected);
+      assertErrors(
+        assert,
+        await errorsForwardedTo('part', lookup),
+        expected.slice(-1),
+        'and so does a card that adopts from the broken module',
+      );
+
+      // The edit reaches the other two through what each builder's own
+      // entries record.
+      files['part.gts'] = LINKING['part.gts'];
+      await lookup.invalidate(`${REALM}part.gts`);
+      assert.deepEqual(
+        await dbAdapter.execute(
+          `SELECT url, builder FROM modules WHERE resolved_realm_url = $1`,
+          { bind: [REALM] },
+        ),
+        [],
+      );
+      await buildInNode();
+      if (withTabEntries) {
+        await buildInTab();
+      }
+      assertErrors(assert, await errorsForwardedTo('target', lookup), []);
+    });
+  }
+
+  test('with the option off, an index pass reads only tab entries', async function (assert) {
+    files = { ...LINKING };
+    await matchAll();
+    files['part.gts'] = UNPARSABLE;
+    let lookup = makeLookup({ node: null });
+    await lookup.invalidate(`${REALM}part.gts`);
+    await buildInNode();
+    assert.deepEqual(await readBatch(lookup, [`${REALM}target`]), {});
+    await buildInTab();
+    assertErrors(assert, await errorsForwardedTo('target', lookup), [
+      /^tab: part\.gts does not parse$/,
+    ]);
+  });
+
+  test('a broken module only a template uses is not reported through a promoted module', async function (assert) {
+    // The resolver never looks at what a template names.
+    files = {
+      'target.gts': `${IMPORTS}
+        import { Component } from "@cardstack/base/card-api";
+        import { Badge } from "./badge";
+        export class TargetCard extends CardDef {
+          static displayName = "Target";
+          static embedded = class Embedded extends Component<typeof this> {
+            <template><Badge /></template>
+          };
+        }
+      `,
+    };
+    await matchAll();
+    files['badge.gts'] = UNPARSABLE;
+    await buildInTab();
+    let lookup = makeLookup();
+    assert.deepEqual((await wholeModuleReads(lookup)).batch, ['Target']);
+    assertErrors(assert, await errorsForwardedTo('target', lookup), []);
+    assertErrors(
+      assert,
+      await errorsForwardedTo('target', makeLookup({ node: null })),
+      [/^tab: badge\.gts does not parse$/],
+      'the tab’s entry reports it',
+    );
+  });
+
+  test('a module with an export only the tab found is not promoted', async function (assert) {
+    await matchAll();
+    await buildInTab();
+    await onVerdicts(
+      ['TargetField'],
+      `name = 'Hidden', verdict = 'mismatch', reasons = '["missing-in-node"]'`,
+    );
+    await dbAdapter.execute(
+      `UPDATE modules SET definitions = definitions - $1 WHERE builder = 'node'`,
+      {
+        bind: [internalKeyFor(targetField, undefined, virtualNetwork)],
+      },
+    );
+    assert.deepEqual((await wholeModuleReads(makeLookup())).batch, [
+      'tab TargetCard',
+      'tab TargetField',
+    ]);
+  });
+
+  test('a worker’s lookup answers with a promoted module’s Node entry, and the shadow worker’s never does', async function (assert) {
+    await matchAll();
+    await buildInTab();
+    for (let [shadowIndexOnly, expected] of [
+      [false, 'Target'],
+      [true, 'tab TargetCard'],
+    ] as const) {
+      let { definitionLookup } = new Worker({
+        dbAdapter,
+        virtualNetwork,
+        prerenderer: {},
+        matrixURL: new URL('http://localhost:8008'),
+        matrixServerName: 'localhost',
+        createNodeDefinitions: () => nodeDefinitions,
+        shadowIndexOnly,
+      } as unknown as ConstructorParameters<typeof Worker>[0]);
+      let read = await readBatch(definitionLookup, [`${REALM}target`]);
+      let [first] = Object.values(read[`${REALM}target`].definitions);
+      assert.strictEqual(
+        (first as ModuleDefinitionResult).definition.displayName,
+        expected,
+      );
+    }
+  });
+
+  // The errors an index pass adds to that of a card adopting from a module.
+  async function errorsForwardedTo(
+    module: string,
+    lookup: CachingDefinitionLookup,
+  ): Promise<SerializedError[]> {
+    let entry = await new IndexBackedDependencyErrors({
+      realmURL: new URL(REALM),
+      virtualNetwork,
+      readDefinitionCacheEntries: (urls) => readBatch(lookup, urls),
+      getDependencyRows: async () => [],
+      getInvalidations: () => [],
+      canonicalURLMemo: new Map(),
+    }).appendIndexBackedDependencyErrors(
+      {
+        type: 'instance-error',
+        error: {
+          message: 'the card failed',
+          status: 500,
+          deps: [`${REALM}${module}`],
+          additionalErrors: null,
+        },
+      },
+      new URL(`${REALM}card.json`),
+    );
+    return (entry.error.additionalErrors ?? []) as SerializedError[];
+  }
+
+  function assertErrors(
+    assert: Assert,
+    errors: SerializedError[],
+    expected: RegExp[],
+    message?: string,
+  ) {
+    let messages = errors.map((error) => error.message).sort();
+    assert.deepEqual(
+      messages.map((found, i) => (expected[i]?.test(found) ? 'found' : found)),
+      expected.map(() => 'found'),
+      message ?? 'the errors forwarded',
+    );
+  }
 
   for (let { title, arrange } of [
     {

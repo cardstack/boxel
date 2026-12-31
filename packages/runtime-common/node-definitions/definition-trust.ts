@@ -150,7 +150,49 @@ export async function definitionTrust(
   node: ModuleEntry,
   indexerVersion: string,
 ): Promise<Map<string, DefinitionTrust>> {
+  return await trustGiven(
+    await readVerdicts(dbAdapter, node),
+    dbAdapter,
+    node,
+    indexerVersion,
+  );
+}
+
+// The same, with an export that the last check found only in the tab's entry
+// too, as one that isn't trusted. `isPromoted` needs to know of it: a Node
+// entry says nothing of an export the builder doesn't take for a definition.
+export async function moduleTrust(
+  dbAdapter: DBAdapter,
+  node: ModuleEntry,
+  indexerVersion: string,
+): Promise<Map<string, DefinitionTrust>> {
   let verdicts = await readVerdicts(dbAdapter, node);
+  let trust = await trustGiven(verdicts, dbAdapter, node, indexerVersion);
+  for (let { name, verdict, reasons } of verdicts.values()) {
+    if (
+      !trust.has(name) &&
+      verdict === 'mismatch' &&
+      reasons.includes('missing-in-node')
+    ) {
+      trust.set(name, { trusted: false, reason: verdict });
+    }
+  }
+  return trust;
+}
+
+// Whether a module is promoted, given its `moduleTrust`: it exports at least
+// one definition, and each one it exports is trusted. Readers of a whole
+// module use its Node entry then, and the tab's otherwise.
+export function isPromoted(trust: Map<string, DefinitionTrust>): boolean {
+  return trust.size > 0 && [...trust.values()].every(({ trusted }) => trusted);
+}
+
+async function trustGiven(
+  verdicts: Map<string, StoredVerdict>,
+  dbAdapter: DBAdapter,
+  node: ModuleEntry,
+  indexerVersion: string,
+): Promise<Map<string, DefinitionTrust>> {
   let trust = new Map<string, DefinitionTrust>();
   for (let [name, definition] of nodeDefinitionsOf(node)) {
     let verdict = verdicts.get(name);

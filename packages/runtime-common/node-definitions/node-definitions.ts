@@ -54,7 +54,7 @@ import type {
 import type { KnownSchemas } from '../node-indexer/index-deps.ts';
 import type { TaskArgs } from '../tasks/index.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
-import { definitionTrust } from './definition-trust.ts';
+import { moduleTrust } from './definition-trust.ts';
 import {
   buildDefinitionEntry,
   failureStatus,
@@ -843,7 +843,7 @@ export class NodeDefinitions {
         let realm = await this.#modules.owningRealm(moduleURL);
         let dep = this.#modules.depFor(moduleURL);
         return realm && dep
-          ? await definitionTrust(
+          ? await moduleTrust(
               args.dbAdapter,
               { realmURL: realm.realmURL, moduleURL: dep, entry },
               args.indexerVersion,

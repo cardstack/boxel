@@ -236,16 +236,24 @@ export class IndexBackedDependencyErrors {
     });
   }
 
-  private async getModuleErrorsFromCache(
+  // The errors of the modules among `deps`, and what those without an error
+  // reach that can still be broken. A tab builds an entry only once everything
+  // the module imports has loaded, so there is nothing behind it to look for.
+  // The Node builder reads no further than the module's own definitions need,
+  // so a module can have a good Node entry while the type it links to is
+  // broken.
+  private async readModulesFromCache(
     deps: string[],
-  ): Promise<SerializedError[]> {
-    if (deps.length === 0) {
-      return [];
-    }
+  ): Promise<{ errors: SerializedError[]; reached: string[] }> {
     let entries = await this.#readDefinitionCacheEntries(deps);
     let errors: SerializedError[] = [];
-    for (let entry of Object.values(entries)) {
+    let reached: string[] = [];
+    // An entry is there under its URL and its alias.
+    for (let entry of new Set(Object.values(entries))) {
       if (!entry.error?.error) {
+        if (entry.builder === 'node') {
+          reached.push(...entry.deps);
+        }
         continue;
       }
       let normalized = {
@@ -254,7 +262,7 @@ export class IndexBackedDependencyErrors {
       };
       errors.push(normalized);
     }
-    return errors;
+    return { errors, reached };
   }
 
   private async collectModuleErrors(
@@ -290,7 +298,10 @@ export class IndexBackedDependencyErrors {
     while (pending.size > 0) {
       let batchDeps = [...pending];
       pending.clear();
-      let errors = await this.getModuleErrorsFromCache(batchDeps);
+      let { errors, reached } = await this.readModulesFromCache(batchDeps);
+      for (let dep of reached) {
+        enqueue(dep, relativeTo);
+      }
       for (let error of errors) {
         let key = this.errorKey(error);
         if (!seenErrors.has(key)) {

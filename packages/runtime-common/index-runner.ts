@@ -2148,6 +2148,7 @@ export class IndexRunner {
         moduleURL,
         ...context,
         priority: this.#jobPriority,
+        followPromotion: true,
       });
     } catch (e) {
       // A request that failed or got no answer: a prerender server, another

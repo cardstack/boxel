@@ -716,7 +716,7 @@ A key with a null `verdict` row can also be one with no Node entry in `modules`.
 
 ### Which builder served this definition, and why not Node?
 
-A definition lookup (`CachingDefinitionLookup` in `runtime-common/definition-lookup.ts`) answers a single definition (`lookupDefinition`, `lookupDefinitionEntry` and their cached forms) with Node's definition when it is trusted, and with the tab's otherwise, exactly as it would without Node. It does so only when its process constructs it with the `node` option (`NodeDefinitions.promotion`); a lookup without it reads and builds only tab entries. No process passes the option yet, and the shadow's own lookups never will, so they always compare against the tab's. Whole-module reads (`lookupCachedModuleEntry`, `getCachedDefinitions`, `getCachedDefinitionsBatch`, `populateDefinitionCacheEntry`) stay with the tab's entries.
+A definition lookup (`CachingDefinitionLookup` in `runtime-common/definition-lookup.ts`) answers a single definition (`lookupDefinition`, `lookupDefinitionEntry` and their cached forms) with Node's definition when it is trusted, and with the tab's otherwise, exactly as it would without Node. It does so only when its process constructs it with the `node` option (`NodeDefinitions.promotion`); a lookup without it reads and builds only tab entries. A worker passes it when `PROMOTE_NODE_DEFINITIONS=true`, off by default and read when the worker starts. The realm server doesn't pass it yet, and the shadow's own lookups never do, so they always compare against the tab's. Whole-module reads go by the module ("Which entry answered for a whole module?").
 
 It decides per definition, by `definitionTrust` ("When is a definition trusted?"), so one module can have one export served from Node and another from the tab. It builds a missing Node entry from source, rendering nothing in a tab; the cached forms build nothing. After an edit it serves Node's definition of the new source at once (trusted, due a check) until the shadow checks it. When a shadow job records verdicts on a module, it sends `definition_trust_changed`, and every process whose lookup has the option moves its `definitionGeneration`, so caches built from definitions are dropped and the next lookup reads the new trust.
 
@@ -736,6 +736,35 @@ Each process writes a `definition-answer` line on `boxel:node-index` when its an
 ```
 
 A process that wrote no line for a definition hasn't looked it up since it started. To work out what a lookup would answer now without the logs, run the queries under "When is a definition trusted?" for the definition.
+
+### Which entry answered for a whole module?
+
+Some readers take a module's whole entry: `getCachedDefinitions` and `lookupCachedModuleEntry` in the realm server, and in a worker `getCachedDefinitionsBatch`, which forwards a broken module's error to the cards that reach it, and the read of the types a realm's host routes name. A lookup with the `node` option answers them with the Node entry when the module is **promoted**: it exports at least one definition, and every one it exports is trusted (ADR 075 §1.7). Otherwise it answers with the tab's. Pre-warm builds and reads tab entries whatever the option says.
+
+`getCachedDefinitionsBatch` builds nothing, so when a module has only one builder's entry it answers with that one. These reads write no `definition-answer` line. To see which entry a module would get, look for an export that isn't trusted with the queries under "When is a definition trusted?", and for exports only the tab's entry has:
+
+```sql
+SELECT name, checked_at FROM shadow_definitions
+ WHERE realm_url = '<realmURL>' AND module_url = '<module URL without its extension>'
+   AND verdict = 'mismatch' AND reasons ? 'missing-in-node';
+```
+
+### Which entry did a forwarded error come from?
+
+A card whose index visit failed also lists, in `error_doc.additionalErrors`, the errors of the broken modules it reaches. Each comes from the `modules` entry of that module, and its message says who built the entry:
+
+- **`encountered error building definitions of module "…"`** is a Node entry's. The module, or one its definitions need, is missing or doesn't parse.
+- **`encountered error loading module "…"`**, or any other message, is a tab entry's. It can also come from running the module, which Node never does.
+
+The pass looks up the modules in the card's error `deps`, then those in the `deps` of each error it finds, and those in the `deps` of each Node entry without an error. A tab entry without an error ends the search there, since a tab loads everything a module imports to build one. To list both entries of a module, use "One module's entries side by side" in `indexing-diagnostics`.
+
+**An error that is missing** from the list can belong to a module that only a template uses. A Node entry's `deps` leave those out, so nothing leads to them through a promoted module. The card's HTML render reports them instead, in `prerendered_html.error_doc`:
+
+```sql
+SELECT url, error_doc->>'message' AS message, error_doc->'deps' AS deps
+  FROM prerendered_html
+ WHERE url = '<card URL>.json' AND type = 'instance' AND error_doc IS NOT NULL;
+```
 
 ### What verdicts do a realm's definitions get?
 

@@ -27,7 +27,11 @@ import {
   emitNodeIndex,
   type DefinitionAnswerReason,
 } from './node-index-log.ts';
-import type { DefinitionTrust } from './node-definitions/definition-trust.ts';
+import {
+  isPromoted,
+  type DefinitionTrust,
+  type UntrustedReason,
+} from './node-definitions/definition-trust.ts';
 
 // Debug instrumentation for diagnosing pre-warm vs visit-phase cache-key
 // mismatches: every cache read logs its exact key + HIT/MISS, every write
@@ -341,6 +345,9 @@ export interface DefinitionCacheEntry {
   authUserId?: string;
   resolvedRealmURL: string;
   createdAt?: number;
+  // Which builder made the entry. Only a batch read of a lookup with the Node
+  // option says.
+  builder?: string;
 }
 
 export interface DefinitionCacheEntryQuery {
@@ -572,8 +579,9 @@ type ResolvedLookupContext = {
 // trusted (ADR 075). `NodeDefinitions.promotion` makes one.
 export interface NodeDefinitionPromotion {
   builder: DefinitionBuilder;
-  // Whether each definition of a module's Node entry is trusted, by export.
-  // `moduleURL` is the module's URL as the lookup spells it.
+  // Whether each definition a module exports is trusted, by export
+  // (`moduleTrust`). `entry` is the module's Node entry, and `moduleURL` the
+  // module's URL as the lookup spells it.
   trust(
     moduleURL: string,
     entry: DefinitionCacheEntry,
@@ -585,9 +593,31 @@ export interface NodeDefinitionPromotion {
 
 export interface CachingDefinitionLookupOptions {
   // Answers a single definition with the Node builder's where it is trusted,
-  // and with the lookup's own builder's otherwise. Whole-module reads keep
-  // the lookup's own builder's entries.
+  // and a whole module with the Node builder's entry where the module is
+  // promoted (`isPromoted`). Otherwise it answers with the lookup's own
+  // builder's.
   node?: NodeDefinitionPromotion;
+}
+
+// A module's Node entry with the trust of its definitions, or why there is
+// none to use.
+type NodeModule =
+  | {
+      entry: DefinitionCacheEntry;
+      trust: Map<string, DefinitionTrust>;
+      reason?: undefined;
+    }
+  | {
+      entry?: undefined;
+      reason: Exclude<DefinitionAnswerReason, UntrustedReason>;
+      error?: unknown;
+    };
+
+// One row of a batch read.
+interface ReadModule {
+  url: string;
+  alias: string | null;
+  entry: DefinitionCacheEntry;
 }
 
 // What the definition lookups of one piece of work read once and then share:
@@ -638,6 +668,10 @@ export interface PopulateDefinitionCacheEntryArgs {
   // Answers with an error entry past its lifetime instead of building the
   // module again, unless the build that left it didn't finish.
   acceptExpiredErrors?: boolean;
+  // Answers with the Node entry of a promoted module, in a lookup with the
+  // Node option. Without it a populate reads and builds only the lookup's own
+  // builder's entries, as pre-warm and the shadow need.
+  followPromotion?: boolean;
 }
 
 export interface DefinitionDropOptions {
@@ -1022,7 +1056,14 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (!context) {
       return undefined;
     }
-    return await this.readCachedEntry(canonicalModuleURL, context);
+    let promoted =
+      this.#node &&
+      (await this.promotedModuleEntry(canonicalModuleURL, context, () =>
+        this.readCachedEntry(canonicalModuleURL, context, this.#node),
+      ));
+    return (
+      promoted ?? (await this.readCachedEntry(canonicalModuleURL, context))
+    );
   }
 
   // A module's cache entry under the first of its candidate URLs that has
@@ -1061,75 +1102,123 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   ): Promise<ModuleDefinitionResult | undefined> {
     let answer: { entry: ModuleDefinitionResult; due: boolean } | undefined;
     let reason: DefinitionAnswerReason | undefined;
-    let error: unknown;
-    let failureKey = `${context.resolvedRealmURL}|${canonicalModuleURL}|${context.cacheScope}|${context.cacheUserId}`;
-    let failedUntil = this.#nodeFailedUntil.get(failureKey);
-    if (failedUntil !== undefined && failedUntil <= Date.now()) {
-      this.#nodeFailedUntil.delete(failureKey);
-      failedUntil = undefined;
-    }
-    if (failedUntil !== undefined) {
-      reason = 'node-failed';
-    } else if (
-      !context.isLocal ||
-      !(await this.#node!.serves(canonicalModuleURL))
-    ) {
-      // The Node builder reads only the modules of realms on this server
-      // whose owners are on its homeserver.
-      reason = 'unserved-realm';
+    let node = await this.nodeModule(
+      canonicalModuleURL,
+      context,
+      readNodeEntry,
+    );
+    if (!node.entry) {
+      reason = node.reason;
     } else {
-      try {
-        let moduleEntry = await withinNodeWait(readNodeEntry());
-        let found =
-          moduleEntry &&
-          !moduleEntry.error &&
-          this.definitionEntryFor(
-            moduleEntry.definitions,
-            codeRef,
-            canonicalModuleURL,
-          );
-        if (!moduleEntry || !found || found.type !== 'definition') {
-          reason = 'not-built';
+      let found = this.definitionEntryFor(
+        node.entry.definitions,
+        codeRef,
+        canonicalModuleURL,
+      );
+      if (found?.type !== 'definition') {
+        reason = 'not-built';
+      } else {
+        let trust = node.trust.get(codeRef.name) ?? {
+          trusted: false,
+          reason: 'never-checked',
+        };
+        if (trust.trusted) {
+          answer = { entry: found, due: trust.due };
         } else {
-          let trust = (
-            await this.trustOf(canonicalModuleURL, context, moduleEntry)
-          ).get(codeRef.name) ?? { trusted: false, reason: 'never-checked' };
-          if (trust.trusted) {
-            answer = { entry: found, due: trust.due };
-          } else {
-            reason = trust.reason;
-          }
-        }
-      } catch (e) {
-        error = e;
-        reason = 'node-failed';
-        if (!(e instanceof NodeWaitExceeded)) {
-          remember(
-            this.#nodeFailedUntil,
-            failureKey,
-            Date.now() + NODE_FAILURE_TTL_MS,
-          );
+          reason = trust.reason;
         }
       }
     }
     if (
       this.logAnswer(codeRef, canonicalModuleURL, context, answer, reason) &&
-      error !== undefined
+      !node.entry &&
+      node.error !== undefined
     ) {
       // Once per change, as the line is, rather than on every lookup while
       // the Node build keeps failing.
       log.warn(
-        `could not read the Node definition of ${codeRef.name} in ${canonicalModuleURL}; answering with the ${this.#builder.name}'s: ${describeErrorChain(error)}`,
+        `could not read the Node definition of ${codeRef.name} in ${canonicalModuleURL}; answering with the ${this.#builder.name}'s: ${describeErrorChain(node.error)}`,
       );
     }
     return answer?.entry;
+  }
+
+  // The Node builder's entry for a whole module, when the module is promoted
+  // (`isPromoted`). Otherwise undefined, as `nodeDefinitionEntry` answers.
+  private async promotedModuleEntry(
+    canonicalModuleURL: string,
+    context: ResolvedLookupContext,
+    readNodeEntry: () => Promise<DefinitionCacheEntry | undefined>,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    let node = await this.nodeModule(
+      canonicalModuleURL,
+      context,
+      readNodeEntry,
+    );
+    if (node.entry) {
+      return isPromoted(node.trust) ? node.entry : undefined;
+    }
+    if (node.error !== undefined) {
+      log.warn(
+        `could not read the Node entry of ${canonicalModuleURL}; answering with the ${this.#builder.name}'s: ${describeErrorChain(node.error)}`,
+      );
+    }
+    return undefined;
+  }
+
+  // A module's Node entry, read or built by `readNodeEntry`, with the trust of
+  // its definitions, or why there is none to use. `error` is there only for
+  // the read that failed, not for those that then don't try again for a while.
+  private async nodeModule(
+    canonicalModuleURL: string,
+    context: ResolvedLookupContext,
+    readNodeEntry: () => Promise<DefinitionCacheEntry | undefined>,
+  ): Promise<NodeModule> {
+    let failureKey = `${context.resolvedRealmURL}|${canonicalModuleURL}|${context.cacheScope}|${context.cacheUserId}`;
+    let failedUntil = this.#nodeFailedUntil.get(failureKey);
+    if (failedUntil !== undefined) {
+      if (failedUntil > Date.now()) {
+        return { reason: 'node-failed' };
+      }
+      this.#nodeFailedUntil.delete(failureKey);
+    }
+    if (!context.isLocal || !(await this.#node!.serves(canonicalModuleURL))) {
+      // The Node builder reads only the modules of realms on this server
+      // whose owners are on its homeserver.
+      return { reason: 'unserved-realm' };
+    }
+    try {
+      let entry = await withinNodeWait(readNodeEntry());
+      return entry && !entry.error
+        ? {
+            entry,
+            trust: await this.trustOf(canonicalModuleURL, context, entry),
+          }
+        : { reason: 'not-built' };
+    } catch (error) {
+      if (!(error instanceof NodeWaitExceeded)) {
+        remember(
+          this.#nodeFailedUntil,
+          failureKey,
+          Date.now() + NODE_FAILURE_TTL_MS,
+        );
+      }
+      return { reason: 'node-failed', error };
+    }
   }
 
   // The trust of the definitions of a module's Node entry, read once for each
   // entry and `#trustGeneration`, and again after TRUST_TTL_MS.
   private async trustOf(
     canonicalModuleURL: string,
-    { resolvedRealmURL, cacheScope, cacheUserId }: ResolvedLookupContext,
+    {
+      resolvedRealmURL,
+      cacheScope,
+      cacheUserId,
+    }: Pick<
+      ResolvedLookupContext,
+      'resolvedRealmURL' | 'cacheScope' | 'cacheUserId'
+    >,
     entry: DefinitionCacheEntry,
   ): Promise<Map<string, DefinitionTrust>> {
     let key = `${resolvedRealmURL}|${canonicalModuleURL}|${cacheScope}|${cacheUserId}`;
@@ -1240,7 +1329,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheScope,
       resolvedRealmURL,
     } = context;
-    return await this.loadDefinitionCacheEntry({
+    let args: LoadDefinitionCacheEntryArgs = {
       moduleURL: canonicalModuleURL,
       realmURL,
       resolvedRealmURL,
@@ -1248,16 +1337,59 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheUserId,
       prerenderUserId,
       priority: opts?.priority,
-    });
+    };
+    return (
+      (await this.loadPromotedModuleEntry(context, args)) ??
+      (await this.loadDefinitionCacheEntry(args))
+    );
+  }
+
+  // The Node entry of a promoted module, built from source when the cache
+  // lacks it, which renders nothing in a tab.
+  private async loadPromotedModuleEntry(
+    context: ResolvedLookupContext,
+    args: LoadDefinitionCacheEntryArgs,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    let node = this.#node;
+    return (
+      node &&
+      (await this.promotedModuleEntry(
+        args.moduleURL,
+        context,
+        async () =>
+          (
+            await this.loadRetryingInvalidated(undefined, {
+              ...args,
+              builder: node.builder,
+            })
+          ).moduleEntry,
+      ))
+    );
   }
 
   async populateDefinitionCacheEntry(
     args: PopulateDefinitionCacheEntryArgs,
   ): Promise<DefinitionCacheEntry | undefined> {
-    let { persistErrors, ...context } = args;
+    let { persistErrors, followPromotion, ...context } = args;
+    let moduleURL = canonicalURL(
+      args.moduleURL,
+      undefined,
+      this.#virtualNetwork,
+    );
+    if (followPromotion) {
+      // The caller has placed the module. `serves` says whether the Node
+      // builder reads it.
+      let promoted = await this.loadPromotedModuleEntry(
+        { ...context, isLocal: true },
+        { ...context, moduleURL },
+      );
+      if (promoted) {
+        return promoted;
+      }
+    }
     return await this.loadDefinitionCacheEntry({
       ...context,
-      moduleURL: canonicalURL(args.moduleURL, undefined, this.#virtualNetwork),
+      moduleURL,
       // Pre-warm is speculative and best-effort: the module pre-warm sweeps
       // every realm `.gts`/`.gjs` to prime sibling card modules, so it
       // also touches modules that aren't cards and fail to prerender
@@ -2572,6 +2704,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     };
   }
 
+  // The cached entries of several modules, each under its URL and its alias.
+  // With the Node option, a promoted module answers with its Node entry and
+  // any other with its tab entry. One that has only the other builder's entry
+  // answers with that, so that its error and its deps aren't lost. A Node
+  // entry that answers for a module that isn't promoted comes without its
+  // definitions, which a reader may not use (ADR 075 §1.7).
   async getCachedDefinitionsBatch(
     query: DefinitionCacheEntryQuery,
   ): Promise<DefinitionCacheEntries> {
@@ -2592,7 +2730,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     let moduleList = addExplicitParens(separatedByCommas(params)) as Expression;
     let rows = (await this.query(
       [
-        'SELECT url, definitions, deps, error_doc, cache_scope, auth_user_id, resolved_realm_url, file_alias',
+        `SELECT url, definitions, deps, error_doc, cache_scope, auth_user_id, resolved_realm_url, file_alias${this.#node ? ', created_at, builder' : ''}`,
         'FROM',
         MODULES_TABLE,
         'WHERE',
@@ -2600,7 +2738,14 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(query.resolvedRealmURL)],
           ['cache_scope =', param(query.cacheScope)],
           ['auth_user_id =', param(query.authUserId)],
-          ...this.ownEntries(),
+          ...(this.#node
+            ? [
+                any([
+                  every(this.ownEntries()),
+                  every(this.ownEntries(this.#node.builder)),
+                ]) as Expression,
+              ]
+            : this.ownEntries()),
           any([
             ['url IN', ...moduleList],
             ['file_alias IN', ...moduleList],
@@ -2617,40 +2762,92 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cache_scope: CacheScope;
       auth_user_id: string | null;
       resolved_realm_url: string | null;
+      created_at?: string | null;
+      builder?: string;
     }[];
 
-    let entries: DefinitionCacheEntries = {};
-    let assignEntry = (key: string, row: (typeof rows)[number]) => {
-      let definitions =
-        parseJsonValue<Record<string, ModuleDefinitionResult | ErrorEntry>>(
-          row.definitions,
-        ) ?? {};
+    let read = rows.map((row): ReadModule => {
       let deps = parseJsonValue<string[]>(row.deps) ?? [];
-      if (!Array.isArray(deps)) {
-        deps = [];
-      }
-      let error = parseJsonValue<ErrorEntry>(row.error_doc) ?? undefined;
-      let existing = entries[key];
-      if (existing && row.cache_scope !== 'realm-auth') {
-        return;
-      }
-      entries[key] = {
-        definitions,
-        deps,
-        error,
+      let entry: DefinitionCacheEntry = {
+        definitions:
+          parseJsonValue<Record<string, ModuleDefinitionResult | ErrorEntry>>(
+            row.definitions,
+          ) ?? {},
+        deps: Array.isArray(deps) ? deps : [],
+        error: parseJsonValue<ErrorEntry>(row.error_doc) ?? undefined,
         cacheScope: row.cache_scope,
         authUserId: row.auth_user_id || undefined,
         resolvedRealmURL: row.resolved_realm_url || '',
+        ...(row.created_at ? { createdAt: parseInt(row.created_at) } : {}),
+        ...(row.builder ? { builder: row.builder } : {}),
       };
-    };
-    for (let row of rows) {
-      assignEntry(row.url, row);
-      if (row.file_alias) {
-        assignEntry(row.file_alias, row);
+      return { url: row.url, alias: row.file_alias, entry };
+    });
+    let entries: DefinitionCacheEntries = {};
+    for (let { url, alias, entry } of this.#node
+      ? await this.oneBuilderPerModule(read, query)
+      : read) {
+      for (let key of alias ? [url, alias] : [url]) {
+        if (!entries[key] || entry.cacheScope === 'realm-auth') {
+          entries[key] = entry;
+        }
       }
     }
-
     return entries;
+  }
+
+  // Leaves each module in a batch read the entries of one builder (see
+  // `getCachedDefinitionsBatch`).
+  private async oneBuilderPerModule(
+    read: ReadModule[],
+    { resolvedRealmURL, cacheScope, authUserId }: DefinitionCacheEntryQuery,
+  ): Promise<ReadModule[]> {
+    let byModule = new Map<string, { own: ReadModule[]; node: ReadModule[] }>();
+    for (let row of read) {
+      let module = row.alias ?? row.url;
+      let found = byModule.get(module);
+      if (!found) {
+        found = { own: [], node: [] };
+        byModule.set(module, found);
+      }
+      found[
+        row.entry.builder === this.#node!.builder.name ? 'node' : 'own'
+      ].push(row);
+    }
+    let chosen = await Promise.all(
+      [...byModule].map(async ([module, { own, node }]) => {
+        let [first] = node;
+        // An error, or a module with no definitions, has nothing to trust.
+        if (
+          !first ||
+          first.entry.error ||
+          Object.keys(first.entry.definitions).length === 0
+        ) {
+          return own.length > 0 ? own : node;
+        }
+        let promoted = false;
+        try {
+          promoted = isPromoted(
+            await this.trustOf(
+              module,
+              { resolvedRealmURL, cacheScope, cacheUserId: authUserId },
+              first.entry,
+            ),
+          );
+        } catch (error) {
+          log.warn(
+            `could not read whether the Node entry of ${module} is trusted: ${describeErrorChain(error)}`,
+          );
+        }
+        if (promoted) {
+          return [first];
+        }
+        return own.length > 0
+          ? own
+          : [{ ...first, entry: { ...first.entry, definitions: {} } }];
+      }),
+    );
+    return chosen.flat();
   }
 
   private async writeToDatabaseCache({
