@@ -36,6 +36,7 @@ import {
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { createPolicyWriteAuditor } from '../lib/policy-share-audit.ts';
+import { NodeAdapter } from '../node-realm.ts';
 import {
   APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE,
   KEY_NOTICES_UPDATED_EVENT_TYPE,
@@ -131,7 +132,13 @@ const FORECAST = `${TEAM}weather#Weather.forecast`;
 const ALERTS = `${TEAM}weather#Weather.alerts`;
 const ANONYMOUS = 'actor() == "anonymous"';
 
-function policy(anonymousOperations: string[] = []) {
+function policy(
+  anonymousOperations: string[] = [],
+  {
+    target = WEATHER,
+    operations = ['forecast', 'alerts'],
+  }: { target?: { module: string; name: string }; operations?: string[] } = {},
+) {
   return JSON.stringify(
     {
       data: {
@@ -139,10 +146,9 @@ function policy(anonymousOperations: string[] = []) {
         attributes: {
           rules: [
             {
-              targetType: { module: rri(WEATHER.module), name: WEATHER.name },
+              targetType: { module: rri(target.module), name: target.name },
               grants: [
-                { operation: 'forecast' },
-                { operation: 'alerts' },
+                ...operations.map((operation) => ({ operation })),
                 ...anonymousOperations.map((operation) => ({
                   operation,
                   where: ANONYMOUS,
@@ -1612,6 +1618,148 @@ module(basename(import.meta.filename), function (hooks) {
       await openToVisitors(),
       ['forecast'],
       'and once confirmed it opens',
+    );
+  });
+
+  test('a confirmed save is put in force even when its opening was accepted before for fewer shares', async function (assert) {
+    let { shareId } = await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Forecast key',
+      anonymous: true,
+    });
+    // Saved while the share is suspended, so nothing it opens reaches a
+    // share and the realm accepts the opening as reaching none.
+    await dbAdapter.execute(
+      `UPDATE key_shares SET state = 'suspended', suspension_reason = 'suspended-by-writer', suspended_by = '${OWNER}', suspended_at = NOW() WHERE id = '${shareId}'`,
+    );
+    let opened = policy(['forecast']);
+    let saved = await writeSource(org, ORG_ADMIN, 'policies/team.json', opened);
+    assert.strictEqual(saved.status, 204, saved.text);
+    assert.deepEqual(await openToVisitors(), ['forecast']);
+
+    // Resumed, the share is one the opening was never confirmed for.
+    await dbAdapter.execute(
+      `UPDATE key_shares SET state = 'active', suspension_reason = NULL, suspended_by = NULL, suspended_at = NULL WHERE id = '${shareId}'`,
+    );
+    team.__testOnlyClearCaches();
+    assert.deepEqual(await openToVisitors(), [], 'it is held');
+
+    // Saving the policy again asks about the share, and confirming it puts
+    // the opening in force for it.
+    let refused = await writeSource(
+      org,
+      ORG_ADMIN,
+      'policies/team.json',
+      opened,
+    );
+    let confirmation = auditOf(refused)?.confirmation;
+    assert.ok(confirmation, refused.text);
+    saved = await writeSource(
+      org,
+      ORG_ADMIN,
+      'policies/team.json',
+      opened,
+      confirmation,
+    );
+    assert.strictEqual(saved.status, 204, saved.text);
+    assert.deepEqual(
+      await openToVisitors(),
+      ['forecast'],
+      'the confirmed save is not held',
+    );
+  });
+
+  test('a confirmed save that fails accepts nothing', async function (assert) {
+    await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Forecast key',
+      anonymous: true,
+    });
+    let opened = policy(['forecast']);
+    let refused = await writeSource(
+      org,
+      ORG_ADMIN,
+      'policies/team.json',
+      opened,
+    );
+    let confirmation = auditOf(refused)!.confirmation;
+    let write = sinon
+      .stub(NodeAdapter.prototype, 'write')
+      .rejects(new Error('the disk is full'));
+    let failed = await writeSource(
+      org,
+      ORG_ADMIN,
+      'policies/team.json',
+      opened,
+      confirmation,
+    );
+    write.restore();
+    assert.strictEqual(failed.status, 500, failed.text);
+    assert.deepEqual(
+      await dbAdapter.execute(`SELECT opening FROM policy_shared_key_openings`),
+      [],
+      'nothing is accepted',
+    );
+
+    // A module write then opens the same call, which nobody confirmed.
+    await governByComputedPolicy(assert);
+    await writeSource(
+      org,
+      ORG_ADMIN,
+      'computed-policy.gts',
+      computedPolicyModule(['forecast']),
+    );
+    assert.deepEqual(await openToVisitors(), [], 'it is held');
+  });
+
+  test('moving a confirmed rule to a subtype keeps what visitors were allowed', async function (assert) {
+    let written = await writeSource(
+      team,
+      OWNER,
+      'storm.gts',
+      stormModule({ weather: true }),
+    );
+    assert.strictEqual(written.status, 204, written.text);
+    await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Storm key',
+      anonymous: true,
+      type: STORM,
+    });
+    let opened = policy(['forecast']);
+    let refused = await writeSource(
+      org,
+      ORG_ADMIN,
+      'policies/team.json',
+      opened,
+    );
+    let saved = await writeSource(
+      org,
+      ORG_ADMIN,
+      'policies/team.json',
+      opened,
+      auditOf(refused)!.confirmation,
+    );
+    assert.strictEqual(saved.status, 204, saved.text);
+    await openToVisitors();
+    assert.deepEqual(await team.sharedKeyOperationsOpenToAnonymous(STORM), [
+      'forecast',
+    ]);
+
+    // The same grant on the subtype opens nothing new, so the save asks
+    // nothing, and the call stays open.
+    saved = await writeSource(
+      org,
+      ORG_ADMIN,
+      'policies/team.json',
+      policy(['forecast'], { target: STORM, operations: ['forecast'] }),
+    );
+    assert.strictEqual(saved.status, 204, saved.text);
+    await openToVisitors();
+    assert.deepEqual(
+      await team.sharedKeyOperationsOpenToAnonymous(STORM),
+      ['forecast'],
+      'visitors may still call it',
     );
   });
 

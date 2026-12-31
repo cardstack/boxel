@@ -10,7 +10,8 @@
 // `<type key>#<operation>`. `accepted_by` is the person who confirmed it, null
 // when the realm accepted it on its own because it reached no share bound in
 // the realm. `seen_at` is when a screen of the realm's policy first found it in
-// force, null for an opening a write accepted before it landed. `bindings` lists
+// force, null for an opening a write accepted as it landed, until the policy it
+// wrote comes into force. `bindings` lists
 // the bound operations (`<module>#<export>.<operation>`) the opening reached
 // when it was accepted: once it reaches one outside that list, it is held
 // again until a direct writer confirms it.

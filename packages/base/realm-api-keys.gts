@@ -940,8 +940,8 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                 data-test-realm-api-keys-held
               >
                 <:default>
-                  The workspace’s policy changed in a way that would let people
-                  who aren’t signed in make calls with
+                  The workspace’s policy lets people who aren’t signed in make
+                  calls with
                   {{heldKeysText this.heldKeys}}. No one has confirmed that, so
                   those calls are refused until you allow them.
                 </:default>
@@ -956,15 +956,17 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                   </Button>
                 </:action>
               </Alert>
-              {{#if this.reviewError}}
-                <p
-                  class='note error'
-                  role='alert'
-                  data-test-realm-api-keys-held-error
-                >
-                  {{this.reviewError}}
-                </p>
-              {{/if}}
+            {{/if}}
+            {{! Outside the notice, which a reload that finds nothing held
+                takes away with it. }}
+            {{#if this.reviewError}}
+              <p
+                class='note error'
+                role='alert'
+                data-test-realm-api-keys-held-error
+              >
+                {{this.reviewError}}
+              </p>
             {{/if}}
             {{#if this.loadError}}
               <p class='note error' role='alert' data-test-realm-api-keys-error>

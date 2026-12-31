@@ -1,5 +1,12 @@
 import type Koa from 'koa';
-import { logger, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  isDefinitionNotReadyError,
+  isTransientDefinitionLookupError,
+  logger,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
+import { isOperationFailure } from '@cardstack/runtime-common/card-operations';
+import { DEFINITION_RETRY_AFTER_SECONDS } from '@cardstack/runtime-common/definition-not-ready';
 import {
   sendResponseForError,
   setContextResponse,
@@ -249,9 +256,9 @@ function attributesOf(
   return attributes;
 }
 
-// Runs a handler, answering a `UserKeyError` with its status and message and
-// anything else with a bare 500. Only an error's message is logged, never the
-// request.
+// Runs a handler, answering a `UserKeyError` with its status and message, a
+// type definition the realm can't read yet as a 503 to retry, and anything
+// else with a bare 500. Only an error's message is logged, never the request.
 export function keysHandler(fn: (ctxt: Koa.Context) => Promise<void>): Handler {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     try {
@@ -263,6 +270,20 @@ export function keysHandler(fn: (ctxt: Koa.Context) => Promise<void>): Handler {
           e.status,
           statusText(e.status),
           e.message,
+        );
+        return;
+      }
+      if (
+        isDefinitionNotReadyError(e) ||
+        isTransientDefinitionLookupError(e) ||
+        (isOperationFailure(e) && e.error.status === 503)
+      ) {
+        ctxt.set('Retry-After', String(DEFINITION_RETRY_AFTER_SECONDS));
+        await sendResponseForError(
+          ctxt,
+          503,
+          'Service Unavailable',
+          'a type the realm needs is still being built; try again shortly',
         );
         return;
       }

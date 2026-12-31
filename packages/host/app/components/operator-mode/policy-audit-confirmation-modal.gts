@@ -82,8 +82,9 @@ const EntryItem: TOC<{ Args: { entry: PolicyShareAuditEntry } }> = <template>
 // who aren't signed in: which keys visitors will start using, and which will
 // refuse them until their owners allow it on the key. Saving tells each
 // key's owner. A workspace's direct writer is asked the same about what the
-// workspace's policy holds back, which no save asked about: its rules are
-// computed by code, and came to open shared keys when that code changed.
+// workspace's policy holds back because no save confirmed it: a change to
+// code the policy is computed by, a share bound or resumed under it, or a
+// policy that already opened it when holding began.
 export default class PolicyAuditConfirmationModal extends Component {
   @service
   declare private policyAuditConfirmation: PolicyAuditConfirmationService;
@@ -139,10 +140,10 @@ export default class PolicyAuditConfirmationModal extends Component {
             <h2>Let people who aren't signed in use shared keys?</h2>
             {{#if this.held}}
               <p data-test-policy-audit-held>
-                The workspace's policy now lets people who aren't signed in make
-                calls that send a key shared into the workspace. Its rules are
-                computed by code, so no save asked about it. Until you allow it,
-                the workspace refuses them.
+                The workspace's policy lets people who aren't signed in make
+                calls that send a key shared into the workspace. No one has
+                confirmed that, so until you allow it, the workspace refuses
+                them.
               </p>
             {{else}}
               <p>

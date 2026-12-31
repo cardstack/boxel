@@ -100,8 +100,18 @@ export function createPolicyWriteAuditor({
     notify: (audit, savedBy) =>
       notifyShareOwners(dbAdapter, sendEvent, audit, savedBy),
     sharedKeyOpenings: (realmURL) => sharedKeyOpeningsOf(dbAdapter, realmURL),
-    acceptSharedKeyOpenings: (realmURL, accepted) =>
-      acceptSharedKeyOpenings(dbAdapter, realmURL, accepted),
+    acceptSharedKeyOpenings: async (realmURL, accepted) => {
+      await acceptSharedKeyOpenings(dbAdapter, realmURL, accepted);
+      // What a write accepted as it landed is screened for at once, since a
+      // save that leaves the policy as it was moves no index the realm's
+      // screen waits on.
+      if (accepted.pending) {
+        let served = await realmFor(new URL(realmURL));
+        if (served?.url === realmURL) {
+          (await served.mount())?.sharedKeyOpeningsAccepted();
+        }
+      }
+    },
     forgetSharedKeyOpenings: (realmURL, inForce) =>
       forgetSharedKeyOpenings(dbAdapter, realmURL, inForce),
   };
@@ -292,7 +302,10 @@ async function auditPolicyWrite(
     );
   }
   let audited = await auditOf(dbAdapter, entries, request.actor);
-  return audited ? { ...audited, openings } : undefined;
+  if (!audited && openings.every(({ openings }) => openings.length === 0)) {
+    return undefined;
+  }
+  return { ...audited, openings };
 }
 
 // The audit of a list of entries, in full and as `actor` may see it, or
@@ -438,8 +451,8 @@ async function sharedKeyOpeningsOf(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<SharedKeyOpeningsState> {
-  // A pending opening past its time came from a write that didn't land, and
-  // is not read as accepted.
+  // A pending opening past its time came from a write whose policy never came
+  // into force, and is not read as accepted.
   let accepted = (await query(dbAdapter, [
     `SELECT opening, bindings FROM policy_shared_key_openings WHERE realm_url = `,
     param(realmURL),
@@ -499,22 +512,24 @@ async function acceptSharedKeyOpenings(
         pending ? `::jsonb, NULL)` : `::jsonb, NOW())`,
       ]),
     ),
-    // An opening a write accepts before landing leaves one already accepted
-    // as it is, so a write that fails reaches nothing more. One accepted
-    // otherwise reaches the bindings of both, and is in force.
-    pending
-      ? ` ON CONFLICT (realm_url, opening) DO NOTHING`
-      : ` ON CONFLICT (realm_url, opening) DO UPDATE SET
-            bindings = (SELECT COALESCE(jsonb_agg(DISTINCT b), '[]'::jsonb)
-                          FROM jsonb_array_elements_text(o.bindings || EXCLUDED.bindings) b),
-            accepted_by = COALESCE(EXCLUDED.accepted_by, o.accepted_by),
-            seen_at = COALESCE(o.seen_at, EXCLUDED.seen_at)`,
+    // An opening accepted again reaches the bindings of both, unless the
+    // earlier acceptance is a write's that no screen saw in force in time,
+    // which is read as accepting nothing.
+    ` ON CONFLICT (realm_url, opening) DO UPDATE SET
+        bindings = (SELECT COALESCE(jsonb_agg(DISTINCT b), '[]'::jsonb)
+                      FROM jsonb_array_elements_text(
+                        CASE WHEN o.seen_at IS NULL AND o.accepted_at < NOW() - ${PENDING_OPENING_TTL}
+                          THEN '[]'::jsonb ELSE o.bindings END
+                        || EXCLUDED.bindings) b),
+        accepted_by = COALESCE(EXCLUDED.accepted_by, o.accepted_by),
+        accepted_at = EXCLUDED.accepted_at,
+        seen_at = COALESCE(o.seen_at, EXCLUDED.seen_at)`,
   ] as Expression);
 }
 
-// How long an opening a write accepted before landing is kept without a
-// screen seeing it in force: long enough for the write and its index pass to
-// land, after which a write that failed leaves nothing accepted.
+// How long an opening a write accepted as it landed is kept without a screen
+// seeing it in force: long enough for the write's index pass to land, after
+// which a policy that never came into force leaves nothing accepted.
 const PENDING_OPENING_TTL = `interval '10 minutes'`;
 
 async function forgetSharedKeyOpenings(
@@ -532,9 +547,9 @@ async function forgetSharedKeyOpenings(
       : [`FALSE`]
   ) as Expression;
   if (inForce.length > 0) {
-    // Only a pending opening still in its time is taken as the write that
-    // accepted it having landed; an older one is dropped below, even when a
-    // later change put the same opening in force.
+    // Only a pending opening still in its time is taken as the policy of the
+    // write that accepted it coming into force; an older one is dropped
+    // below, even when a later change put the same opening in force.
     await query(dbAdapter, [
       `UPDATE policy_shared_key_openings SET seen_at = NOW() WHERE realm_url = `,
       param(realmURL),

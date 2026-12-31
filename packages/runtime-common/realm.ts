@@ -1101,6 +1101,7 @@ import {
   sharedKeyOpeningName,
   type PolicyAuditOptions,
   type PolicyShareAudit,
+  type PolicyWriteAudit,
   type PolicyWriteAuditor,
 } from './policy-share-audit.ts';
 import type { JsonValue } from './json-validation.ts';
@@ -8630,12 +8631,13 @@ export class Realm {
 
   // The audit of a write that may change a policy in force, refusing it when
   // the policy it puts in force opens shares to people who aren't signed in
-  // and the write doesn't carry the confirmation of that list. Undefined where
-  // the write isn't audited or opens nothing.
+  // and the write doesn't carry the confirmation of that list. Answers what
+  // the write records once it lands (`#landPolicyWrite`), undefined where it
+  // isn't audited or puts no shared-key opening in force.
   async #auditPolicyWrite(
     files: Map<LocalPath, WriteContent>,
     options: WriteOptions | undefined,
-  ): Promise<PolicyShareAudit | undefined> {
+  ): Promise<PolicyWriteAudit | undefined> {
     let auditor = this.#policyWriteAuditor;
     let requested = options?.policyAudit;
     if (!auditor || !requested || files.size === 0) {
@@ -8649,28 +8651,53 @@ export class Realm {
       writesPolicyCard: async (path) =>
         this.#writesPolicyCard(path, await this.#auditedContentOf(files, path)),
     });
-    if (!audited || audited.audit.entries.length === 0) {
-      return undefined;
-    }
-    if (requested.confirmation !== audited.audit.confirmation) {
+    if (
+      audited?.audit &&
+      audited.shown &&
+      requested.confirmation !== audited.audit.confirmation
+    ) {
       throw policyShareAuditRefusal(audited.shown);
     }
-    // Accepted before the write lands, so the policy it puts in force is
-    // never screened before its openings are accepted. They are pending
-    // until a screen sees them in force, and forgotten after a while if the
-    // write fails and none does.
-    for (let { realm, policy, openings, bindings } of audited.openings) {
-      if (openings.length > 0) {
-        await auditor.acceptSharedKeyOpenings(realm, {
-          policy,
-          openings,
-          bindings,
-          acceptedBy: requested.actor,
-          pending: true,
-        });
-      }
+    return audited;
+  }
+
+  // What an audited write records once its bytes are durable, and not before,
+  // so a write that fails accepts nothing. Every opening the policy it puts in
+  // force holds is accepted as reaching the bindings it reaches: those it
+  // opens anew the saver confirmed, and the others were open to visitors
+  // already, as when a rule moves to a subtype. Then the owners of the shares
+  // it listed are told. Neither failing costs the write anything: an opening
+  // left unrecorded is only held until a direct writer allows it.
+  async #landPolicyWrite(
+    audited: PolicyWriteAudit,
+    savedBy: string | null,
+  ): Promise<void> {
+    let auditor = this.#policyWriteAuditor;
+    if (!auditor) {
+      return;
     }
-    return audited.audit;
+    try {
+      for (let { realm, policy, openings, bindings } of audited.openings) {
+        if (openings.length > 0) {
+          // Not seen in force until a screen finds them there, since the
+          // index still holds the policy this write replaces.
+          await auditor.acceptSharedKeyOpenings(realm, {
+            policy,
+            openings,
+            bindings,
+            acceptedBy: savedBy,
+            pending: true,
+          });
+        }
+      }
+    } catch (err: unknown) {
+      this.#log.warn(
+        `could not record the shared-key openings a policy write confirmed, so they are held until a direct writer allows them: ${stringifyErrorForLog(err)}`,
+      );
+    }
+    if (audited.audit) {
+      await this.#notifyPolicyShareAudit(audited.audit, savedBy);
+    }
   }
 
   async #auditedContentOf(
@@ -8898,7 +8925,7 @@ export class Realm {
     }
     // Audited once the drain has settled what the realm resolves against and
     // before any byte is written, so a refusal leaves the realm as it was.
-    let policyShareAudit = await this.#auditPolicyWrite(files, options);
+    let policyWrite = await this.#auditPolicyWrite(files, options);
     let urls: URL[] = [];
     // Collect write results for all files we wrote
     let results: {
@@ -9518,9 +9545,9 @@ export class Realm {
     // its card, whichever pass runs first and whether or not the queue merged
     // the two.
     options?.onDurable?.();
-    if (policyShareAudit) {
-      await this.#notifyPolicyShareAudit(
-        policyShareAudit,
+    if (policyWrite) {
+      await this.#landPolicyWrite(
+        policyWrite,
         options?.policyAudit?.actor ?? null,
       );
     }
@@ -28633,15 +28660,6 @@ export class Realm {
     };
   }
 
-  // The policy as the realm puts it in force: a shared-key opening that
-  // reaches a share bound in the realm it wasn't accepted as reaching is held
-  // back from visitors (`policy-share-audit.ts` has the reasons). One that
-  // reaches no bound share is accepted on the way, and an accepted one the
-  // policy no longer holds is forgotten. Where the openings, what the realm
-  // accepted, or what they reach can't be read, every opening is held, so a
-  // policy is never put in force unscreened. A published realm has no shares
-  // of its own: it reads what the realm it was published from accepted and
-  // binds, and records nothing.
   // Runs `record` after any record a screen began earlier has settled, and
   // only when `current` says the screen's refresh still stands.
   #screenRecords: Promise<void> = Promise.resolve();
@@ -28658,6 +28676,15 @@ export class Realm {
     await run;
   }
 
+  // The policy as the realm puts it in force: a shared-key opening that
+  // reaches a share bound in the realm it wasn't accepted as reaching is held
+  // back from visitors (`policy-share-audit.ts` has the reasons). One that
+  // reaches no bound share is accepted on the way, and an accepted one the
+  // policy no longer holds is forgotten. Where the openings, what the realm
+  // accepted, or what they reach can't be read, every opening is held, so a
+  // policy is never put in force unscreened. A published realm has no shares
+  // of its own: it reads what the realm it was published from accepted and
+  // binds, and records nothing.
   async #screenSharedKeyOpenings(
     compiled: CompiledRealmPolicy,
     current: () => boolean,
@@ -28675,7 +28702,13 @@ export class Realm {
       // A screen records under the realm's screen lock, and only while its
       // refresh stands, so a superseded one finishing late can't forget what
       // a newer one accepted.
-      if (records) {
+      // A policy that left out a rule because a type it names can't be read
+      // forgets nothing: the type is often only broken for now, and the rule
+      // it drops would forget what was allowed of it.
+      if (
+        records &&
+        !compiled.issues.some(({ code }) => code === 'unresolved-type')
+      ) {
         await this.#screenRecord(current, () =>
           auditor.forgetSharedKeyOpenings(recordRealm, names),
         );

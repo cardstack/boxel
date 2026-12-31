@@ -113,12 +113,14 @@ export interface PolicyWriteAuditRequest {
   writesPolicyCard(path: LocalPath): Promise<boolean>;
 }
 
-// An audit with entries: the list in full, for the notices, and as the saver
-// is shown it, with every shared-key opening the policy it puts in force
-// holds in each realm it governs, which confirming it accepts.
+// The audit of a write that puts shared-key openings in force: every opening
+// the policy it puts in force holds in each realm it governs, which the write
+// accepts once it lands, and, where it opens shares to visitors that weren't
+// open to them, the list of them in full, for the notices, and as the saver is
+// shown it.
 export interface PolicyWriteAudit {
-  audit: PolicyShareAudit;
-  shown: PolicyShareAudit;
+  audit?: PolicyShareAudit;
+  shown?: PolicyShareAudit;
   openings: SharedKeyOpenings[];
 }
 
@@ -161,7 +163,8 @@ export interface SharedKeyOpeningsState {
 // Supplied by the server a realm runs in, which knows the realms it serves and
 // the shares in them. A realm without one audits nothing.
 export interface PolicyWriteAuditor {
-  // The audit of a write, or undefined where it opens no share to visitors.
+  // The audit of a write, or undefined where it puts no shared-key opening
+  // in force.
   // Rejects when a realm the write would change the policy of can't be
   // audited, so the write is refused rather than let through unaudited.
   audit(
@@ -175,7 +178,7 @@ export interface PolicyWriteAuditor {
   // Records openings as accepted in a realm, each as reaching the bindings
   // `bindings` names for it (none where it names none). `acceptedBy` is the
   // person who confirmed them, null where the realm accepts them on its own.
-  // `pending` marks openings a write accepts before it lands, which no screen
+  // `pending` marks openings a write accepted as it landed, which no screen
   // has seen in force yet. An opening accepted again reaches the bindings of
   // both.
   acceptSharedKeyOpenings(
@@ -189,8 +192,8 @@ export interface PolicyWriteAuditor {
     },
   ): Promise<void>;
   // Forgets the accepted openings of a realm its policy no longer holds,
-  // `inForce` being the ones it holds. An opening a write accepted before
-  // landing is kept until a screen sees it in force, or for a while if none
+  // `inForce` being the ones it holds. An opening a write accepted as it
+  // landed is kept until a screen sees it in force, or for a while if none
   // does, so a screen of the policy the write replaces doesn't forget it.
   forgetSharedKeyOpenings(realmURL: string, inForce: string[]): Promise<void>;
 }

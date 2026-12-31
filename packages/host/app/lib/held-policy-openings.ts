@@ -75,6 +75,13 @@ export async function confirmHeldPolicyOpenings(
       },
     }),
   });
+  if (response.status === 409) {
+    // What is held, or what allowing it opens, changed since it was shown.
+    throw new KeyShareError(
+      409,
+      'The held calls changed while you were reviewing them. Review them again.',
+    );
+  }
   if (!response.ok) {
     throw await refusal(response);
   }
