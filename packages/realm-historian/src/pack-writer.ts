@@ -124,8 +124,13 @@ export class PackWriter extends ObjectStore {
     type: ObjectType,
     body: Uint8Array,
   ): Promise<WriteResult> {
-    await this.#reopen();
     let id = hashObject(type, body);
+    // Maintenance doesn't run on a repo with no HEAD, which is the only kind
+    // the recorder packs a snapshot into, but a pack written into a repo
+    // with one is marked like a loose write, so a removal leaves its
+    // objects alone.
+    await this.markUsed(id);
+    await this.#reopen();
     if (this.#objects.has(id)) {
       return { id, written: false };
     }
