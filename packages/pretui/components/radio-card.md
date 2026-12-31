@@ -57,7 +57,7 @@ The tests assert the radiogroup role, the shared name, one radio per label, the 
 
 ## Theming
 
-From the host theme: `--card` and `--card-foreground` (the card surface and its ink), `--border` (the resting hairline), `--hover` (the hover fill), `--primary` (the selected ring, halo and mark fill), `--primary-foreground` (unused on a radio mark; the checkbox check), `--field` and `--input` (the resting mark), `--ring` (the focus outline), `--muted-foreground` (description and meta).
+From the host theme: `--card` and `--card-foreground` (the card surface and its ink), `--border` (the resting hairline), `--hover` (the hover fill), `--primary` (the selected ring, halo and mark fill), `--primary-foreground` (unused on a radio mark; the checkbox check), `--field` (the resting mark's fill), `--ring` (the focus outline), `--muted-foreground` (the resting mark's edge, description and meta).
 
 `--pretui-choice-card-tone` replaces `--primary` for the selected ring, halo and mark, for a theme whose `--primary` is too faint for a 3:1 ring; `--pretui-control-rest` and `--pretui-control-border` draw the resting mark, as on **RadioGroup**.
 

@@ -418,7 +418,9 @@ export class Field extends Component<FieldSignature> {
         }
         /* the invalid dress is Input's: a --destructive-ink edge (the fill
            hue misses a field boundary's 3:1) and no tint, through --input,
-           which the select-type triggers draw their edge from. A disabled
+           which the select-type triggers draw their edge from, and
+           --pretui-control-border, which checkboxes and choice-card marks
+           draw theirs from. A disabled
            control can't be fixed, so it keeps the usual edge; a disabled
            option or tree row inside it doesn't count. */
         .pretui-fieldw[data-invalid]:not(
@@ -428,6 +430,7 @@ export class Field extends Component<FieldSignature> {
             )
           ) {
           --input: var(--destructive-ink);
+          --pretui-control-border: var(--destructive-ink);
         }
         /* Input's family and the boxel-ui-wrapped controls: the invalid
            dress travels through tokens — repoint the wrapper's
