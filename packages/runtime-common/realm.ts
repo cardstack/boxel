@@ -15526,8 +15526,15 @@ export class Realm {
     if (stagedRefusal) {
       return stagedRefusal;
     }
+    // A caller the realm ACL declined reaches the serve only where the
+    // realm's policy may open a card to them (`CAPTURE_SERVE`). What they are
+    // answered depends on the credential, so it varies on it, misses
+    // included: a reader whose browser first asked without one must not be
+    // answered from that.
+    let declined = this.#coarseDeclined(requestContext) === 'all';
+    let declinedVary = declined ? ['Authorization'] : undefined;
     if (!this.#mediaCacheAdapter) {
-      return mediaCacheMissResponse({ requestContext });
+      return mediaCacheMissResponse({ requestContext, varyOn: declinedVary });
     }
     let requestStart = Date.now();
     let instanceURL = this.paths.fileURL(
@@ -15554,25 +15561,16 @@ export class Realm {
     // manifest — a different addressing form from the capture-spec params,
     // so mixing them is a request with two contradictory identities.
     let name = searchParams.get('name');
-    // A caller the realm ACL declined reaches the serve only where the
-    // realm's policy may open a card to them (`CAPTURE_SERVE`), so they are
-    // served only a card's declared capture drawn as a visitor who isn't
-    // signed in, which that render draws only where a grant opens the card
-    // to them: never a capture asked for by its parameters, which is drawn as
+    // A declined caller is served only a card's declared capture drawn as a
+    // visitor who isn't signed in, which that render draws only where a grant
+    // opens the card to them: never a capture asked for by its parameters, which is drawn as
     // the realm, nor a file's, which no grant here judges, and nothing to a
     // signed-in caller. The picture isn't put to the grants that admitted
     // this caller, so an address that one grant's blocklist refuses still
     // sees the picture of a card that grant opens, when another grant lets
     // that address in.
-    // What they are answered depends on the credential, so it varies on it,
-    // misses included: a reader whose browser first asked without one must
-    // not be answered from that.
-    let declined = this.#coarseDeclined(requestContext) === 'all';
     if (declined && (name === null || requestContext.authenticatedUser)) {
-      return mediaCacheMissResponse({
-        requestContext,
-        varyOn: ['Authorization'],
-      });
+      return mediaCacheMissResponse({ requestContext, varyOn: declinedVary });
     }
     if (name !== null) {
       let extraParams = [...new Set(searchParams.keys())].filter(
