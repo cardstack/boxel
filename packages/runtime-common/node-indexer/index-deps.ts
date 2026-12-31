@@ -48,12 +48,12 @@ export type KnownSchemas = Map<
 >;
 
 // Undefined for a module there was no IR of.
-type IRMark = object | undefined;
+export type IRMark = object | undefined;
 
 const irMarks = new WeakMap<ModuleIR, object>();
 
 // Stands for an IR without keeping it in memory.
-function markOf(ir: ModuleIR | undefined): IRMark {
+export function markOf(ir: ModuleIR | undefined): IRMark {
   if (!ir) {
     return undefined;
   }
@@ -421,14 +421,10 @@ export class ModuleGraph {
     if (!found) {
       return [];
     }
-    let { ir } = found;
     let imports = await Promise.all(
-      ir.loads.map(async (specifier) => {
-        let module = realmModule(specifier, ir);
-        return module
-          ? [(await this.#module(module)).id]
-          : packageModules(specifier, this.#context.iconsURL);
-      }),
+      loadsOf(found.ir, this.#context.iconsURL).map(async (load) =>
+        typeof load === 'string' ? [(await this.#module(load)).id] : load,
+      ),
     );
     return imports.flat();
   }
@@ -450,6 +446,32 @@ export class ModuleGraph {
     return isBundledModule(own) ? { id: own } : { id: own, module };
   }
 }
+
+// What each import of a module names: a module of a realm, or what the browser
+// records for a package's. It depends on nothing but the module's IR, which a
+// process keeps for longer than any graph.
+function loadsOf(
+  ir: ModuleIR,
+  iconsURL: string,
+): (RealmResourceIdentifier | string[])[] {
+  let known = knownLoads.get(ir);
+  if (known?.iconsURL !== iconsURL) {
+    known = {
+      iconsURL,
+      loads: ir.loads.map(
+        (specifier) =>
+          realmModule(specifier, ir) ?? packageModules(specifier, iconsURL),
+      ),
+    };
+    knownLoads.set(ir, known);
+  }
+  return known.loads;
+}
+
+const knownLoads = new WeakMap<
+  ModuleIR,
+  { iconsURL: string; loads: (RealmResourceIdentifier | string[])[] }
+>();
 
 // What `make` gives for a key, made once unless it rejects.
 function remember<T>(

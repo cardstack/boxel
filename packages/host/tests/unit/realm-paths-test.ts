@@ -15,6 +15,41 @@ module('Unit | RealmPaths', function (hooks) {
     realmPaths = new RealmPaths(new URL('https://cardstack.com/hümans'));
   });
 
+  test('innermost finds the realm that inRealm says holds an identifier', function (assert) {
+    let urls = [
+      'https://cardstack.com/',
+      'https://cardstack.com/hümans/',
+      'https://cardstack.com/hümans/nested/',
+      '@cardstack/base/',
+    ];
+    let realms = urls.map((url) => new RealmPaths(ri(url)));
+    let byURL = new Map(realms.map((paths) => [paths.url, paths.url]));
+    for (let [id, expected] of [
+      ['https://cardstack.com/hümans/nested/a/b', urls[2]],
+      ['https://cardstack.com/h%C3%BCmans/nested/a', urls[2]],
+      ['https://cardstack.com/hümans/nested/', urls[2]],
+      ['https://cardstack.com/hümans/nested', urls[2]],
+      ['https://cardstack.com/hümans/nested?a=/b', urls[2]],
+      ['https://cardstack.com/hümans/nestedly', urls[1]],
+      ['https://cardstack.com/hümans/a?b=/c/', urls[1]],
+      ['https://cardstack.com/humans/a', urls[0]],
+      ['@cardstack/base/card-api', urls[3]],
+      ['@cardstack/catalog/a', undefined],
+      ['https://other.com/a', undefined],
+      ['https://cardstack.com/%E0%A4%A', undefined],
+    ] as const) {
+      assert.strictEqual(RealmPaths.innermost(byURL, rri(id)), expected, id);
+      assert.strictEqual(
+        realms
+          .filter((paths) => paths.inRealm(rri(id)))
+          .map(({ url }) => url)
+          .sort((a, b) => b.length - a.length)[0],
+        expected,
+        `inRealm: ${id}`,
+      );
+    }
+  });
+
   test('#local', function (assert) {
     assert.strictEqual(
       realmPaths.local(new URL('https://cardstack.com/hümans/example')),

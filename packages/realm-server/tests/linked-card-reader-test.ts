@@ -4,11 +4,14 @@ import { basename } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   computeContentHash,
+  DiskTimeoutError,
   IndexWriter,
   rri,
   VirtualNetwork,
   type Batch,
   type JobInfo,
+  SupportedMimeType,
+  type Reader,
 } from '@cardstack/runtime-common';
 import {
   linkedCardsForPass,
@@ -54,7 +57,11 @@ module(basename(import.meta.filename), function (hooks) {
   // What each file URL serves, as a realm server would answer a
   // card+source GET from the indexing realm.
   // `hang` never answers, until the request is aborted.
-  let files: Map<string, { status: number; body?: string; hang?: true }>;
+  let files: Map<
+    string,
+    // `metadata` is what is served in place of `body` when it is asked for.
+    { status: number; body?: string; metadata?: string; hang?: true }
+  >;
   let fetched: string[];
 
   let fetch: typeof globalThis.fetch = (async (
@@ -71,10 +78,12 @@ module(basename(import.meta.filename), function (hooks) {
         );
       });
     }
-    return new Response(file.body ?? null, {
-      status: file.status,
-      headers: { etag: '"1"' },
-    });
+    let asksForMetadata =
+      new Headers(init?.headers).get('accept') === SupportedMimeType.FileMeta;
+    return new Response(
+      (asksForMetadata ? file.metadata : undefined) ?? file.body ?? null,
+      { status: file.status, headers: { etag: '"1"' } },
+    );
   }) as typeof globalThis.fetch;
 
   async function grant(realmURL: string, username: string, read: boolean) {
@@ -148,9 +157,13 @@ module(basename(import.meta.filename), function (hooks) {
 
   function snapshot<T>(
     fn: (snapshot: LinkedCardSnapshot) => Promise<T>,
-    opts: { fetchTimeoutMs?: number } = {},
+    opts: { fetchTimeoutMs?: number; reader?: Reader } = {},
   ) {
     return withLinkedCardSnapshot({ ...readerOptions(), ...opts }, fn);
+  }
+
+  function readerOf(readFile: Reader['readFile']): Reader {
+    return { readFile, mtimes: async () => ({}) };
   }
 
   setupDB(hooks, {
@@ -269,6 +282,196 @@ module(basename(import.meta.filename), function (hooks) {
           'a snapshot opened after the commit reads the new row',
         );
       });
+    });
+
+    test('reading ahead changes no answer, and records only what is read', async function (assert) {
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+      await indexCard(REALM, `${REALM}Person/moved`, cardFile('Before'));
+      files.set(`${REALM}Person/moved.json`, {
+        status: 200,
+        body: cardFile('After'),
+      });
+      await indexCard(REALM, `${REALM}Person/broken`, 'x', { error: true });
+      await indexCard(REALM, `${REALM}Person/gone`, 'x', { deleted: true });
+      await indexCard(SHARED_REALM, `${SHARED_REALM}Person/a`, cardFile('A'));
+      await indexCard(PRIVATE_REALM, `${PRIVATE_REALM}Person/b`, cardFile('B'));
+      let ids = [
+        `${REALM}Person/mango`,
+        `${REALM}Person/moved`,
+        `${REALM}Person/broken`,
+        `${REALM}Person/gone`,
+        `${REALM}Person/missing`,
+        `${SHARED_REALM}Person/a`,
+        `${PRIVATE_REALM}Person/b`,
+      ];
+      let readAll = async ({ links }: LinkedCardSnapshot) => ({
+        statuses: await links.linkStatuses(
+          ids.map((id) => ({ id, kind: 'card' })),
+        ),
+        reads: await Promise.all(ids.map((id) => links.read(id))),
+        sameRealmReads: links.sameRealmReads,
+        crossRealmReads: links.crossRealmReads,
+      });
+      let expected = await snapshot(readAll);
+      let fetchedWithout = [...fetched].sort();
+      fetched.length = 0;
+
+      await snapshot(async (opened) => {
+        let ahead = opened.readAhead({ linked: ids, read: ids });
+        await opened.links.linkStatuses([{ id: ids[0], kind: 'card' }]);
+        assert.deepEqual(opened.links.sameRealmReads, []);
+        assert.deepEqual(opened.links.crossRealmReads, []);
+        assert.deepEqual(await readAll(opened), expected);
+        await ahead.end();
+        assert.deepEqual(
+          [...fetched].sort(),
+          fetchedWithout,
+          'each file is fetched once, and none that the row says is broken',
+        );
+      });
+    });
+
+    test('a file read both as a card and as a file gives each its own document, in any order', async function (assert) {
+      let id = `${REALM}Person/mango`;
+      let fileURL = `${id}.json`;
+      await indexCard(REALM, id, cardFile('Mango'));
+      await dbAdapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url)
+         VALUES ($1, $1, 'file', 1, $2)`,
+        { bind: [fileURL, REALM] },
+      );
+      files.set(fileURL, {
+        status: 200,
+        body: cardFile('Mango'),
+        metadata: '{"data":"metadata"}',
+      });
+      let asCard = async ({ links }: LinkedCardSnapshot) => {
+        let read = await links.read(id);
+        return read.status === 'found' ? read.content : read.status;
+      };
+      let asFile = async ({ links }: LinkedCardSnapshot) => {
+        let read = await links.readFile(fileURL);
+        return read.status === 'found' ? read.content : read.status;
+      };
+      let documents = [cardFile('Mango'), '{"data":"metadata"}'];
+      await snapshot(async (opened) => {
+        assert.deepEqual(
+          [await asCard(opened), await asFile(opened)],
+          documents,
+          'the card first',
+        );
+      });
+      await snapshot(async (opened) => {
+        let file = await asFile(opened);
+        assert.deepEqual(
+          [await asCard(opened), file],
+          documents,
+          'the file first',
+        );
+      });
+      await snapshot(async (opened) => {
+        let ahead = opened.readAhead({ linked: [id], read: [id] });
+        await asCard(opened);
+        await ahead.end();
+        assert.deepEqual(
+          [await asCard(opened), await asFile(opened)],
+          documents,
+          'the card read ahead',
+        );
+      });
+    });
+
+    test('no query to read ahead is made once the snapshot has ended', async function (assert) {
+      let ids: string[] = [];
+      for (let realmURL of [REALM, SHARED_REALM]) {
+        let id = `${realmURL}Person/a`;
+        await indexCard(realmURL, id, cardFile('A'));
+        ids.push(id, `${realmURL}images/a.svg`);
+      }
+      let hasEnded = false;
+      let late = 0;
+      let watched = new Proxy(dbAdapter, {
+        get(target, property) {
+          if (property === 'withTransaction') {
+            let withTransaction: PgAdapter['withTransaction'] = (fn, opts) =>
+              target.withTransaction(async (query) => {
+                try {
+                  return await fn((...args) => {
+                    late += hasEnded ? 1 : 0;
+                    return query(...args);
+                  });
+                } finally {
+                  hasEnded = true;
+                }
+              }, opts);
+            return withTransaction;
+          }
+          let value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      await withLinkedCardSnapshot(
+        { ...readerOptions(), dbAdapter: watched },
+        async ({ readAhead }) => {
+          readAhead({ linked: ids, read: ids });
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.true(hasEnded);
+      assert.strictEqual(late, 0);
+    });
+
+    test("reads the indexing realm's own files through its reader, and no other realm's", async function (assert) {
+      let nested = `${NESTED_REALM}Person/inner`;
+      await grant(NESTED_REALM, REALM_USER, true);
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+      await indexCard(NESTED_REALM, nested, cardFile('Inner'));
+      await indexCard(SHARED_REALM, `${SHARED_REALM}Person/a`, cardFile('A'));
+      let read: string[] = [];
+      let reader = readerOf(async ({ href }) => {
+        read.push(href);
+        let content = files.get(href)!.body!;
+        return {
+          content,
+          bytes: new TextEncoder().encode(content),
+          lastModified: 0,
+          path: href,
+        };
+      });
+      await snapshot(
+        async ({ links }) => {
+          for (let id of [
+            `${REALM}Person/mango`,
+            nested,
+            `${SHARED_REALM}Person/a`,
+          ]) {
+            assert.strictEqual((await links.read(id)).status, 'found', id);
+          }
+        },
+        { reader },
+      );
+      assert.deepEqual(read, [`${REALM}Person/mango.json`]);
+      assert.deepEqual(fetched, [
+        `${nested}.json`,
+        `${SHARED_REALM}Person/a.json`,
+      ]);
+    });
+
+    test('a disk that stalls for a file read ahead is heard of, whether or not the file is needed', async function (assert) {
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+      let reader = readerOf(async () => {
+        throw new DiskTimeoutError('the disk did not answer');
+      });
+      await snapshot(
+        async ({ links, readAhead }) => {
+          let ids = [`${REALM}Person/mango`];
+          let ahead = readAhead({ linked: ids, read: ids });
+          await assert.rejects(links.read(ids[0]), DiskTimeoutError);
+          await assert.rejects(ahead.end(), DiskTimeoutError);
+        },
+        { reader },
+      );
+      assert.deepEqual(fetched, [], 'the realm server is not asked instead');
     });
 
     test('a target with no live row, or whose file is gone, is not read as found', async function (assert) {
