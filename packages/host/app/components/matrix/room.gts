@@ -164,7 +164,6 @@ interface RoomScrollState {
   messageScrollers: Map<number, Element['scrollIntoView']>;
   messageVisibilityObserver: IntersectionObserver;
   isScrolledToBottom: boolean;
-  userHasScrolled: boolean;
   isConversationScrollable: boolean;
 }
 
@@ -876,7 +875,6 @@ export default class Room extends Component<Signature> {
       let nextState!: RoomScrollState;
       nextState = new TrackedObject({
         isScrolledToBottom: false,
-        userHasScrolled: false,
         isConversationScrollable: false,
         messageElements: new Map(),
         messageScrollers: new Map(),
@@ -917,7 +915,6 @@ export default class Room extends Component<Signature> {
     scrollState.messageElements.clear();
     scrollState.messageScrollers.clear();
     scrollState.isScrolledToBottom = false;
-    scrollState.userHasScrolled = false;
     scrollState.isConversationScrollable = false;
     this.roomScrollState.delete(room);
   }
@@ -1087,10 +1084,6 @@ export default class Room extends Component<Signature> {
     return this.existingScrollState?.isScrolledToBottom ?? false;
   }
 
-  private get userHasScrolled() {
-    return this.existingScrollState?.userHasScrolled ?? false;
-  }
-
   private get isConversationScrollable() {
     return this.existingScrollState?.isConversationScrollable ?? false;
   }
@@ -1124,13 +1117,16 @@ export default class Room extends Component<Signature> {
     scrollState.isConversationScrollable = Boolean(
       this.getConversationScrollability?.(),
     );
-    // The room lands once, when its history first registers; a message
-    // registered after that is a live one.
-    if (
-      index === this.messages.length - 1 &&
-      !this.landedRoomIds.has(this.args.roomId)
-    ) {
-      this.landedRoomIds.add(this.args.roomId);
+    // The room lands once each time it opens, when its history first
+    // registers; a message registered after that is a live one.
+    if (index === this.messages.length - 1 && this.landedRoom !== this.room) {
+      this.landedRoom = this.room;
+      // Every room opens following its end, whatever was scrolled in the last
+      // one: the rooms share one transcript, which reports only changes, so
+      // the two have to start out agreeing. The scroll waits for the render
+      // queue, as the follow after the reader's own message does below.
+      scrollState.isScrolledToBottom = true;
+      schedule('render', null, () => this.scrollConversationToBottom?.());
       this.landOnFirstUnread(scrollState);
     }
     // The reader's own new message, however this tab sent it (the composer,
@@ -1159,29 +1155,6 @@ export default class Room extends Component<Signature> {
       // afterRender queue, where the transcript's motion region measures the
       // pass, so it sees this scroll and moves what it moved.
       schedule('render', this, this.followAfterSend);
-      return;
-    }
-    if (!this.isConversationScrollable || !this.isAllowedToAutoScroll) {
-      return;
-    }
-
-    // Following the end, and holding a reader's place while they read, is
-    // the transcript's scroll owner's (StickToBottom's anchor): the room
-    // only asks it to show the first unread message, to a reader who is not
-    // at the end. A room that opens on unread history goes to it once its
-    // history has registered (landOnFirstUnread).
-    if (
-      !this.isScrolledToBottom &&
-      this.hasUnreadMessages &&
-      index === this.firstUnreadShownIndex
-    ) {
-      schedule('afterRender', null, () => {
-        if (this.navigateConversation) {
-          this.navigateConversation(element, { block: 'start' });
-        } else {
-          scrollTo();
-        }
-      });
     }
   };
 
@@ -1192,11 +1165,7 @@ export default class Room extends Component<Signature> {
   private landOnFirstUnread(scrollState: RoomScrollState) {
     // a conversation that fits its view has nowhere to go, and asking would
     // stop it following the end
-    if (
-      !this.hasUnreadMessages ||
-      !this.isAllowedToAutoScroll ||
-      !scrollState.isConversationScrollable
-    ) {
+    if (!this.hasUnreadMessages || !scrollState.isConversationScrollable) {
       return;
     }
     let firstUnreadIndex = this.firstUnreadShownIndex;
@@ -1210,6 +1179,15 @@ export default class Room extends Component<Signature> {
       if (this.isDestroying || this.isDestroyed) {
         return;
       }
+      // Already in view from its start at the end: navigating would only stop
+      // the transcript following.
+      let view = element.closest('[data-following]');
+      if (
+        view &&
+        element.getBoundingClientRect().top >= view.getBoundingClientRect().top
+      ) {
+        return;
+      }
       this.navigateConversation?.(element, { block: 'start' });
     });
   }
@@ -1221,6 +1199,11 @@ export default class Room extends Component<Signature> {
     index: number;
     element: HTMLElement;
   }) => {
+    // The reader has left the room that landed. The one they opened may have
+    // no messages to land on, and opening the first again lands it again.
+    if (this.landedRoom !== this.room) {
+      this.landedRoom = undefined;
+    }
     let scrollState = this.existingScrollState;
     if (!scrollState) {
       return;
@@ -1248,9 +1231,9 @@ export default class Room extends Component<Signature> {
 
   // the reader's own message the transcript last followed for
   private followedOwnMessageId: string | undefined;
-  // Rooms whose history has registered once. Not tracked: nothing renders
-  // from it, and it is written while a message renders.
-  private landedRoomIds = new Set<string>();
+  // The open room, once its history has registered. Not tracked: nothing
+  // renders from it, and it is written while a message renders.
+  private landedRoom: RoomData | undefined;
 
   private setScrollPosition = ({ isBottom }: { isBottom: boolean }) => {
     let scrollState = this.ensureScrollState();
@@ -1258,9 +1241,6 @@ export default class Room extends Component<Signature> {
       return;
     }
     scrollState.isScrolledToBottom = isBottom;
-    if (!isBottom) {
-      scrollState.userHasScrolled = true;
-    }
     // what the transcript held when the reader left the end: anything after
     // it is new below them, a message or the running reply growing
     if (isBottom) {
@@ -1315,10 +1295,6 @@ export default class Room extends Component<Signature> {
       scrollTo({ behavior: 'smooth' });
     }
   };
-
-  private get isAllowedToAutoScroll() {
-    return !this.userHasScrolled || this.isScrolledToBottom;
-  }
 
   // For efficiency, read receipts are implemented using "up to" markers. This
   // marker indicates that the acknowledgement applies to all events "up to and
@@ -1833,7 +1809,6 @@ export default class Room extends Component<Signature> {
     let scrollState = this.ensureScrollState();
     if (scrollState) {
       scrollState.isScrolledToBottom = true;
-      scrollState.userHasScrolled = false;
     }
     this.scrollConversationToBottom?.();
   }

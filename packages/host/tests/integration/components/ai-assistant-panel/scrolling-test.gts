@@ -158,6 +158,9 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
     let conversationElement = document.querySelector(
       '[data-test-ai-assistant-conversation] [data-test-pretui-stick-to-bottom-viewport]',
     )!;
+    // the wheel marks the scroll as the reader's, so a scroll the transcript
+    // has in flight can't take it for its own
+    await triggerEvent(conversationElement, 'wheel', { deltaY: -100 });
     conversationElement.scrollTop = 0;
     await triggerEvent(
       '[data-test-ai-assistant-conversation] [data-test-pretui-stick-to-bottom-viewport]',
@@ -300,6 +303,25 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
       assert.ok(false, `${message} — ${describeScrollPosition()} (${reason})`);
     }
   }
+
+  async function enterRoom(roomId: string) {
+    await click('[data-test-past-sessions-button]');
+    await click(`[data-test-enter-room="${roomId}"]`);
+    await waitFor(`[data-test-room="${roomId}"]`);
+  }
+
+  function simulateReply(roomId: string, body: string) {
+    return simulateRemoteMessage(roomId, '@aibot:localhost', {
+      body,
+      msgtype: 'm.text',
+      format: 'org.matrix.custom.html',
+      isStreamingFinished: true,
+    });
+  }
+
+  let longReply = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join(
+    '\n\n',
+  );
 
   function fillRoomWithReadMessages(
     roomId: string,
@@ -489,6 +511,37 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
     );
   });
 
+  test('it follows the first reply that outgrows a conversation nobody has scrolled', async function (assert) {
+    let roomId = await renderAiAssistantPanel();
+    setReadReceipt(
+      roomId,
+      simulateReply(roomId, 'short answer'),
+      '@testuser:localhost',
+    );
+    await waitFor('[data-test-message-idx="0"]');
+    let conversationElement = document.querySelector(
+      '[data-test-ai-assistant-conversation] [data-test-pretui-stick-to-bottom-viewport]',
+    )!;
+    assert.strictEqual(
+      conversationElement.scrollHeight,
+      conversationElement.clientHeight,
+      'the conversation fits its viewport before the reply',
+    );
+
+    simulateReply(roomId, longReply);
+    await waitFor('[data-test-message-idx="1"]');
+    await settled();
+
+    assert.ok(
+      conversationElement.scrollHeight > conversationElement.clientHeight,
+      'the reply outgrows the viewport',
+    );
+    await assertScrolledToBottom(
+      assert,
+      'AI assistant follows the end of the reply',
+    );
+  });
+
   test('it holds its scroll position when the conversation viewport shrinks away from the bottom', async function (assert) {
     let roomId = await renderAiAssistantPanel();
     fillRoomWithReadMessages(roomId);
@@ -541,6 +594,127 @@ module('Integration | ai-assistant-panel | scrolling', function (hooks) {
         `the room opens on the start of its unread history — ${describeScrollPosition()}`,
       );
     }
+  });
+
+  for (let leftAt of ['at its end', 'scrolled up']) {
+    test(`it scrolls to first unread message when returning to a room with unread messages, left ${leftAt}`, async function (assert) {
+      let otherRoomId = await renderAiAssistantPanel();
+      let roomId = createAndJoinRoom({
+        sender: '@testuser:localhost',
+        name: 'test room 1',
+      });
+      fillRoomWithReadMessages(roomId);
+      await settled();
+
+      await enterRoom(roomId);
+      await waitFor('[data-test-message-idx="39"]');
+      await assertScrolledToBottom(assert);
+      if (leftAt === 'scrolled up') {
+        await scrollAiAssistantToTop();
+        await assertScrolledToTop(assert);
+      }
+      await enterRoom(otherRoomId);
+
+      fillRoomWithReadMessages(roomId, false);
+      await settled();
+      await enterRoom(roomId);
+      await waitFor('[data-test-message-idx="79"]');
+
+      let offsetOfFirstUnread = () => {
+        let viewport = document.querySelector(
+          '[data-test-ai-assistant-conversation] [data-test-pretui-stick-to-bottom-viewport]',
+        )!;
+        let message = document.querySelector('[data-test-message-idx="40"]')!;
+        return (
+          message.getBoundingClientRect().top -
+          viewport.getBoundingClientRect().top
+        );
+      };
+      try {
+        await waitUntil(() => Math.abs(offsetOfFirstUnread()) < 120, {
+          timeout: 2000,
+        });
+        assert.ok(true, 'the room opens on the start of its unread history');
+      } catch {
+        assert.ok(
+          false,
+          `the room opens on the start of its unread history — offset=${offsetOfFirstUnread()} ${describeScrollPosition()}`,
+        );
+      }
+      await waitFor('[data-test-unread-messages-button]');
+      assert
+        .dom('[data-test-unread-messages-button]')
+        .exists('the unread messages below the view are announced');
+
+      setReadReceipt(
+        roomId,
+        simulateReply(roomId, 'read answer'),
+        '@testuser:localhost',
+      );
+      await waitFor('[data-test-message-idx="80"]');
+      await scrollAiAssistantToTop();
+      simulateReply(roomId, longReply);
+      await waitFor('[data-test-message-idx="81"]');
+      await settled();
+      await new Promise((r) => setTimeout(r, 1000)); // time for a late scroll to move the reader
+      assert.ok(
+        isAiAssistantScrolledToTop(),
+        `a new reply does not move a reader who scrolled up after returning — ${describeScrollPosition()}`,
+      );
+    });
+  }
+
+  test('it follows the next reply in a room opened with its only unread message in view at the end', async function (assert) {
+    await renderAiAssistantPanel();
+    let roomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'test room 1',
+    });
+    fillRoomWithReadMessages(roomId);
+    simulateReply(roomId, 'short unread answer');
+    await settled();
+
+    await enterRoom(roomId);
+    await waitFor('[data-test-message-idx="40"]');
+    await assertScrolledToBottom(assert);
+
+    simulateReply(roomId, longReply);
+    await waitFor('[data-test-message-idx="41"]');
+    await settled();
+    await assertScrolledToBottom(
+      assert,
+      'AI assistant follows the end of the next reply',
+    );
+  });
+
+  test('it follows a reply in a room opened after scrolling up in another', async function (assert) {
+    let otherRoomId = await renderAiAssistantPanel();
+    setReadReceipt(
+      otherRoomId,
+      simulateReply(otherRoomId, 'short answer'),
+      '@testuser:localhost',
+    );
+    let roomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'test room 1',
+    });
+    fillRoomWithReadMessages(roomId);
+    await settled();
+
+    await enterRoom(roomId);
+    await waitFor('[data-test-message-idx="39"]');
+    await scrollAiAssistantToTop();
+    await assertScrolledToTop(assert);
+    await enterRoom(otherRoomId);
+    await waitFor('[data-test-message-idx="0"]');
+
+    simulateReply(otherRoomId, longReply);
+    await waitFor('[data-test-message-idx="1"]');
+    await settled();
+    await assertScrolledToBottom(
+      assert,
+      'the room opened second follows the end of its reply',
+    );
   });
 
   test('it scrolls to last message when opening a room with no unread messages', async function (assert) {
