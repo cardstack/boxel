@@ -1737,6 +1737,27 @@ module(basename(import.meta.filename), function (hooks) {
   // `OAUTH_ROUTE_REACH_RECORD=1` after a deliberate change, and review its
   // diff.
   module('the routes each scope reaches', function () {
+    // A guard reads a route's name from the first route registered for the
+    // request's method and the path the router matched (`routeNameOf`), so
+    // two routes registered for both would share the first one's name.
+    test('come by one server route for each method and path', async function (assert) {
+      let registered = new Map<string, unknown>();
+      let shared: string[] = [];
+      for (let middleware of started!.app.middleware) {
+        let router = (middleware as { router?: Router }).router;
+        for (let layer of router?.stack ?? []) {
+          for (let method of new Set(layer.methods)) {
+            let at = `${method} ${String(layer.path)}`;
+            if (registered.has(at) && registered.get(at) !== layer) {
+              shared.push(at);
+            }
+            registered.set(at, layer);
+          }
+        }
+      }
+      assert.deepEqual(shared, []);
+    });
+
     test('are the ones recorded', async function (assert) {
       let routes = registeredRoutes();
       let reach: Record<string, Record<string, string[]>> = {};

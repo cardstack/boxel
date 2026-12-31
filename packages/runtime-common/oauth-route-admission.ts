@@ -13,8 +13,10 @@
 // under (ADR 021 §1.3, ADR 055 §1.2): the name of the procedure the route
 // serves, or the name a route that serves no procedure is declared under. A
 // controller matches the route its router selected, never the request's URL,
-// and a request reaches a route under one name whatever method override or
-// media type took it there. The realm's fallback file and module serve,
+// and one name covers every registration of the same call, whichever media
+// type or method override reached it. A route registered for every method
+// may carry its name for only the methods its call answers; on any other it
+// has no name, and no scope admits it. The realm's fallback file and module serve,
 // which answers whatever path and media type no router route claimed, is a
 // route under the name of its own descriptor for the request's method.
 export interface OAuthRoute {

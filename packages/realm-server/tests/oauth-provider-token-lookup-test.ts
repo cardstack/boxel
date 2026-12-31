@@ -164,7 +164,7 @@ module(basename(import.meta.filename), function (hooks) {
   function call(
     path: string,
     token?: string,
-    { method = 'get' }: { method?: 'get' | 'post' } = {},
+    { method = 'get' }: { method?: 'get' | 'head' | 'post' } = {},
   ) {
     let request = supertest(server!)
       [method](path)
@@ -405,6 +405,12 @@ module(basename(import.meta.filename), function (hooks) {
         [],
         'nor in the raw headers',
       );
+    });
+
+    test('a HEAD reaches the GET route registered for its path', async function (assert) {
+      let { token } = await accessToken();
+      let response = await call('/test-a/read', token, { method: 'head' });
+      assert.strictEqual(response.status, 200);
     });
 
     test('a route is matched as its router selected it, not by the request’s path', async function (assert) {

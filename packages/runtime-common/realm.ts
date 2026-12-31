@@ -5590,9 +5590,10 @@ const UNROUTED: Record<EntryMode, RouteDescriptor> = {
 // consumes the ACL's outcome, and the gate decides its read. The ACL lets
 // every `HEAD` through, so Clear asks the read question for one
 // (`RouteOptions.headAsksRead`).
+// They answer under the fallback serve's names, as any other path does.
 const UNROUTED_BYTES: Record<'head' | 'get', RouteDescriptor> = {
   head: {
-    name: 'unrouted.head',
+    name: UNROUTED.head.name,
     level: 'read',
     posture: {
       ...CONSUMES_COARSE_OUTCOME,
@@ -5604,7 +5605,7 @@ const UNROUTED_BYTES: Record<'head' | 'get', RouteDescriptor> = {
     },
   },
   get: {
-    name: 'unrouted.read',
+    name: UNROUTED.get.name,
     level: 'read',
     posture: { ...CONSUMES_COARSE_OUTCOME, anonymous: ANONYMOUS_BYTES_READ },
   },
