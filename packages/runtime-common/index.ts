@@ -1123,6 +1123,10 @@ export interface IndexVisitReadTimings {
   // HTTP requests the read made: one per URL tried plus one per retried
   // attempt.
   fetches?: number;
+  // Reading the file from the volume the realm's files sit on, inside
+  // `fileRead`, to a fraction of a millisecond. Absent for a file read over
+  // HTTP; `fetches` is then above 0.
+  disk?: number;
   // After a first read that found no file, the re-reads through the
   // realm's stale-view window (their waits included). Absent when the first
   // read served the file.
@@ -1202,7 +1206,13 @@ export interface NodeIndexVisitTimings {
   // indexer's per-card cost. The time the read then waited for its visit isn't
   // in it.
   totalMs: number;
+  // The whole read stage: the file's bytes, its created-at time and recorded
+  // hash from the database, and parsing its JSON.
   fileReadMs: number;
+  // The part of `fileReadMs` that read the file from the volume its realm's
+  // files sit on: opening it, its stats and its bytes. Absent when the file
+  // came over HTTP.
+  diskReadMs?: number;
   // Looking up definitions and the modules behind them.
   definitionsMs: number;
   // The definitions the visit used: those that were ready, in the definition
@@ -2246,6 +2256,7 @@ export * from './infer-content-type.ts';
 export * from './index-query-engine.ts';
 export * from './index-writer.ts';
 export * from './index-structure.ts';
+export { fetchDefinitionIconFingerprint } from './definition-icons.ts';
 export * from './db.ts';
 export * from './tasks/index.ts';
 export * from './worker.ts';

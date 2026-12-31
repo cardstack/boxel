@@ -22,6 +22,7 @@ import { formatCurrency, formatDateTime } from '@cardstack/boxel-ui/helpers';
 import WalletIcon from '@cardstack/boxel-icons/wallet';
 import ReceiptIcon from '@cardstack/boxel-icons/receipt';
 import BookIcon from '@cardstack/boxel-icons/book-open';
+import { bxl, jq } from '@cardstack/bxl';
 
 // ---------------------------------------------------------------------------
 // Shared constants
@@ -137,6 +138,9 @@ export function signedAmount(
   let value = Math.abs(amount ?? 0);
   return isIncome ? value : -value;
 }
+
+// The BXL form of signedAmount, for computed fields. Change both together.
+export const helper_signedAmount = jq`def helper_signedAmount($amount; $isIncome): (js_abs(if $amount == null then 0 else $amount end)) as $value | if js_truthy($isIncome) then $value else js_neg($value) end;`;
 
 export function sum(values: number[]): number {
   return values.reduce((total, v) => total + (Number.isFinite(v) ? v : 0), 0);
@@ -288,9 +292,7 @@ export class Account extends CardDef {
   @field notes = contains(TextAreaField);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Account) {
-      return this.cardInfo?.name ?? this.accountName ?? 'Untitled Account';
-    },
+    computeVia: bxl(jq`((if .cardInfo.name == null then .accountName else .cardInfo.name end) as $value | if $value == null then "Untitled Account" else $value end)`),
   });
 
   static isolated = class Isolated extends Component<typeof this> {
@@ -554,15 +556,11 @@ export class Transaction extends CardDef {
   @field memo = contains(TextAreaField);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Transaction) {
-      return this.cardInfo?.name ?? this.merchant ?? 'Untitled Transaction';
-    },
+    computeVia: bxl(jq`((if .cardInfo.name == null then .merchant else .cardInfo.name end) as $value | if $value == null then "Untitled Transaction" else $value end)`),
   });
 
   @field signedValue = contains(NumberField, {
-    computeVia: function (this: Transaction) {
-      return signedAmount(this.amount, this.isIncome);
-    },
+    computeVia: bxl.with({ helper_signedAmount })(jq`helper_signedAmount(.amount; .isIncome)`),
   });
 
   static isolated = class Isolated extends Component<typeof this> {
@@ -1741,12 +1739,7 @@ export class HomeLedger extends CardDef {
   @field transactions = linksToMany(() => Transaction);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: HomeLedger) {
-      return (
-        this.cardInfo?.name ??
-        (this.householdName ? `${this.householdName} Ledger` : 'Home Ledger')
-      );
-    },
+    computeVia: bxl(jq`if .cardInfo.name == null then if js_truthy(.householdName) then "\(js_string(.householdName)) Ledger" else "Home Ledger" end else .cardInfo.name end`),
   });
 
   static isolated = HomeLedgerIsolated;

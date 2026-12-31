@@ -142,6 +142,9 @@ async function isRejectedInNode(
     async readFile() {
       return { status: 'not-found' };
     },
+    async realmOf() {
+      return { url: GARDEN, isIndexingRealm: true };
+    },
     async linkStatuses(targets) {
       return targets.map(() => ({ status: 'ok' })) as any;
     },
@@ -174,15 +177,16 @@ async function isRejectedInNode(
     fileRead: {
       localPath: 'root.json',
       content,
+      bytes: new TextEncoder().encode(content),
       lastModified: 0,
       resourceCreatedAt: 0,
       isModule: false,
       parsedCardResource: resource,
+      readSteps: {},
       startedAt: 0,
       endedAt: 0,
     },
     claimedAt: 0,
-    openFile: async () => new TextEncoder().encode(content),
     links: reader,
   } as unknown as IndexVisitInput);
   let error = result.card?.error;
@@ -479,6 +483,14 @@ export class Root extends CardDef {
   @field middle = linksTo(() => Middle);
 ${computed('name', 'return this.middle?.leafName;')}}`,
       },
+      'a formula that names a query': {
+        links: ['leaf'],
+        source: `export class Leaf extends CardDef { ${rejected} }
+export class Root extends CardDef {
+  @field leaf = linksTo(() => Leaf);
+  @field first = linksTo(() => Leaf, { query: { filter: { eq: { name: 'x' } } } });
+${computed('name', 'return this.leaf?.name ?? this.first?.name;')}}`,
+      },
       'a contained type': {
         links: [],
         source: `export class Bad extends FieldDef { ${rejected} }
@@ -507,6 +519,7 @@ export class Root extends CardDef { @field bad = contains(Bad); }`,
       'a formula through a link': true,
       'a formula beside a link': false,
       "a formula through a link's formula": true,
+      'a formula that names a query': true,
       'a contained type': true,
     });
   });

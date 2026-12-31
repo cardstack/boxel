@@ -7,6 +7,7 @@ import {
 } from '@cardstack/base/card-api';
 import MarkdownField from '@cardstack/base/markdown';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class AgentProfile extends CardDef {
   static displayName = 'Agent Profile';
@@ -17,11 +18,9 @@ export class AgentProfile extends CardDef {
   @field notes = contains(MarkdownField);
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: AgentProfile) {
-      return this.cardInfo.name?.trim()?.length
-        ? this.cardInfo.name
-        : (this.agentId ?? 'Unnamed Agent');
-    },
+    computeVia: bxl(
+      jq`if js_truthy(js_length(js_trim(.cardInfo.name))) then .cardInfo.name else if .agentId == null then "Unnamed Agent" else .agentId end end`,
+    ),
   });
 
   static fitted = class Fitted extends Component<typeof AgentProfile> {

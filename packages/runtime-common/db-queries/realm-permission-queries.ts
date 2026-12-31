@@ -12,7 +12,7 @@ import {
   upsert,
 } from '../expression.ts';
 import { aiBotUsername, submissionBotUsername } from '../constants.ts';
-import { getMatrixUsername } from '../matrix-client.ts';
+import { getMatrixUsername, isMatrixUserId } from '../matrix-client.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import {
   accountCheck,
@@ -236,6 +236,10 @@ export function isBotAccount(
   );
 }
 
+// Whether a permission row makes `username` a direct writer: the row grants
+// `write` and names a person by their full Matrix id. The `*` and `users`
+// rows name no one, and a row stored under any other name, such as a bare
+// `mary`, names an account no one can sign in as.
 function isDirectWriterRow(
   username: string,
   write: boolean,
@@ -243,7 +247,7 @@ function isDirectWriterRow(
 ): boolean {
   return (
     write &&
-    !wildcardUsernames.has(username) &&
+    isMatrixUserId(username) &&
     !isBotAccount(username, matrixServerName)
   );
 }

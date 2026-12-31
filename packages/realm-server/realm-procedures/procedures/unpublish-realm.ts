@@ -9,6 +9,7 @@
 // throws whatever fails unworded; the adapter logs it and answers it.
 
 import {
+  dbAdapterQuerier,
   notifyAllFileChanges,
   param,
   PUBLISHED_DIRECTORY_NAME,
@@ -21,6 +22,7 @@ import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/cont
 import { join } from 'path';
 import {
   collectAllFilePaths,
+  deleteRowHistory,
   removeRealmFiles,
 } from '../../handlers/realm-destruction-utils.ts';
 import { deleteRegistryRowByUrl } from '../../lib/realm-registry-writes.ts';
@@ -145,9 +147,9 @@ export const unpublishRealm: ServerProcedure<
     }
 
     // Concurrent writers for this realm URL are serialized by the per-URL
-    // advisory lock, and all DB cleanup is one transaction: the registry-row
-    // delete and the permissions delete go through the lock-holder's pinned
-    // querier, so a failure mid-cleanup rolls back both. realms[] and
+    // advisory lock, and all DB cleanup is one transaction: the registry-row,
+    // permissions and row-history deletes go through the lock-holder's pinned
+    // querier, so a failure mid-cleanup rolls back all three. realms[] and
     // virtualNetwork stay in the reconciler's hands: it reacts to the
     // registry DELETE and its NOTIFY.
     await dbAdapter.withWriteLock(publishedRealmURL, async (txQuerier) => {
@@ -156,6 +158,10 @@ export const unpublishRealm: ServerProcedure<
         dbAdapter,
         new URL(publishedRealmURL),
         txQuerier,
+      );
+      await deleteRowHistory(
+        txQuerier ?? dbAdapterQuerier(dbAdapter),
+        publishedRealmURL,
       );
     });
 

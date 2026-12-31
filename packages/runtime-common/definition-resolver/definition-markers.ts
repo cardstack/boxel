@@ -357,8 +357,7 @@ function canUseAs(
 ): boolean {
   if (as.kind !== 'local') {
     let target = importedTarget(as, imported);
-    // A class another module exports has a name, but for an `enumField` with no
-    // `markDefinition`, which the compiler refuses to export.
+    // A class another module exports has a name.
     return (
       !target ||
       target.kind === 'base-def' ||

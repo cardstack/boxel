@@ -134,8 +134,12 @@ import type {
   EntryCollectionDocument,
   EntrySingleDocument,
 } from './document-types.ts';
-import type { CardResource, HtmlResource } from './resource-types.ts';
-import { HtmlResourceType } from './resource-types.ts';
+import type {
+  CardResource,
+  HtmlResource,
+  IconResource,
+} from './resource-types.ts';
+import { HtmlResourceType, IconResourceType } from './resource-types.ts';
 import type { HostRoutingRule } from './host-routing-validation.ts';
 import {
   hostRouteTypeRefs,
@@ -1047,6 +1051,7 @@ import {
 import { isUserOfMatrixServer } from './matrix-server-name.ts';
 import { PACKAGES_FAKE_ORIGIN } from './package-shim-handler.ts';
 
+import { realmNameIn, UNNAMED_REALM } from './realm-name.ts';
 import RealmPermissionChecker from './realm-permission-checker.ts';
 import type {
   ResponseWithNodeStream,
@@ -2933,8 +2938,8 @@ function renderChannelEtagFingerprint({
 // rename / icon / publish) and so advances neither generation. So fold the
 // realm-info hash in for item-bearing responses, exactly as the card+json GET
 // does, or a validator would pin the stale realmInfo across such a change. A
-// pure-html response carries no realmInfo, so its validator stays the clean
-// index:html composite.
+// pure-html response carries no realmInfo, so its validator stays the
+// index:html composite, with the stored icon's version when it shows one.
 // An item whose links were answered but not side-loaded is a different
 // serialization at the same two generations, so it takes its own validator for
 // the same reason the card+json variant does: without one, turning the setting
@@ -2960,6 +2965,17 @@ function buildEntryHtmlEtag(
     htmlGeneration = htmlResource?.meta?.generation;
   }
   let base = `${indexGeneration}:${htmlGeneration ?? 'none'}`;
+  // The icon stored for the card's type can change while both generations
+  // stand still, so it is named by its version. A row's own icon moves only
+  // with the index generation and isn't named.
+  let iconId = doc.data.relationships.icon?.data.id;
+  let iconVersion = doc.included?.find(
+    (resource): resource is IconResource =>
+      resource.type === IconResourceType && resource.id === iconId,
+  )?.meta?.version;
+  if (iconVersion !== undefined) {
+    base = `${base}:icon-${iconVersion}`;
+  }
   if (doc.data.relationships.item && realmInfoHash) {
     base = `${base}:${realmInfoHash}`;
   }
@@ -7804,16 +7820,21 @@ export class Realm {
     await notifyRealmIndexUpdated(this.#dbAdapter, this.url);
   }
 
-  // Invalidate the in-memory byte caches for a single path. Called by the
+  // Invalidate what this instance holds in memory from a single path's bytes.
+  // Call it once the file has changed on disk. For `realm.json` that includes
+  // the realm's info, settings and policy pointer, which would otherwise keep
+  // their old values until the file's index pass lands. Called by this
+  // instance's own writes and removals, by the file watcher, and by the
   // realm_file_changes LISTEN handler on peer instances after a write lands
-  // somewhere else in the fleet. The shape matches the file-watcher receiver
-  // below — invalidate source always, invalidate module only for executable
-  // extensions. Public so the realm-server process can wire a NOTIFY listener
-  // without reaching into private state.
+  // somewhere else in the fleet. Public so the realm-server process can wire a
+  // NOTIFY listener without reaching into private state.
   invalidateCache(path: LocalPath): void {
     this.#dropSourceCacheEntry(path);
     if (hasExecutableExtension(path)) {
       this.#dropTranspiledModuleEntry(path);
+    }
+    if (path === 'realm.json') {
+      this.invalidateCachedRealmInfo();
     }
   }
 
@@ -9415,19 +9436,6 @@ export class Realm {
       throw err;
     }
 
-    if (
-      addedFiles.length > 0 ||
-      updatedFiles.length > 0 ||
-      removedFiles.length > 0
-    ) {
-      if (
-        [...addedFiles, ...updatedFiles, ...removedFiles].some(
-          (f) => f === 'realm.json',
-        )
-      ) {
-        this.invalidateCachedRealmInfo();
-      }
-    }
     if (
       broadcastRealmEvents &&
       (addedFiles.length > 0 ||
@@ -11905,8 +11913,9 @@ export class Realm {
       let url = this.paths.fileURL(path);
       urls.push(url);
       trackPromises.push(this.trackOwnWrite(path, { isDelete: true }));
-      removePromises.push(this.#adapter.remove(path));
-      this.invalidateCache(path);
+      removePromises.push(
+        this.#adapter.remove(path).then(() => this.invalidateCache(path)),
+      );
     }
 
     await Promise.all(trackPromises);
@@ -28533,7 +28542,11 @@ export class Realm {
       instanceTypesUnder: (codeRef) =>
         this.#realmIndexQueryEngine.instanceTypesUnder(codeRef),
       instanceTypeKeys: async () =>
-        (await this.#realmIndexQueryEngine.fetchCardTypeSummary()).instances
+        (
+          await this.#realmIndexQueryEngine.fetchCardTypeSummary({
+            withStoredIcons: false,
+          })
+        ).instances
           .map((summary) => summary.code_ref)
           .sort(),
       realmSettings: () => this.getRealmConfig(),
@@ -28762,7 +28775,7 @@ export class Realm {
       this.getRealmMetadata(),
     ]);
     let realmInfo: RealmInfo = {
-      name: 'Unnamed Workspace',
+      name: UNNAMED_REALM,
       backgroundURL: null,
       iconURL: null,
       showAsCatalog: metadata.showAsCatalog,
@@ -28796,11 +28809,15 @@ export class Realm {
     let realmConfigCardId = rri(
       this.#virtualNetwork.unresolveURL(realmConfigCardURL.href),
     );
+    let fileDecidesName = false;
     try {
       let cardFilePath: LocalPath = this.paths.local(
         this.paths.fileURL('realm.json'),
       );
       let cardFile = await this.readFileAsText(cardFilePath, undefined);
+      // A realm whose file is gone has no name. Its row still gives the old one
+      // until the pass that deletes it commits.
+      fileDecidesName = !cardFile;
       if (cardFile?.content) {
         let cardDoc = JSON.parse(cardFile.content) as {
           data?: { attributes?: Record<string, unknown> };
@@ -28809,10 +28826,12 @@ export class Realm {
           string,
           unknown
         >;
-        let cardInfo = (attrs.cardInfo ?? {}) as Record<string, unknown>;
-        if (typeof cardInfo.name === 'string') {
-          realmInfo.name = cardInfo.name;
-        }
+        // The file is authoritative for the name. A computed field that reads
+        // the name is indexed again in the pass a rename starts, before that
+        // pass commits the row of `realm.json`, so the row would give it the
+        // old name for good.
+        realmInfo.name = realmNameIn(cardDoc);
+        fileDecidesName = true;
         if ('backgroundURL' in attrs) {
           realmInfo.backgroundURL =
             typeof attrs.backgroundURL === 'string'
@@ -28856,11 +28875,11 @@ export class Realm {
       this.#log.warn(`failed to read RealmConfig card from disk: ${e}`);
     }
 
-    // Final overlay from the indexed RealmConfig card. Wins over the file
-    // read above so that any post-indexing transformations (search-doc
-    // shape, etc.) take precedence in steady state. Uses instance() rather
-    // than cardDocument() to avoid recursing through attachRealmInfo →
-    // getRealmInfo → parseRealmInfo.
+    // Final overlay from the indexed RealmConfig card. Except for the name,
+    // it wins over the file read above so that any post-indexing
+    // transformations (search-doc shape, etc.) take precedence in steady
+    // state. Uses instance() rather than cardDocument() to avoid recursing
+    // through attachRealmInfo → getRealmInfo → parseRealmInfo.
     try {
       let indexEntry =
         await this.#realmIndexQueryEngine.instance(realmConfigCardURL);
@@ -28870,7 +28889,7 @@ export class Realm {
           unknown
         >;
         let cardInfo = (attrs.cardInfo ?? {}) as Record<string, unknown>;
-        if (typeof cardInfo.name === 'string') {
+        if (!fileDecidesName && typeof cardInfo.name === 'string') {
           realmInfo.name = cardInfo.name;
         }
         if ('backgroundURL' in attrs) {

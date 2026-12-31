@@ -74,8 +74,13 @@ export class RealmWatcher extends RealmSyncBase {
   private readonly checkpointManager: CheckpointManager;
   private lastKnownMtimes = new Map<string, number>();
   private pendingChanges = new Map<string, PendingChange>();
+  // The changes the running flush is applying.
+  private applyingChanges = new Map<string, PendingChange>();
+  // The latest flush, until it settles. A flush waits for the one before it.
+  private activeFlush: Promise<FlushResult> | null = null;
   private debounceTimer: NodeJS.Timeout | null = null;
-  private isShutdown = false;
+  // Aborted by `shutdown()`.
+  private readonly stopController = new AbortController();
 
   constructor(
     spec: WatchRealmSpec,
@@ -106,6 +111,8 @@ export class RealmWatcher extends RealmSyncBase {
     const url = `${this.normalizedRealmUrl}_mtimes`;
     const response = await this.authenticator.authedRealmFetch(url, {
       headers: { Accept: 'application/vnd.api+json' },
+      // An open request would keep the process alive after a stop.
+      signal: this.stopController.signal,
     });
     if (!response.ok) {
       throw new Error(
@@ -176,11 +183,22 @@ export class RealmWatcher extends RealmSyncBase {
    */
   async poll(): Promise<boolean> {
     const remoteMtimes = await this.getRemoteMtimes();
+    // Changes a running flush is applying count as applied, so only what
+    // changed since then is new. If the flush fails or skips a file, a poll
+    // after it detects that file's change again.
+    const knownMtimes = new Map(this.lastKnownMtimes);
+    for (const [file, change] of this.applyingChanges) {
+      if (change.status === 'deleted') {
+        knownMtimes.delete(file);
+      } else {
+        knownMtimes.set(file, change.mtime);
+      }
+    }
     let hasNewChanges = false;
 
     for (const [file, mtime] of remoteMtimes) {
       if (isProtectedFile(file)) continue;
-      const last = this.lastKnownMtimes.get(file);
+      const last = knownMtimes.get(file);
       if (last === undefined) {
         if (this.recordPending(file, { status: 'added', mtime })) {
           hasNewChanges = true;
@@ -192,7 +210,7 @@ export class RealmWatcher extends RealmSyncBase {
       }
     }
 
-    for (const file of this.lastKnownMtimes.keys()) {
+    for (const file of knownMtimes.keys()) {
       if (isProtectedFile(file)) continue;
       if (!remoteMtimes.has(file)) {
         const pending = this.pendingChanges.get(file);
@@ -206,22 +224,61 @@ export class RealmWatcher extends RealmSyncBase {
     return hasNewChanges;
   }
 
-  /** Apply all currently pending changes immediately, bypassing the debounce. */
+  /**
+   * Apply all currently pending changes, bypassing the debounce. A flush that
+   * is already running finishes first, so no two write to the local directory
+   * at once.
+   */
   async flushPending(): Promise<FlushResult> {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
 
-    if (this.pendingChanges.size === 0) {
+    const flush = this.applyPendingAfter(this.activeFlush);
+    this.activeFlush = flush;
+    try {
+      return await flush;
+    } finally {
+      if (this.activeFlush === flush) {
+        this.activeFlush = null;
+      }
+    }
+  }
+
+  private async applyPendingAfter(
+    previous: Promise<FlushResult> | null,
+  ): Promise<FlushResult> {
+    // A failed flush is reported to its own caller.
+    await previous?.catch(() => {});
+
+    if (this.pendingChanges.size === 0 || this.stopController.signal.aborted) {
       return { pulled: [], deleted: [], skipped: [], checkpoint: null };
     }
 
     // Snapshot then clear before any await — anything an interleaved poll()
     // records during this flush rolls into the next one instead of being
     // dropped by a trailing clear().
-    const drained = new Map(this.pendingChanges);
+    this.applyingChanges = new Map(this.pendingChanges);
     this.pendingChanges.clear();
+    try {
+      return await this.applyChanges(this.applyingChanges);
+    } finally {
+      this.applyingChanges = new Map();
+    }
+  }
+
+  /**
+   * Apply `drained` file by file, then record what was applied. A file that
+   * fails doesn't hold back the others, and a stop ends the loop early. Either
+   * way the files that were applied are recorded: left out of the manifest,
+   * they would read as local edits and be skipped from then on. Rejects at the
+   * end if any file failed.
+   */
+  private async applyChanges(
+    drained: Map<string, PendingChange>,
+  ): Promise<FlushResult> {
+    const stopSignal = this.stopController.signal;
 
     const pulled: string[] = [];
     const deleted: string[] = [];
@@ -241,48 +298,53 @@ export class RealmWatcher extends RealmSyncBase {
       }
     }
 
+    const failures = new Map<string, unknown>();
     for (const [file, info] of drained) {
+      if (stopSignal.aborted) break;
       const localPath = path.join(this.options.localDir, file);
 
-      if (
-        !this.overwriteLocal &&
-        (await this.localDivergesFromManifest(
-          localPath,
-          file,
-          manifest,
-          info.status,
-        ))
-      ) {
-        skipped.push(file);
-        continue;
-      }
-
-      if (info.status === 'deleted') {
-        try {
-          await fs.unlink(localPath);
-        } catch (err: any) {
-          if (err.code !== 'ENOENT') throw err;
+      try {
+        if (
+          !this.overwriteLocal &&
+          (await this.localDivergesFromManifest(
+            localPath,
+            file,
+            manifest,
+            info.status,
+          ))
+        ) {
+          skipped.push(file);
+          continue;
         }
-        deleted.push(file);
-        changes.push({ file, status: 'deleted' });
-      } else {
-        await this.downloadFile(file, localPath);
-        pulled.push(file);
-        changes.push({ file, status: info.status });
+
+        if (info.status === 'deleted') {
+          try {
+            await fs.unlink(localPath);
+          } catch (err: any) {
+            if (err.code !== 'ENOENT') throw err;
+          }
+          deleted.push(file);
+          changes.push({ file, status: 'deleted' });
+        } else {
+          await this.downloadFile(file, localPath, stopSignal);
+          pulled.push(file);
+          changes.push({ file, status: info.status });
+        }
+      } catch (error) {
+        // A download cut short by a stop is not a failure to report.
+        if (stopSignal.aborted && error === stopSignal.reason) break;
+        failures.set(file, error);
       }
     }
 
-    // Only advance mtimes for files we actually applied. Skipped entries
-    // keep their old `lastKnownMtimes` value (or absence) so the next poll
-    // re-detects them — the warning persists until reconciled.
-    const skippedSet = new Set(skipped);
-    for (const [file, info] of drained) {
-      if (skippedSet.has(file)) continue;
-      if (info.status === 'deleted') {
-        this.lastKnownMtimes.delete(file);
-      } else {
-        this.lastKnownMtimes.set(file, info.mtime);
-      }
+    // Only advance mtimes for files we actually applied. The rest keep their
+    // old `lastKnownMtimes` value (or absence) so the next poll re-detects
+    // them — for a skipped file, the warning persists until reconciled.
+    for (const file of deleted) {
+      this.lastKnownMtimes.delete(file);
+    }
+    for (const file of pulled) {
+      this.lastKnownMtimes.set(file, drained.get(file)!.mtime);
     }
 
     if (changes.some((change) => change.file.startsWith('skills/'))) {
@@ -298,6 +360,12 @@ export class RealmWatcher extends RealmSyncBase {
       );
     }
 
+    if (failures.size > 0) {
+      throw new AggregateError(
+        failures.values(),
+        `Could not apply ${[...failures.keys()].join(', ')}`,
+      );
+    }
     return { pulled, deleted, skipped, checkpoint };
   }
 
@@ -338,7 +406,7 @@ export class RealmWatcher extends RealmSyncBase {
     // Closes the race where a poll() in flight at cleanup() resolves AFTER
     // shutdown() and would otherwise arm a new debounceTimer that nothing
     // clears — i.e. work scheduled past the watcher's lifetime.
-    if (this.isShutdown) return;
+    if (this.stopController.signal.aborted) return;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
     }
@@ -356,14 +424,21 @@ export class RealmWatcher extends RealmSyncBase {
     }, this.debounceMs);
   }
 
-  shutdown(): void {
-    // Set the flag before clearing the timer so a concurrent scheduleFlush()
+  /**
+   * Stop the watcher. Resolves once no flush is writing to the local
+   * directory. A running flush gives up the download it is waiting for, so a
+   * stalled request doesn't hold this up, and records the files it applied.
+   */
+  async shutdown(): Promise<void> {
+    // Abort before clearing the timer so a concurrent scheduleFlush()
     // racing the in-flight poll path observes the shutdown state.
-    this.isShutdown = true;
+    this.stopController.abort();
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+    // A flush that fails is reported to its own caller.
+    await this.activeFlush?.catch(() => {});
   }
 
   private recordPending(file: string, change: PendingChange): boolean {
@@ -452,7 +527,8 @@ export interface WatchRealmsResult {
 
 /**
  * Programmatic entry point. Returns when the abort signal fires (or the
- * process receives SIGINT/SIGTERM when no signal is supplied). The CLI
+ * process receives SIGINT/SIGTERM when no signal is supplied), once nothing
+ * is still being written to the local directories. The CLI
  * passes a single spec; the array shape exists for programmatic / test
  * use. The authenticator is resolved once (from `specs[0].realmUrl`) and
  * shared across all specs — multi-realm callers must use realms that
@@ -526,7 +602,7 @@ export async function watchRealms(
     try {
       await watcher.initialize();
     } catch (err) {
-      for (const w of watchers) w.shutdown();
+      await Promise.all(watchers.map((w) => w.shutdown()));
       for (const dir of lockedDirs) await releaseWatchLock(dir);
       return {
         watchers: [],
@@ -567,6 +643,8 @@ export async function watchRealms(
             });
           }
         } catch (err) {
+          // A stop cancels the poll in progress.
+          if (stopped) return;
           console.error(
             `${FG_RED}[${w.name}] poll error:${RESET}`,
             err instanceof Error ? err.message : err,
@@ -615,9 +693,12 @@ export async function watchRealms(
       clearTimeout(timeoutId);
       timeoutId = null;
     }
-    for (const w of watchers) w.shutdown();
+    // Handlers come off before the wait below, so a second Ctrl+C ends the
+    // process at once.
     if (sigintHandler) process.off('SIGINT', sigintHandler);
     if (sigtermHandler) process.off('SIGTERM', sigtermHandler);
+    // The locks stay held until no flush is writing to their directories.
+    await Promise.all(watchers.map((w) => w.shutdown()));
     for (const dir of lockedDirs) {
       try {
         await releaseWatchLock(dir);
@@ -643,8 +724,14 @@ export async function watchRealms(
     }
   } else {
     sigintHandler = () => {
-      if (!quiet) console.log(`\n${FG_CYAN}\u21c5 Watch stopped${RESET}`);
-      void cleanup();
+      if (!quiet) {
+        console.log(
+          `\n${FG_CYAN}\u21c5 Stopping: saving what was downloaded (Ctrl+C again to quit now)${RESET}`,
+        );
+      }
+      void cleanup().then(() => {
+        if (!quiet) console.log(`${FG_CYAN}\u21c5 Watch stopped${RESET}`);
+      });
     };
     sigtermHandler = sigintHandler;
     process.on('SIGINT', sigintHandler);

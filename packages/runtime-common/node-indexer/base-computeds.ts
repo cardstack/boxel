@@ -83,14 +83,6 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
         .map((row) => row.join(', '))
         .join(', '),
   },
-  [`${realm}cards-grid/CardsGrid`]: {
-    realmName: (_self, { meta }) => meta?.realmInfo?.name,
-    cardTitle: ({ realmName }) => realmName,
-  },
-  [`${realm}workspace/Workspace`]: {
-    realmName: (_self, { meta }) => meta?.realmInfo?.name,
-    cardTitle: ({ realmName }) => realmName,
-  },
   [`${realm}commands/search-card-result/SearchCardsResult`]: {
     cardTitle: () => 'Search Results',
   },
@@ -347,14 +339,6 @@ const computedReads: Record<string, Record<string, string[]>> = {
       'country.name',
     ],
   },
-  [`${realm}cards-grid/CardsGrid`]: {
-    realmName: [],
-    cardTitle: ['realmName'],
-  },
-  [`${realm}workspace/Workspace`]: {
-    realmName: [],
-    cardTitle: ['realmName'],
-  },
   [`${realm}commands/search-card-result/SearchCardsResult`]: { cardTitle: [] },
   [`${realm}country/Country`]: { cardTitle: ['name'] },
   [`${realm}date-range-field/default`]: { cardTitle: [] },
@@ -524,13 +508,61 @@ function absoluteModule(module: string, base: string | undefined): string {
 // How a card or compound value gives its own `getFields`, without card-api.
 const GET_FIELDS = Symbol.for('cardstack.getFields');
 
+// The fields of each compound value that CSS variables are written from, in the
+// order its class declares them, which is the order the browser writes them in.
+// A stored definition doesn't keep it: Postgres orders the keys of a `jsonb`
+// object itself.
+export const themeTypographyFields = [
+  'heading',
+  'sectionHeading',
+  'subheading',
+  'body',
+  'caption',
+  'label',
+  'eyebrow',
+];
+export const typographyFields = [
+  'fontFamily',
+  'fontSize',
+  'fontWeight',
+  'lineHeight',
+  'letterSpacing',
+  'sampleText',
+];
+export const brandFunctionalPaletteFields = [
+  'primary',
+  'secondary',
+  'accent',
+  'light',
+  'dark',
+];
+export const brandLogoFields = [
+  'primaryMarkClearanceRatio',
+  'primaryMarkMinHeight',
+  'primaryMark1',
+  'primaryMark2',
+  'primaryMarkGreyscale1',
+  'primaryMarkGreyscale2',
+  'secondaryMarkClearanceRatio',
+  'secondaryMarkMinHeight',
+  'secondaryMark1',
+  'secondaryMark2',
+  'secondaryMarkGreyscale1',
+  'secondaryMarkGreyscale2',
+  'socialMediaProfileIcon',
+];
+
 // The fields of a compound value that aren't computed, with their values, as
 // card-api's `getFields` names them. Empty for a value that isn't compound.
-function storedEntries(value: any): [string, any][] {
-  return Object.keys(value?.[GET_FIELDS]?.(value) ?? {}).map((name) => [
-    name,
-    value[name],
-  ]);
+// Those a subclass adds come before the `declared` ones, as they do there. The
+// order among them isn't known, nor that the subclass declares one again.
+function storedEntries(
+  value: any,
+  declared: readonly string[] = [],
+): [string, any][] {
+  return Object.keys(value?.[GET_FIELDS]?.(value) ?? {})
+    .sort((a, b) => declared.indexOf(a) - declared.indexOf(b))
+    .map((name) => [name, value[name]]);
 }
 
 // `ThemeVarField.cssRuleMap` in `packages/base/structured-theme-variables.gts`.
@@ -546,16 +578,17 @@ function themeRules(variables: object | undefined): CssRuleMap {
 function typographyVariables(
   typography: object | undefined,
 ): (CssVariableEntry & { name: string })[] {
-  return storedEntries(typography).flatMap(([slot, style]) =>
-    storedEntries(style)
-      .filter(([name, value]) => value && name !== 'sampleText')
-      .map(([name, value]) => ({
-        name: buildCssVariableName(
-          `${slot}${name.charAt(0).toUpperCase()}${name.slice(1)}`,
-          { prefix: 'theme' },
-        ),
-        value,
-      })),
+  return storedEntries(typography, themeTypographyFields).flatMap(
+    ([slot, style]) =>
+      storedEntries(style, typographyFields)
+        .filter(([name, value]) => value && name !== 'sampleText')
+        .map(([name, value]) => ({
+          name: buildCssVariableName(
+            `${slot}${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+            { prefix: 'theme' },
+          ),
+          value,
+        })),
   );
 }
 
@@ -584,7 +617,7 @@ const darkToBrandVariableMapping: Record<string, string> = {
 function brandGuideCssVariables(self: any): string {
   let brandRules = brandRuleMap(self);
   let darkBrandRules = brandRuleMap(self, { darkMode: true });
-  let markMap = brandRulesOf(self.markUsage);
+  let markMap = brandRulesOf(self.markUsage, brandLogoFields);
   let toUrlValue = (url?: string) => (url ? `url(${url})` : undefined);
   let aliases = (dark: boolean) =>
     new Map(
@@ -628,9 +661,12 @@ function brandGuideCssVariables(self: any): string {
 }
 
 // `cssRuleMap` of `BrandFunctionalPalette` and of `BrandLogo`.
-function brandRulesOf(value: object | undefined): CssRuleMap {
+function brandRulesOf(
+  value: object | undefined,
+  declared: readonly string[],
+): CssRuleMap {
   return entriesToCssRuleMap(
-    storedEntries(value).map(([name, entry]) => ({
+    storedEntries(value, declared).map(([name, entry]) => ({
       name: buildCssVariableName(name, { prefix: 'brand' }),
       value: entry,
     })),
@@ -652,7 +688,10 @@ function brandRuleMap(
   opts?: { darkMode: true },
 ): CssRuleMap | undefined {
   let brandRules: CssRuleMap = new Map();
-  appendRules(brandRulesOf(self.functionalPalette), brandRules);
+  appendRules(
+    brandRulesOf(self.functionalPalette, brandFunctionalPaletteFields),
+    brandRules,
+  );
   if (self.brandColorPalette?.length) {
     for (let [name, value] of entriesToCssRuleMap(self.brandColorPalette)) {
       if (name && value) {
@@ -664,7 +703,7 @@ function brandRuleMap(
     entriesToCssRuleMap(typographyVariables(self.typography)),
     brandRules,
   );
-  for (let [name, value] of brandRulesOf(self.markUsage)) {
+  for (let [name, value] of brandRulesOf(self.markUsage, brandLogoFields)) {
     if (name && value && !brandRules.has(name) && !/-(1|2)$/.test(name)) {
       brandRules.set(name, value);
     }
@@ -696,7 +735,10 @@ function calculatedBrandRules(
   let rootRules = themeRules(
     opts?.darkMode ? self.darkModeVariables : self.rootVariables,
   );
-  let functionalRules = brandRulesOf(self.functionalPalette);
+  let functionalRules = brandRulesOf(
+    self.functionalPalette,
+    brandFunctionalPaletteFields,
+  );
   let combinedRules: CssRuleMap = new Map(rootRules);
   let variablesMap = opts?.darkMode
     ? darkToBrandVariableMapping

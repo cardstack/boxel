@@ -754,7 +754,6 @@ module(basename(import.meta.filename), function (hooks) {
       args: IncrementalArgs,
       reader: Reader = {
         readFile: async () => undefined,
-        readStream: async () => undefined,
         mtimes: async () => ({}),
       },
     ) {
@@ -925,7 +924,6 @@ module(basename(import.meta.filename), function (hooks) {
             inFlight--;
           }
         },
-        readStream: async () => undefined,
         mtimes: async () => ({}),
       };
 

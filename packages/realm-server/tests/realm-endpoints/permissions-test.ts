@@ -21,54 +21,9 @@ import '@cardstack/runtime-common/helpers/code-equality-assertion';
 import type { PgAdapter } from '@cardstack/postgres';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
-  APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE,
-  REALMS_LIST_UPDATED_EVENT_TYPE,
-} from '@cardstack/runtime-common/matrix-constants';
-import type {
-  MatrixEvent,
-  RealmServerEventContent,
-} from '@cardstack/base/matrix-event';
-import { createRealmServerSession } from '../server-endpoints/helpers.ts';
-
-function isRealmServerEventContent(
-  content: MatrixEvent['content'],
-): content is RealmServerEventContent {
-  return (
-    'msgtype' in content &&
-    (content.msgtype as string) === APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE
-  );
-}
-
-// Poll a session room for a `realms-list-updated` push. The realm server
-// delivers it into the session DM room after a permission grant, the same
-// channel create/delete/archive use.
-async function receivedRealmsListUpdated(
-  matrixClient: MatrixClient,
-  roomId: string,
-): Promise<boolean> {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    let messages = await matrixClient.roomMessages(roomId);
-    let found = messages.some((event: MatrixEvent) => {
-      let { content } = event;
-      if (!isRealmServerEventContent(content)) {
-        return false;
-      }
-      try {
-        return (
-          (JSON.parse(content.body) as { eventType?: string }).eventType ===
-          REALMS_LIST_UPDATED_EVENT_TYPE
-        );
-      } catch {
-        return false;
-      }
-    });
-    if (found) {
-      return true;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  return false;
-}
+  createRealmServerSession,
+  receivedRealmsListUpdated,
+} from '../server-endpoints/helpers.ts';
 
 module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
   module('Realm-specific Endpoints | _permissions', function () {
@@ -95,7 +50,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       setupPermissionedRealmCached(hooks, {
         fixture: 'blank',
         permissions: {
-          mary: ['read', 'write', 'realm-owner'],
+          '@mary:localhost': ['read', 'write', 'realm-owner'],
         },
         onRealmSetup,
       });
@@ -140,7 +95,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -183,7 +138,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -213,7 +168,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -243,8 +198,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       setupPermissionedRealmCached(hooks, {
         fixture: 'blank',
         permissions: {
-          mary: ['read', 'write', 'realm-owner'],
-          bob: ['read', 'write'],
+          '@mary:localhost': ['read', 'write', 'realm-owner'],
+          '@bob:localhost': ['read', 'write'],
         },
         onRealmSetup,
       });
@@ -255,7 +210,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -272,8 +227,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               id: testRealmHref,
               attributes: {
                 permissions: {
-                  mary: ['read', 'write', 'realm-owner'],
-                  bob: ['read', 'write'],
+                  '@mary:localhost': ['read', 'write', 'realm-owner'],
+                  '@bob:localhost': ['read', 'write'],
                 },
               },
             },
@@ -288,7 +243,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -300,7 +255,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               type: 'permissions',
               attributes: {
                 permissions: {
-                  mango: ['read'],
+                  '@mango:localhost': ['read'],
                 },
               },
             },
@@ -316,9 +271,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               id: testRealmHref,
               attributes: {
                 permissions: {
-                  mary: ['read', 'write', 'realm-owner'],
-                  bob: ['read', 'write'],
-                  mango: ['read'],
+                  '@mary:localhost': ['read', 'write', 'realm-owner'],
+                  '@bob:localhost': ['read', 'write'],
+                  '@mango:localhost': ['read'],
                 },
               },
             },
@@ -329,9 +284,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
-            mango: ['read'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
+            '@mango:localhost': ['read'],
           },
           'permissions are correct',
         );
@@ -343,7 +298,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -355,7 +310,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               type: 'permissions',
               attributes: {
                 permissions: {
-                  bob: [],
+                  '@bob:localhost': [],
                 },
               },
             },
@@ -371,7 +326,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               id: testRealmHref,
               attributes: {
                 permissions: {
-                  mary: ['read', 'write', 'realm-owner'],
+                  '@mary:localhost': ['read', 'write', 'realm-owner'],
                 },
               },
             },
@@ -382,7 +337,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
           },
           'permissions are correct',
         );
@@ -394,7 +349,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -406,7 +361,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               type: 'permissions',
               attributes: {
                 permissions: {
-                  bob: null,
+                  '@bob:localhost': null,
                 },
               },
             },
@@ -422,7 +377,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               id: testRealmHref,
               attributes: {
                 permissions: {
-                  mary: ['read', 'write', 'realm-owner'],
+                  '@mary:localhost': ['read', 'write', 'realm-owner'],
                 },
               },
             },
@@ -433,7 +388,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
           },
           'permissions are correct',
         );
@@ -445,7 +400,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -457,7 +412,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               type: 'permissions',
               attributes: {
                 permissions: {
-                  mary: [],
+                  '@mary:localhost': [],
                 },
               },
             },
@@ -468,8 +423,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
           },
           'permissions are correct',
         );
@@ -481,7 +436,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -493,7 +448,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               type: 'permissions',
               attributes: {
                 permissions: {
-                  mango: ['realm-owner', 'write', 'read'],
+                  '@mango:localhost': ['realm-owner', 'write', 'read'],
                 },
               },
             },
@@ -504,8 +459,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
           },
           'permissions are correct',
         );
@@ -517,7 +472,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -529,7 +484,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               type: 'permissions',
               attributes: {
                 permissions: {
-                  mango: ['write'],
+                  '@mango:localhost': ['write'],
                 },
               },
             },
@@ -540,8 +495,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
           },
           'permissions are correct',
         );
@@ -626,7 +581,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             .set('Accept', 'application/vnd.api+json')
             .set(
               'Authorization',
-              `Bearer ${createJWT(testRealm, 'mary', [
+              `Bearer ${createJWT(testRealm, '@mary:localhost', [
                 'read',
                 'write',
                 'realm-owner',
@@ -673,7 +628,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -688,8 +643,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
           },
           'permissions are correct',
         );
@@ -702,7 +657,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Content-Type', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -723,8 +678,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
           },
           'permissions are unchanged',
         );
@@ -736,7 +691,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',
@@ -759,8 +714,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         assert.deepEqual(
           permissions,
           {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
           },
           'permissions are correct',
         );
@@ -776,9 +731,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         setupPermissionedRealmCached(hooks, {
           fixture: 'blank',
           permissions: {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
-            carol: ['read'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
+            '@carol:localhost': ['read'],
           },
           onRealmSetup,
         });
@@ -789,7 +744,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             .set('Accept', 'application/vnd.api+json')
             .set(
               'Authorization',
-              `Bearer ${createJWT(testRealm, 'carol', ['read'])}`,
+              `Bearer ${createJWT(testRealm, '@carol:localhost', ['read'])}`,
             );
 
           assert.strictEqual(response.status, 403, 'HTTP 403 status');
@@ -801,13 +756,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             .set('Accept', 'application/vnd.api+json')
             .set(
               'Authorization',
-              `Bearer ${createJWT(testRealm, 'carol', ['read'])}`,
+              `Bearer ${createJWT(testRealm, '@carol:localhost', ['read'])}`,
             )
             .send({
               data: {
                 id: testRealmHref,
                 type: 'permissions',
-                attributes: { permissions: { mango: ['read'] } },
+                attributes: { permissions: { '@mango:localhost': ['read'] } },
               },
             });
 
@@ -819,9 +774,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           assert.deepEqual(
             permissions,
             {
-              mary: ['read', 'write', 'realm-owner'],
-              bob: ['read', 'write'],
-              carol: ['read'],
+              '@mary:localhost': ['read', 'write', 'realm-owner'],
+              '@bob:localhost': ['read', 'write'],
+              '@carol:localhost': ['read'],
             },
             'permissions did not change',
           );
@@ -833,14 +788,14 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             .set('Accept', 'application/vnd.api+json')
             .set(
               'Authorization',
-              `Bearer ${createJWT(testRealm, 'bob', ['read', 'write'])}`,
+              `Bearer ${createJWT(testRealm, '@bob:localhost', ['read', 'write'])}`,
             );
 
           assert.strictEqual(response.status, 200, 'HTTP 200 status');
           assert.deepEqual(response.body.data.attributes.permissions, {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
-            carol: ['read'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
+            '@carol:localhost': ['read'],
           });
         });
 
@@ -850,13 +805,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             .set('Accept', 'application/vnd.api+json')
             .set(
               'Authorization',
-              `Bearer ${createJWT(testRealm, 'bob', ['read', 'write'])}`,
+              `Bearer ${createJWT(testRealm, '@bob:localhost', ['read', 'write'])}`,
             )
             .send({
               data: {
                 id: testRealmHref,
                 type: 'permissions',
-                attributes: { permissions: { carol: ['read', 'write'] } },
+                attributes: {
+                  permissions: { '@carol:localhost': ['read', 'write'] },
+                },
               },
             });
 
@@ -866,9 +823,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             testRealmURL,
           );
           assert.deepEqual(permissions, {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
-            carol: ['read', 'write'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
+            '@carol:localhost': ['read', 'write'],
           });
         });
 
@@ -878,13 +835,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             .set('Accept', 'application/vnd.api+json')
             .set(
               'Authorization',
-              `Bearer ${createJWT(testRealm, 'bob', ['read', 'write'])}`,
+              `Bearer ${createJWT(testRealm, '@bob:localhost', ['read', 'write'])}`,
             )
             .send({
               data: {
                 id: testRealmHref,
                 type: 'permissions',
-                attributes: { permissions: { mary: ['read'] } },
+                attributes: { permissions: { '@mary:localhost': ['read'] } },
               },
             });
 
@@ -894,9 +851,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             testRealmURL,
           );
           assert.deepEqual(permissions, {
-            mary: ['read', 'realm-owner'],
-            bob: ['read', 'write'],
-            carol: ['read'],
+            '@mary:localhost': ['read', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
+            '@carol:localhost': ['read'],
           });
         });
 
@@ -906,13 +863,18 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             .set('Accept', 'application/vnd.api+json')
             .set(
               'Authorization',
-              `Bearer ${createJWT(testRealm, 'bob', ['read', 'write'])}`,
+              `Bearer ${createJWT(testRealm, '@bob:localhost', ['read', 'write'])}`,
             )
             .send({
               data: {
                 id: testRealmHref,
                 type: 'permissions',
-                attributes: { permissions: { mary: ['read'], bob: ['read'] } },
+                attributes: {
+                  permissions: {
+                    '@mary:localhost': ['read'],
+                    '@bob:localhost': ['read'],
+                  },
+                },
               },
             });
 
@@ -924,18 +886,80 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           assert.deepEqual(
             permissions,
             {
-              mary: ['read', 'write', 'realm-owner'],
-              bob: ['read', 'write'],
-              carol: ['read'],
+              '@mary:localhost': ['read', 'write', 'realm-owner'],
+              '@bob:localhost': ['read', 'write'],
+              '@carol:localhost': ['read'],
             },
             'permissions did not change',
           );
         });
 
+        test('refuses a PATCH that grants a name that is no Matrix id', async function (assert) {
+          let response = await request
+            .patch('/_permissions')
+            .set('Accept', 'application/vnd.api+json')
+            .set(
+              'Authorization',
+              `Bearer ${createJWT(testRealm, '@bob:localhost', ['read', 'write'])}`,
+            )
+            .send({
+              data: {
+                id: testRealmHref,
+                type: 'permissions',
+                attributes: { permissions: { '0': ['read', 'write'] } },
+              },
+            });
+
+          assert.strictEqual(response.status, 400, 'HTTP 400 status');
+          assert.deepEqual(
+            await fetchRealmPermissions(dbAdapter, testRealmURL),
+            {
+              '@mary:localhost': ['read', 'write', 'realm-owner'],
+              '@bob:localhost': ['read', 'write'],
+              '@carol:localhost': ['read'],
+            },
+            'permissions did not change',
+          );
+        });
+
+        test('a stored write row under a name that is no Matrix id does not count as an administrator', async function (assert) {
+          await insertPermissions(dbAdapter, testRealmURL, {
+            mary: ['read', 'write'],
+          });
+          let response = await request
+            .patch('/_permissions')
+            .set('Accept', 'application/vnd.api+json')
+            .set(
+              'Authorization',
+              `Bearer ${createJWT(testRealm, '@bob:localhost', ['read', 'write'])}`,
+            )
+            .send({
+              data: {
+                id: testRealmHref,
+                type: 'permissions',
+                attributes: {
+                  permissions: {
+                    '@mary:localhost': ['read'],
+                    '@bob:localhost': ['read'],
+                  },
+                },
+              },
+            });
+
+          assert.strictEqual(response.status, 400, 'HTTP 400 status');
+          assert.deepEqual(
+            (await fetchRealmPermissions(dbAdapter, testRealmURL))[
+              '@bob:localhost'
+            ],
+            ['read', 'write'],
+            'the last administrator keeps write',
+          );
+        });
+
         test("two administrators who remove each other's write at once leave the realm an administrator", async function (assert) {
           let rows: RealmPermissions = {
-            mary: ['read', 'write', 'realm-owner'],
-            bob: ['read', 'write'],
+            '@mary:localhost': ['read', 'write', 'realm-owner'],
+            '@bob:localhost': ['read', 'write'],
           };
           let patchAs = (user: string, other: string) =>
             request
@@ -957,8 +981,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           for (let round = 0; round < 10; round++) {
             await insertPermissions(dbAdapter, testRealmURL, rows);
             let responses = await Promise.all([
-              patchAs('mary', 'bob'),
-              patchAs('bob', 'mary'),
+              patchAs('@mary:localhost', '@bob:localhost'),
+              patchAs('@bob:localhost', '@mary:localhost'),
             ]);
             let permissions = await fetchRealmPermissions(
               dbAdapter,
@@ -971,8 +995,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             );
             assert.true(
               Boolean(
-                permissions.mary?.includes('write') ||
-                permissions.bob?.includes('write'),
+                permissions['@mary:localhost']?.includes('write') ||
+                permissions['@bob:localhost']?.includes('write'),
               ),
               `round ${round}: an administrator remains`,
             );
@@ -981,14 +1005,14 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
 
         test("an owner whose write was removed can't manage permissions", async function (assert) {
           await insertPermissions(dbAdapter, testRealmURL, {
-            mary: ['read', 'realm-owner'],
+            '@mary:localhost': ['read', 'realm-owner'],
           });
           let response = await request
             .get('/_permissions')
             .set('Accept', 'application/vnd.api+json')
             .set(
               'Authorization',
-              `Bearer ${createJWT(testRealm, 'mary', ['read', 'realm-owner'])}`,
+              `Bearer ${createJWT(testRealm, '@mary:localhost', ['read', 'realm-owner'])}`,
             );
 
           assert.strictEqual(response.status, 403, 'HTTP 403 status');
@@ -1001,7 +1025,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         fixture: 'blank',
         permissions: {
           '*': ['read', 'write'],
-          mary: ['read', 'write', 'realm-owner'],
+          '@mary:localhost': ['read', 'write', 'realm-owner'],
         },
         onRealmSetup,
       });
@@ -1022,7 +1046,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'dave', ['read', 'write'])}`,
+            `Bearer ${createJWT(testRealm, '@dave:localhost', ['read', 'write'])}`,
           );
 
         assert.strictEqual(response.status, 403, 'HTTP 403 status');
@@ -1034,7 +1058,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'application/vnd.api+json')
           .set(
             'Authorization',
-            `Bearer ${createJWT(testRealm, 'mary', [
+            `Bearer ${createJWT(testRealm, '@mary:localhost', [
               'read',
               'write',
               'realm-owner',

@@ -9,6 +9,7 @@ import DateField from '@cardstack/base/date';
 import DateTimeField from '@cardstack/base/datetime';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class TypeExamples extends CardDef {
   static displayName = 'Type Examples';
@@ -20,8 +21,6 @@ export class TypeExamples extends CardDef {
   @field booleanField = contains(BooleanField);
   @field stringArrayField = containsMany(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: TypeExamples) {
-      return this.constructor.displayName;
-    },
+    computeVia: bxl(jq`cardDisplayName`),
   });
 }

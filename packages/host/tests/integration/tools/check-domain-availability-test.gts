@@ -33,6 +33,7 @@ let availabilityResponse: {
   available: boolean;
   hostname: string;
   error?: string;
+  reason?: string;
 };
 let checkedSubdomains: string[];
 
@@ -123,6 +124,23 @@ module('Integration | tools | check-domain-availability', function (hooks) {
       result.reason,
       'Punycode domains are not allowed for security reasons',
     );
+  });
+
+  test("passes through the server's reason for a name the caller's own workspace holds", async function (assert) {
+    availabilityResponse = {
+      available: false,
+      hostname: 'shared-site.boxel.test',
+      reason:
+        'Your workspace https://example.test/first/ holds shared-site.boxel.test. Unmount it or unclaim the site name there before you claim it for another workspace.',
+    };
+
+    let result = await makeCommand().execute({
+      type: 'custom',
+      name: 'shared-site',
+    });
+
+    assert.false(result.available);
+    assert.strictEqual(result.reason, availabilityResponse.reason);
   });
 
   test('rejects a non-custom target type', async function (assert) {
