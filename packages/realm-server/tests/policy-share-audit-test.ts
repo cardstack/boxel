@@ -192,7 +192,10 @@ export class Storm extends ${weather ? 'Weather' : 'CardDef'} {
 // changes with the module and not with any write of the card. It grants the
 // weather card's operations to signed-in callers, and those in
 // `anonymousOperations` to visitors too.
-function computedPolicyModule(anonymousOperations: string[] = []) {
+function computedPolicyModule(
+  anonymousOperations: string[] = [],
+  { brokenRule = false }: { brokenRule?: boolean } = {},
+) {
   let grants = [
     `new OperationGrant({ operation: 'forecast' })`,
     `new OperationGrant({ operation: 'alerts' })`,
@@ -216,7 +219,15 @@ export class ComputedPolicy extends RealmPolicy {
         new PolicyRule({
           targetType: { module: '${WEATHER.module}', name: '${WEATHER.name}' },
           grants: [${grants.join(', ')}],
-        }),
+        }),${
+          brokenRule
+            ? `
+        new PolicyRule({
+          targetType: { module: '${WEATHER.module}', name: 'Missing' },
+          grants: [new OperationGrant({ operation: 'alerts', where: { source: ${JSON.stringify(ANONYMOUS)}, snapshot: false } })],
+        }),`
+            : ''
+        }
       ];
     },
   });
@@ -1809,6 +1820,44 @@ module(basename(import.meta.filename), function (hooks) {
         listed.body.data?.attributes?.audit as PolicyShareAudit | undefined
       )?.entries.map(({ label }) => label),
       ['Alerts key'],
+    );
+  });
+
+  test("a rule whose type can't be read keeps only what was accepted of it", async function (assert) {
+    await sharedFor('forecast', {
+      owner: OWNER,
+      label: 'Forecast key',
+      anonymous: true,
+    });
+    await governByComputedPolicy(assert);
+    let write = async (operations: string[]) => {
+      let written = await writeSource(
+        org,
+        ORG_ADMIN,
+        'computed-policy.gts',
+        computedPolicyModule(operations, { brokenRule: true }),
+      );
+      assert.strictEqual(written.status, 204, written.text);
+    };
+
+    await write(['forecast']);
+    assert.deepEqual(await openToVisitors(), [], 'the opening is held');
+    let listed = await heldOpenings(OWNER);
+    let audit = listed.body.data?.attributes?.audit as
+      | PolicyShareAudit
+      | undefined;
+    let confirmed = await confirmHeld(sessionAuth(OWNER), audit!.confirmation);
+    assert.strictEqual(confirmed.status, 200, confirmed.text);
+    assert.deepEqual(await openToVisitors(), ['forecast']);
+
+    // The broken rule names another type, so closing the call forgets it.
+    await write([]);
+    assert.deepEqual(await openToVisitors(), []);
+    await write(['forecast']);
+    assert.deepEqual(
+      await openToVisitors(),
+      [],
+      'opening it again asks again, despite the broken rule',
     );
   });
 });

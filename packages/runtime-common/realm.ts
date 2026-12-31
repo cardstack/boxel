@@ -28676,6 +28676,74 @@ export class Realm {
     await run;
   }
 
+  // The accepted openings a rule or grant the policy left out for an
+  // unreadable type could be: its type with each operation it grants, or,
+  // where its type can't even be located, any type with those operations.
+  #unreadableRuleOpenings(
+    compiled: CompiledRealmPolicy,
+    accepted: Iterable<string>,
+  ): string[] {
+    let authored = compiled.fields?.rules;
+    let rules = (Array.isArray(authored) ? authored : []) as (
+      | {
+          targetType?: { module?: unknown; name?: unknown } | null;
+          grants?: unknown;
+        }
+      | null
+      | undefined
+    )[];
+    let exact = new Set<string>();
+    let anyType = new Set<string>();
+    for (let { code, path } of compiled.issues) {
+      let match =
+        code === 'unresolved-type'
+          ? /^rules\[(\d+)\](?:\.grants\[(\d+)\])?/.exec(path)
+          : null;
+      let policyRule = match ? rules[Number(match[1])] : undefined;
+      if (!match || !policyRule) {
+        continue;
+      }
+      let grants: unknown[] = Array.isArray(policyRule.grants)
+        ? policyRule.grants
+        : [];
+      if (match[2] !== undefined) {
+        grants = [grants[Number(match[2])]];
+      }
+      let operations = grants
+        .map((grant) => (grant as { operation?: unknown } | null)?.operation)
+        .filter(
+          (operation): operation is string => typeof operation === 'string',
+        );
+      let targetType = policyRule.targetType;
+      let resolved: ResolvedCodeRef | undefined;
+      try {
+        resolved =
+          targetType &&
+          typeof targetType.module === 'string' &&
+          typeof targetType.name === 'string'
+            ? this.#policyCompileEnvironment().resolveCodeRef(
+                { module: targetType.module, name: targetType.name },
+                new URL(compiled.card),
+              )
+            : undefined;
+      } catch {
+        resolved = undefined;
+      }
+      for (let operation of operations) {
+        if (resolved) {
+          exact.add(this.#sharedKeyOpeningName(resolved, { operation }));
+        } else {
+          anyType.add(operation);
+        }
+      }
+    }
+    return [...accepted].filter(
+      (opening) =>
+        exact.has(opening) ||
+        [...anyType].some((operation) => opening.endsWith(`#${operation}`)),
+    );
+  }
+
   // The policy as the realm puts it in force: a shared-key opening that
   // reaches a share bound in the realm it wasn't accepted as reaching is held
   // back from visitors (`policy-share-audit.ts` has the reasons). One that
@@ -28702,15 +28770,21 @@ export class Realm {
       // A screen records under the realm's screen lock, and only while its
       // refresh stands, so a superseded one finishing late can't forget what
       // a newer one accepted.
-      // A policy that left out a rule because a type it names can't be read
-      // forgets nothing: the type is often only broken for now, and the rule
-      // it drops would forget what was allowed of it.
-      if (
-        records &&
-        !compiled.issues.some(({ code }) => code === 'unresolved-type')
-      ) {
+      // A rule or grant left out because a type it names can't be read keeps
+      // what was accepted of it: the type is often only broken for now.
+      if (records) {
+        let kept = names;
+        if (compiled.issues.some(({ code }) => code === 'unresolved-type')) {
+          let { accepted } = await auditor.sharedKeyOpenings(recordRealm);
+          kept = [
+            ...new Set([
+              ...names,
+              ...this.#unreadableRuleOpenings(compiled, accepted.keys()),
+            ]),
+          ].sort();
+        }
         await this.#screenRecord(current, () =>
-          auditor.forgetSharedKeyOpenings(recordRealm, names),
+          auditor.forgetSharedKeyOpenings(recordRealm, kept),
         );
       }
       if (openings.length === 0) {

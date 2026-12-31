@@ -357,7 +357,9 @@ allows it. Narrowing the policy takes effect at once.
   or rescreen superseded writes no row, and screens write one at a time, so
   one that finishes late can't forget what a newer one accepted.
 - **A closed opening is forgotten.** Each screen deletes the rows of openings
-  the policy no longer holds, so opening one again asks again.
+  the policy no longer holds, so opening one again asks again. Only a screen
+  forgets: a call closed and reopened with no read of the policy in between,
+  as across a restart, keeps its row and isn't asked again.
 - **A save that lands is never held.** Once its bytes are durable
   (`Realm.#landPolicyWrite`), a policy save accepts every opening the policy
   it writes holds, as reaching the bindings it reaches: those it opens anew
@@ -366,9 +368,12 @@ allows it. Narrowing the policy takes effect at once.
   save that fails accepts nothing. A new row has `seen_at` null, and survives
   screens of the policy the write replaces until a screen sees it in force, or
   for ten minutes.
-- **A rule left out for a type that can't be read forgets nothing.** A screen
-  of a policy with an `unresolved-type` issue keeps every accepted opening, so
-  a type module that breaks and is fixed keeps what was allowed of it.
+- **A rule left out for a type that can't be read keeps what was accepted of
+  it.** A screen of a policy with an `unresolved-type` issue keeps the accepted
+  openings that rule or grant could be (its type with each operation it
+  grants, or any type with those operations when its type can't be located),
+  so a type module that breaks and is fixed keeps what was allowed of it. It
+  forgets the rest as usual.
 - **Nothing in force is taken as confirmed.** There is no baseline: a realm
   whose openings were never recorded, as every realm was before this shipped,
   holds those a bound share reaches until a direct writer allows them.
