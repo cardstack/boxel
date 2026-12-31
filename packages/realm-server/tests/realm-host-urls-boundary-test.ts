@@ -598,6 +598,12 @@ module(basename(import.meta.filename), function () {
         response.text.includes(realmURL.href),
         'the realm URL appears nowhere in the module',
       );
+      for (let [name, value] of Object.entries(response.headers)) {
+        assert.false(
+          String(value).includes(realmURL.href),
+          `the realm URL appears nowhere in the ${name} header`,
+        );
+      }
 
       let realmResponse = await request
         .get(`${realmURL.pathname}person`)

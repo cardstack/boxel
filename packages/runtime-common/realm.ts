@@ -2117,8 +2117,8 @@ const READ_INDEX_DRAIN_BUDGET_MS = 10_000;
 // Carries the transpiler version, so compiled output stored or cached under an
 // earlier version no longer matches the validator a request builds and is
 // compiled over. A realm adds the transpiler identity it was given, which names
-// the installed packages that compiled the output, and its canonical name,
-// which its compiled output names its modules by.
+// the installed packages that compiled the output, and a hash of its canonical
+// name, which its compiled output names its modules by.
 const MODULE_ETAG_VARIANT = `module-v${TRANSPILE_VERSION}`;
 
 // A compile this long holds up every other request the process has, so it is
@@ -6361,9 +6361,12 @@ export class Realm {
   ) {
     this.paths = new RealmPaths(new URL(url), virtualNetwork);
     this.#canonicalPaths = new RealmPaths(canonicalName);
+    // The canonical name goes in as a hash: a module served on a host URL
+    // keeps this ETag, and must not name the realm's URL there (ADR 033 §1.5).
+    let canonicalNameHash = computeContentHash(canonicalName);
     this.#moduleEtagVariant = transpilerIdentity
-      ? `${MODULE_ETAG_VARIANT}-${transpilerIdentity}-${canonicalName}`
-      : `${MODULE_ETAG_VARIANT}-${canonicalName}`;
+      ? `${MODULE_ETAG_VARIANT}-${transpilerIdentity}-${canonicalNameHash}`
+      : `${MODULE_ETAG_VARIANT}-${canonicalNameHash}`;
     this.#moduleEtagNamesTranspiler = Boolean(transpilerIdentity);
     this.#realmSecretSeed = secretSeed;
     this.#dbAdapter = dbAdapter;
