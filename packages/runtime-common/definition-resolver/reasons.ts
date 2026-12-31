@@ -53,6 +53,14 @@ export class ReasonList {
       span,
     });
   }
+
+  // The reasons another definition is rejected, which this one uses under the
+  // name `at`.
+  addThrough(at: CodeRef, { list }: ReasonList) {
+    for (let { code, at: within = at, module, span } of list) {
+      this.add({ moduleURL: module }, { code, at: within, span });
+    }
+  }
 }
 
 export function contains(outer: Span, inner: Span): boolean {

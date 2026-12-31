@@ -1955,6 +1955,46 @@ export class Card extends CardDef {
       }
     });
 
+    test('rejects a definition whose operation names a field Node left out of another', async function (assert) {
+      let files = {
+        'factory.ts': `
+import { FieldDef } from '@cardstack/base/card-api';
+export function statusField() {
+  return class Status extends FieldDef {};
+}
+`,
+        'a.gts': `
+${CARD_API}
+import { operation } from '@cardstack/base/operations';
+import { statusField } from './factory';
+export const Status = statusField();
+export class Visit extends CardDef {
+  @field status = contains(Status);
+  @field name = contains(StringField);
+}
+export class Books extends CardDef {
+  @operation static book = { base: 'create', of: Visit, fill: { status: 'new' } };
+}
+export class Names extends CardDef {
+  @operation static name = { base: 'create', of: Visit, fill: { name: 'Ann' } };
+}
+`,
+      };
+      let books = await resolveOne(files, 'a.gts', 'Books');
+      assert.deepEqual(
+        reasonsOf(books).map(({ code, at }) => ({ code, at })),
+        [
+          {
+            code: 'non-reference-type',
+            at: { module: rri(`${REALM}a`), name: 'Visit' },
+          },
+        ],
+      );
+      let names = await resolveOne(files, 'a.gts', 'Names');
+      assert.notOk(names.operations!.name.invalid);
+      assert.deepEqual(reasonsOf(names), []);
+    });
+
     test('rejects an operation that uses an imported value', async function (assert) {
       let source = `
 ${CARD_API}
