@@ -859,7 +859,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     );
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'luckyNumbers');
-    await click('[data-test-boxel-radio-option-id="many"]');
+    await click('[data-test-pretui-radio-option="many"]');
     await waitFor('.card-chooser-area [data-test-selected-type-display-name]');
     assert
       .dom('.card-chooser-area [data-test-selected-type-display-name]')
@@ -895,7 +895,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     );
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'favPerson');
-    await click('[data-test-boxel-radio-option-id="one"]');
+    await click('[data-test-pretui-radio-option="one"]');
 
     await click('[data-test-save-field-button]');
     await waitFor(
@@ -926,7 +926,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     );
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'favPeople');
-    await click('[data-test-boxel-radio-option-id="many"]');
+    await click('[data-test-pretui-radio-option="many"]');
     await click('[data-test-save-field-button]');
     await waitFor(
       '[data-test-card-schema="Person"] [data-test-field-name="favPeople"] [data-test-card-display-name="Person"]',
@@ -1039,7 +1039,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     );
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'friendCount');
-    await click('[data-test-boxel-radio-option-id="one"]');
+    await click('[data-test-pretui-radio-option="one"]');
 
     this.onSave((_, content) => {
       if (typeof content !== 'string') {
@@ -1076,7 +1076,7 @@ module('Acceptance | code submode | schema editor tests', function (hooks) {
     await click(`[data-test-item-button="${testRealmURL}person-entry"]`);
     await click('[data-test-card-chooser-go-button]');
     await fillIn('[data-test-field-name-input]', 'supervisedBy');
-    await click('[data-test-boxel-radio-option-id="many"]');
+    await click('[data-test-pretui-radio-option="many"]');
 
     this.onSave((_, content) => {
       if (typeof content !== 'string') {

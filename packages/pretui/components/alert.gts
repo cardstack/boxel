@@ -122,6 +122,8 @@ export class Alert extends Component<AlertSignature> {
       @layer PretComponent {
         .pretui-alert {
           --pretui-alert-mix: 20%;
+          /* tells controls inside that they sit on a tint; see RadioGroup */
+          --pretui-surface: tinted;
           /* the glyph sits in line with the title, and the message and action
              go under both; with no title the message takes its place */
           display: grid;

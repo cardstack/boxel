@@ -4,15 +4,14 @@ import {
   contains,
   primitive,
 } from '@cardstack/base/card-api';
-import { concat, fn } from '@ember/helper';
+import { concat } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
 import { Component } from '@cardstack/base/card-api';
-import { RadioInput } from '@cardstack/boxel-ui/components';
+import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { not } from '@cardstack/boxel-ui/helpers';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 
-let groupNumber = 0;
 class BodyBalance extends FieldDef {
   static displayName = 'Body Balance';
   static [primitive]:
@@ -36,41 +35,36 @@ class BodyBalance extends FieldDef {
   static edit = class Edit extends Component<typeof this> {
     <template>
       <div class='radio-group' data-test-radio-group={{@fieldName}}>
-        <RadioInput
-          @items={{this.items}}
-          @groupDescription='Body Balance'
-          name='{{this.radioGroup}}'
-          @checkedId={{this.checkedId}}
-          @hideBorder={{true}}
+        <RadioGroup
+          @label='Body Balance'
+          @orientation='horizontal'
+          @variant='outlined'
+          @options={{this.items}}
+          @value={{this.value}}
           @disabled={{not @canEdit}}
-          as |item|
-        >
-          <item.component @onChange={{fn @set item.data.id}}>
-            {{item.data.text}}
-          </item.component>
-        </RadioInput>
+          @onValueChange={{@set}}
+        />
       </div>
       <style scoped></style>
     </template>
 
-    private radioGroup = `__boxel_body_balance${groupNumber++}__`;
-
     private items = [
-      { id: '0/10', text: '0/10' },
-      { id: '1/9', text: '1/9' },
-      { id: '2/8', text: '2/8' },
-      { id: '3/7', text: '3/7' },
-      { id: '4/6', text: '4/6' },
-      { id: '5/5', text: '5/5' },
-      { id: '6/4', text: '6/4' },
-      { id: '7/3', text: '7/3' },
-      { id: '8/2', text: '8/2' },
-      { id: '9/1', text: '9/1' },
-      { id: '10/0', text: '10/0' },
+      { value: '0/10', label: '0/10' },
+      { value: '1/9', label: '1/9' },
+      { value: '2/8', label: '2/8' },
+      { value: '3/7', label: '3/7' },
+      { value: '4/6', label: '4/6' },
+      { value: '5/5', label: '5/5' },
+      { value: '6/4', label: '6/4' },
+      { value: '7/3', label: '7/3' },
+      { value: '8/2', label: '8/2' },
+      { value: '9/1', label: '9/1' },
+      { value: '10/0', label: '10/0' },
     ];
 
-    get checkedId() {
-      return this.args.model;
+    get value() {
+      // '' keeps the group controlled when the field is cleared
+      return this.args.model ?? '';
     }
   };
   static atom = class Atom extends Component<typeof this> {

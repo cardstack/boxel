@@ -1,4 +1,3 @@
-import { fn } from '@ember/helper';
 import { hash } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
@@ -8,6 +7,7 @@ import Component from '@glimmer/component';
 
 import { tracked } from '@glimmer/tracking';
 
+import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { bool } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { restartableTask } from 'ember-concurrency';
@@ -19,9 +19,7 @@ import {
   BoxelButton,
   BoxelInput,
   FieldContainer,
-  RadioInput,
 } from '@cardstack/boxel-ui/components';
-import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import {
   chooseCard,
@@ -85,12 +83,12 @@ export default class EditFieldModal extends Component<Signature> {
 
   cardinalityItems = [
     {
-      id: 'one',
-      text: 'Limit to one',
+      value: 'one',
+      label: 'Limit to one',
     },
     {
-      id: 'many',
-      text: 'Allow multiple',
+      value: 'many',
+      label: 'Allow multiple',
     },
   ];
 
@@ -123,8 +121,8 @@ export default class EditFieldModal extends Component<Signature> {
     this.validateFieldName();
   }
 
-  @action onCardinalityChange(id: 'one' | 'many') {
-    this.cardinality = id;
+  @action onCardinalityChange(value: string) {
+    this.cardinality = value as 'one' | 'many';
   }
 
   private setInitialValues = restartableTask(async () => {
@@ -405,23 +403,14 @@ export default class EditFieldModal extends Component<Signature> {
         </FieldContainer>
         <FieldContainer class='field' @tag='fieldset'>
           <legend class='boxel-sr-only'>Field Cardinality</legend>
-          <RadioInput
-            @groupDescription='Field cardinality'
-            @items={{this.cardinalityItems}}
-            @name='cardinality-radio'
-            @checkedId={{this.cardinality}}
-            style={{cssVar
-              boxel-radio-input-option-padding='1em'
-              boxel-radio-input-option-gap='1em'
-            }}
-            as |item|
-          >
-            <item.component
-              @onChange={{fn this.onCardinalityChange item.data.id}}
-            >
-              {{item.data.text}}
-            </item.component>
-          </RadioInput>
+          <RadioGroup
+            @label='Field cardinality'
+            @orientation='horizontal'
+            @variant='outlined'
+            @options={{this.cardinalityItems}}
+            @value={{this.cardinality}}
+            @onValueChange={{this.onCardinalityChange}}
+          />
         </FieldContainer>
       </:content>
       <:footer>
