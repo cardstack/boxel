@@ -24,6 +24,7 @@ import type {
   Expression,
   LooseCardResource,
   LooseSingleCardDocument,
+  SerializedError,
   Query,
   Prerenderer,
   Realm,
@@ -6915,6 +6916,95 @@ module(basename(import.meta.filename), function () {
             'module→instance: ringo inherits Pet module error in additionalErrors',
           );
         }
+      });
+
+      test('the HTML render reports a broken module that only a template uses', async function (assert) {
+        // A definition built from source doesn't reach such a module, so the
+        // card's HTML row is where its error has to be.
+        let htmlError = async (name: string) => {
+          let [row] = (await testDbAdapter.execute(
+            `SELECT error_doc FROM prerendered_html WHERE url = $1 AND type = 'instance'`,
+            {
+              bind: [`${testRealm}uses-${name}.json`],
+              coerceTypes: { error_doc: 'JSON' },
+            },
+          )) as { error_doc: SerializedError | null }[];
+          return row.error_doc?.message;
+        };
+        for (let { name, badge, message } of [
+          { name: 'missing', badge: undefined, message: /badge-missing/ },
+          {
+            name: 'unparsable',
+            badge: `export const Badge = <template>{{</template>;`,
+            message: /badge-unparsable\.gts: Parse error/,
+          },
+          {
+            name: 'throwing',
+            badge: `throw new Error('badge exploded'); export const Badge = 1;`,
+            message: /^badge exploded$/,
+          },
+        ]) {
+          await realm.writeMany(
+            new Map([
+              ...(badge ? [[`badge-${name}.gts`, badge] as const] : []),
+              [
+                `uses-${name}.gts`,
+                `
+                import { CardDef, Component, StringField, contains, field } from "@cardstack/base/card-api";
+                import { Badge } from "./badge-${name}";
+                export class UsesBadge extends CardDef {
+                  @field title = contains(StringField);
+                  static isolated = class Isolated extends Component<typeof this> {
+                    <template><Badge /></template>
+                  };
+                }
+              `,
+              ],
+              [
+                `uses-${name}.json`,
+                JSON.stringify({
+                  data: {
+                    type: 'card',
+                    attributes: { title: 'Badge' },
+                    meta: {
+                      adoptsFrom: {
+                        module: `./uses-${name}`,
+                        name: 'UsesBadge',
+                      },
+                    },
+                  },
+                }),
+              ],
+            ]),
+          );
+          await settlePrerenderHtmlJobs(testDbAdapter, realm.url);
+          assert.ok(
+            message.test((await htmlError(name)) ?? ''),
+            `${name}: ${await htmlError(name)}`,
+          );
+        }
+
+        // The index row the Node indexer writes names no module that only a
+        // template uses, so the HTML row has to.
+        await testDbAdapter.execute(
+          `UPDATE boxel_index SET has_error = false, error_doc = NULL, deps = $1 WHERE url = $2`,
+          {
+            bind: [
+              JSON.stringify([`${testRealm}uses-missing`]),
+              `${testRealm}uses-missing.json`,
+            ],
+          },
+        );
+        await realm.write(
+          'badge-missing.gts',
+          `export const Badge = <template>ok</template>;`,
+        );
+        await settlePrerenderHtmlJobs(testDbAdapter, realm.url);
+        assert.strictEqual(
+          await htmlError('missing'),
+          undefined,
+          'the card renders again once the module it lacked is there',
+        );
       });
 
       test('can write several module files at once', async function (assert) {
