@@ -1706,9 +1706,15 @@ function newDeviceId(): string {
 // never bound does. When the Matrix server can't be asked, a row that hasn't
 // expired is answered unrenewed, and one that has is `unavailable`, since
 // nothing says it has ended.
+//
+// A kept session (`kept`), one the window set aside when it switched accounts,
+// is never renewed (ADR 005 §1.8): its row is unbound here and ends at its
+// `expires_at`. That doesn't rely on the switch having signed the app's device
+// out, which can fail and leave the device in place.
 export async function renewSecureSession(
   deps: SecureSessionDeps,
   token: (RealmServerTokenClaim & { exp?: number }) | undefined,
+  { kept = false }: { kept?: boolean } = {},
 ): Promise<SignedInSession> {
   let id = token?.secureSession;
   if (!token?.user || typeof id !== 'string' || !isUUID(id)) {
@@ -1733,6 +1739,14 @@ export async function renewSecureSession(
     Math.abs(token.exp * 1000 - expiresAt.getTime()) > CURRENT_TOKEN_SLACK_MS
   ) {
     throw signedOutError();
+  }
+  if (kept && row.app_device_id) {
+    await deps.dbAdapter.execute(
+      `UPDATE secure_sessions SET app_device_id = NULL
+        WHERE id = $1 AND user_id = $2`,
+      { bind: [id, token.user] },
+    );
+    row.app_device_id = null;
   }
   if (
     row.app_device_id &&

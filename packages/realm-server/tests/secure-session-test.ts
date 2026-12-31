@@ -1904,6 +1904,66 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(row.app_device_id, null, 'and it is unbound');
     });
 
+    test('a kept session in its last day is unbound, not renewed, though its app device was never signed out', async function (assert) {
+      // The switch away from this account failed to sign its app device out,
+      // so the device the row is bound to still exists.
+      let { userId, id, app } = await handedOverWindow();
+
+      await dbAdapter.execute(
+        `UPDATE secure_sessions SET expires_at = NOW() + interval '2 hours'
+          WHERE id = $1`,
+        { bind: [id] },
+      );
+      let [{ expires_at: before }] = (await dbAdapter.execute(
+        `SELECT expires_at FROM secure_sessions WHERE id = $1`,
+        { bind: [id] },
+      )) as { expires_at: string }[];
+      let nearItsEnd = createSecureSessionJWT(
+        { user: userId, sessionRoom: 'test-session', secureSession: id },
+        realmSecretSeed,
+        2 * 60 * 60,
+      );
+      let answered = await renew(`Bearer ${nearItsEnd}`).query({
+        kept: 'true',
+      });
+      assert.strictEqual(answered.status, 201, answered.text);
+      assert.strictEqual(
+        Date.parse(answered.body.data.attributes.expiresAt),
+        new Date(before).getTime(),
+        'within its last day, its end stays where it was',
+      );
+      assert.strictEqual(await bindingOf(id), null, 'and it is unbound');
+
+      await logoutMatrixAccessToken({
+        matrixURL,
+        accessToken: app.access_token,
+      });
+    });
+
+    test("a kept session past its end isn't brought back by the app device it was bound to", async function (assert) {
+      let { userId, id, deviceId, app } = await handedOverWindow();
+      let lapsed = await pastItsWeek(userId, id);
+
+      let kept = await renew(lapsed).query({ kept: 'true' });
+      assert.strictEqual(kept.status, 401, kept.text);
+      assert.strictEqual(kept.body.errors[0].code, 'signed-out');
+      assert.strictEqual(await bindingOf(id), null, 'it is unbound');
+
+      // The same row, bound again to the same live device, is the window's
+      // own session, which the device renews.
+      await dbAdapter.execute(
+        `UPDATE secure_sessions SET app_device_id = $2 WHERE id = $1`,
+        { bind: [id, deviceId] },
+      );
+      let own = await renew(lapsed);
+      assert.strictEqual(own.status, 201, own.text);
+
+      await logoutMatrixAccessToken({
+        matrixURL,
+        accessToken: app.access_token,
+      });
+    });
+
     test("a window's session is renewed only near its end, and is otherwise answered as it stands", async function (assert) {
       let { userId, id, app } = await handedOverWindow();
       await dbAdapter.execute(

@@ -7,9 +7,11 @@
 // the app page can't read them; the app's account menu lists them in a frame
 // on this origin (`account-frame.js`), which tells the app only which account
 // was picked and two yes-or-no facts. A kept session isn't renewed (ADR 005
-// §1.8): the app signed its device out at the switch, so it ends at its stored
-// expiry, a week at most after it signed in. The account then stays listed as
-// one to sign in again.
+// §1.8): switching back checks it as kept (`switchToKept`), so the realm
+// server unbinds it from the app device it was handed to, even when the
+// switch failed to sign that device out. It ends at its stored expiry, a week
+// at most after it signed in, and the account then stays listed as one to
+// sign in again.
 //
 // Display names are kept beside the accounts only so a list can show them.
 // The app tells the frame the signed-in account's name, and nothing relies on
@@ -245,7 +247,7 @@ export async function switchToKept(config, user) {
   if (!switchTo(user)) {
     return undefined;
   }
-  let session = await liveSession(config);
+  let session = await liveSession(config, { kept: true });
   if (session?.user === user) {
     return session;
   }

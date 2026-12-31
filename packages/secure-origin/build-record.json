@@ -95,12 +95,12 @@
       "bytes": 1833
     },
     "accounts.js": {
-      "bytes": 6108,
+      "bytes": 6118,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/accounts.js",
-          "size": 7228
+          "size": 7244
         },
         {
           "package": "@cardstack/secure-origin",
@@ -724,12 +724,12 @@
       ]
     },
     "session.js": {
-      "bytes": 7501,
+      "bytes": 7570,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/session.js",
-          "size": 11910
+          "size": 12024
         }
       ]
     },

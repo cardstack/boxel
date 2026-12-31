@@ -480,15 +480,17 @@ export async function endSession(config, session) {
 //
 // A session within a day of its end, or past it, is renewed instead
 // (`renew`): the realm server renews the window's session for as long as the
-// app session it handed its sign-in to lasts.
-export async function liveSession(config) {
+// app session it handed its sign-in to lasts. A session the window had set
+// aside (`kept`), checked as it switches back to it, is never renewed: the
+// realm server unbinds it, and it ends at its stored expiry (ADR 005 §1.8).
+export async function liveSession(config, { kept = false } = {}) {
   let record = storedRecord();
   if (!record) {
     noteSignedOut('no-session', undefined);
     return undefined;
   }
   if (Date.parse(record.expiresAt) - RENEWAL_WINDOW_MS <= Date.now()) {
-    return await renew(config, record);
+    return await renew(config, record, kept);
   }
   let session = record;
   try {
@@ -503,7 +505,7 @@ export async function liveSession(config) {
       // here, when the two clocks disagree; a session bound to an app session
       // that lasts is renewed then too. Anything short of a renewal means it
       // has ended.
-      let renewed = await renew(config, session);
+      let renewed = await renew(config, session, kept);
       if (renewed && renewed.token !== session.token) {
         return renewed;
       }
@@ -523,15 +525,16 @@ export async function liveSession(config) {
 // a fresh token either way. An ended session is forgotten. When the server
 // can't be reached, a session that hasn't expired is kept, as `liveSession`
 // keeps one, and one that has is kept for a later try but not answered.
-async function renew(config, record) {
+async function renew(config, record, kept = false) {
+  let url = new URL('_secure-session/renewal', config.realmServerURL);
+  if (kept) {
+    url.searchParams.set('kept', 'true');
+  }
   try {
-    let json = await request(
-      new URL('_secure-session/renewal', config.realmServerURL),
-      {
-        token: record.token,
-        signal: AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS),
-      },
-    );
+    let json = await request(url, {
+      token: record.token,
+      signal: AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS),
+    });
     let renewed = json.data.attributes;
     // Signed out, or signed in as someone else, in another tab meanwhile.
     if (storedRecord()?.token !== record.token) {
