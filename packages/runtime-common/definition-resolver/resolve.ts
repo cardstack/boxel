@@ -147,7 +147,8 @@ export class DefinitionInspector {
   ) {
     let context: ResolverContext = {
       lookupModule,
-      // Neither an icon nor a lowered operation rejects a definition.
+      // An icon rejects no definition. A lowered operation can, when it names a
+      // field Node left out of another definition, and that isn't reported.
       lookupIconModuleIR: async () => 'missing',
       lowerOperations: async () => ({ operations: {} }),
     };
@@ -525,6 +526,10 @@ class DefinitionResolver {
       for (let [other, codeRef] of others) {
         let own = new ReasonList();
         await this.#addReasons(other, own);
+        own.list = own.list.filter(
+          ({ field }) =>
+            field === undefined || !(field in other.definition.fields),
+        );
         reasons.addThrough(codeRef, own);
       }
     }

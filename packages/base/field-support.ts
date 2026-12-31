@@ -477,10 +477,16 @@ export function getFieldOverrides<T extends BaseDef>(
   return overrides;
 }
 
-// Drops the types an instance's data gave its fields.
-export function clearFieldOverrides(instance: BaseDef) {
-  fieldOverrides.get(instance)?.clear();
+// Replaces the types an instance's data gave its fields, and returns the ones
+// it had.
+export function replaceFieldOverrides(
+  instance: BaseDef,
+  overrides: Map<string, any>,
+): Map<string, any> {
+  let previous = getFieldOverrides(instance);
+  fieldOverrides.set(instance, overrides);
   renderFieldsCache.delete(instance);
+  return previous;
 }
 
 // Drops the values an instance holds for the named fields.
@@ -499,7 +505,7 @@ export function clearFieldValues(instance: BaseDef, names: string[]) {
 // its polymorphic field overrides and — under `usedLinksToFieldsOnly` — the set
 // of links it has (authored or set): a link joins the map as its data-bucket
 // entry appears. A read-only render only ever GROWS both, except through
-// `clearFieldOverrides` and `clearFieldValues`, which drop the memoized maps, so
+// `replaceFieldOverrides` and `clearFieldValues`, which drop the memoized maps, so
 // their sizes are a sound validity token: an unchanged token means an identical
 // result. Gated to the render context so the live app — where instances mutate
 // freely (same-size override swaps, field clears) — is never served a memoized

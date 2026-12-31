@@ -1972,6 +1972,15 @@ export class Visit extends CardDef {
   @field status = contains(Status);
   @field name = contains(StringField);
 }
+export class Trip extends CardDef {
+  @field name = contains(StringField);
+  @field url = contains(StringField, {
+    computeVia: function () { return window.location.href; },
+  });
+}
+export class Misspells extends CardDef {
+  @operation static add = { base: 'create', of: Trip, fill: { nmae: 'x' } };
+}
 export class Books extends CardDef {
   @operation static book = { base: 'create', of: Visit, fill: { status: 'new' } };
 }
@@ -1993,6 +2002,13 @@ export class Names extends CardDef {
       let names = await resolveOne(files, 'a.gts', 'Names');
       assert.notOk(names.operations!.name.invalid);
       assert.deepEqual(reasonsOf(names), []);
+      let misspells = await resolveOne(files, 'a.gts', 'Misspells');
+      assert.ok(misspells.operations!.add.invalid);
+      assert.deepEqual(
+        reasonsOf(misspells),
+        [],
+        'a field Node kept is no reason, whatever else it can’t do with it',
+      );
     });
 
     test('rejects an operation that uses an imported value', async function (assert) {
