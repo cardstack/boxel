@@ -50,7 +50,14 @@ module('Integration | Pret UI Select in the window', function (hooks) {
   setupRenderingTest(hooks);
 
   let saved: [HTMLElement, string][] = [];
+  // the pages' layer order, which the test page doesn't link; without it
+  // BoxelSelect's rules outrank Select's
+  let layerOrder = document.createElement('style');
+  layerOrder.textContent = `@layer vendor, reset, utilities, boxelComponentL1,
+    boxelComponentL2, boxelComponentL3, boxelComponentL4, PretComponent,
+    PretComposite;`;
   hooks.beforeEach(function () {
+    document.head.prepend(layerOrder);
     // ember-qunit's container is a fixed, scaled box; the key pages are laid
     // out in the page itself.
     saved = ['ember-testing-container', 'ember-testing'].map((id) => {
@@ -73,7 +80,9 @@ module('Integration | Pret UI Select in the window', function (hooks) {
     for (let [element, css] of saved) {
       element.style.cssText = css;
     }
+    layerOrder.remove();
     document.documentElement.style.removeProperty('--boxel-sp-2xs');
+    document.documentElement.style.removeProperty('--boxel-icon-med');
     document.documentElement.removeAttribute('dir');
     window.scrollTo(0, 0);
   });
@@ -156,6 +165,40 @@ module('Integration | Pret UI Select in the window', function (hooks) {
     await render(<template><Select @options={{OPTIONS}} /></template>);
     await click('[data-test-pretui-select-trigger]');
     assert.deepEqual(indents('[role=option]'), ['0px', '0px']);
+  });
+
+  test('an icon-only trigger centers its icon', async function (assert) {
+    await render(
+      <template>
+        <Select @options={{OPTIONS}} @display='icon' @icon={{Globe}} />
+      </template>,
+    );
+    let trigger = document.querySelector('[data-test-pretui-select-trigger]')!;
+    let middle = (element: Element) => {
+      let { top, height } = element.getBoundingClientRect();
+      return top + height / 2;
+    };
+    let offset = middle(trigger.querySelector('svg')!) - middle(trigger);
+    assert.true(Math.abs(offset) < 0.5, `${offset}px off the middle`);
+  });
+
+  test('the selected option’s check ends at the row’s padding', async function (assert) {
+    // the width BoxelSelect gives the check's slot, unset on the test page
+    document.documentElement.style.setProperty('--boxel-icon-med', '1.875rem');
+    await render(
+      <template>
+        <Select @options={{SOME_ICONS}} @defaultValue='public' />
+      </template>,
+    );
+    await click('[data-test-pretui-select-trigger]');
+    let check = document.querySelector(
+      '[role=option] svg:not([data-test-pretui-select-option-icon])',
+    )!;
+    let row = check.closest('[role=option]')!;
+    assert.strictEqual(
+      row.getBoundingClientRect().right - check.getBoundingClientRect().right,
+      10,
+    );
   });
 
   test('in right-to-left text, a label stays beside its icon when its meta is longer', async function (assert) {

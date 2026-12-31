@@ -779,7 +779,7 @@
       ]
     },
     "shared.js": {
-      "bytes": 333903,
+      "bytes": 334055,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -1352,6 +1352,11 @@
         },
         {
           "package": "ember-source@6.10.1",
+          "module": "dist/packages/@glimmer/tracking/index.js",
+          "size": 534
+        },
+        {
+          "package": "ember-source@6.10.1",
           "module": "dist/packages/@glimmer/util/index.js",
           "size": 1618
         },
@@ -1503,7 +1508,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 124002,
+      "bytes": 124799,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1527,11 +1532,11 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/0d951727a7.css"
+          "module": "components/1f85fc164e.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/1f85fc164e.css"
+          "module": "components/28012d810a.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -1540,10 +1545,6 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/381da78e28.css"
-        },
-        {
-          "package": "@cardstack/pretui@0.0.0",
-          "module": "components/4087fc7283.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -1564,6 +1565,10 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/7c21381fd5.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "components/8502d5105d.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -1900,7 +1905,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 642837,
+      "bytes": 643482,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2109,8 +2114,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/select.gts",
-          "sha256": "9c9b6ca693db620e3f71bba4b14a4667ca2050d936b6d95b3f945944b54de791",
-          "size": 9850
+          "sha256": "513cfea8deeab063a28be4d2ec1f4e06941f01b048a115f80c0a9bc852d4c00c",
+          "size": 10694
         },
         {
           "package": "@cardstack/pretui@0.0.0",

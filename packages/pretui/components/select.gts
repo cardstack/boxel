@@ -32,8 +32,8 @@ export interface SelectOption {
    * alone, so typing a name's first letter still finds it. */
   glyph?: string;
   /** an icon drawn before the label, on the trigger and in the list, in the
-   * row's color. It is decorative: hidden from assistive technology, so the
-   * label alone names the option. Use this or `glyph`, not both. */
+   * row's color. It is decorative: hidden from assistive technology, so it
+   * adds nothing to the option's name. Use this or `glyph`, not both. */
   icon?: SelectIcon;
 }
 
@@ -359,6 +359,11 @@ class SelectSearch extends Component<SelectSearchSignature> {
           padding-block: 0;
           padding-inline: var(--_select-px);
         }
+        /* BoxelSelect centers the check in a wider slot; this ends it at the
+           row's padding */
+        .pretui-select-dropdown :deep(.boxel-select-option-checkmark-container) {
+          width: 1rem;
+        }
         /* the options' rows grow on touch screens, as Autocomplete's do */
         @media (pointer: coarse) {
           .pretui-select-dropdown :deep(.boxel-select-option-item) {
@@ -620,6 +625,8 @@ export class Select extends Component<SelectSignature> {
         /* the icon and the caret, no wider */
         .pretui-selectwrap[data-display='icon'] {
           inline-size: max-content;
+          /* centers the icon, which in a block line sits on the baseline */
+          --boxel-select-trigger-content-display: flex;
         }
         .pretui-selectwrap {
           min-width: 0;
@@ -711,7 +718,6 @@ export class Select extends Component<SelectSignature> {
         .pretui-selectwrap :deep(.boxel-trigger-content) {
           min-width: 0;
           overflow: hidden;
-          text-overflow: ellipsis;
           white-space: nowrap;
         }
         .pretui-selectwrap :deep(.boxel-trigger-placeholder) {
@@ -746,8 +752,8 @@ export class Select extends Component<SelectSignature> {
           min-width: 0;
           text-align: start;
         }
-        /* beside an icon the text ends in the ellipsis itself; in the list it
-           wraps, and a clip there would cut its descenders on touch screens */
+        /* on the trigger the text ends in an ellipsis; in the list it wraps,
+           and a clip there would cut its descenders on touch screens */
         .boxel-trigger-content .pretui-select-text {
           overflow: hidden;
           text-overflow: ellipsis;
