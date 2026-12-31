@@ -193,6 +193,8 @@ test('with a topic, returns its text: a skill, a file it links to, another skill
     // As another skill links to it, relative to that skill's folder.
     '../catalog-reuse/references/guide.md',
     '../../catalog-reuse/references/guide.md',
+    // A link to a section reads the whole file.
+    '../catalog-reuse/references/guide.md#find-a-spec',
   ]) {
     let { value: linked } = await call(docs, { topic });
     assert.equal(linked.path, 'catalog-reuse/references/guide.md', topic);

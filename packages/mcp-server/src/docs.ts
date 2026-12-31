@@ -322,9 +322,13 @@ function unquote(value: string): string {
 // `../boxel/SKILL.md` reads `boxel/SKILL.md`. A link that stays within its
 // own skill, such as `../SKILL.md` from `references/`, then names a top-level
 // path, which is refused unless a skill or top file happens to sit there.
-// A folder's path gives its `README.md`, or its `SKILL.md`.
+// A folder's path gives its `README.md`, or its `SKILL.md`. A link's
+// `#section` is dropped, so the topic reads the whole file it is in.
 export function topicPath(docs: Docs, topic: string): string | undefined {
-  let name = topic.trim().replace(/^\/+|\/+$/g, '');
+  let name = topic
+    .trim()
+    .replace(/#.*$/, '')
+    .replace(/^\/+|\/+$/g, '');
   if (hasSkill(docs, name)) {
     return `${name}/${SKILL_FILE}`;
   }
