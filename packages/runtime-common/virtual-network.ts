@@ -68,6 +68,9 @@ export class VirtualNetwork {
   // form a lookup arrives in. Same pure-function-of-mappings contract as the
   // memos above.
   private realURLHrefCache = new Map<string, string>();
+  // Memo for mapURL, by direction and URL. Undefined for a URL under no
+  // mapping.
+  private mapURLCache = new Map<string, string | undefined>();
   // Cap on the URL memos above. A VirtualNetwork is process-long-lived (notably
   // in the realm server), and toURLHref/unresolveURL are called with distinct
   // card, index, and request URLs — unique or nonexistent inputs would
@@ -167,13 +170,14 @@ export class VirtualNetwork {
     this.notifyMappingChange();
   }
 
-  // The three URL memos are keyed by the mapping set, so every mutation has to
-  // drop all three together. Collected here so a fourth memo cannot be added
-  // to some of the call sites and not the rest.
+  // The URL memos are keyed by the mapping set, so every mutation has to drop
+  // all of them together. Collected here so a new memo cannot be added to some
+  // of the call sites and not the rest.
   private clearURLCaches() {
     this.toURLHrefCache.clear();
     this.unresolveURLCache.clear();
     this.realURLHrefCache.clear();
+    this.mapURLCache.clear();
   }
 
   private notifyMappingChange() {
@@ -273,10 +277,15 @@ export class VirtualNetwork {
     url: string | URL,
     direction: 'virtual-to-real' | 'real-to-virtual',
   ): URL | undefined {
-    let resolved = this.resolveURLMapping(
-      typeof url === 'string' ? url : url.href,
-      direction,
-    );
+    let href = typeof url === 'string' ? url : url.href;
+    let key = `${direction} ${href}`;
+    let resolved = this.mapURLCache.has(key)
+      ? this.mapURLCache.get(key)
+      : this.setBoundedCache(
+          this.mapURLCache,
+          key,
+          this.resolveURLMapping(href, direction),
+        );
     return resolved ? new URL(resolved) : undefined;
   }
 

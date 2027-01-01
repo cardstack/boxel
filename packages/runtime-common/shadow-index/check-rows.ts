@@ -32,6 +32,7 @@ import {
 import type { IndexRunnerDependencyManager } from '../index-runner/dependency-resolver.ts';
 import {
   withLinkedCardSnapshot,
+  type ExpectedLinks,
   type LinkedCardReader,
 } from '../index-runner/linked-card-reader.ts';
 import {
@@ -355,16 +356,21 @@ export async function checkRows(
       realmURL: new URL(realmURL),
       realmUserId,
       fetch,
+      reader: context.reader,
     },
-    async ({ links, query }) => {
+    async ({ links, query, readAhead }) => {
       let committed = await readCommittedRows(query, realmURL, urls);
+      let linksAhead = readAhead(expectedLinks(committed, virtualNetwork));
       let definitions = context.nodeDefinitions.definitionsFor(realmUserId, {
         readIndexed: (modules) => readIndexedModules(query, modules),
-        // A card mostly depends on the modules it did when it was last indexed.
+        // A file mostly depends on the modules it did when it was last indexed.
         expected: new Set(
-          [...committed.values()].flatMap(({ instance }) =>
-            (instance?.deps ?? []).filter((dep) => !dep.endsWith('.json')),
-          ),
+          [...committed.values()]
+            .flatMap(({ instance, file }) => [
+              ...(instance?.deps ?? []),
+              ...(file?.deps ?? []),
+            ])
+            .filter((dep) => !dep.endsWith('.json')),
         ),
       });
       try {
@@ -436,6 +442,7 @@ export async function checkRows(
           }
         }
         await dropped;
+        await linksAhead.end();
         context.onFilesRead?.();
         for (let visited of visits) {
           if (!context.beforeEach()) {
@@ -480,6 +487,44 @@ export async function checkRows(
           };
     }),
   };
+}
+
+// What visits are expected to read of the cards their files link to: mostly
+// what the browser did when it last indexed them.
+function expectedLinks(
+  committed: ReadonlyMap<string, CommittedRows>,
+  virtualNetwork: VirtualNetwork,
+): ExpectedLinks {
+  let linked = new Set<string>();
+  let read = new Set<string>();
+  for (let [url, { instance }] of committed) {
+    let deps = new Set(instance?.deps);
+    for (let dep of deps) {
+      if (dep.endsWith('.json')) {
+        read.add(dep);
+      }
+    }
+    let { relationships } = (instance?.pristine_doc ??
+      {}) as Partial<LooseCardResource>;
+    for (let { links } of Object.values(relationships ?? {}).flat()) {
+      let target: URL | undefined;
+      try {
+        target = links?.self
+          ? virtualNetwork.resolveURL(links.self, url)
+          : undefined;
+      } catch {
+        // It names no URL, which the card's own visit hears of.
+      }
+      if (target) {
+        linked.add(target.href);
+        // A file that was read is among the deps by its own URL.
+        if (deps.has(virtualNetwork.unresolveURL(target.href))) {
+          read.add(target.href);
+        }
+      }
+    }
+  }
+  return { linked, read };
 }
 
 function checkOf(

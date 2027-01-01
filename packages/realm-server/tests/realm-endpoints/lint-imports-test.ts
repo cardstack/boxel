@@ -4,6 +4,7 @@ import { basename } from 'path';
 import jwt from 'jsonwebtoken';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  executableExtensions,
   param,
   query,
   VirtualNetwork,
@@ -506,7 +507,6 @@ ${names.map((name) => `  @field ${name.toLowerCase()} = contains(${name});`).joi
 }
 `,
       realmURL: shop,
-      // `.ts` is the third extension tried, so a module takes three reads.
       fileOf: (path) =>
         path.endsWith('.ts')
           ? `export class ${path.slice(0, -3)} {}`
@@ -517,7 +517,9 @@ ${names.map((name) => `  @field ${name.toLowerCase()} = contains(${name});`).joi
     assert.strictEqual(realmLists, 1, 'the imports share the list of realms');
     let started = reads();
     assert.notStrictEqual(started, 0);
-    assert.true(started < names.length, `${started} reads`);
+    // A module is asked for under every extension at once.
+    let allReads = names.length * executableExtensions.length;
+    assert.true(started < allReads, `${started} of ${allReads} reads`);
     await new Promise((r) => setTimeout(r, 2_500));
     assert.strictEqual(reads(), started);
   });

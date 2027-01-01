@@ -1014,7 +1014,11 @@ module(basename(import.meta.filename), function (hooks) {
         ['match', null],
         JSON.stringify(row.differences),
       );
-      assert.strictEqual(reads(), 71, 'no other file is read twice');
+      assert.strictEqual(
+        reads(),
+        72,
+        'no other file is read twice, and the card the edit links to is read once',
+      );
     });
 
     test('a file read before its batch isn’t taken for a newer one of its size and time', async function (assert) {
@@ -1146,6 +1150,26 @@ module(basename(import.meta.filename), function (hooks) {
     test('a card both indexers fail on is a match, whatever the cards it links to are made of', async function (assert) {
       let [row] = await checkRowsOf(`${testRealm}gone.json`);
       assert.strictEqual(row.verdict, 'match', JSON.stringify(row.differences));
+    });
+
+    test('a card with a link that names no URL doesn’t stop the others from being checked', async function (assert) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set pristine_doc = jsonb_set(pristine_doc, '{relationships}',
+              coalesce(pristine_doc->'relationships', '{}') || $2::jsonb)
+          where url = $1 and type = 'instance'`,
+        {
+          bind: [
+            pair,
+            JSON.stringify({ malformed: { links: { self: 'http://' } } }),
+          ],
+        },
+      );
+      let rows = await checkRowsOf(mango, pair);
+      assert.strictEqual(
+        rows.find(({ url }) => url === mango)?.verdict,
+        'match',
+      );
     });
 
     test('a module of a package on another server is a dep the Node indexer may leave out', async function (assert) {

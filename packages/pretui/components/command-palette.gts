@@ -13,10 +13,6 @@ import {
   POPUPS_IN_PLACE,
 } from '../internal/overlay';
 import {
-  detectShortcutPlatform,
-  parseShortcut,
-  formatShortcut,
-  ariaKeyShortcuts,
   ELLIPSIS,
   checkStateOf,
   checkedAttr,
@@ -27,9 +23,15 @@ import type {
   SubmenuNode,
   MenuEntry,
   LeafNode,
-  ShortcutPlatform,
   CheckState,
 } from '../internal/menu';
+import {
+  detectShortcutPlatform,
+  parseShortcut,
+  formatShortcut,
+  ariaKeyShortcuts,
+} from '../internal/shortcut';
+import type { ShortcutPlatform } from '../internal/shortcut';
 import SearchIcon from '@cardstack/boxel-icons/search';
 import { Kbd } from './kbd';
 
@@ -331,6 +333,8 @@ export class CommandPalette extends Component<CommandPaletteSignature> {
   private entryFor(node: LeafNode, key: string, path: string[]): PaletteEntry {
     let check = checkStateOf(node);
     let label = node.needsInput ? `${node.label}${ELLIPSIS}` : node.label;
+    let description =
+      typeof node.description === 'string' ? node.description : undefined;
     return {
       key,
       node,
@@ -343,11 +347,11 @@ export class CommandPalette extends Component<CommandPaletteSignature> {
       hasSubmenu: (node.kind ?? 'command') === 'submenu',
       check,
       checked: checkedAttr(check),
-      description: node.description,
-      haystack: [label, node.description, node.keywords, ...path]
+      description,
+      haystack: [label, description, node.keywords, ...path]
         .filter(Boolean)
         .join(' '),
-      fields: [node.description, node.keywords, ...path].filter(
+      fields: [description, node.keywords, ...path].filter(
         (field): field is string => !!field,
       ),
     };

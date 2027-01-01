@@ -779,6 +779,101 @@ ${'f(1);'.repeat(150_000)}`,
     assert.strictEqual(await read('@stranger:localhost'), 'missing');
   });
 
+  test('a read permission granted since the realm was last asked about is found at once', async function (assert) {
+    let url = `${vault}secret.gts`;
+    onFetch = async (asked) =>
+      asked === url
+        ? new Response(`export const secret = 1;`, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let guest = '@guest:localhost';
+    let read = (userId: string) =>
+      nodeDefinitions.definitionsFor(userId).lookupModule(rri(url));
+    // Finding out how the realm is shared reads its permissions.
+    await read(clinicOwner);
+    await insertPermissions(dbAdapter, new URL(vault), { [guest]: ['read'] });
+    assert.notStrictEqual(await read(guest), 'missing');
+  });
+
+  test('a class its module does not export is resolved again only when a module it comes from changes', async function (assert) {
+    let creature: CodeRef = {
+      type: 'ancestorOf',
+      card: { module: rri(`${clinic}pet`), name: 'Pet' },
+    };
+    // Each stands for a batch of visits.
+    let lookup = async () => {
+      let read = await nodeDefinitions
+        .definitionsFor(clinicOwner)
+        .lookup(creature);
+      if (!('definition' in read)) {
+        throw new Error('it has a definition');
+      }
+      return { built: read.built, fields: Object.keys(read.definition.fields) };
+    };
+    let first = await lookup();
+    assert.true(first.built);
+    assert.true(first.fields.includes('nickname'));
+    assert.deepEqual(await lookup(), { ...first, built: false });
+
+    onFetch = async (url) =>
+      url === `${clinic}pet.gts`
+        ? new Response(
+            `
+            import { contains, field, CardDef } from "@cardstack/base/card-api";
+            import StringField from "@cardstack/base/string";
+            class Creature extends CardDef {
+              @field petName = contains(StringField);
+            }
+            export class Pet extends Creature {}
+          `,
+            { headers: { 'content-type': 'application/vnd.card+source' } },
+          )
+        : undefined;
+    let edited = await lookup();
+    assert.true(edited.built);
+    assert.true(edited.fields.includes('petName'), 'the edit is read');
+  });
+
+  test('a module that was not there is looked for again once the index has it', async function (assert) {
+    let isWritten = false;
+    onFetch = async (url) =>
+      isWritten && url === `${clinic}late.gts`
+        ? new Response(
+            `import { CardDef } from "@cardstack/base/card-api";
+             export class Late extends CardDef {}`,
+            { headers: { 'content-type': 'application/vnd.card+source' } },
+          )
+        : undefined;
+    let isIndexed = false;
+    let lookup = async () => {
+      fetched = [];
+      let read = await nodeDefinitions
+        .definitionsFor(clinicOwner, {
+          expected: [],
+          readIndexed: async () =>
+            new Map(
+              isIndexed
+                ? [
+                    [
+                      `${clinic}late`,
+                      [{ url: `${clinic}late.gts`, contentHash: null }],
+                    ],
+                  ]
+                : [],
+            ),
+        })
+        .lookup({ module: rri(`${clinic}late`), name: 'Late' });
+      return 'error' in read ? read.error.status : 'found';
+    };
+    assert.strictEqual(await lookup(), 404);
+    assert.true(fetched.length > 0, 'it is looked for');
+    assert.strictEqual(await lookup(), 404);
+    assert.deepEqual(fetched, [], 'and not again by the next batch');
+    isWritten = isIndexed = true;
+    assert.strictEqual(await lookup(), 'found');
+  });
+
   test('nothing asks the index for a module once its visits have ended', async function (assert) {
     onFetch = async (url) => serveBill(url);
     let asked = 0;
@@ -898,6 +993,24 @@ ${'f(1);'.repeat(150_000)}`,
     } finally {
       await pool.close();
     }
+  });
+
+  test('a module named without its extension is the file the realm resolves it to, whatever the index has', async function (assert) {
+    // The index has `address.gts`, which is still there.
+    let source = `export const planet = 'Mars';`;
+    onFetch = async (url) =>
+      url === `${clinic}address.js`
+        ? new Response(source, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let found = await nodeDefinitions
+      .definitionsFor(clinicOwner)
+      .lookupModule(rri(`${clinic}address`));
+    assert.strictEqual(
+      typeof found === 'string' ? found : found.source,
+      source,
+    );
   });
 
   test('a module that does not exist stores nothing', async function (assert) {

@@ -1031,14 +1031,26 @@ export async function fetchAllRealmsWithOwners(
   dbAdapter: DBAdapter,
   matrixServerName: string,
 ): Promise<{ realm_url: string; owner_user_id: string }[]> {
-  const allOwners = (await query(dbAdapter, [
-    `SELECT
-      realm_url,
-      username,
-      realm_owner
-    FROM realm_user_permissions
-    WHERE realm_owner = true`,
-  ])) as { realm_url: string; username: string; realm_owner: boolean }[];
+  const [allOwners, publishedRealms] = (await Promise.all([
+    query(dbAdapter, [
+      `SELECT
+        realm_url,
+        username,
+        realm_owner
+      FROM realm_user_permissions
+      WHERE realm_owner = true`,
+    ]),
+    query(dbAdapter, [
+      `SELECT url AS published_realm_url, source_url AS source_realm_url, owner_username FROM realm_registry WHERE kind = 'published'`,
+    ]),
+  ])) as unknown as [
+    { realm_url: string; username: string; realm_owner: boolean }[],
+    {
+      published_realm_url: string;
+      source_realm_url: string;
+      owner_username: string;
+    }[],
+  ];
 
   // Group by realm to handle multiple owners case
   const realmOwners = new Map<string, string[]>();
@@ -1056,14 +1068,6 @@ export async function fetchAllRealmsWithOwners(
 
   // Published realms may not have realm_user_permissions entries in older data.
   // Fall back to the published realm's owner (or source realm owner) when missing.
-  const publishedRealms = (await query(dbAdapter, [
-    `SELECT url AS published_realm_url, source_url AS source_realm_url, owner_username FROM realm_registry WHERE kind = 'published'`,
-  ])) as {
-    published_realm_url: string;
-    source_realm_url: string;
-    owner_username: string;
-  }[];
-
   for (const publishedRealm of publishedRealms) {
     if (ownerByRealm.has(publishedRealm.published_realm_url)) {
       continue;
