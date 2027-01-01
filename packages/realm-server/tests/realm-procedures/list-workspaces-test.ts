@@ -120,11 +120,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     let admitted = 0;
     for (let mask = 0; mask < 1 << names.length; mask++) {
       let scopes = names.filter((_, i) => mask & (1 << i));
-      for (let method of ['GET', 'HEAD'] as const) {
-        let route = { on: 'server' as const, method, path: '/_user-realms' };
-        if (!admitsRoute(BOXEL_API.scopes, { scopes }, route).admitted) {
-          continue;
-        }
+      let route = {
+        on: 'server' as const,
+        name: listWorkspacesDescriptor.name,
+      };
+      if (admitsRoute(BOXEL_API.scopes, { scopes }, route).admitted) {
         admitted++;
         let requester = requesterFromOAuthCaller(
           {
@@ -139,7 +139,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         );
         assert.ok(
           requester.limits.ceiling,
-          `${method} with ${scopes.join(' ') || 'no scope'}: a ceiling`,
+          `${scopes.join(' ') || 'no scope'}: a ceiling`,
         );
       }
     }

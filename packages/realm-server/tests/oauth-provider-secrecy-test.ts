@@ -67,7 +67,7 @@ const TEST_RESOURCE: OAuthResourceDefinition = {
       description: 'Read.',
       label: 'Read',
       caution: false,
-      routes: [{ on: 'server', method: 'GET', path: '/test-secrecy/read' }],
+      routes: [{ on: 'server', name: 'GET /test-secrecy/read' }],
     },
   ],
   clients: 'open',

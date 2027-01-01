@@ -4,6 +4,7 @@ import {
   DURING_PRERENDER_HEADER,
   emitSearchShape,
   emitSearchTiming,
+  fetchDefinitionIconFingerprint,
   ifNoneMatchMatches,
   readPubliclyReadablePrerenderEpochs,
   requestedLinkShape,
@@ -16,6 +17,7 @@ import {
   type DBAdapter,
   type Query,
   type Realm,
+  type SearchEntryFieldset,
   type SearchShapeCacheOutcome,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
@@ -290,6 +292,18 @@ async function respondWithJobScopedSearchCache(
   let emitTelemetry = args.emitTelemetry ?? (() => {});
   let recordCacheOutcome = args.recordCacheOutcome ?? (() => {});
   let cacheable = searchCache && jobId && consumingRealm;
+  // Storing a type's icon moves no generation, so a body that shows icons is
+  // keyed by the stored ones too. Only a fieldset with the html branch does.
+  let iconFingerprint = async () =>
+    args.liveSearch &&
+    (args.opts as { fieldset?: SearchEntryFieldset }).fieldset?.html
+      ? {
+          definitionIcons: await fetchDefinitionIconFingerprint(
+            args.liveSearch.dbAdapter,
+            realms,
+          ),
+        }
+      : {};
 
   if (cacheable) {
     // Fold each realm's generation fingerprint (index + prerendered-HTML) into
@@ -300,8 +314,9 @@ async function respondWithJobScopedSearchCache(
     // job runs, and the linked resources a result carries can live there.
     // Purely a key change: it only fragments the cache, and the body a miss
     // produces reflects the current DB state.
-    let generations = await searchCache!.realmGenerations([
-      ...new Set([...realms, consumingRealm!]),
+    let [generations, definitionIcons] = await Promise.all([
+      searchCache!.realmGenerations([...new Set([...realms, consumingRealm!])]),
+      iconFingerprint(),
     ]);
     // The reader rides in the key too. A body carries the cards it reaches in
     // another realm as its reader may read them, and the two headers that make
@@ -312,6 +327,7 @@ async function respondWithJobScopedSearchCache(
     let keyOpts = {
       ...(args.opts as Record<string, unknown>),
       generations,
+      ...definitionIcons,
       ...(args.liveSearch?.reader
         ? { reader: args.liveSearch.reader.key }
         : {}),
@@ -387,12 +403,15 @@ async function respondWithJobScopedSearchCache(
       virtualNetwork: args.liveSearch.virtualNetwork,
       mountedRealm: args.liveSearch.mountedRealm,
     });
-    let generations = await resolveSearchGenerations(
-      args.liveSearch.dbAdapter,
-      realms,
-      args.liveSearch.typeAnchors,
-      args.liveSearch.virtualNetwork,
-    );
+    let [generations, definitionIcons] = await Promise.all([
+      resolveSearchGenerations(
+        args.liveSearch.dbAdapter,
+        realms,
+        args.liveSearch.typeAnchors,
+        args.liveSearch.virtualNetwork,
+      ),
+      iconFingerprint(),
+    ]);
     // A caller who isn't signed in is served each hosted realm's markup from
     // the copies rendered as one, which stop being served the moment the
     // realm's epoch moves (ADR 062 §1.3). The generations don't move with it,
@@ -411,6 +430,7 @@ async function respondWithJobScopedSearchCache(
       opts: {
         ...opts,
         generations,
+        ...definitionIcons,
         ...(publiclyReadablePrerenderEpochs
           ? { publiclyReadablePrerenderEpochs }
           : {}),

@@ -1,21 +1,26 @@
 // Maintenance of a realm's repo. The recorder writes every object loose and
 // captures every write, including the intermediate states a coalesced
 // revision drops, so a repo collects loose files that no revision uses. A
-// maintenance pass, run only while the realm's recorder holds nothing
-// captured:
+// maintenance pass starts only while the realm's recorder holds nothing
+// captured, and then runs alongside the realm's events, so the realm records
+// on through a repack that takes minutes (`BackgroundJob.removesObjects`):
 //
 // 1. `git repack -d` packs the loose objects HEAD reaches into a new pack and
 //    removes their loose copies. It packs nothing HEAD doesn't reach, so the
 //    captured objects no revision uses stay loose for step 3. A repo with
-//    `consolidateAtPacks` packs or more is repacked with `-a`, into one pack:
-//    every pack holds only objects HEAD reaches, since nothing else is ever
-//    packed and history is never rewritten, so `-a` drops nothing.
+//    `consolidateAtPacks` packs or more is repacked with `-A`, into one pack.
+//    Where `-a` would drop an object of an old pack that HEAD doesn't
+//    reach, `-A` leaves it loose for step 3, since a pack written for a
+//    revision that hadn't committed when the repack began may hold one. A
+//    pack older than the prune expiry has its objects dropped instead
+//    (`--unpack-unreachable`), since step 3 would remove them. A revision that
+//    commits during the repack keeps its objects loose until the next pass.
 //    `--geometric` would bound the pack count too, but it packs loose objects
 //    whether or not anything reaches them, where prune never removes them.
 //    A `git pack-objects` that outlives its `git repack`, as one does when
 //    the repack is killed, leaves its pack under a temporary name
 //    (`objects/pack/.tmp-*`). Git reads that pack, but a dumb HTTP clone
-//    doesn't. Once the pack is an hour old, the next pass repacks with `-a`,
+//    doesn't. Once the pack is an hour old, the next pass repacks with `-A`,
 //    which puts its objects in a pack of a regular name, then removes it.
 // 2. `git commit-graph write --reachable --split --changed-paths` adds the
 //    commits since the last write to the commit-graph, with changed-path
@@ -24,22 +29,25 @@
 //    `COMMIT_GRAPH_EVERY` revisions, so a busy realm's graph stays current
 //    between passes. The filters are version 2, and a chain with a layer of
 //    another version is rewritten whole (`writeCommitGraph`).
-// 3. `git prune --expire=<prune expiry>` removes the loose objects HEAD
-//    doesn't reach that are older than the expiry. The expiry protects an
-//    object another task is writing for a commit it hasn't made yet, as two
-//    tasks can during a lease handover. Captured objects younger than the
-//    expiry survive the pass, and the pass reports how many are left.
+// 3. The prune removes the loose objects HEAD doesn't reach that are older
+//    than the prune expiry. `git prune -n` lists them, and the pass removes
+//    each one only if no write in the task has used it since the pass began
+//    (`beginObjectRemoval`): a revision about to commit may use an object
+//    whatever its age. The expiry protects an object another task is
+//    writing for a commit it hasn't made yet, as two tasks can during a
+//    lease handover. Captured objects younger than the expiry survive the
+//    pass, and the pass reports how many are left.
 // 4. `git update-server-info` writes `info/refs` and `objects/info/packs`,
 //    the files a clone over git's dumb HTTP protocol reads, so a repo can be
 //    cloned read-only from a static file server. Written last, `info/refs`
-//    also records the HEAD the last complete pass saw.
+//    also records the HEAD when the last pass completed.
 //
 // On one host, a reader never misses an object during a pass: repack
 // removes a loose copy only once its pack is in place, prune removes only
 // objects HEAD doesn't reach, and a reader that finds an object missing
 // looks for its packs again before it gives up. A reader on another host of
 // the shared file system can go on seeing a cached listing of the pack
-// directory, or a pack that a `-a` repack removed, for as long as its client
+// directory, or a pack that a `-A` repack removed, for as long as its client
 // caches them. Whether reads there stay whole through a pass is measured on
 // the deployed file system, not assumed here.
 //
@@ -75,10 +83,11 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
 import { logger } from '@cardstack/runtime-common';
+import { beginObjectRemoval, type ObjectRemoval } from './git-objects.ts';
 import { MAIN_REF, readMain, repoPath, runGit } from './repo-format.ts';
 import type { BackgroundKind } from './background.ts';
 import { emitRealmHistory } from './telemetry.ts';
@@ -140,6 +149,10 @@ export interface MaintenanceOptions {
   // the `git pack-objects` it runs (`runGit`). The temporary files a stopped
   // `pack-objects` leaves are pruned once they pass the prune expiry.
   signal?: AbortSignal;
+  // The removal the prune step removes objects through. One begun when the
+  // realm last held nothing uncommitted protects every capture since; without
+  // one, the pass begins its own at the prune step.
+  removal?: ObjectRemoval;
   pruneExpiryMs?: number;
   consolidateAtPacks?: number;
 }
@@ -201,11 +214,12 @@ export function maintenanceKinds({
     {
       name: 'maintain',
       atStart: true,
+      removesObjects: true,
       afterCommits: 1,
       quietMs,
       everyMs,
       isDue: (realm) => needsMaintenance(repoPath(historyRoot, realm.id)),
-      run: async (realm, { gitDir, head, signal }) => {
+      run: async (realm, { gitDir, head, signal, removal }) => {
         let trigger: PassTrigger =
           head !== undefined && head === (await maintainedHead(gitDir))
             ? 'prune-rerun'
@@ -223,6 +237,7 @@ export function maintenanceKinds({
         try {
           result = await maintainRepo(gitDir, {
             signal,
+            removal,
             pruneExpiryMs,
             consolidateAtPacks,
           });
@@ -277,6 +292,9 @@ export function maintenanceKinds({
     {
       name: 'commit-graph',
       afterCommits: commitGraphEvery,
+      // A write only adds commit-graph files, so the realm records on
+      // alongside it.
+      outsideQueue: true,
       run: async (realm, { gitDir, head, signal }) => {
         let started = performance.now();
         await writeCommitGraph(gitDir, { signal });
@@ -361,6 +379,7 @@ export async function maintainRepo(
   gitDir: string,
   {
     signal,
+    removal,
     pruneExpiryMs = DEFAULT_PRUNE_EXPIRY_MS,
     consolidateAtPacks = DEFAULT_CONSOLIDATE_AT_PACKS,
   }: MaintenanceOptions = {},
@@ -369,7 +388,7 @@ export async function maintainRepo(
   let before = await countObjects(gitDir, signal);
   let leftBehind = await staleTemporaryPackFiles(gitDir);
   // A temporary pack with its index is one git reads, and it may hold the
-  // only copy of objects HEAD reaches: `-a` copies them into the new pack
+  // only copy of objects HEAD reaches: `-A` copies them into the new pack
   // before the temporary one is removed.
   let consolidated =
     before.packs >= consolidateAtPacks ||
@@ -381,13 +400,21 @@ export async function maintainRepo(
     [
       'repack',
       '-d',
-      ...(consolidated ? ['-a'] : []),
+      // `-A` rather than `-a`: an object in an old pack that HEAD doesn't
+      // reach, such as one in a pack written for a revision that hadn't
+      // committed when the repack began, is left loose for the prune step
+      // instead of dropped. One in a pack older than the prune expiry is
+      // dropped rather than written out loose only to be pruned: a write
+      // that uses it again leaves a loose copy (`ObjectStore.write`).
+      ...(consolidated
+        ? ['-A', `--unpack-unreachable=${expiryDate(pruneExpiryMs)}`]
+        : []),
       '-q',
       // Repack runs `update-server-info` itself unless told not to. Only the
       // pass's last step may write `info/refs`, so it names a HEAD only once
       // every step has run.
       '-n',
-      // A bare repo writes a bitmap with every `-a` repack by default. It
+      // A bare repo writes a bitmap with every `-A` repack by default. It
       // speeds up serving fetches, which history doesn't do, and adds a file.
       '--no-write-bitmap-index',
     ],
@@ -425,18 +452,11 @@ export async function maintainRepo(
   let commitGraph = performance.now() - step;
 
   step = performance.now();
-  // `prune -v` lists each object it removes as `<id> <type>`, and also names
-  // the stale temporary files it removes, which aren't objects.
-  let pruned = (
-    await runGit(
-      gitDir,
-      ['prune', '-v', `--expire=${expiryDate(pruneExpiryMs)}`],
-      { signal },
-    )
-  )
-    .toString()
-    .split('\n')
-    .filter((line) => /^[0-9a-f]{64} /.test(line)).length;
+  let pruned = await pruneUnreachable(gitDir, {
+    signal,
+    removal,
+    pruneExpiryMs,
+  });
   let prune = performance.now() - step;
 
   // Loose objects left after the prune are captures younger than the
@@ -444,6 +464,7 @@ export async function maintainRepo(
   // they pass it is recorded in the repo, so the pass that removes them runs
   // whichever task records the realm then, across a restart. It is written
   // before `info/refs`, which marks the pass done.
+  let counted = await readMain(gitDir);
   let after = await countObjects(gitDir, signal);
   let pruneAfter = join(gitDir, PRUNE_AFTER_FILE);
   let pruneRerun =
@@ -461,6 +482,13 @@ export async function maintainRepo(
   step = performance.now();
   await runGit(gitDir, ['update-server-info'], { signal });
   let updateServerInfo = performance.now() - step;
+  // The realm records on during the pass, so `info/refs` can name a revision
+  // committed after the count, whose objects are loose. A rerun packs them,
+  // where `isMaintained` would otherwise say the repo needs nothing.
+  if (!pruneRerun && (await maintainedHead(gitDir)) !== counted) {
+    pruneRerun = true;
+    await writeFile(pruneAfter, `${Date.now() + pruneExpiryMs}\n`);
+  }
 
   return {
     before,
@@ -476,6 +504,57 @@ export async function maintainRepo(
       total: performance.now() - started,
     },
   };
+}
+
+// Removes the loose objects HEAD doesn't reach that are older than the
+// expiry, and the temporary files of a git that didn't finish, as
+// `git prune` would, while the realm records on. Git lists what it would
+// remove (`prune -n`), which is where the time goes: it walks every object
+// HEAD reaches. The objects are then removed through `removal`, which keeps
+// each one a write has used since it began. Fan-out directories are left
+// in place, even when empty, since a write may be about to use one. Returns
+// how many objects it removed.
+async function pruneUnreachable(
+  gitDir: string,
+  {
+    signal,
+    removal,
+    pruneExpiryMs,
+  }: { signal?: AbortSignal; removal?: ObjectRemoval; pruneExpiryMs: number },
+): Promise<number> {
+  let olderThan = Date.now() - pruneExpiryMs;
+  // `prune -n -v` lists each object as `<id> <type>`, and each temporary
+  // file as `Removing stale temporary file <path>`.
+  let listed = (
+    await runGit(
+      gitDir,
+      ['prune', '-n', '-v', `--expire=${expiryDate(pruneExpiryMs)}`],
+      { signal },
+    )
+  )
+    .toString()
+    .split('\n');
+  let own = removal ? undefined : beginObjectRemoval(gitDir);
+  let pruned = 0;
+  try {
+    for (let line of listed) {
+      signal?.throwIfAborted();
+      let id = /^([0-9a-f]{64}) /.exec(line)?.[1];
+      if (id) {
+        if (await (removal ?? own!).remove(id, { olderThan })) {
+          pruned++;
+        }
+        continue;
+      }
+      let temporary = /^Removing stale temporary file (.+)$/.exec(line)?.[1];
+      if (temporary) {
+        await ifPresent(unlink(resolve(temporary)), undefined);
+      }
+    }
+  } finally {
+    own?.end();
+  }
+  return pruned;
 }
 
 // Adds the commits HEAD reaches that the commit-graph lacks, as a new layer

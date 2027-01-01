@@ -187,7 +187,7 @@ export class Note extends cardApi.CardDef {
 }
 ```
 
-Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. A field declared with one gets no reason code: the parser misses it. For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
+Import each one directly from the module in the table. The parser never follows an import, so it doesn't recognize a platform function that another realm module re-exports. A `@field` or `@operation`, or a field call under `@field`, imported that way is rejected (`platform-name-not-imported`). For the base realm's modules, the `https://cardstack.com/base/` URL works too, except for `markDefinition`.
 
 ### `platform-name-not-static`
 
@@ -213,18 +213,69 @@ export class Contact extends CardDef {
 
 **Fix:** write the platform function out at each place you use it. To give it a shorter name, rename it in the import: `import { field as stored }`.
 
+### `platform-name-not-imported`
+
+Import `field`, `operation` and the field functions straight from the module in the table above. A member whose `@field` or `@operation` decorator comes from any other module is rejected, and so is a `@field` whose `contains`, `containsMany`, `linksTo` or `linksToMany` call does, even when that module re-exports the card API's own function. The browser follows the re-export and gets a field, but the parser can't see that, so it would leave the field out.
+
+**Allowed**
+
+```ts
+export class Contact extends CardDef {
+  @field email = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+import { field as stored, contains as has } from './card-api-helpers';
+
+export class Contact extends CardDef {
+  @stored email = has(StringField);
+}
+```
+
+**Fix:** import each one from `@cardstack/base/card-api`, or `@cardstack/base/operations` for `operation`.
+
+### `compiled-decorator`
+
+A file that holds compiled output, such as one saved back from the transpiled module, applies each field in a `static { … }` block instead of declaring it with `@field`. The browser runs it and gets the fields, but the parser reads only the source form, so the definition is rejected.
+
+**Allowed**
+
+```ts
+export class Contact extends CardDef {
+  @field email = contains(StringField);
+}
+```
+
+**Rejected**
+
+```ts
+export class Contact extends CardDef {
+  static {
+    dt7948.g(this.prototype, 'email', [field], function () {
+      return contains(StringField);
+    });
+  }
+}
+```
+
+**Fix:** replace the file with its source, where each field is written as `@field name = contains(Type)`.
+
 ## Classes
 
 A module may export any number of definitions, and a class doesn't have to be exported to be used as a field type or a parent in the same module. `export { A, B as C }`, `export { A } from './a'` and `export *` all work.
 
-The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. It is there for the compiler, which needs it around an exported `enumField(…)`, and refuses it around a call that isn't exported.
+The realm server finds the definitions itself, by following each `extends` until it reaches a card or field class of the base realm. `markDefinition` doesn't affect that. An exported `enumField(…)` doesn't need it, and the compiler refuses it around a call that isn't exported.
 
 The second argument of `enumField` is an object literal with no spread. Its `displayName` and `icon` follow the same rules as a class's, and its `options` may be any JavaScript.
 
 ```ts
-export const Priority = markDefinition(
-  enumField(StringField, { displayName: 'Priority', options: ['low', 'high'] }),
-);
+export const Priority = enumField(StringField, {
+  displayName: 'Priority',
+  options: ['low', 'high'],
+});
 
 const Size = enumField(StringField, { options: ['S', 'M', 'L'] });
 
@@ -263,22 +314,30 @@ export class Ticket extends withTimestamps(CardDef) {
 
 ### `class-factory`
 
-A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name. A parent or a field's type follows the same rule, so it can't be a function, a constant that holds a class, or a class that extends no card or field class.
+A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name. An export whose value is a call to a function that declares a class or calls `enumField` is rejected, with or without `markDefinition` around the call. A parent or a field's type follows the same rule, so it can't be a function, a constant that holds a class, or a class that extends no card or field class.
 
 **Allowed**
 
 ```ts
-export const Status = markDefinition(
-  enumField(StringField, { options: ['open', 'closed'] }),
-);
+export const Status = enumField(StringField, { options: ['open', 'closed'] });
 ```
 
 **Rejected**
 
 ```ts
+// status-field.gts
+export function statusField(options: string[]) {
+  return class Status extends FieldDef {
+    static options = options;
+  };
+}
+```
+
+```ts
+// example.gts
 import { statusField } from './status-field';
 
-export const Status = markDefinition(statusField(['open', 'closed']));
+export const Status = statusField(['open', 'closed']);
 ```
 
 **Rejected**
@@ -382,10 +441,12 @@ export class Ticket extends CardDef {
 **Allowed**
 
 ```ts
+import type { CaptureSpec } from '@cardstack/base/card-api';
+
 const WIDTH = 600;
 
 export class Invoice extends CardDef {
-  static captures = {
+  static captures: Record<string, CaptureSpec> = {
     preview: {
       format: 'isolated',
       width: WIDTH,
@@ -504,6 +565,7 @@ A field takes these options and no others:
 | `query`         | An object literal of plain values, whose strings may hold `$this.<path>` |
 | `description`   | A string literal                                                         |
 | `eager`         | `true` or `false`                                                        |
+| `ownRealm`      | `true`, on a `linksTo` with no `computeVia` or `query`                   |
 | `configuration` | Any JavaScript                                                           |
 
 **Allowed**
@@ -527,9 +589,28 @@ export class Product extends CardDef {
 
 **Fix:** remove the option, which has no effect. Settings for how a field is edited or shown go in `configuration`.
 
+#### Own-realm links
+
+`ownRealm: true` links a card to the `realm.json` of the realm it is in, so that a formula can read the realm's settings:
+
+```ts
+import { RealmConfig } from '@cardstack/base/realm-config';
+
+export class Office extends CardDef {
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+  @field sign = contains(StringField, {
+    computeVia: bxl(
+      jq`"Welcome to " + (.realmConfig.cardInfo.name // "Unnamed Workspace")`,
+    ),
+  });
+}
+```
+
+The realm decides the target, so the link is a computed one: nobody sets it, and the card's file doesn't hold it. The card depends on `realm.json`, so a change to any setting there indexes the card again. A realm with no `realm.json`, or whose config gives no name, reads as `null`, and the formula says what to show then. A person who can see the card only through the realm's policy isn't sent `realm.json`, so a formula computed in their browser reads `null` too. Through a link to a card in another realm, `.customer.realmConfig` is that realm's config, and a change to it doesn't index this card again, as no change in another realm does.
+
 ### `non-literal-option`
 
-The values of `searchable`, `query`, `description` and `eager` are written out as literals. A constant, a call or a `${…}` is rejected. In a `query`, a string such as `'$this.city'` reads the card's own field. `searchable` says which linked cards are searched along with this one. To leave one out, leave the option out: `false` is rejected.
+The values of `searchable`, `query`, `description`, `eager` and `ownRealm` are written out as literals. A constant, a call or a `${…}` is rejected. In a `query`, a string such as `'$this.city'` reads the card's own field. `searchable` says which linked cards are searched along with this one. To leave one out, leave the option out: `false` is rejected.
 
 **Allowed**
 
@@ -603,7 +684,7 @@ export class Order extends CardDef {
 
 `computeVia` is a BXL formula. A JavaScript function is rejected, and so is the name of a function or of a formula kept in a constant.
 
-Lint reports every JavaScript function. The realm server first tries to translate the function to BXL, and can still index the definition in Node when that works. Don't rely on it: many functions don't translate, and a small edit can turn one that does into one that doesn't.
+Where lint checks definition syntax, it reports every JavaScript function, even one the realm server can translate to BXL. Don't rely on the translation: many functions don't translate, and a small edit can turn one that does into one that doesn't.
 
 **Allowed**
 

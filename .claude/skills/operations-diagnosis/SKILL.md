@@ -92,7 +92,7 @@ Each of these produces a believable wrong conclusion.
 
 ### 1. An absent decision line means the gate was never reached
 
-A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes other than lint), or by an archived realm's seal. Lint (`QUERY <realm>/_lint`) is judged by the policy but writes a `lint-admission` line rather than a `policy-decision` one. It never means "the policy allowed it silently".
+A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes other than lint), or by an archived realm's seal. A caller the ACL declined outright who sends an operation that needs write in a read batch (`QUERY <realm>/_operations`) is refused once its definition resolves and before any grant is evaluated, so it is answered the 404 `no such target` and writes no line even when the policy grants the operation. Lint (`QUERY <realm>/_lint`) is judged by the policy but writes a `lint-admission` line rather than a `policy-decision` one. It never means "the policy allowed it silently".
 
 ### 2. What the caller saw depends on `coarseDeclined`, not on the reason
 
@@ -107,7 +107,7 @@ The bold cell is why a 404 report from a non-reader always warrants a look at th
 
 ### 3. No policy record carries a correlation id or the target URL, and only an `/mcp` call's carry a call id
 
-The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). A call through `/mcp` is joinable too: its `policy-decision`, `policy-snapshot-read`, `policy-search-scope`, `capability-check` and execution records carry `callId`, which its `boxel:mcp` `tool-call` line and its `boxel:procedures` lines carry too (a write's `tool-call` line also names its `writeId`, the client request id its index pass carries). On a `boxel:procedures` line, `outcome: answered` with `gate: deny` is the bold cell above: a caller who may not read the realm, answered not found. Records of calls that didn't come through `/mcp` have none, except those of work an `/mcp` call started and left running, which keep its id. `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
+The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). A call through `/mcp` is joinable too: its `policy-decision`, `policy-snapshot-read`, `policy-search-scope`, `capability-check` and execution records carry `callId`, which its `boxel:mcp` `tool-call` line and its `boxel:procedures` lines carry too (a write's `tool-call` line also names its `writeId`, the client request id its index pass carries). On a `boxel:procedures` line, `outcome: answered` with `gate: deny` is a denial of a caller who may not read the realm, answered not found; the same with `gate: error` is the bold cell above, a predicate that threw. Records of calls that didn't come through `/mcp` have none, except those of work an `/mcp` call started and left running, which keep its id. `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
 
 ### 4. A policy refusal never writes an execution line
 
@@ -127,7 +127,7 @@ An explain runs the gate for an actor it names and records its decisions with `h
 
 ### 8. Compiles are per process, and a task with nothing cached is silent
 
-Every realm-server task holds its own cache, so one edit produces one `policy-compile` line per task that holds the policy. A task revalidates in two ways. An index move in a realm the cached policy reads from (the policy card's realm, or the realm of a module a rule's type comes from) marks the entry stale and starts a revalidation straight away, in the background, with no request needed (`RealmPolicyCache#indexMoved` in `policy.ts`). And a read that finds the entry more than five seconds past its last revalidation revalidates before it answers. A task that has never read the policy holds no entry, so a move reaches nothing there and it writes no `policy-compile` line until someone the policy judges makes a request on it, which compiles on demand. So a `policy-compile` line is not evidence of traffic, and silence from a task after an edit means that task holds nothing, not that it missed the edit.
+Every realm-server task holds its own cache, so one edit produces one `policy-compile` line per task that holds the policy. A task revalidates in two ways. An index move in a realm the cached policy reads from (the policy card's realm, or the realm of a module a rule's type comes from) marks the entry stale and starts a revalidation straight away, in the background, with no request needed (`RealmPolicyCache#indexMoved` in `policy.ts`). And a read revalidates by age: one that finds the entry more than two and a half seconds past its last revalidation answers from memory and starts a revalidation in the background, and one that finds it more than five seconds past (after a quiet spell, or a background revalidation that failed) revalidates before it answers. While the policy is in use (read at least twice, each read within 30 seconds of the last, `KEEP_WARM_MS`), a timer also revalidates it every two and a half seconds with no read needed, so a client whose requests reach a task more than five seconds apart still never waits. So a task whose policy is in use writes about one `revalidated` line every two and a half seconds, with no request behind it, and stops 30 seconds after the last read. A task that has never read the policy holds no entry, so a move reaches nothing there and it writes no `policy-compile` line until someone the policy judges makes a request on it, which compiles on demand. So a `policy-compile` line is not evidence of traffic, and silence from a task after an edit means that task holds nothing, not that it missed the edit.
 
 ## Querying it
 
@@ -235,7 +235,7 @@ Whole-policy codes (path `(card)`): `policy-card-missing` (the pointer names a c
 
 **Step 3 — `policy-card-unloadable` after a healthy edit is usually a withheld visit.** When an index visit of the policy card fails with the failure kept off its row, the row reads as healthy but what it holds is an earlier visit's, so the card compiles to no rules and every declined caller gets a 500. Nothing else would visit it again, so the cache asks for a fresh visit itself the moment it reads such a row, and then at most once a minute while the cause lasts. Expect the policy back within about a minute of the cause clearing, plus however long the visit waits in the queue. A visit that fails outright logs `could not be indexed again after its latest visit was withheld`. If it stays unloadable, the card itself won't index: `indexing-diagnostics`.
 
-**Step 4 — is the edited policy live yet?** An edit reaches the gate in two steps: the policy card's index visit commits, and that index move reaches every task's cache. A task that holds the policy revalidates straight away, in the background, without waiting for a request (trap 8), so it writes its `policy-compile` line at about the moment the visit commits. A task that has never read the policy compiles on its first read instead. A move a task never hears about is caught by the staleness bound: a read that finds the entry more than **five seconds** past its last revalidation (`MAX_UNVALIDATED_MS` in `policy.ts`) revalidates before it answers.
+**Step 4 — is the edited policy live yet?** An edit reaches the gate in two steps: the policy card's index visit commits, and that index move reaches every task's cache. A task that holds the policy revalidates straight away, in the background, without waiting for a request (trap 8), so it writes its `policy-compile` line at about the moment the visit commits. A task that has never read the policy compiles on its first read instead. A move a task never hears about is caught by the staleness bound: no read is answered from an entry more than **five seconds** past its last revalidation (`MAX_UNVALIDATED_MS` in `policy.ts`). A read past half that (`REFRESH_AHEAD_MS`), or the keep-warm timer while the policy is in use, starts the revalidation in the background, and a read past the bound waits for it.
 
 So look for a `policy-compile` line with `outcome="compiled"` for that `card` on each task **at or after the visit committed**, not only after your test request — in the normal case it lands before the request:
 
@@ -245,7 +245,7 @@ So look for a `policy-compile` line with `outcome="compiled"` for that `card` on
 ```
 
 - `compiled` after the commit — the new policy is in force on that task. Check `uncompilable` and `issues` on the same line (step 1).
-- `revalidated` after a request, following such a `compiled` — the cache read the card and found the version it already held, which means only that nothing changed since the last compile. The first judged request more than five seconds after the last revalidation writes one. The edit is live.
+- `revalidated` after a request, following such a `compiled` — the cache read the card and found the version it already held, which means only that nothing changed since the last compile. While the policy is in use, one lands about every two and a half seconds whether or not a request arrives. The edit is live.
 - `revalidated` with no `compiled` anywhere since the commit — the row the task read still held what it had compiled before: the visit had not committed when it read. A visit that failed or was withheld changes the row too, so it shows up as a `compiled` line with `uncompilable=true` (step 3), not as a `revalidated` one.
 - No line at all from a task — it holds nothing (trap 8); its first judged request will compile the current card.
 
@@ -468,18 +468,22 @@ So: use the logs to find the realm, the actor, the operation, the grant path and
 
 ## Calls from outside apps
 
-An outside app will call Boxel with an OAuth access token, not a session
-(the `realm-auth` skill). The only resource that accepts one is the
-placeholder `/mcp`, which has no tools, so a request carrying one never
-reaches an operation, and writes nothing here. A resource's controller checks
-the token before any operation gate runs, so a call it refuses (401 `invalid_token`, 403
-`insufficient_scope`) still writes no line on this channel. Look for it on
-`boxel:oauth-provider` as a `resource-refused` event, a JSON line whose
-`reason` says why and whose `message` is the sentence (`token refused: …`),
-so a search for the text still finds it (the `tail-logs` skill). The
-`oauth-provider` skill's Events section lists every event on that channel,
-and the skill says how to trace an app's connection from registration to its
-calls.
+An outside app calls Boxel with an OAuth access token, not a session (the
+`realm-auth` skill). At `/mcp`, each tool call runs realm procedures under a
+call id, so its `policy-decision`, `capability-check` and other records here
+carry the same `callId` as its `tool-call` line on `boxel:mcp` and its
+`boxel:procedures` lines (trap 3). The `mcp-diagnosis` skill starts from the
+tool call and follows it here, with a worked example of a refused read
+traced to its `policy-decision`.
+
+A resource's controller checks the token before any operation gate runs, so
+a call it refuses (401 `invalid_token`, 403 `insufficient_scope`) writes no
+line on this channel. Look for it on `boxel:oauth-provider` as a
+`resource-refused` event, a JSON line whose `reason` says why and whose
+`message` is the sentence (`token refused: …`), so a search for the text
+still finds it (the `tail-logs` skill). The `oauth-provider` skill's Events
+section lists every event on that channel, and the skill says how to trace
+an app's connection from registration to its calls.
 
 ## Related skills
 
@@ -488,6 +492,7 @@ calls.
 - **`call-api`** — a `callApi` refused or answering unexpectedly: which stage refused it, and the `boxel:key-use` line each invocation writes.
 - **`realm-auth`** — a 401, or a 403 with no decision line: tokens, sessions, the ACL itself.
 - **`oauth-provider`** — an outside app's call refused, or its connection failing: the `boxel:oauth-provider` lines.
+- **`mcp-diagnosis`** — a connector's tool call at `/mcp`: its `boxel:mcp` line, and the `callId` that joins it to its procedures and to the records here.
 - **`indexing-diagnostics`** — a policy card that won't index, or a target whose error row makes it unmatchable.
 - **`search-shape-diagnosis`** — the federated search's own line, including `incomplete`, for a search missing rows.
 - **`tail-logs`** / **`aws-access`** — reaching staging and production Loki.

@@ -51,6 +51,7 @@ import {
   loadCardDocument,
   localId,
   meta,
+  moduleFrom,
   primitive,
   realmURL,
   relativeTo,
@@ -92,6 +93,7 @@ import {
   rri,
   resolveRRIReference,
   type RealmIdentifier,
+  type RealmInfo,
   type RealmResourceIdentifier,
   type VirtualNetwork,
   isDirectIndexedFieldKey,
@@ -184,6 +186,7 @@ import {
 import {
   assertScalar,
   beginComputePass,
+  clearFieldValues,
   endComputePass,
   entangleWithCardTracking,
   getBrokenLinks,
@@ -196,10 +199,12 @@ import {
   registerRelationshipProbe,
   relationshipStateForEntry,
   readFieldLoadingSignal,
+  replaceFieldOverrides,
   bumpFieldLoadingSignal,
   isArrayOfCardOrField,
   isCard,
   isCardOrField,
+  isComputing,
   isLinkError,
   isLinkNotFound,
   isNonPresentLink,
@@ -390,6 +395,14 @@ interface RelationshipOptions extends Options {
   eager?: boolean;
 }
 
+interface LinksToOptions extends RelationshipOptions {
+  // Links to the `realm.json` of the realm the card is in. The realm decides
+  // the target, so the link is a computed one: it can't be assigned, and the
+  // card's file doesn't hold it. Can't be combined with `computeVia` or
+  // `query`.
+  ownRealm?: true;
+}
+
 export interface CardContext<T extends CardDef = CardDef> {
   toolContext?: ToolContext;
   // Pre-rename spelling of `toolContext`. Realm content reads
@@ -489,6 +502,7 @@ export interface FieldConstructor<T> {
   name: string;
   queryDefinition?: QueryWithInterpolations;
   eager?: boolean;
+  ownRealm?: true;
 }
 
 type CardChangeSubscriber = (
@@ -719,6 +733,10 @@ export interface CardStore {
   // hear about — answers false, and the edge loads for itself. Absent means
   // false, so a store with no opinion never serves a held instance to a link.
   canReuseResidentInstance?(url: string): boolean;
+  // What the realm of the card `id` says of itself, for a card whose document
+  // didn't carry it, as a linked card's stored source doesn't. Absent, or
+  // undefined, means the store doesn't know.
+  realmInfoFor?(id: string): RealmInfo | undefined;
   setCard(url: string, instance: CardDef): void;
   setFileMeta(url: string, instance: FileDef): void;
   setCardNonTracked(id: string, instance: CardDef): void;
@@ -805,6 +823,9 @@ export interface Field<
   // Whether a query-backed relationship resolves when its owner deserializes.
   // Absent is the same as true; only an explicit false defers to first read.
   eager?: boolean;
+  // Whether a `linksTo` leads to the `realm.json` of its card's own realm. It
+  // is a computed link that reads and loads as a declared one does.
+  ownRealm?: true;
   captureQueryFieldSeedData?(
     instance: BaseDef,
     value: any,
@@ -1484,6 +1505,7 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
   readonly configuration?: ConfigurationInput<any>;
   readonly queryDefinition?: QueryWithInterpolations;
   readonly eager?: boolean;
+  readonly ownRealm?: true;
   constructor({
     cardThunk,
     declaredCardThunk,
@@ -1493,6 +1515,7 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
     searchable,
     queryDefinition,
     eager,
+    ownRealm,
   }: FieldConstructor<CardT>) {
     this.cardThunk = cardThunk;
     this.declaredCardThunk = declaredCardThunk ?? cardThunk;
@@ -1502,6 +1525,7 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
     this.searchable = searchable;
     this.queryDefinition = queryDefinition;
     this.eager = eager;
+    this.ownRealm = ownRealm;
   }
 
   get card(): CardT {
@@ -1547,7 +1571,9 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
       return value;
     }
 
-    let maybeNotLoaded = deserialized.get(this.name);
+    let maybeNotLoaded: unknown = this.ownRealm
+      ? getter(instance, this)
+      : deserialized.get(this.name);
     if (isNotLoadedValue(maybeNotLoaded)) {
       lazilyLoadLink(instance, this, maybeNotLoaded.reference);
       return undefined;
@@ -1627,7 +1653,8 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
       // source was not resident, and one over a broken target arrive here alike
       // and are all spelled the same way in the row: no entry. Nor does the
       // `brokenLinks` diagnostic recover the distinction — `getBrokenLinks` skips
-      // `computeVia` fields, so a broken computed link is invisible there too.
+      // `computeVia` fields, so a broken computed link is invisible there too. An
+      // `ownRealm` link is the exception: `getBrokenLinks` reports a broken one.
       // In practice the render route's settle loop drains the store before this
       // runs, so a resolvable source is resident; the residual ambiguity is a
       // genuinely broken target, which indexes clean and silent.
@@ -1794,8 +1821,14 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
     return deserialized as BaseInstanceType<CardT>;
   }
 
-  emptyValue(_instance: CardDef) {
-    return null;
+  // An `ownRealm` link that nothing has loaded yet is a link to the realm's
+  // `realm.json`, once the card is in a realm.
+  emptyValue(instance: CardDef): NotLoadedValue | null {
+    if (!this.ownRealm) {
+      return null;
+    }
+    let realm = instance[realmURL]?.href;
+    return realm ? { type: 'not-loaded', reference: `${realm}realm` } : null;
   }
 
   validate(_instance: CardDef, value: any) {
@@ -2729,11 +2762,11 @@ export function contains<FieldT extends FieldDefConstructor>(
 
 export function linksTo<CardT extends LinkableDefConstructor>(
   cardOrThunk: CardT | (() => CardT),
-  options?: RelationshipOptions,
+  options?: LinksToOptions,
 ): BaseInstanceType<CardT> {
   return {
     setupField(fieldName: string, ownerPrototype: BaseDef) {
-      let { computeVia, searchable, query, eager } = options ?? {};
+      let { computeVia, searchable, query, eager, ownRealm } = options ?? {};
       let fieldCardThunk = cardThunk(cardOrThunk, {
         fieldName,
         ownerPrototype,
@@ -2741,14 +2774,27 @@ export function linksTo<CardT extends LinkableDefConstructor>(
       if (query) {
         validateRelationshipQuery(ownerPrototype, fieldName, query);
       }
+      if (ownRealm && (computeVia || query)) {
+        throw new Error(
+          `the linksTo field '${fieldName}' can't combine \`ownRealm\` with \`computeVia\` or \`query\`, since each decides what the field links to`,
+        );
+      }
       let instance = new LinksTo({
         cardThunk: fieldCardThunk,
         declaredCardThunk: fieldCardThunk,
-        computeVia,
+        // Marks the link as computed wherever that is asked, so that it isn't
+        // saved, assigned or edited. `getter` reads the link from the data
+        // bucket without running this.
+        computeVia: ownRealm
+          ? function (this: BaseDef) {
+              return peekAtField(this, fieldName);
+            }
+          : computeVia,
         name: fieldName,
         searchable,
         queryDefinition: query,
         eager,
+        ownRealm,
       });
       (instance as any).configuration = options?.configuration;
       return makeDescriptor(instance);
@@ -4487,8 +4533,22 @@ export class CardDef extends BaseDef {
     }
   }
 
+  // A computed field that reads this makes the card depend on its realm's
+  // `realm.json`, so that a change to the realm's name indexes the card again.
+  // A read from a template or a tool doesn't: what those show isn't indexed
+  // data, and a dependency there would index cards that take nothing from it.
   get [realmInfo]() {
-    return getCardMeta(this, 'realmInfo');
+    let info = getCardMeta(this, 'realmInfo');
+    if (!isComputing()) {
+      return info;
+    }
+    let realm = getCardMeta(this, 'realmURL');
+    if (realm) {
+      trackRuntimeInstanceDependency(`${realm}realm`);
+    }
+    return (
+      info ?? (this.id ? getStore(this).realmInfoFor?.(this.id) : undefined)
+    );
   }
 
   get [realmURL](): URL | undefined {
@@ -5160,7 +5220,12 @@ export function notifyLinksToTargetDeleted(
   deletedRef: string,
 ): boolean {
   let bucket = getDataBucket(consumer);
-  let fields = getFields(consumer, { includeComputeds: false });
+  // An `ownRealm` link is computed, and holds its target as a declared one does.
+  let fields = Object.fromEntries(
+    Object.entries(getFields(consumer, { includeComputeds: true })).filter(
+      ([, field]) => !field?.computeVia || field.ownRealm,
+    ),
+  );
   let referenceWithJson = deletedRef.endsWith('.json')
     ? deletedRef
     : `${deletedRef}.json`;
@@ -5267,7 +5332,9 @@ function trackRuntimeRelationshipDependencies(
   }
 }
 
-function trackRuntimeRelationshipModuleDependencies(
+// Records the modules of a link target's type, for a target the reader may not
+// have had to load.
+export function trackRuntimeRelationshipModuleDependencies(
   value: unknown,
   dependencyTrackingContext?: RuntimeDependencyTrackingContext,
 ): void {
@@ -5281,10 +5348,38 @@ function trackRuntimeRelationshipModuleDependencies(
   }
 
   let identity = identify(ctor);
-  if (!identity) {
-    return;
+  if (identity) {
+    trackRuntimeModuleGraph(identity.module, dependencyTrackingContext);
   }
 
+  // The card's file can name its type, or that of a value in it, by a module
+  // that only re-exports the class, which the class's identity doesn't show.
+  // Loading the card records that module, but a card the store already holds
+  // isn't loaded again for the next one that links to it.
+  if (isCardInstance(value) && value.id) {
+    for (let module of modulesNamedIn(value[meta])) {
+      trackRuntimeModuleGraph(
+        resolveRRIReference(module, rri(value.id)),
+        dependencyTrackingContext,
+      );
+    }
+  }
+}
+
+function modulesNamedIn(resourceMeta: Partial<Meta> | undefined): string[] {
+  let { adoptsFrom, fields } = resourceMeta ?? {};
+  return [
+    ...(adoptsFrom ? [moduleFrom(adoptsFrom)] : []),
+    ...Object.values(fields ?? {})
+      .flat()
+      .flatMap((fieldMeta) => modulesNamedIn(fieldMeta)),
+  ];
+}
+
+function trackRuntimeModuleGraph(
+  module: string,
+  dependencyTrackingContext?: RuntimeDependencyTrackingContext,
+): void {
   // This walk repeats once per element of a linksToMany (and again on every
   // getter re-read), but records the identical node set every time, so it only
   // needs to run once per (context, type module) per tracking session. The
@@ -5295,7 +5390,7 @@ function trackRuntimeRelationshipModuleDependencies(
   if (
     !shouldTrackRuntimeModuleGraph(
       'relationship',
-      identity.module,
+      module,
       dependencyTrackingContext,
     )
   ) {
@@ -5304,7 +5399,7 @@ function trackRuntimeRelationshipModuleDependencies(
 
   // Loader identities and dependency lists are already in canonical RRI form,
   // which is what the tracker records — so they are passed through as they are.
-  trackRuntimeModuleDependency(identity.module, dependencyTrackingContext);
+  trackRuntimeModuleDependency(module, dependencyTrackingContext);
 
   // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
   let loader = import.meta.loader;
@@ -5312,7 +5407,7 @@ function trackRuntimeRelationshipModuleDependencies(
     return;
   }
 
-  for (let dep of loader.getKnownConsumedModules(identity.module)) {
+  for (let dep of loader.getKnownConsumedModules(module)) {
     trackRuntimeModuleDependency(dep, dependencyTrackingContext);
   }
 }
@@ -5545,19 +5640,31 @@ async function _createFromSerialized<T extends BaseDefConstructor>(
       ? (store.canonicalizeId(resource.id) as typeof resource.id)
       : resource.id;
   let instance: BaseInstanceType<T> | undefined;
+  let replacedLocalId: string | undefined;
   if (canonicalId != null || resource.lid != null) {
     let resourceId = (canonicalId ?? resource.lid)!;
     let cachedInstance = isFileLike
       ? store.getFileMeta(resourceId)
       : store.getCard(resourceId);
-    if (cachedInstance && instanceOf(cachedInstance, card as any)) {
+    if (cachedInstance && opts?.fromFile && doc.data === resource) {
+      // The file may name another type than the index row the instance was
+      // loaded from. The store holds one local id for a card, so an instance
+      // that replaces another takes its local id over.
+      if (
+        isEqual(identifyCard(cachedInstance.constructor), identifyCard(card))
+      ) {
+        instance = cachedInstance as BaseInstanceType<T>;
+      } else if (isCardInstance(cachedInstance)) {
+        replacedLocalId = cachedInstance[localId];
+      }
+    } else if (cachedInstance && instanceOf(cachedInstance, card as any)) {
       instance = cachedInstance as BaseInstanceType<T>;
     }
   }
   if (!instance) {
     instance = new card({
       id: canonicalId,
-      [localId]: resource.lid,
+      [localId]: resource.lid ?? replacedLocalId,
     }) as BaseInstanceType<T>;
     instance[relativeTo] = _relativeTo;
   }
@@ -5569,6 +5676,24 @@ async function _createFromSerialized<T extends BaseDefConstructor>(
     store,
     opts,
   });
+}
+
+// Whether a link's value, loaded or not, is the `realm.json` of a realm.
+function leadsToRealmConfig(
+  value: any,
+  realmURLString: string | undefined,
+  relativeTo: RealmResourceIdentifier | URL | undefined,
+  store: CardStore,
+): boolean {
+  let reference = isNonPresentLink(value)
+    ? resolveRef(value.reference, relativeTo)
+    : value?.id;
+  return (
+    realmURLString !== undefined &&
+    typeof reference === 'string' &&
+    store.canonicalizeId(reference) ===
+      store.canonicalizeId(`${realmURLString}realm`)
+  );
 }
 
 async function _updateFromSerialized<T extends BaseDefConstructor>({
@@ -5598,6 +5723,11 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       store.setCardNonTracked(resource.id, instance as CardDef);
     }
   }
+  // Only the document's own card is in the file, not a value or a link in it.
+  let isWholeCard = opts?.fromFile === true && doc.data === resource;
+  let previousOverrides = isWholeCard
+    ? replaceFieldOverrides(instance, new Map())
+    : undefined;
   let deferred = new Deferred<BaseDef>();
   let nonNestedRelationships = Object.fromEntries(
     Object.entries(resource.relationships ?? {}).filter(
@@ -5848,7 +5978,7 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
           : undefined) ?? instance[relativeTo];
       let deserializedValue = await getDeserializedValue({
         card,
-        loadedValue: loadedValues.get(fieldName),
+        loadedValue: isWholeCard ? undefined : loadedValues.get(fieldName),
         fieldName,
         value,
         resource,
@@ -5874,7 +6004,13 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       }
       return [field, deserializedValue];
     }),
-  )) as [Field<T>, any][];
+  ).catch((error) => {
+    // The instance keeps its values, so it keeps their types too.
+    if (previousOverrides) {
+      replaceFieldOverrides(instance, previousOverrides);
+    }
+    throw error;
+  })) as [Field<T>, any][];
 
   let realmURLString =
     getCardMeta(instance as CardDef, 'realmURL') ?? resource.meta?.realmURL;
@@ -5889,12 +6025,37 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       instance[isSavedInstance] = false;
     }
     let deserialized = getDataBucket(instance);
+    if (isWholeCard) {
+      let inFile = new Set(values.map(([field]) => field?.name as string));
+      // The realm decides an `ownRealm` link, and a search a query field.
+      let leftOut = Object.entries(
+        getFields(instance, { includeComputeds: true }),
+      ).filter(
+        ([name, field]) =>
+          name !== 'id' &&
+          !inFile.has(name) &&
+          !field?.ownRealm &&
+          !field?.queryDefinition,
+      );
+      clearFieldValues(
+        instance,
+        leftOut.map(([name]) => name),
+      );
+    }
 
     for (let [field, value] of values) {
       if (!field) {
         continue;
       }
       if (field.name !== 'id' && keepField?.(field.name as string)) {
+        continue;
+      }
+      // The realm decides where an `ownRealm` link leads, so a document's entry
+      // for one counts only when it names that target.
+      if (
+        field.ownRealm &&
+        !leadsToRealmConfig(value, realmURLString, instanceRelativeTo, store)
+      ) {
         continue;
       }
       if (field.name === 'id' && wasSaved && originalId !== value) {

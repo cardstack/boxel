@@ -53,8 +53,10 @@ import { modifier } from 'ember-modifier';
 import { holdsFocus, whenOutOfView } from '../internal/top-layer';
 import type { PopupPlacement } from '../internal/overlay';
 import { MenuPanel } from './menu-panel';
-import { buildMenuLevel, detectShortcutPlatform } from '../internal/menu';
-import type { LeafNode, MenuEntry, MenuLevel, MenuRow, ShortcutPlatform, SubmenuNode } from '../internal/menu';
+import { buildMenuLevel } from '../internal/menu';
+import type { LeafNode, MenuEntry, MenuLevel, MenuRow, SubmenuNode } from '../internal/menu';
+import { detectShortcutPlatform } from '../internal/shortcut';
+import type { ShortcutPlatform } from '../internal/shortcut';
 import {
   OwnedTimers,
   PointerTrack,
@@ -1065,7 +1067,12 @@ export class Menubar extends Component<MenubarSignature> {
             data-test-pretui-menubar-title={{i}}
           >
             {{#if row.icon}}
-              <row.icon class='pretui-menubar-icon' role='presentation' />
+              <row.icon
+                class='pretui-menubar-icon'
+                width='0.875rem'
+                height='0.875rem'
+                aria-hidden='true'
+              />
             {{/if}}
             <span class='pretui-menubar-label'>{{row.label}}</span>
             {{#if row.shortcut}}
@@ -1178,8 +1185,7 @@ export class Menubar extends Component<MenubarSignature> {
           font-weight: 500;
         }
         .pretui-menubar-icon {
-          width: 14px;
-          height: 14px;
+          --icon-color: currentColor;
         }
         .pretui-menubar-kbd {
           font-family: var(--font-mono);

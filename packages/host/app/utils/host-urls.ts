@@ -27,6 +27,11 @@ export function hostAndPath(url: string): string {
   return `${parsed.host}${ensureTrailingSlash(parsed.pathname)}`;
 }
 
+// A URL as the host URL manager shows it: without its scheme.
+export function displayURL(url: string): string {
+  return url.replace(/^https?:\/\//, '');
+}
+
 // Host URLs are part of Host Mode v2, which the `hostModeV2` build flag
 // turns on. The tools that change host URLs call this before they do work.
 export function assertHostModeV2(): void {

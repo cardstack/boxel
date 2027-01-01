@@ -74,12 +74,13 @@ type RelaxedBoxelIndexTable = Omit<BoxelIndexTable, 'pristine_doc'> & {
     | 'captures'
   >;
 
-// `loader_epoch` has a database default, so fixture rows may omit it;
-// setupIndex fills in the no-epoch-yet sentinel at insert time.
+// `loader_epoch` and `full_index_built` have database defaults, so fixture
+// rows may omit them; setupIndex fills in the no-epoch-yet sentinel and the
+// column's own `false` at insert time.
 export type TestRealmGenerationsRow = Omit<
   RealmGenerationsTable,
-  'loader_epoch'
-> & { loader_epoch?: string };
+  'loader_epoch' | 'full_index_built'
+> & { loader_epoch?: string; full_index_built?: boolean };
 
 export type TestIndexRow =
   | (Pick<RelaxedBoxelIndexTable, 'url'> &
@@ -207,6 +208,7 @@ export async function setupIndex(
   let versionExpressions = versionRows.map((r) =>
     asExpressions({
       loader_epoch: '0',
+      full_index_built: false,
       ...r,
     } satisfies RealmGenerationsTable),
   );

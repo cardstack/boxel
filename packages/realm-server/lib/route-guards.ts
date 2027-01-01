@@ -96,6 +96,82 @@ export function guardOf(fn: object): RouteGuard | undefined {
   return guards.get(fn);
 }
 
+// The name a realm-server route is registered under: the name of the
+// descriptor of the procedure it serves (`serve` tags its handler with it),
+// or for a route that serves no procedure, the name it is declared under.
+// An OAuth controller matches it against a scope's route map (ADR 021
+// §1.3). `methods` limits it to some of the methods a route registered for
+// every method (`router.all`) answers; on any other, the route has no name,
+// and no scope admits it.
+export interface RouteName {
+  name: string;
+  methods?: readonly string[];
+}
+
+const routeNames = new WeakMap<object, RouteName>();
+
+export function nameRoute<F extends object>(fn: F, name: RouteName): F {
+  let existing = routeNames.get(fn);
+  if (existing && JSON.stringify(existing) !== JSON.stringify(name)) {
+    throw new Error(
+      `a route named ${JSON.stringify(existing)} can't also be named ${JSON.stringify(name)}`,
+    );
+  }
+  routeNames.set(fn, name);
+  return fn;
+}
+
+// Limits the name `fn` carries to `methods`, on a route registered for every
+// method (`router.all`) whose other methods the route's name doesn't cover.
+export function nameOnlyFor<F extends object>(
+  methods: readonly string[],
+  fn: F,
+): F {
+  let name = routeNames.get(fn);
+  if (!name) {
+    throw new Error('the route has no name to limit');
+  }
+  routeNames.set(fn, { ...name, methods });
+  return fn;
+}
+
+// A handler that stands in for `served` (a `serve` handler, or another that
+// carries its tags) on the same route, carrying its guard tag and its name.
+export function standsInFor<F extends object>(served: object, handler: F): F {
+  let guard = guardOf(served);
+  if (!guard) {
+    throw new Error('serve() returned a handler without its guard tag');
+  }
+  let name = routeNames.get(served);
+  return tagGuard(name ? nameRoute(handler, name) : handler, guard);
+}
+
+// The name of the route a request is being handled by, read by a guard in
+// that route's middleware chain: the router sets `_matchedRoute` to the
+// route's path while its chain runs, and the route is the one registered for
+// that path and the request's method (a `GET` route answers `HEAD` too).
+// Undefined for a route with no name.
+export function routeNameOf(ctxt: {
+  method: string;
+  _matchedRoute?: string | RegExp;
+  matched?: Layer[];
+}): string | undefined {
+  let layer = (ctxt.matched ?? []).find(
+    (layer) =>
+      layer.methods.includes(ctxt.method) &&
+      String(layer.path) === String(ctxt._matchedRoute),
+  );
+  for (let fn of layer?.stack ?? []) {
+    let tagged = routeNames.get(fn);
+    if (tagged) {
+      return !tagged.methods || tagged.methods.includes(ctxt.method)
+        ? tagged.name
+        : undefined;
+    }
+  }
+  return undefined;
+}
+
 // One registered route, as `describeRoutes` lists it.
 export interface RouteDescription {
   // The methods it is registered for, without the `HEAD` the router adds to
@@ -109,6 +185,8 @@ export interface RouteDescription {
   // chain runs them; empty when nothing in it is tagged. A check in the chain
   // that isn't tagged is not listed.
   guards: RouteGuard[];
+  // The name the route is declared under (see `RouteName`), when it has one.
+  name?: RouteName;
 }
 
 type Layer = Router['stack'][number];
@@ -149,5 +227,16 @@ function describeLayer(layer: Layer): RouteDescription {
     guards: layer.stack
       .map((fn) => guardOf(fn))
       .filter((guard) => guard !== undefined),
+    ...nameOf(layer),
   };
+}
+
+function nameOf(layer: Layer): { name?: RouteName } {
+  for (let fn of layer.stack) {
+    let name = routeNames.get(fn);
+    if (name) {
+      return { name };
+    }
+  }
+  return {};
 }

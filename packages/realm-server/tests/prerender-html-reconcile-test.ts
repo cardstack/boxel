@@ -32,6 +32,7 @@ import {
   sweepQuery,
 } from '@cardstack/runtime-common';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
+import type { SpawningIndexPass } from '@cardstack/runtime-common/jobs/prerender-html';
 
 import { insertJob, setupDB } from './helpers/index.ts';
 
@@ -44,7 +45,7 @@ interface PrerenderHtmlJobRow {
     realmURL: string;
     realmUsername: string;
     generation: number;
-    spawningIndexPasses?: { jobId: number; passId: string }[];
+    spawningIndexPasses?: SpawningIndexPass[];
     loaderEpoch: string;
     changes: { url: string; operation: string }[];
   };
@@ -203,7 +204,7 @@ module(basename(import.meta.filename), function (hooks) {
     status?: string;
     operation?: string;
     finishedMinutesAgo?: number;
-    spawningIndexPasses?: { jobId: number; passId: string }[];
+    spawningIndexPasses?: SpawningIndexPass[];
   }) {
     let job = await insertJob(dbAdapter, {
       job_type: 'prerender_html',
@@ -715,7 +716,9 @@ module(basename(import.meta.filename), function (hooks) {
       realmURL,
       // The anticipated generation, read only by older workers.
       generation: 5,
-      spawningIndexPasses: [{ jobId: 777, passId: 'pass-777' }],
+      spawningIndexPasses: [
+        { jobId: 777, passId: 'pass-777', reservationId: 7770 },
+      ],
       urls: [`${realmURL}mango.json`],
     });
 
@@ -747,7 +750,9 @@ module(basename(import.meta.filename), function (hooks) {
     await seedPrerenderHtmlJob({
       realmURL,
       generation: 3,
-      spawningIndexPasses: [{ jobId: 778, passId: 'pass-778' }],
+      spawningIndexPasses: [
+        { jobId: 778, passId: 'pass-778', reservationId: 7780 },
+      ],
       urls: [`${realmURL}mango.json`],
     });
 
@@ -761,7 +766,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(jobs.length, 1, 'the repair coalesced into one job');
     assert.deepEqual(
       jobs[0].args.spawningIndexPasses,
-      [{ jobId: 778, passId: 'pass-778' }],
+      [{ jobId: 778, passId: 'pass-778', reservationId: 7780 }],
       'the coalesced job still waits on its spawning pass',
     );
     assert.strictEqual(

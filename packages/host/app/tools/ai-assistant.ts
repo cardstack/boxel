@@ -55,10 +55,16 @@ export default class UseAiAssistantTool extends HostBaseTool<
       this.existingRoomId(input),
       { model: input.llmModel, mode: input.llmMode },
     );
-    let roomId = await this.createRoomIfNeeded(input);
+    let skillIds = this.requestedSkillIds(input);
+    // A new room is created with the requested skills. Only an existing room
+    // needs them added.
+    let existingRoomId = this.existingRoomId(input);
+    let roomId = existingRoomId ?? (await this.createRoom(input, skillIds));
 
     let openRoomPromise = this.maybeOpenRoom(input, roomId);
-    let loadSkillsPromise = this.maybeLoadSkillCards(input, roomId);
+    let loadSkillsPromise = existingRoomId
+      ? this.maybeLoadSkillCards(skillIds, roomId)
+      : undefined;
     let attachedCardsPromise = this.ensureAttachedCardsLoaded(input);
     let openCardsPromise = this.maybeGetOpenCards(input);
     let setActiveLLMPromise = this.maybeSetActiveLLM(llm, roomId);
@@ -119,24 +125,24 @@ export default class UseAiAssistantTool extends HostBaseTool<
     return undefined;
   }
 
-  async createRoomIfNeeded(
+  // Creates a room for a call that names none, when no room is open. It gets
+  // the default skills, as a room the user opens does: the model changes cards
+  // through the tools those skills provide, and the message carries none of
+  // its own. The skills the input names go in with them, because adding them
+  // to the room afterwards takes another round of Matrix requests.
+  private async createRoom(
     input: BaseToolModule.UseAiAssistantInput,
+    skillIds: string[],
   ): Promise<string> {
-    let existingRoomId = this.existingRoomId(input);
-    if (existingRoomId) {
-      return existingRoomId;
-    }
-
-    // Create a new room if no roomId is provided and no current room exists.
-    // It gets the default skills, as a room the user opens does: the model
-    // changes cards through the tools those skills provide, and the message
-    // carries none of its own. Skills the input names are added after.
     let createAIAssistantRoomCommand = new CreateAiAssistantRoomTool(
       this.toolContext,
     );
     let createRoomResult = await createAIAssistantRoomCommand.execute({
       name: input.roomName,
-      enabledSkillIds: await this.matrixService.loadDefaultSkills(),
+      enabledSkillIds: [
+        ...(await this.matrixService.loadDefaultSkills()),
+        ...skillIds,
+      ],
     });
     return createRoomResult.roomId;
   }
@@ -155,26 +161,27 @@ export default class UseAiAssistantTool extends HostBaseTool<
     }
   }
 
-  async maybeLoadSkillCards(
+  private requestedSkillIds(
     input: BaseToolModule.UseAiAssistantInput,
-    roomId: string,
-  ): Promise<void> {
-    let skillCards = new Set<Skill>(input.skillCards ?? []);
+  ): string[] {
     let skillCardIds = new Set<string>(input.skillCardIds ?? []);
-    for (let skillCard of skillCards) {
+    for (let skillCard of (input.skillCards ?? []) as Skill[]) {
       if (skillCard.id) {
         skillCardIds.add(skillCard.id);
       }
     }
+    return [...skillCardIds];
+  }
 
-    if (skillCardIds.size === 0) {
+  async maybeLoadSkillCards(skillIds: string[], roomId: string): Promise<void> {
+    if (skillIds.length === 0) {
       return;
     }
 
     let updateRoomSkillsCommand = new UpdateRoomSkillsTool(this.toolContext);
     await updateRoomSkillsCommand.execute({
       roomId,
-      skillCardIdsToActivate: [...skillCardIds],
+      skillCardIdsToActivate: skillIds,
     });
   }
 

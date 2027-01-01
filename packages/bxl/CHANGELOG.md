@@ -12,6 +12,12 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`members` on a linked card's type.** `createLinkedEvaluationPass` takes the
+  names a type gives its instances other than by a field, such as getters. A
+  formula translated from JavaScript that reads one is `tainted`, since the
+  JavaScript reads a value the pass doesn't have. Any other formula reads
+  `null`, as before.
+
 - **`analyzeBxlFormula`.** Takes a formula's source and mode (`tag`, `fx` or
   `jq`), its `with` helpers' sources and the labels it compiles with, and returns
   the dotted field paths it reads, directly or through its helpers'
@@ -161,6 +167,10 @@ versions may change syntax behavior until `1.0.0`.
   `js_date` throws on text that JavaScript would read in the host's zone, such
   as `2026-12-21T15:30`.
 
+- **`js_typeof(v)` and `js_is_date(v)` for translated computed fields.** They
+  give `typeof v` and `v instanceof Date`, a bigint and an invalid date
+  included. `js_typeof` of `null` is `"object"`, as in JavaScript.
+
 - **`js_null` for translated computed fields.** It is `null`, and tells an
   evaluation of a `translated` formula that the JavaScript wrote it, where any
   other `null` stands for `undefined`.
@@ -199,6 +209,10 @@ versions may change syntax behavior until `1.0.0`.
   `maxMillis` budget can be measured in CPU time. The default stays `'wall'`.
 
 ### Changed
+
+- **A date's text is JavaScript's in the `js_…` builtins.** `js_string`, `js_add`, `js_join` and the
+  other `js_…` builtins that make text of a value print a `Date` as `String(date)`
+  does, in the host's time zone, where they threw. `js_date` reads that text back.
 
 - **`derive` accepts non-recursive `def` helpers.** `bxl()` / `expression()`
   and any `derive` profile check accept a helper whose body passes the
@@ -253,6 +267,14 @@ versions may change syntax behavior until `1.0.0`.
   reads as no links.
 
 ### Fixed
+
+- `analyzeBxlFormula` follows `js_index` to the element it picks, so
+  `js_index(.items; 0).price` reads `items.price`. It gave only `items`.
+
+- `js_spread`, `js_sort` and the other list builtins keep a query-backed
+  list's cards readable. Such a field returns a tracked array, whose iterator
+  handed the builtins raw cards, so every field a formula then read from one
+  was `null`: sorting a query's cards by date left them in the query's order.
 
 - A mutation program runs on a card whose source holds `null` for an item of
   a list of compound values. The item reads as an object with no values, as a

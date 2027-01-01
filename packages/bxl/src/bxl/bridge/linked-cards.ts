@@ -141,6 +141,8 @@ export interface LinkedFieldDefinition {
   displayName?: string;
   /** As on `LinkedCardType`, for a compound value's field type. */
   keys?: string[];
+  /** As on `LinkedCardType`, for a compound value's field type. */
+  members?: readonly string[];
   /**
    * What a primitive `contains` field holds when its JavaScript computes
    * `undefined`, such as `false` for a boolean.
@@ -166,6 +168,13 @@ export interface LinkedCardType {
    * value that already is one of the type it names.
    */
   keys?: string[];
+  /**
+   * The names the type's class gives its instances other than by a field:
+   * getters, methods and plain properties. A formula reads `null` for one. The
+   * JavaScript a formula was translated from reads the member's own value, which
+   * the pass doesn't have, so a computed field that does so is `tainted`.
+   */
+  members?: readonly string[];
 }
 
 /**
@@ -269,7 +278,8 @@ export interface LinkedFieldEvaluation {
   tainted?: true;
   /**
    * Every linked card the evaluation read, found, missing or broken,
-   * through the root's formula and every computed field it reached.
+   * through the root's formula and every computed field it reached, and the
+   * `source` of every realm name it read.
    */
   cardsRead: string[];
 }
@@ -327,6 +337,8 @@ interface RecordNode {
   stored: LinkedStoredFields;
   // The type's keys, when the host gives them.
   keys: string[] | undefined;
+  // The names the type gives other than by a field.
+  members: readonly string[] | undefined;
   // For a compound value, what its owner's stored fields hold: `stored`
   // itself, or the `LinkedCompound` it is in.
   value: unknown;
@@ -616,7 +628,7 @@ class Pass implements LinkedEvaluationPass {
 
   #makeNode(
     id: string | undefined,
-    { fields, displayName, keys }: LinkedCardType,
+    { fields, displayName, keys, members }: LinkedCardType,
     stored: LinkedStoredFields,
     about: {
       meta?: LinkedCardMeta;
@@ -634,13 +646,14 @@ class Pass implements LinkedEvaluationPass {
       fields,
       stored,
       keys,
+      members,
       value: about.value ?? stored,
       view,
       memo: new Map(),
     };
     // What the card-input builtins read: the type's display name, the card's
-    // metadata, and, for a compound value, the card it sits on, under the
-    // symbol card-api keeps a field value's location under.
+    // metadata, and, for a compound value, the card it sits on, under
+    // the symbol card-api keeps a field value's location under.
     if (displayName !== undefined) {
       Object.defineProperty(view, CARD_DISPLAY_NAME, { value: displayName });
     }
@@ -667,6 +680,11 @@ class Pass implements LinkedEvaluationPass {
       value: (name: string) => {
         let definition = Object.hasOwn(fields, name) ? fields[name] : undefined;
         if (!definition || (name === 'id' && id !== undefined)) {
+          // Only the run of a translated formula asks, for a name it reads.
+          let reader = this.#frames.at(-1);
+          if (reader && !definition && members?.includes(name)) {
+            reader.tainted = true;
+          }
           return !Object.hasOwn(view, name);
         }
         // A computed that has no kept result was read as a placeholder, and
@@ -834,6 +852,7 @@ class Pass implements LinkedEvaluationPass {
                 fields: source.fields,
                 displayName: source.displayName,
                 keys: source.keys,
+                members: source.members,
               },
               source.stored,
             );

@@ -4,6 +4,7 @@ import { basename } from 'path';
 import jwt from 'jsonwebtoken';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  executableExtensions,
   param,
   query,
   VirtualNetwork,
@@ -67,10 +68,11 @@ export class Order extends CardDef {
 const FAULTS = `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import { bxl, jq } from '@cardstack/bxl';
-import { Address, Fancy, addressOf } from '../parts';
+import { Address, Built, Fancy, addressOf } from '../parts';
 import { broken, pair, since, loop, sum } from '../helpers';
 import { Far, farOf } from '../ring-a';
 import { Round } from '../round-a';
+import { Mid } from '../mid';
 import { Sealed, sealed } from '${vault}secret';
 import { Unsaved, unsaved } from '../nowhere';
 
@@ -79,6 +81,8 @@ export class Order extends CardDef {
   @field address = contains(Address);
   @field fancy = contains(Fancy);
   @field made = contains(addressOf);
+  @field built = contains(Built);
+  @field mid = contains(Mid);
   @field asAddress = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Address }) });
   @field asFancy = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Fancy }) });
   @field broken = contains(NumberField, { computeVia: bxl.with({ broken })\`broken(Price)\` });
@@ -124,6 +128,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             export class Address extends FieldDef {}
             export class Fancy extends Button {}
             export const addressOf = () => Address;
+            export const statusOf = () => class extends FieldDef {};
+            export const Built = statusOf();
           `,
           'helpers.gts': `
             import { jq } from '@cardstack/bxl';
@@ -132,6 +138,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             export const since = jq\`def since(d): now - d;\`;
             export const loop = jq\`def loop(n): loop(n);\`;
             export const sum = jq\`def sum(a; b): a + b;\`;
+          `,
+          // A class with no members of its own on one a function builds.
+          'mid.gts': `
+            import { Built } from './parts';
+            export class Mid extends Built {}
           `,
           // Two modules that re-export each other.
           'ring-a.gts': `
@@ -322,6 +333,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   const READABLE_FAULTS = {
     fancy: ['non-realm-definition'],
     made: ['class-factory'],
+    built: ['class-factory'],
+    mid: ['class-factory'],
     asFancy: ['bxl-options'],
     broken: ['bxl-syntax'],
     pair: ['helper-not-one-def'],
@@ -494,7 +507,6 @@ ${names.map((name) => `  @field ${name.toLowerCase()} = contains(${name});`).joi
 }
 `,
       realmURL: shop,
-      // `.ts` is the third extension tried, so a module takes three reads.
       fileOf: (path) =>
         path.endsWith('.ts')
           ? `export class ${path.slice(0, -3)} {}`
@@ -505,7 +517,9 @@ ${names.map((name) => `  @field ${name.toLowerCase()} = contains(${name});`).joi
     assert.strictEqual(realmLists, 1, 'the imports share the list of realms');
     let started = reads();
     assert.notStrictEqual(started, 0);
-    assert.true(started < names.length, `${started} reads`);
+    // A module is asked for under every extension at once.
+    let allReads = names.length * executableExtensions.length;
+    assert.true(started < allReads, `${started} of ${allReads} reads`);
     await new Promise((r) => setTimeout(r, 2_500));
     assert.strictEqual(reads(), started);
   });

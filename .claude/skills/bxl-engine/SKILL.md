@@ -605,8 +605,10 @@ evaluator can make it wrong with every existing test green:
   closure argument on something other than its input needs a case in `#native`.
   A core jq native is taken to read its input too, unless
   `CORE_IGNORES_INPUT` lists it.
-- **It must not invent a path.** The resolver marks a path it can't resolve as
-  tainted, so a made-up `title.x` stops the field being indexed. Builtins
+- **It must not invent a path.** The resolver follows each path through the
+  declared types. A made-up path that reaches a getter rejects a translated
+  definition, one that reaches a field Node can't compute stops the field being
+  indexed, and so does a name it can't rule out as a field. Builtins
   written in jq run through their own definitions. One that indexes a value in
   ways that name no field needs describing instead: a text search such as
   `index("x")` goes in `TEXT_SEARCHES`, and others get a case in `#call`, as
@@ -802,8 +804,8 @@ indexing path.
 
 `src/bxl/bridge/card-input-native.ts` holds the builtins that read what a
 JavaScript `computeVia` reached for outside the card's fields:
-`cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and `/2`,
-`formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
+`cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and
+`/2`, `formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
 `card-input` library, which `DEFAULT_BUILTIN_LIBRARIES` includes, so every
 computed field resolves them. Seven rules hold them together:
 
@@ -851,7 +853,8 @@ computed field resolves them. Seven rules hold them together:
   render, `generation` and `renderError` only to served documents, and
   `realmInfo` from its current settings, so a stored computed reading them
   would index `null` or a stale value. Add a key only once the render route
-  gives it the live value.
+  gives it the live value. A formula reads a realm's settings through an
+  `ownRealm` link to its `realm.json` (ADR 077), never through a builtin.
 - **`markdownText`'s patterns cap every span.** Regex work isn't counted
   against the runtime's step budget, so an uncapped lazy span such as
   `[\s\S]*?` makes a body of unclosed openers (`_a _a …`) quadratic: 15 s at
@@ -874,12 +877,12 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 each `getUTC…` method. For numbers and dates it also holds `js_trunc/1`,
 `js_parse_float/1`, `js_is_nan/1`, `js_is_finite/1`, `js_number_is_nan/1`,
 `js_number_is_finite/1`, `js_to_locale_string/1`, `js_date/1` and
-`js_date_utc/1`. They reproduce JavaScript's
+`js_date_utc/1`, and for a value's type `js_typeof/1` and `js_is_date/1`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
 and `min`, `v[key]` on a string, array or object, an array's
 `join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
-the number tests, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
+the number tests, `typeof v`, `v instanceof Date`, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
 and the methods they are named for,
 coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
@@ -898,8 +901,9 @@ to call them.
 - `js_eq` is `===`, which converts nothing, so it is the exception to the rule
   above. jq's `==` agrees with it except on bigints, no two of which `==` finds
   equal, and on two objects, which JavaScript compares by identity and `js_eq`
-  refuses. The translator uses it only where neither side can be an object,
-  and `==` where one side is a literal.
+  refuses. An object, a list or a date against anything else is `false`. The
+  translator uses it only where one side can never be an object, and `==` where
+  one side is a literal.
 - `js_spread` gives the list a `for…of` goes through. jq's `v[]` fails on a
   string and goes through an object's values, where JavaScript goes through a
   string's characters and refuses an object. It charges the allocation limit
@@ -924,11 +928,17 @@ to call them.
   translator rejects an argument that may be `null` where JavaScript has a
   default for `undefined`.
   A row is for a method on a string unless its `on` says a number or a date.
-- **No builtin reads the host's time zone or locale,** because the indexer, the
-  realm server and a viewer's browser don't share one. `js_date` takes a
+- **Only a date's text reads the host's time zone and locale.** `js_string`, `js_add` and `js_join` print a date as JavaScript does,
+  so a translated field keeps the text its body gave: the indexer runs in UTC,
+  as the prerender's tabs do, and a viewer's browser prints its own zone. The
+  worker's and the prerender's Dockerfiles set `TZ=UTC` for this, so change
+  them together. The zone's name in that text follows the process's locale. No
+  image sets one, so both print `Coordinated Universal Time`; an image that sets
+  a locale makes their rows differ unless the other sets the same.
+  Everything else must give one answer everywhere. `js_date` takes a
   number, a `Date`, or text whose instant the text itself fixes: a date alone,
-  which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
-  throws on any other text JavaScript finds a date in, and on a day or second
+  which JavaScript reads as UTC, a date and time with `Z` or an offset,
+  or the text a date prints as, which has its offset. It throws on any other text JavaScript finds a date in, and on a day or second
   that doesn't exist, such as `2026-02-30`, which engines read differently. It
   gives an invalid date, as JavaScript does, when the text holds none. The
   local getters and `toLocaleDateString` have no builtin, and
@@ -936,6 +946,13 @@ to call them.
 - **`js_is_nan` and `js_is_finite` convert their argument; `js_number_is_nan`
   and `js_number_is_finite` don't,** as the global functions and `Number`'s
   differ.
+- **`js_typeof` of `null` is `"object"`,** as in JavaScript, but the `null` may
+  stand for an `undefined`, whose `typeof` is "undefined". So the translator
+  compares it only with `"string"`, `"number"`, `"boolean"` and `"bigint"`,
+  which neither of them has. That is also why an `undefined` that reaches only
+  `js_typeof` or `js_is_date` isn't one of the `undefinedReads`: both are in
+  `TESTS` in `undefinedReads.ts`, with `js_truthy`. `js_is_date` is true for an
+  invalid date.
 - **`js_slice`, `js_includes` and `js_index_of` take a string or an array,**
   because the translator doesn't know a value's type. `js_includes` and
   `js_index_of` refuse to look for an object in an array that holds one, which
@@ -954,19 +971,15 @@ to call them.
   `js_length`, `js_slice`, `js_includes`, `js_index_of`, `js_spread`,
   `js_flat` and `js_sort` have one.
 - `js_string` and `js_join` walk arrays element by element instead of calling
-  `String()` or `join` on them, so the Date refusal reaches a Date nested in
-  an array. `String([date])` would quietly give the host-zone string, and a coverage
-  case pins the refusal.
+  `String()` or `join` on them, so a long result is charged as it is built.
 - `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
   dispatch as helpers and take `,` or `;` between arguments. Without that
   entry a comma is jq's operator: `js_add(a, b)` fails as `js_add/1`, and
   `js_truthy(a, b)` silently emits two values.
 - Two field values aren't JSON and reach them raw: a `Date` (`DateField`,
   `DateTimeField`) and a `bigint` (`BigIntegerField`). Both follow
-  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, but
-  its string form depends on the host time zone, so `js_string` and `js_add`
-  throw on one rather than give a value that varies between indexing and the
-  browser. A `bigint` throws JavaScript's `TypeError` messages where
+  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, and
+  to JavaScript's text for `js_string` and `js_add`. A `bigint` throws JavaScript's `TypeError` messages where
   JavaScript does: added to a number, or passed to `js_round`.
 - BXL has no `undefined`, and that divergence is accepted rather than
   reproduced (ADR 069). Three reads are `undefined` to the JavaScript and
@@ -992,7 +1005,9 @@ to call them.
   may be this divergence rather than a translator bug.
 - Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
   compute every expected value, or the error expected, by running the
-  JavaScript operator on the same input. The `Date` refusals are the one
+  JavaScript operator on the same input. A case that prints a date
+  runs the JavaScript under the zone the program ran in (`inHostZone`), and
+  `js_date`'s refusals, of text engines or zones read differently, are the
   written-down exception. Keep it that way: a case written down from what the helper returned
   would ratify a divergence from JavaScript, which is the one defect these
   helpers exist to prevent.
@@ -1099,7 +1114,8 @@ it writes is what the shadow measured. It reads and writes no files.
   `module-not-writable`, for a field that needs a helper added to a module
   `canWrite` is false for, with the functions that need one; `import-cycle`;
   `class-name-hidden`, for a compound value whose class has the name of a class
-  expression around the field, so the formula can't name it; `read-back-failed`;
+  expression around the field, so the formula can't name it; `reads-getter`;
+  `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1107,6 +1123,16 @@ it writes is what the shadow measured. It reads and writes no files.
   so the cycle did no harm, but when the helper's module loads first the card's
   class runs before the BXL helper exists and the module throws. Move the
   function to a module that doesn't import the card, and it converts.
+- **`reads-getter` is a field whose formula would read a class member that isn't
+  a field:** a getter, a method or a plain property. JavaScript reads it off the
+  card, and a formula sees only fields, so it would give `null` with no error.
+  `MemberReads` (`definition-resolver/member-read.ts`), which the resolver
+  rejects such a definition with too, follows each path the formula reads
+  through the declared types: the card's own members, its parents', and those
+  of what it links to or contains. A name nothing declares isn't one, since a
+  subtype may have a field by that name, and nor is a `static`, a setter or a
+  `declare`. The modules it reads only for their types aren't in the report's
+  `files`.
 - **It reads its output back.** The result is parsed again, and each converted
   field, with its `{ as }` class, and each added helper must be exactly what
   the translator gave. If one
@@ -1133,13 +1159,14 @@ helper or other top-level statement that holds each one.
   markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
   so a card rejected only for a helper elsewhere gets no comment. A field left
-  with `import-cycle` or `class-name-hidden` gives a reason of that name at its
-  own span, because only the card's author can move the function or rename the
-  class expression.
+  with `import-cycle`, `class-name-hidden` or `reads-getter` gives a reason of
+  that name at its own span, because only the card's author can move the
+  function, rename the class expression or make the getter a field.
 - **`reason-messages.ts` holds one message for each code** the parser, the
   resolver and the translator give, and for `import-cycle`,
-  `class-name-hidden` and `table-changed`, with the link to its entry in
-  `docs/card-definition-syntax.md`. Those three and a code only the translator
+  `class-name-hidden`, `reads-getter` and `table-changed`, with the link to its
+  entry in `docs/card-definition-syntax.md`. Those four and a code only the
+  translator
   gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or
@@ -1189,7 +1216,8 @@ a platform job can all call it. The command line is `mise run codemod:bxl`, in
   with, and row parity doesn't show it, since the converted field is the same
   formula in Node and in the tab. `inlined` says which fields to check.
 - **A module it can't read stops nothing.** One nested too deeply for the
-  parser's stack, such as a sum of thousands of terms, is left alone like one
+  parser's stack, such as a sum of thousands of terms, or with more than 250,000
+  syntax nodes, such as a bundled library, is left alone like one
   with a syntax error.
 - **Converting the other realm by itself may not add the helper,** since a realm
   gets only the helpers its own fields call. To get it, convert this realm with
@@ -1218,7 +1246,7 @@ report byte for byte.
 | `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                                                                                                     |
 | `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                                                                                                            |
 | `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                                                                                                           |
-| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one nested too deeply to parse; or `missing`, for one the reader has no file for                                                                                                                         |
+| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one too large or nested too deeply to parse; or `missing`, for one the reader has no file for                                                                                                            |
 | `convertFirst`       | By realm and module, the `functions` that need a helper before the fields that call them can be converted                                                                                                                                                                                                       |
 | `unreadImports`      | Imports the codemod followed to a module it couldn't read, with the same `why`, or `unmapped` when the reader wasn't told where that realm is. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
 | `files`              | Every file read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, whether it was `listed` in `modules`, whether it `changed`, and the changed files it `needs`                                                                                                            |

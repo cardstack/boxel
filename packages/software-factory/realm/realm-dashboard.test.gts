@@ -143,12 +143,69 @@ function makeCardsGrid(): Record<string, Record<string, unknown>> {
   };
 }
 
+// Stand-ins for the run cards. The factory writes the real ones' definitions
+// into the realm it runs in, so the dashboard only knows them as cards.
+function makeRunCards(): Record<string, string | Record<string, unknown>> {
+  let runCard = (name: string) => ({
+    data: {
+      type: 'card',
+      attributes: { cardInfo: { name } },
+      meta: {
+        adoptsFrom: { module: `${testRealmURL}run-card`, name: 'RunCard' },
+      },
+    },
+  });
+  return {
+    'run-card.gts': `
+      import { CardDef, Component } from '@cardstack/base/card-api';
+      export class RunCard extends CardDef {
+        static displayName = 'Run Card';
+        static isolated = class extends Component<typeof this> {
+          <template><p data-test-run-card-isolated style='height: 5000px'>{{@model.cardTitle}}</p></template>
+        };
+        static embedded = class extends Component<typeof this> {
+          <template><p data-test-run-card-embedded>{{@model.cardTitle}}</p></template>
+        };
+      }
+    `,
+    'Runs/test.json': runCard('Test run log'),
+    'Runs/test-telemetry.json': runCard('Test telemetry'),
+  };
+}
+
+// A card taller than its tab is only reachable if something around it scrolls:
+// an `overflow: hidden` ancestor clips it, though scripts can still scroll that.
+function assertScrollsToEnd(assert: Assert, selector: string) {
+  let scroller = document.querySelector(selector)?.parentElement;
+  while (scroller && scroller.scrollHeight <= scroller.clientHeight) {
+    scroller = scroller.parentElement;
+  }
+  assert.strictEqual(
+    scroller && getComputedStyle(scroller).overflowY,
+    'auto',
+    'the tab scrolls to the end of the card',
+  );
+}
+
+// The run card scrolls, so it takes the tab stop from the panel around it.
+function assertRunCardIsOnlyTabStop(assert: Assert) {
+  assert.dom('[data-test-dashboard-panel]').doesNotHaveAttribute('tabindex');
+  assert
+    .dom('[data-test-dashboard-run-card]')
+    .hasAttribute('tabindex', '0', 'the run card is the tab stop');
+}
+
 // The realm-index card under test. Pass `board`/`cardsGrid: false` to omit the
 // link and exercise the empty states, or `name` to set the card's own name.
 function makeRealmIndex(
-  opts: { board?: boolean; cardsGrid?: boolean; name?: string } = {},
+  opts: {
+    board?: boolean;
+    cardsGrid?: boolean;
+    runCards?: boolean;
+    name?: string;
+  } = {},
 ): Record<string, Record<string, unknown>> {
-  let { board = true, cardsGrid = true, name } = opts;
+  let { board = true, cardsGrid = true, runCards = false, name } = opts;
   return {
     'overview.json': {
       data: {
@@ -157,6 +214,14 @@ function makeRealmIndex(
         relationships: {
           ...(board ? { board: { links: { self: boardId } } } : {}),
           ...(cardsGrid ? { cardsGrid: { links: { self: cardsGridId } } } : {}),
+          ...(runCards
+            ? {
+                runLog: { links: { self: `${testRealmURL}Runs/test` } },
+                runTelemetry: {
+                  links: { self: `${testRealmURL}Runs/test-telemetry` },
+                },
+              }
+            : {}),
         },
         meta: {
           adoptsFrom: {
@@ -188,6 +253,9 @@ export function runTests() {
     //   PF-3 done / low / feature
     //   PF-4 blocked
     //   PF-5 backlog, blocked by PF-4 (dependency-blocked, not status-blocked)
+    //   PF-6 in_progress / design, blocked by PF-3, which is done
+    //   PF-7 done, blocked by PF-4
+    //   PF-8 backlog, blocked by an issue that doesn't exist
     module('populated overview', function (hooks) {
       hooks.beforeEach(async function () {
         await setupAcceptanceTestRealm({
@@ -219,7 +287,28 @@ export function runTests() {
                 links: { self: `${testRealmURL}Issues/issue-4` },
               },
             }),
-            ...makeRealmIndex(),
+            ...makeIssue(
+              'PF-6',
+              { status: 'in_progress', issueType: 'design' },
+              'Issues/issue-6.json',
+              {
+                'blockedBy.0': {
+                  links: { self: `${testRealmURL}Issues/issue-3` },
+                },
+              },
+            ),
+            ...makeIssue('PF-7', { status: 'done' }, 'Issues/issue-7.json', {
+              'blockedBy.0': {
+                links: { self: `${testRealmURL}Issues/issue-4` },
+              },
+            }),
+            ...makeIssue('PF-8', { status: 'backlog' }, 'Issues/issue-8.json', {
+              'blockedBy.0': {
+                links: { self: `${testRealmURL}Issues/missing` },
+              },
+            }),
+            ...makeRunCards(),
+            ...makeRealmIndex({ runCards: true }),
           },
         });
       });
@@ -255,18 +344,17 @@ export function runTests() {
 
         assert
           .dom('[data-test-issues-kpi]')
-          .hasText('5', 'all five linked issues are counted');
+          .hasText('8', 'all eight linked issues are counted');
         assert
           .dom('[data-test-done-kpi]')
-          .hasText('1', 'one done issue is counted');
+          .hasText('2', 'both done issues are counted');
         assert
           .dom('[data-test-blocked-kpi]')
-          .hasText('2', 'status-blocked and dependency-blocked issues counted');
+          .hasText('3', 'only issues that are held up now are counted');
 
-        // blockedIssues filters on status === 'blocked' OR blockedBy.length > 0.
         assert
           .dom('[data-test-blocked-issue]')
-          .exists({ count: 2 }, 'two issues appear in Needs Attention');
+          .exists({ count: 3 }, 'three issues appear in Needs Attention');
         assert
           .dom('[data-test-blocked-issue="PF-4"]')
           .exists('blocked-by-status issue is listed');
@@ -276,18 +364,30 @@ export function runTests() {
         assert
           .dom('[data-test-blocked-issue="PF-2"]')
           .doesNotExist('unblocked issue is excluded');
+        assert
+          .dom('[data-test-blocked-issue="PF-6"]')
+          .doesNotExist('an issue whose blocker is done is excluded');
+        assert
+          .dom('[data-test-blocked-issue="PF-7"]')
+          .doesNotExist('a done issue is excluded, whatever its blocker');
+        assert
+          .dom('[data-test-blocked-issue="PF-8"]')
+          .includesText(
+            'blocked by 1',
+            'a blocker that cannot be loaded still holds its issue up',
+          );
 
         // Funnels: count each bucket and omit buckets with zero issues.
         assert
           .dom(
             '[data-test-status-funnel] [data-test-funnel-row="backlog"] [data-test-funnel-count]',
           )
-          .hasText('2', 'two backlog issues counted');
+          .hasText('3', 'three backlog issues counted');
         assert
           .dom(
             '[data-test-status-funnel] [data-test-funnel-row="done"] [data-test-funnel-count]',
           )
-          .hasText('1', 'one done issue counted');
+          .hasText('2', 'both done issues counted');
         assert
           .dom('[data-test-status-funnel] [data-test-funnel-row="review"]')
           .doesNotExist('statuses with zero issues are omitted (count > 0)');
@@ -307,6 +407,37 @@ export function runTests() {
             '[data-test-type-funnel] [data-test-funnel-row="bug"] [data-test-funnel-count]',
           )
           .hasText('1', 'one bug issue counted');
+        assert
+          .dom(
+            '[data-test-type-funnel] [data-test-funnel-row="design"] [data-test-funnel-count]',
+          )
+          .hasText('1', 'one design issue counted');
+      });
+
+      test('the run log and telemetry show on the Overview and open in their own tabs', async function (assert) {
+        await visitOperatorMode({
+          stacks: [[{ id: overviewId, format: 'isolated' }]],
+        });
+        await waitFor('[data-test-run-widget]');
+
+        assert
+          .dom('[data-test-run-widget] [data-test-run-card-embedded]')
+          .exists({ count: 2 });
+        assert
+          .dom('[data-test-dashboard-panel]')
+          .hasAttribute('tabindex', '0', 'the Overview panel is a tab stop');
+
+        await click('[data-test-pretui-tab="run-log"]');
+        await waitFor('[data-test-run-card-isolated]');
+        assert.dom('[data-test-run-card-isolated]').hasText('Test run log');
+        assertScrollsToEnd(assert, '[data-test-run-card-isolated]');
+        assertRunCardIsOnlyTabStop(assert);
+
+        await click('[data-test-pretui-tab="telemetry"]');
+        await waitFor('[data-test-run-card-isolated]');
+        assert.dom('[data-test-run-card-isolated]').hasText('Test telemetry');
+        assertScrollsToEnd(assert, '[data-test-run-card-isolated]');
+        assertRunCardIsOnlyTabStop(assert);
       });
     });
 
@@ -334,8 +465,8 @@ export function runTests() {
         assert
           .dom('[data-test-dashboard-title]')
           .hasText(
-            'Unnamed Workspace',
-            'a dashboard whose name was cleared is titled with the realm name',
+            'Overview',
+            'a dashboard with no name, in a realm with none, is titled with its type',
           );
         assert
           .dom('[data-test-setup-steps]')
@@ -443,9 +574,9 @@ export function runTests() {
 
     // ── Setup roadmap state machine ───────────────────────────────────────────
     module('setup roadmap', function () {
-      // Project exists but the knowledge base and backlog are still empty, so
-      // the roadmap should read: realm + project done, knowledge active, backlog
-      // upcoming.
+      // Project exists but the knowledge base is empty and the only issues are
+      // the ones the factory seeds itself, so the roadmap should read: realm +
+      // project done, knowledge active, backlog upcoming.
       module('mid-bootstrap', function (hooks) {
         hooks.beforeEach(async function () {
           await setupAcceptanceTestRealm({
@@ -455,6 +586,16 @@ export function runTests() {
               ...SYSTEM_CARD_FIXTURE_CONTENTS,
               ...makeProject('active'),
               ...makeBoard(),
+              ...makeIssue(
+                'BOOT-1',
+                { issueType: 'bootstrap' },
+                'Issues/bootstrap-seed.json',
+              ),
+              ...makeIssue(
+                'DESIGN-0',
+                { issueType: 'design' },
+                'Issues/design-foundation-seed.json',
+              ),
               ...makeRealmIndex({ cardsGrid: false }),
             },
           });

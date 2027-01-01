@@ -10,7 +10,7 @@ import {
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
-import { sharesNameWithModule, testRowParity } from './helpers/row-parity.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import type { PgAdapter } from '@cardstack/postgres';
 import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
@@ -593,10 +593,6 @@ module(basename(import.meta.filename), function () {
     });
 
     testRowParity(() => ({ realm: testRealm, dbAdapter }), {
-      knownGaps: {
-        'person.json': sharesNameWithModule(`${realmURL}person`),
-        'timers-card.json': sharesNameWithModule(`${realmURL}timers-card`),
-      },
       expectedCodes: { 'missing-link.json': ['extra-broken-links'] },
     });
 

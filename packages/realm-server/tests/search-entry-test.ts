@@ -1199,6 +1199,42 @@ module(basename(import.meta.filename), function () {
     });
   });
 
+  module('federated merge of icons', function () {
+    test("a type's stored icon wins over a row's, whichever realm comes first", async function (assert) {
+      let icon = (iconHtml: string, version?: string) =>
+        buildIconResource({
+          internalKey: 'http://a/person/Person',
+          iconHtml,
+          displayName: 'Person',
+          codeRef: { module: rri('http://a/person'), name: 'Person' },
+          ...(version ? { version } : {}),
+        });
+      let stored = icon('<svg id="stored"></svg>', 'abcd1234');
+      let realmShowing = (url: string, resource: typeof stored) => ({
+        url,
+        searchEntries: async () => ({
+          data: [],
+          included: [resource],
+          meta: { page: { total: 0 } },
+        }),
+      });
+      let a = realmShowing('http://a/', stored);
+      let b = realmShowing('http://b/', icon('<svg id="row"></svg>'));
+      let query = parseSearchEntryQueryFromPayload({ realms: [realmURL] });
+      for (let realms of [
+        [a, b],
+        [b, a],
+      ]) {
+        let combined = await searchEntryRealms(realms, query);
+        assert.deepEqual(
+          combined.included,
+          [stored],
+          `searching ${realms.map(({ url }) => url).join(' then ')}`,
+        );
+      }
+    });
+  });
+
   // -------------------------------------------------------------------------
   // The federated merge. `page.total` on a fan-out is a sum over the realms
   // that answered, so it is only the match count when every realm did. These

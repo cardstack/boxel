@@ -396,7 +396,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
 
     // A realm whose every index visit times out idle, with the canary module
     // render behaving as `canary` says; started, so its boot index has run.
-    async function startRealmWithIdleTimeouts(canary: 'ready' | 'timeout') {
+    // `setCanary` changes how the canary renders from then on, so a later pass
+    // can behave differently from the boot index.
+    async function startRealmWithIdleTimeouts(
+      initialCanary: 'ready' | 'timeout',
+    ) {
+      let canary = initialCanary;
       let real = await getTestPrerenderer();
       let indexVisits: string[] = [];
       let canaryRenders = 0;
@@ -449,17 +454,25 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
            WHERE job_type = 'from-scratch-index' AND concurrency_group = $1`,
         { bind: [indexingConcurrencyGroup(realm.url)] },
       )) as { status: string; result: unknown }[];
-      let readiness = await realm.handle(
+      return {
+        realm,
+        setCanary: (next: 'ready' | 'timeout') => {
+          canary = next;
+        },
+        indexVisits,
+        canaryRenders: () => canaryRenders,
+        job,
+        readiness: await readinessOf(realm),
+      };
+    }
+
+    async function readinessOf(realm: Realm) {
+      let response = await realm.handle(
         new Request(`${realmURL}_readiness-check`, {
           headers: { Accept: SupportedMimeType.RealmInfo },
         }),
       );
-      return {
-        indexVisits,
-        canaryRenders: () => canaryRenders,
-        job,
-        readiness: readiness!,
-      };
+      return response!;
     }
 
     // The response the prerender server sends for a render that hit its
@@ -553,6 +566,129 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    // A write's incremental pass writes index rows and advances the realm's
+    // generation, but it indexes only the file it names. The realm's other
+    // files were never indexed, so the failure stands.
+    test('a write after the failed boot index leaves the realm index-failed', async function (assert) {
+      let { realm, readiness } = await startRealmWithIdleTimeouts('timeout');
+      assert.strictEqual(
+        readiness.headers.get('X-Boxel-Not-Ready'),
+        'index-failed',
+        'the boot index failed',
+      );
+
+      await realm.write(
+        'card-extra.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { title: 'Extra' },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/base/card-api'),
+                name: 'CardDef',
+              },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      let [generation] = (await dbAdapter.execute(
+        `SELECT current_generation FROM realm_generations WHERE realm_url = $1`,
+        { bind: [realm.url] },
+      )) as { current_generation: number | string }[];
+      assert.true(
+        Number(generation?.current_generation) > 0,
+        "the write's pass committed index rows for the realm",
+      );
+
+      let after = await readinessOf(realm);
+      assert.strictEqual(after.status, 503, 'still reports not-ready');
+      assert.strictEqual(
+        after.headers.get('X-Boxel-Not-Ready'),
+        'index-failed',
+        'still names the failed boot index',
+      );
+      assert.strictEqual(
+        after.headers.get('Retry-After'),
+        null,
+        'still carries no retry hint',
+      );
+    });
+
+    // A completed from-scratch pass is the only way out of `index-failed`
+    // once a write has landed, so the reindex must record a full index.
+    test('a reindex that completes after a write clears index-failed', async function (assert) {
+      let { realm, setCanary } = await startRealmWithIdleTimeouts('timeout');
+      await realm.write(
+        'card-extra.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { title: 'Extra' },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/base/card-api'),
+                name: 'CardDef',
+              },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+      assert.strictEqual(
+        (await readinessOf(realm)).headers.get('X-Boxel-Not-Ready'),
+        'index-failed',
+        'the write left the realm index-failed',
+      );
+
+      setCanary('ready');
+      await realm.reindex();
+
+      let after = await readinessOf(realm);
+      assert.strictEqual(
+        after.status,
+        200,
+        'the completed reindex made the realm ready',
+      );
+    });
+
+    // A reindex can take a long time. While it is queued or running, a
+    // poller must keep waiting rather than stop on the earlier failure.
+    test('a queued reindex of a failed realm reports index, not index-failed', async function (assert) {
+      let { realm } = await startRealmWithIdleTimeouts('timeout');
+      let [{ id: parkedJobId }] = (await dbAdapter.execute(
+        `INSERT INTO jobs (job_type, concurrency_group, timeout, priority, args)
+           VALUES ('from-scratch-index', $1, 3600, 10, $2)
+           RETURNING id`,
+        {
+          bind: [
+            indexingConcurrencyGroup(realm.url),
+            JSON.stringify({ realmURL: realm.url }),
+          ],
+        },
+      )) as { id: number }[];
+      // Reserved by a peer, so no worker here claims and fails it.
+      await dbAdapter.execute(
+        `INSERT INTO job_reservations (job_id, locked_until, worker_id)
+           VALUES ($1, NOW() + interval '5 minutes', 'peer-replica-worker')`,
+        { bind: [parkedJobId] },
+      );
+
+      let response = await readinessOf(realm);
+      assert.strictEqual(response.status, 503, 'reports not-ready');
+      assert.strictEqual(
+        response.headers.get('X-Boxel-Not-Ready'),
+        'index',
+        'names the reindex as the outstanding stage',
+      );
+      assert.strictEqual(
+        response.headers.get('Retry-After'),
+        '1',
+        'tells the poller to come back',
+      );
+    });
+
     test("keeps going when a base module renders: the idle timeouts are the cards' own", async function (assert) {
       let { indexVisits, canaryRenders, job, readiness } =
         await startRealmWithIdleTimeouts('ready');
@@ -566,6 +702,14 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // One canary per run of three idle timeouts: seven files, two canaries.
       assert.strictEqual(canaryRenders(), 2, 'rendered the canary per streak');
       assert.strictEqual(job.status, 'resolved', 'the job completed');
+      let [generation] = (await dbAdapter.execute(
+        `SELECT full_index_built FROM realm_generations WHERE realm_url = $1`,
+        { bind: [realmURL] },
+      )) as { full_index_built: boolean }[];
+      assert.true(
+        generation?.full_index_built,
+        'the completed pass recorded a full index, so a later failed one leaves the realm ready',
+      );
       assert.strictEqual(
         readiness.status,
         200,

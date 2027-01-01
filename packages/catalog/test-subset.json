@@ -1,6 +1,6 @@
 {
   "repository": "cardstack/boxel-catalog",
-  "revision": "1ddc2f7d28b72357c879390ce7a4426ddc84931c",
+  "revision": "bb1a07aa65a5e616abf9a3959728b85f9d7f9ba7",
   "files": [
     {
       "path": "realm-policy/realm-policy.gts",
@@ -112,6 +112,7 @@
       "realm-policy-write-lock-test",
       "refusal-matrix/realm-server-test",
       "refusal-matrix/realm-test",
+      "route-realm-access/table-test",
       "server-endpoints/delegated-session-federated-endpoints-test",
       "server-endpoints/policy-scoped-search-test",
       "visitor-access-test"

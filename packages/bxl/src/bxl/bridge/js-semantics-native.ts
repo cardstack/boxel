@@ -3,7 +3,8 @@
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
  * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt`, `js_le` and
  * `js_eq`, `js_index` for a computed key, `js_length` for `.length`,
- * `js_spread` for a spread or a `for…of`, the list methods `js_join`,
+ * `js_spread` for a spread or a `for…of`, the type tests `js_typeof` and
+ * `js_is_date`, the list methods `js_join`,
  * `js_flat` and `js_sort`, `js_slice`, `js_includes`, `js_index_of` and the
  * string methods, the number tests and formats, and `js_date` with the date
  * methods.
@@ -56,6 +57,10 @@
  *   which convert `v` to a number first. `js_number_is_nan(v)` and
  *   `js_number_is_finite(v)`: `Number.isNaN` and `Number.isFinite`, which are
  *   false for anything that isn't a number.
+ * - `js_typeof(v)`: `typeof v`. It is "object" for `null`, which may stand for
+ *   an `undefined`, so the translator compares it only with the types neither
+ *   of them has.
+ * - `js_is_date(v)`: `v instanceof Date`, which is true for an invalid date.
  * - `js_neg(v)`, `js_sub(a; b)`, `js_mul(a; b)`, `js_div(a; b)`,
  *   `js_mod(a; b)`: `-v`, `a - b`, `a * b`, `a / b` and `a % b`.
  * - `js_index(v; key)`: `v[key]`, with the key converted as `js_string` does.
@@ -133,16 +138,15 @@
  *
  * - A `Date` (`DateField`, `DateTimeField`) is truthy, and converts to a
  *   number as its epoch milliseconds, so `js_round` of one is
- *   `Math.round(date)`. Its string form depends on the host time zone, which
- *   indexing and a viewer's browser don't share, so `js_string` of one, and
- *   `js_add` with one, throw rather than give a value that varies by host.
+ *   `Math.round(date)`. Its string form is JavaScript's, in the host's time
+ *   zone, as the body this stands for gives. A stored date is midnight in that
+ *   zone, so in any other the text could name the day before.
  * - A `bigint` (`BigIntegerField`) prints as its digits and concatenates with
  *   a string, adds to another `bigint`, and throws where JavaScript throws a
  *   `TypeError`: added to a number and passed to `Math.round`.
  *
  * `js_string` and `js_join` walk arrays element by element rather than calling
- * `String()` or `join` on them, so the Date refusal reaches a Date nested inside an
- * array: `String([date])` would quietly give the host-zone string.
+ * `String()` or `join` on them, so a long result is charged as it is built.
  */
 import {
   type BareNativeFilter,
@@ -200,10 +204,7 @@ function jsJoin(values: unknown[], separator: string): string {
 /** ECMAScript ToString over BXL values. */
 function jsString(value: unknown): string {
   if (isDate(value)) {
-    throw new JqEvaluateError(
-      "a Date's JavaScript string form depends on the host time zone, so it " +
-        'has no reproducible value',
-    );
+    return Date.prototype.toString.call(value);
   }
   if (Array.isArray(value)) {
     return jsJoin(value, ',');
@@ -263,10 +264,32 @@ function enginesDisagreeOn(text: string): boolean {
   return Number(day) <= 31 && Number(day) > lastDay.getUTCDate();
 }
 
+// The text `String(date)` prints, for a year of four digits that JavaScript
+// reads back as itself. The offset fixes the instant.
+const PRINTED_DATE =
+  /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) (\d\d) ([1-9]\d{3}) (\d\d:\d\d:\d\d) GMT([+-])(\d\d)(\d\d) \([^()]*\)$/;
+
 /**
- * `new Date(value)`. Text in any other form than `ZONED_DATE`'s is read in the
- * host's time zone, or by rules each JavaScript engine sets for itself, so it
- * throws unless JavaScript finds no date in it, which gives an invalid date.
+ * Whether `text` is what a date at the instant `date` prints in the zone the
+ * text names, so not a day its month doesn't have, or the wrong day's name.
+ */
+function isPrintedDate(text: string, date: Date): boolean {
+  const [match, weekday, month, day, year, time, sign, hours, minutes] =
+    PRINTED_DATE.exec(text) ?? [];
+  if (match === undefined) {
+    return false;
+  }
+  const offset = (Number(hours) * 60 + Number(minutes)) * 60_000;
+  const local = new Date(date.getTime() + (sign === '-' ? -offset : offset));
+  return (
+    local.toUTCString() === `${weekday}, ${day} ${month} ${year} ${time} GMT`
+  );
+}
+
+/**
+ * `new Date(value)`. Text in any other form than `ZONED_DATE`'s, or the one a
+ * date prints as, is read in the host's time zone, or by rules each JavaScript
+ * engine sets for itself, so it throws unless JavaScript finds no date in it, which gives an invalid date.
  * So does text that `enginesDisagreeOn`.
  */
 function jsDate(value: unknown): Date {
@@ -283,7 +306,11 @@ function jsDate(value: unknown): Date {
     );
   }
   const date = new Date(primitive);
-  if (!Number.isNaN(date.getTime()) && !ZONED_DATE.test(primitive)) {
+  if (
+    !Number.isNaN(date.getTime()) &&
+    !ZONED_DATE.test(primitive) &&
+    !isPrintedDate(primitive, date)
+  ) {
     throw new JqEvaluateError(
       'a date written without a time zone depends on the host time zone, so ' +
         'it has no reproducible value; write it as 2026-01-31 or ' +
@@ -737,6 +764,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   },
   *'js_number_is_finite/1'(_input, value) {
     yield Number.isFinite(value);
+  },
+  *'js_typeof/1'(_input, value) {
+    yield typeof value;
+  },
+  *'js_is_date/1'(_input, value) {
+    yield isDate(value);
   },
   *'js_to_locale_string/1'(_input, value) {
     if (value == null || typeof value === 'string') {

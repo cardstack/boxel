@@ -82,9 +82,10 @@ reads and for search rows. A query field in a card read MUST be answered with
 the rows and the count the caller's own search of the realm finds, so it never
 reports how many cards match that the caller may not find. A linked card in
 another realm SHOULD be read from that realm as the caller, and a relationship
-to one that realm withholds from them MUST be left out the same way. A signed-in caller keeps the full link closure ADR
-024 §1.5 describes; this section narrows that description only for callers
-who aren't signed in and breaks none of ADR 024's requirements.
+to one that realm withholds from them MUST be left out the same way.
+A signed-in caller keeps the full link closure ADR 024 §1.5 describes, apart
+from an `ownRealm` link (ADR 077 §1.6). This section narrows that description
+only for callers who aren't signed in and breaks none of ADR 024's requirements.
 
 ## 2. Rationale
 

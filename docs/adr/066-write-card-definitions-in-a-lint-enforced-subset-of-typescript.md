@@ -89,7 +89,15 @@ relative specifier names the module it resolves to. An aliased import and
 `ns.name` on a namespace import of one of these modules MUST be recognized. A local binding
 that only shares a platform name, and a platform name re-exported through a
 realm module, MUST be treated as ordinary code, because the parser never
-follows an import.
+follows an import. A decorated class member that such a name would make a
+field or an operation MUST NOT be left out quietly: a `field` or `operation`
+decorator spelled by an import's name or a local binding's own name, but not
+imported from its platform module, is rejecting with
+`platform-name-not-imported`, and so is a `contains`, `containsMany`, `linksTo`
+or `linksToMany` call spelled that way under a platform `@field`. The browser
+follows the import and gets a field, so skipping the member would build a
+definition without it. Only the decorator makes a member a field, so a call
+spelled like a field call under any other decorator stays ordinary code.
 
 A platform module defines its platform names rather than importing them. When
 the module parsed is one, its own top-level declaration of one of its
@@ -142,22 +150,35 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | An exported BXL helper (§1.8)                                                                                                                                                | Read                                                                                                                                  |
 | Anything else: functions, constants, components, templates                                                                                                                   | Ignored                                                                                                                               |
 
+An export whose value is a call to a function that returns a class, or an
+`enumField` call, directly, through a binding the function declares, in
+either branch of a conditional, or wrapped in `markDefinition`, is a class
+built by a function, wherever that function's module is. A returned class whose parent is a global or comes from a package,
+such as a Glimmer component, can't be a definition and doesn't count, and
+neither does a class the function declares without returning it. The parser MUST record each exported
+call and each such function, and the resolver MUST follow the call to decide,
+since the parser never follows an import. An exported call to any other
+function is a constant and is ignored.
+
 ### 1.6. Class members
 
-| Member                                                                                                                       | Kind                                          |
-| ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                          | Read                                          |
-| `@field` with any other initializer                                                                                          | Rejecting: `field-initializer`                |
-| `Type` as an identifier, `ns.Type`, an `enumField(Base, { … })` call (§1.5), or for links a thunk `() => Identifier`         | Read                                          |
-| Any other `Type` expression                                                                                                  | Rejecting: `non-reference-type`               |
-| `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                     | Read; any other: `operation-form`             |
-| `static displayName = 'literal'`                                                                                             | Read; any other: `non-literal-display-name`   |
-| `static icon = Identifier`                                                                                                   | Read; any other: `non-literal-icon`           |
-| `static captures = { name: { … } }`, literal in its names and in each `useAsThumbnail`                                       | Read; any other: `non-literal-captures`       |
-| `[primitive]`, and `static [fieldSerializer] = 'literal'` (ADR 065 §1.2)                                                     | Read; a non-literal: `non-literal-serializer` |
-| A `[fieldSerializer]` name the serializer registry doesn't have (ADR 065 §1.4)                                               | Rejecting: `unknown-serializer`               |
-| Overriding `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]` (ADR 065 §1.5)                              | Rejecting: `serializer-override`              |
-| Templates (`isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and others), methods, getters, other statics | Ignored                                       |
+| Member                                                                                                                     | Kind                                          |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                        | Read                                          |
+| `@field` with any other initializer                                                                                        | Rejecting: `field-initializer`                |
+| A `field` or `operation` decorator, or a field call under `@field`, that isn't imported from its platform module (§1.2)    | Rejecting: `platform-name-not-imported`       |
+| A static block that applies `field` or `operation` as compiled output does, `dt7948.g(this.prototype, "name", [field], …)` | Rejecting: `compiled-decorator`               |
+| `Type` as an identifier, `ns.Type`, an `enumField(Base, { … })` call (§1.5), or for links a thunk `() => Identifier`       | Read                                          |
+| Any other `Type` expression                                                                                                | Rejecting: `non-reference-type`               |
+| `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                   | Read; any other: `operation-form`             |
+| `static displayName = 'literal'`                                                                                           | Read; any other: `non-literal-display-name`   |
+| `static icon = Identifier`                                                                                                 | Read; any other: `non-literal-icon`           |
+| `static captures = { name: { … } }`, literal in its names and in each `useAsThumbnail`                                     | Read; any other: `non-literal-captures`       |
+| `[primitive]`, and `static [fieldSerializer] = 'literal'` (ADR 065 §1.2)                                                   | Read; a non-literal: `non-literal-serializer` |
+| A `[fieldSerializer]` name the serializer registry doesn't have (ADR 065 §1.4)                                             | Rejecting: `unknown-serializer`               |
+| Overriding `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]` (ADR 065 §1.5)                            | Rejecting: `serializer-override`              |
+| Instance methods, getters and plain properties                                                                             | Only the name is read (§1.7)                  |
+| Templates (`isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and others), other statics                 | Ignored                                       |
 
 An `icon` in an `enumField` config is read as `static icon` is.
 
@@ -200,6 +221,20 @@ checks an authored one does (§1.8). Where the function read `undefined`, the
 formula reads `null`, and ADR 069 governs how its value may differ. When the
 function doesn't translate, the definition is rejected with the translator's
 codes (§1.9).
+
+A formula sees only a card's fields, so it reads `null` where the function read
+a getter, a method or a plain property. The resolver MUST reject a definition
+whose translated function reads one, on the card or through the declared types
+of what it links to or contains, with `reads-getter`. It MUST NOT reject one only
+because it reads a name no class of the type declares: JavaScript reads
+`undefined` there and the formula `null`. ADR 069 §1.2 says when a body that
+converts such a value is rejected.
+
+A linked card or a contained value can be of a subtype that has the name after
+all. The Node indexer MUST read the subtype's field. Where the subtype has a
+getter, a method or a plain property by that name, a translated formula that
+reads it MUST leave its field out of the row, so that the row counts as a
+mismatch and not as a match on the wrong value.
 
 ### 1.8. BXL formulas and helpers
 
@@ -264,6 +299,13 @@ for it. The codes have these owners:
   than name another one, so they are listed in
   `packages/runtime-common/translator/reasons.ts`, not in this ADR or the
   authoring reference. Lint doesn't report them.
+
+Three of the resolver's codes name no form either, so the reference has no entry
+for them and lint doesn't report them. `reads-getter` and `converts-undeclared`
+explain a `js-compute` form (§1.7). `missing-export` is for a field whose thunk,
+as in `linksTo(() => Gone)`, names something its module doesn't export.
+TypeScript reports that, and only the definitions with the field fail: the
+module's others MUST build, as they do in the browser.
 
 A code MUST NOT change meaning once it ships, because lint messages, the
 authoring reference, the indexing backlog and the codemod's comments cite it.

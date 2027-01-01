@@ -25,6 +25,7 @@ import {
   shadowIndexConcurrencyGroup,
 } from '@cardstack/runtime-common/jobs/shadow-index';
 import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
@@ -451,7 +452,49 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a definition holds its icon, and one the platform does not have is an error', async function (assert) {
+  test('a module too large to read rejects only the definitions that use what it exports', async function (assert) {
+    let sources: Record<string, string> = {
+      [`${clinic}bundle.ts`]: `export function format(price) { return price; }
+export class Base {}
+${'f(1);'.repeat(150_000)}`,
+      [`${clinic}uses-bundle.gts`]: `
+        import { CardDef, StringField, field, contains } from "@cardstack/base/card-api";
+        import { format, Base } from "./bundle";
+        export class Formats extends CardDef {
+          @field price = contains(StringField);
+          @field label = contains(StringField, {
+            computeVia: function (this: Formats) { return format(this.price); },
+          });
+        }
+        export class Extends extends Base {
+          @field price = contains(StringField);
+        }
+        export class Plain extends CardDef {
+          @field price = contains(StringField);
+        }
+      `,
+    };
+    onFetch = async (url) =>
+      sources[url]
+        ? new Response(sources[url], {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let built = await nodeDefinitions.build([`${clinic}uses-bundle.gts`]);
+    assert.strictEqual(built.errors, 0, 'no errors');
+    let row = await nodeRow(`${clinic}uses-bundle.gts`);
+    assert.deepEqual(
+      ['Formats', 'Extends', 'Plain'].map(
+        (name) =>
+          (definitionIn(row, name)!.definition as ResolvedDefinition)
+            .translation.status,
+      ),
+      ['rejected', 'rejected', 'authored'],
+    );
+    assert.true(row!.deps.includes(`${clinic}bundle`), 'the bundle is a dep');
+  });
+
+  test('a definition holds its icon, and one the platform does not have is the 404 icon, as it is in a tab', async function (assert) {
     let source = (icon: string) => `
       import { CardDef } from "@cardstack/base/card-api";
       import Icon from "@cardstack/boxel-icons/${icon}";
@@ -470,7 +513,7 @@ module(basename(import.meta.filename), function (hooks) {
           })
         : undefined;
     let built = await nodeDefinitions.build(Object.keys(sources));
-    assert.strictEqual(built.errors, 1, 'one error');
+    assert.strictEqual(built.errors, 0, 'no errors');
     assert.strictEqual(built.failed, 0, 'no failures');
 
     let iconic = await nodeRow(`${clinic}iconic.gts`);
@@ -486,16 +529,12 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     let iconless = await nodeRow(`${clinic}iconless.gts`);
-    assert.strictEqual(
-      iconless?.error_doc?.error.status,
-      500,
-      'it does not read as the module itself being missing',
-    );
+    let missing = definitionIn(iconless, 'Iconic')!
+      .definition as ResolvedDefinition;
+    let missingSvg = missing.icon?.kind === 'literal' ? missing.icon.svg : '';
     assert.true(
-      iconless?.error_doc?.error.message.includes(
-        '@cardstack/boxel-icons/no-such-icon',
-      ),
-      'the error names the icon',
+      missingSvg.includes('icon-tabler-error-404'),
+      'the 404 icon’s markup',
     );
   });
 
@@ -584,7 +623,10 @@ module(basename(import.meta.filename), function (hooks) {
   function serveBill(url: string) {
     return billSources[url]
       ? new Response(billSources[url], {
-          headers: { 'content-type': 'application/vnd.card+source' },
+          headers: {
+            'content-type': 'application/vnd.card+source',
+            'last-modified': 'Wed, 30 Dec 2026 00:00:00 GMT',
+          },
         })
       : undefined;
   }
@@ -626,6 +668,229 @@ module(basename(import.meta.filename), function (hooks) {
     } finally {
       await pool.close();
     }
+  });
+
+  test('a module the index holds is read from the file it names, and only when that version is not in memory', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let fees = `${clinic}fees.ts`;
+    let source = await (await serveBill(fees))!.text();
+    let contentHash = computeContentHash(source);
+    let asked: string[][] = [];
+    let read = async (module: string, hash = contentHash) => {
+      fetched = [];
+      let found = await nodeDefinitions
+        .definitionsFor(clinicOwner, {
+          expected: [rri(`${clinic}bill`), rri(`${clinic}fees`)],
+          readIndexed: async (modules) => {
+            asked.push(modules);
+            return new Map([
+              [`${clinic}fees`, [{ url: fees, contentHash: hash }]],
+            ]);
+          },
+        })
+        .lookupModule(rri(module));
+      return typeof found === 'string' ? found : found.source;
+    };
+
+    assert.strictEqual(await read(`${clinic}fees`), source);
+    assert.deepEqual(
+      fetched,
+      [`node-test_realm ${fees}`],
+      'it looks for no other extension',
+    );
+    assert.deepEqual(asked, [[`${clinic}bill`, `${clinic}fees`]]);
+
+    assert.strictEqual(await read(`${clinic}fees`), source);
+    assert.deepEqual(fetched, [], 'the version in memory is used');
+
+    assert.strictEqual(await read(`${clinic}fees`, 'another'), source);
+    assert.deepEqual(
+      fetched,
+      [`node-test_realm ${fees}`],
+      'another version is read',
+    );
+
+    assert.strictEqual(await read(`${clinic}missing`), 'missing');
+    assert.strictEqual(
+      fetched.length,
+      4,
+      'one the index does not hold is looked for by each extension',
+    );
+  });
+
+  test('a module of an archived realm is not read from memory', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let fees = `${clinic}fees.ts`;
+    let contentHash = computeContentHash(await (await serveBill(fees))!.text());
+    let read = async (definitions: NodeDefinitions) => {
+      fetched = [];
+      await definitions
+        .definitionsFor(clinicOwner, {
+          expected: [],
+          readIndexed: async () =>
+            new Map([[`${clinic}fees`, [{ url: fees, contentHash }]]]),
+        })
+        .lookupModule(rri(`${clinic}fees`));
+      return fetched.length;
+    };
+    assert.strictEqual(await read(nodeDefinitions), 1);
+    assert.strictEqual(await read(nodeDefinitions), 0);
+
+    await dbAdapter.execute(
+      `insert into realm_metadata (url, archived_at) values ($1, now())
+       on conflict (url) do update set archived_at = now()`,
+      { bind: [clinic] },
+    );
+    // What the process knows of realms is up to 30 seconds old.
+    let clock = sinon.useFakeTimers({
+      now: Date.now() + 60_000,
+      toFake: ['Date'],
+    });
+    try {
+      await assert.rejects(read(nodeDefinitions), /the realm answered 403/);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('a module in memory is not given to someone who can’t read its realm', async function (assert) {
+    let url = `${vault}secret.gts`;
+    let source = `export const secret = 1;`;
+    let contentHash = computeContentHash(source);
+    onFetch = async (asked) =>
+      asked === url
+        ? new Response(source, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let read = async (userId: string) => {
+      fetched = [];
+      return await nodeDefinitions
+        .definitionsFor(userId, {
+          expected: [],
+          readIndexed: async () =>
+            new Map([[`${vault}secret`, [{ url, contentHash }]]]),
+        })
+        .lookupModule(rri(`${vault}secret`));
+    };
+    await read(clinicOwner);
+    await read(clinicOwner);
+    assert.deepEqual(fetched, [], 'the owner is given it from memory');
+    assert.strictEqual(await read('@stranger:localhost'), 'missing');
+  });
+
+  test('a read permission granted since the realm was last asked about is found at once', async function (assert) {
+    let url = `${vault}secret.gts`;
+    onFetch = async (asked) =>
+      asked === url
+        ? new Response(`export const secret = 1;`, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let guest = '@guest:localhost';
+    let read = (userId: string) =>
+      nodeDefinitions.definitionsFor(userId).lookupModule(rri(url));
+    // Finding out how the realm is shared reads its permissions.
+    await read(clinicOwner);
+    await insertPermissions(dbAdapter, new URL(vault), { [guest]: ['read'] });
+    assert.notStrictEqual(await read(guest), 'missing');
+  });
+
+  test('a class its module does not export is resolved again only when a module it comes from changes', async function (assert) {
+    let creature: CodeRef = {
+      type: 'ancestorOf',
+      card: { module: rri(`${clinic}pet`), name: 'Pet' },
+    };
+    // Each stands for a batch of visits.
+    let lookup = async () => {
+      let read = await nodeDefinitions
+        .definitionsFor(clinicOwner)
+        .lookup(creature);
+      if (!('definition' in read)) {
+        throw new Error('it has a definition');
+      }
+      return { built: read.built, fields: Object.keys(read.definition.fields) };
+    };
+    let first = await lookup();
+    assert.true(first.built);
+    assert.true(first.fields.includes('nickname'));
+    assert.deepEqual(await lookup(), { ...first, built: false });
+
+    onFetch = async (url) =>
+      url === `${clinic}pet.gts`
+        ? new Response(
+            `
+            import { contains, field, CardDef } from "@cardstack/base/card-api";
+            import StringField from "@cardstack/base/string";
+            class Creature extends CardDef {
+              @field petName = contains(StringField);
+            }
+            export class Pet extends Creature {}
+          `,
+            { headers: { 'content-type': 'application/vnd.card+source' } },
+          )
+        : undefined;
+    let edited = await lookup();
+    assert.true(edited.built);
+    assert.true(edited.fields.includes('petName'), 'the edit is read');
+  });
+
+  test('a module that was not there is looked for again once the index has it', async function (assert) {
+    let isWritten = false;
+    onFetch = async (url) =>
+      isWritten && url === `${clinic}late.gts`
+        ? new Response(
+            `import { CardDef } from "@cardstack/base/card-api";
+             export class Late extends CardDef {}`,
+            { headers: { 'content-type': 'application/vnd.card+source' } },
+          )
+        : undefined;
+    let isIndexed = false;
+    let lookup = async () => {
+      fetched = [];
+      let read = await nodeDefinitions
+        .definitionsFor(clinicOwner, {
+          expected: [],
+          readIndexed: async () =>
+            new Map(
+              isIndexed
+                ? [
+                    [
+                      `${clinic}late`,
+                      [{ url: `${clinic}late.gts`, contentHash: null }],
+                    ],
+                  ]
+                : [],
+            ),
+        })
+        .lookup({ module: rri(`${clinic}late`), name: 'Late' });
+      return 'error' in read ? read.error.status : 'found';
+    };
+    assert.strictEqual(await lookup(), 404);
+    assert.true(fetched.length > 0, 'it is looked for');
+    assert.strictEqual(await lookup(), 404);
+    assert.deepEqual(fetched, [], 'and not again by the next batch');
+    isWritten = isIndexed = true;
+    assert.strictEqual(await lookup(), 'found');
+  });
+
+  test('nothing asks the index for a module once its visits have ended', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let asked = 0;
+    let definitions = nodeDefinitions.definitionsFor(clinicOwner, {
+      expected: [],
+      readIndexed: async () => {
+        asked++;
+        return new Map();
+      },
+    });
+    await definitions.lookupModule(rri(`${clinic}fees`));
+    definitions.close();
+    await assert.rejects(
+      definitions.lookupModule(rri(`${clinic}bill`)) as Promise<unknown>,
+      /asked for after its visits ended/,
+    );
+    assert.strictEqual(asked, 1);
   });
 
   test('reads of a parse whose thread fails share one more parse', async function (assert) {
@@ -728,6 +993,24 @@ module(basename(import.meta.filename), function (hooks) {
     } finally {
       await pool.close();
     }
+  });
+
+  test('a module named without its extension is the file the realm resolves it to, whatever the index has', async function (assert) {
+    // The index has `address.gts`, which is still there.
+    let source = `export const planet = 'Mars';`;
+    onFetch = async (url) =>
+      url === `${clinic}address.js`
+        ? new Response(source, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let found = await nodeDefinitions
+      .definitionsFor(clinicOwner)
+      .lookupModule(rri(`${clinic}address`));
+    assert.strictEqual(
+      typeof found === 'string' ? found : found.source,
+      source,
+    );
   });
 
   test('a module that does not exist stores nothing', async function (assert) {
@@ -938,6 +1221,23 @@ module(basename(import.meta.filename), function (hooks) {
     let unserved = await nodeRow(`${clinic}unserved.gts`);
     assert.strictEqual(unserved?.error_doc, null);
     assert.deepEqual(unserved?.deps, []);
+  });
+
+  test('a type in a realm on another server is one Node can’t compute, not one that is missing', async function (assert) {
+    let { lookup } = nodeDefinitions.definitionsFor(clinicOwner);
+    let elsewhere = await lookup({
+      module: rri('https://elsewhere.example/clinic/patient'),
+      name: 'Patient',
+    });
+    assert.deepEqual(elsewhere, {
+      built: false,
+      unsupported: 'non-realm-definition',
+    });
+    let here = await lookup({
+      module: rri(new URL('/no-such-realm/patient', clinic).href),
+      name: 'Patient',
+    });
+    assert.strictEqual('error' in here ? here.error.status : 'found', 404);
   });
 
   test('a read that gets no answer is tried once more, and stores nothing if it still gets none', async function (assert) {
@@ -1320,6 +1620,13 @@ module(basename(import.meta.filename), function (hooks) {
       )) as unknown as VerdictRow[];
     }
 
+    async function ageVerdicts(minutes: number) {
+      await dbAdapter.execute(
+        `UPDATE shadow_definitions SET checked_at = checked_at - $1::bigint`,
+        { bind: [minutes * 60 * 1000] },
+      );
+    }
+
     async function tabRow(url: string) {
       return (await rows('tab')).find((row) => row.url === url);
     }
@@ -1584,7 +1891,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a `searchable` that differs is a mismatch', async function (assert) {
+    test('a `searchable` that differs is a mismatch until the tab agrees', async function (assert) {
       onRendered = (_url, response) => withoutSearchable(response);
       await deleteTabRow(`${clinic}visit.gts`);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
@@ -1608,14 +1915,28 @@ module(basename(import.meta.filename), function (hooks) {
         'it names the Node entry it is about',
       );
 
+      onRendered = undefined;
       let count = rendered.length;
+      await ageVerdicts(9);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.strictEqual(
         rendered.length,
         count,
-        'a later job passes over the module',
+        'a job soon after passes over the module',
       );
-      assert.deepEqual(await verdicts(clinic), [visit]);
+      assert.strictEqual((await verdicts(clinic))[0].verdict, 'mismatch');
+
+      await ageVerdicts(2);
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      assert.strictEqual(
+        (await verdicts(clinic))[0].verdict,
+        'match',
+        'a job after ten minutes checks it again, though neither the module nor Node’s definition changed',
+      );
+      assert.deepEqual(await trust(`${clinic}visit.gts`, 'Visit'), {
+        trusted: true,
+        due: false,
+      });
     });
 
     test('a definition that no longer matches after an edit loses its trust', async function (assert) {
@@ -1793,6 +2114,24 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(rendered.length, 1);
     });
 
+    test('a definition in a module too large for Node to read is rejected, not a mismatch', async function (assert) {
+      shadowFetch = async (url) =>
+        url === `${clinic}visit.gts`
+          ? new Response('f(1);'.repeat(150_000), {
+              headers: { 'content-type': 'application/vnd.card+source' },
+            })
+          : undefined;
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      let [first] = await verdicts(clinic);
+      assert.strictEqual(first.verdict, 'rejected');
+      assert.deepEqual(first.reasons, ['module-past-limit']);
+      assert.strictEqual(rendered.length, 1, 'a tab confirms it once');
+
+      await expireErrors();
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      assert.strictEqual(rendered.length, 1);
+    });
+
     test('a module neither side can build is not rendered again', async function (assert) {
       await deleteTabRow(`${clinic}unparsable.gts`);
       await runShadowJob(true, clinic, `${clinic}unparsable.gts`);
@@ -1836,6 +2175,173 @@ module(basename(import.meta.filename), function (hooks) {
         clock.translation?.reasons?.map(({ code }) => code),
         ['reads-clock'],
       );
+    });
+
+    test('a field declared with a `field` a realm module re-exports rejects its definition, rather than going missing', async function (assert) {
+      await edit(
+        'card-api-helpers.gts',
+        `export { field, contains } from "@cardstack/base/card-api";`,
+      );
+      await edit(
+        'badge.gts',
+        `
+          import { CardDef } from "@cardstack/base/card-api";
+          import { field, contains } from "./card-api-helpers";
+          import StringField from "@cardstack/base/string";
+          export class Badge extends CardDef {
+            static displayName = "Badge";
+            @field label = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}badge.gts`);
+
+      let badge = (await verdicts(clinic)).find((v) => v.name === 'Badge');
+      assert.strictEqual(badge?.verdict, 'rejected');
+      assert.deepEqual(badge?.reasons, ['platform-name-not-imported']);
+      assert.deepEqual(
+        badge?.differences,
+        [{ path: 'fields.label', code: 'missing-field' }],
+        'the tab has the field, which the Node builder could not read',
+      );
+    });
+
+    test('a module stored as compiled output rejects its definition, rather than losing its fields', async function (assert) {
+      await edit(
+        'compiled.gts',
+        `
+          import { CardDef, field, contains } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          export class Compiled extends CardDef {
+            static displayName = "Compiled";
+            static {
+              dt7948.g(this.prototype, "label", [field], function () {
+                return contains(StringField);
+              });
+            }
+            #label = (dt7948.i(this, "label"), void 0);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}compiled.gts`);
+
+      let compiled = (await verdicts(clinic)).find(
+        (v) => v.name === 'Compiled',
+      );
+      assert.strictEqual(compiled?.verdict, 'rejected');
+      assert.deepEqual(compiled?.reasons, ['compiled-decorator']);
+      assert.deepEqual(
+        compiled?.differences,
+        [{ path: 'fields.label', code: 'missing-field' }],
+        'the tab has the field, which the Node builder could not read',
+      );
+    });
+
+    test('an exported enumField without markDefinition, and a card that uses it, match', async function (assert) {
+      await edit(
+        'ticket.gts',
+        `
+          import { CardDef, field, contains } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import enumField from "@cardstack/base/enum";
+          export const Priority = enumField(StringField, {
+            displayName: "Priority",
+            options: ["low", "high"],
+          });
+          export class Ticket extends CardDef {
+            static displayName = "Ticket";
+            @field priority = contains(Priority);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}ticket.gts`);
+
+      let found = await verdicts(clinic);
+      for (let name of ['Priority', 'Ticket']) {
+        let verdict = found.find((v) => v.name === name);
+        assert.strictEqual(verdict?.verdict, 'match', `${name} matches`);
+        assert.deepEqual(
+          verdict?.differences,
+          [],
+          `${name} has no differences`,
+        );
+      }
+    });
+
+    test('an export a factory builds rejects its definition, rather than going missing', async function (assert) {
+      await edit(
+        'status-field.gts',
+        `
+          import { FieldDef } from "@cardstack/base/card-api";
+          export function statusField(options: string[]) {
+            return class Status extends FieldDef {
+              static displayName = "Status";
+              static options = options;
+            };
+          }
+        `,
+      );
+      await edit(
+        'job.gts',
+        `
+          import { statusField } from "./status-field";
+          export const JobStatus = statusField(["open", "done"]);
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}job.gts`);
+
+      let job = (await verdicts(clinic)).find((v) => v.name === 'JobStatus');
+      assert.strictEqual(job?.verdict, 'rejected');
+      assert.deepEqual(job?.reasons, ['class-factory']);
+      assert.deepEqual(
+        job?.differences,
+        [{ code: 'code-ref', path: 'codeRef' }],
+        'the tab builds it too, but has no export name for it without markDefinition',
+      );
+    });
+
+    test('an icon its module does not export is no icon, as it is in a tab, and the definition matches', async function (assert) {
+      await edit(
+        'caption.gts',
+        `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import { CaptionsIcon } from "@cardstack/boxel-icons/captions";
+          export class Caption extends CardDef {
+            static displayName = "Caption";
+            static icon = CaptionsIcon;
+            @field text = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}caption.gts`);
+
+      let caption = (await verdicts(clinic)).find((v) => v.name === 'Caption');
+      assert.strictEqual(caption?.verdict, 'match');
+      assert.deepEqual(caption?.differences, []);
+    });
+
+    test('an icon module that does not exist is the 404 icon, as it is in a tab, and the definition matches', async function (assert) {
+      await edit(
+        'lost-icon.gts',
+        `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import LostIcon from "@cardstack/boxel-icons/no-such-icon";
+          export class LostIconCard extends CardDef {
+            static displayName = "Lost Icon";
+            static icon = LostIcon;
+            @field text = contains(StringField);
+          }
+        `,
+      );
+      await runShadowJob(true, clinic, `${clinic}lost-icon.gts`);
+
+      let lost = (await verdicts(clinic)).find(
+        (v) => v.name === 'LostIconCard',
+      );
+      assert.strictEqual(lost?.verdict, 'match');
+      assert.deepEqual(lost?.differences, []);
     });
 
     test('a tab entry that is missing is built at the shadow’s priority', async function (assert) {

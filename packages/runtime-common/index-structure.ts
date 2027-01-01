@@ -20,6 +20,16 @@ export interface BoxelIndexTable {
   //
   // A write stamp. Nothing that decides row liveness may read it.
   host_shell_generation: number | null;
+  // Which version of the Node indexer computed this row's content, so what an
+  // older version computed can be found after a deploy. It doesn't cover the
+  // code that turns that content into a row (see `indexer-version.ts`). `null`
+  // means the browser rendered the row, or it holds an error recorded without a
+  // visit of its file. A deleted row keeps the version it had, so a search for
+  // old rows leaves out `is_deleted`. A row has at most one of this and
+  // `host_shell_generation`: no host renders what Node computes.
+  //
+  // A write stamp. Nothing that decides row liveness may read it.
+  indexer_version: string | null;
   realm_url: string;
   type: 'instance' | 'file';
   has_error: boolean | null;
@@ -185,6 +195,9 @@ export interface RealmGenerationsTable {
   // from the one the tab last cleared for. '0' is the no-epoch-yet
   // sentinel (a realm no pass with executables has committed against).
   loader_epoch: string;
+  // Whether a from-scratch pass has ever committed for the realm. Set by
+  // that commit and never cleared; an incremental pass leaves it alone.
+  full_index_built: boolean;
 }
 
 // One row per committed index pass: the ledger of which pass took each
@@ -241,6 +254,25 @@ export interface RealmTypeGenerationsTable {
   // pass, which is why it is a separate column rather than a second reading of
   // the index leg.
   html_generation: number;
+}
+
+// Each type's rendered icon, stored once for its definition (ADR 079). A
+// reader shows it ahead of the `icon_html` of the type's rows, and reads it
+// through `definition-icons.ts`, which leaves out the icons a reader may not
+// be able to read.
+export interface DefinitionIconsTable {
+  // The `internalKeyFor` spelling `boxel_index.types` stores.
+  type_key: string;
+  // The realm that holds the definition's module.
+  realm_url: string;
+  // The module's file URL, extension included, as `boxel_index.url` has it.
+  module_url: string;
+  icon_html: string;
+  // The hash of the module source the icon was rendered from.
+  source_hash: string;
+  // Epoch milliseconds. Every write sets it to the current time: the
+  // fingerprint in the search caches' keys is made from it.
+  rendered_at: number;
 }
 
 export interface CardTypeSummary {

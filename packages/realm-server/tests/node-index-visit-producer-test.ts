@@ -105,6 +105,20 @@ export class Badge extends CardDef {
   });
 }
 `,
+  // Reads settings of its own realm and of a linked card's.
+  'branch.gts': `
+import { CardDef, StringField, field, contains, linksTo } from '@cardstack/base/card-api';
+import { RealmConfig } from '@cardstack/base/realm-config';
+import { bxl, jq } from '@cardstack/bxl';
+export class Branch extends CardDef {
+  static displayName = 'Branch';
+  @field partner = linksTo(() => Branch);
+  @field realmConfig = linksTo(() => RealmConfig, { ownRealm: true });
+  @field office = contains(StringField, { computeVia: bxl\`RealmConfig.CardInfo.Name & " office"\` });
+  @field icon = contains(StringField, { computeVia: bxl(jq\`.realmConfig.iconURL\`) });
+  @field partnerOffice = contains(StringField, { computeVia: bxl(jq\`.partner.realmConfig.cardInfo.name\`) });
+}
+`,
   'poster.gts': `
 import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
 export class Poster extends CardDef {
@@ -228,11 +242,23 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     price: { amount: 3 },
   }),
   'badges/nameless.json': card('../badge', 'Badge'),
+  'branches/east.json': card(
+    '../branch',
+    'Branch',
+    {},
+    { partner: '../branches/west' },
+  ),
+  'branches/west.json': card('../branch', 'Branch'),
   'posters/show.json': card('../poster', 'Poster', { headline: 'Tonight' }),
   'plain.json': card('@cardstack/base/card-api', 'CardDef', {
     cardInfo: { name: 'Plain' },
   }),
 };
+
+const REALM_CONFIG = card('@cardstack/base/realm-config', 'RealmConfig', {
+  cardInfo: { name: 'Harbor' },
+  iconURL: 'https://i.test/harbor.png',
+});
 
 const BROKEN_CARDS: Record<string, { data: LooseCardResource }> = {
   'broken/unparsable.json': card('../unparsable', 'Unparsable'),
@@ -298,10 +324,6 @@ const EXPECTED_CODES: Record<string, AllowedDifferenceCode[]> = {
 };
 
 const KNOWN_GAPS: Record<string, KnownGap> = {
-  'broken/reaches.json': {
-    why: 'the tab stops at the module that does not parse, before it records what the others import; the Node dep only re-indexes the card more often',
-    differences: ['deps (whole column) @cardstack/base/card-api, only in Node'],
-  },
   'faulty/failing.json': {
     why: 'a formula that fails is `null` in Node, which names the field in `failedFields`, and fails the whole card in the browser',
     differences: [
@@ -367,6 +389,7 @@ module(basename(import.meta.filename), function (hooks) {
       ...MODULES,
       ...FILES,
       ...(CARDS as Record<string, any>),
+      'realm.json': REALM_CONFIG as any,
       ...(BROKEN_CARDS as Record<string, any>),
       ...(UNCOMPARED_CARDS as Record<string, any>),
     },
@@ -603,28 +626,6 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a file that can’t be read to its end fails the visit', async function (assert) {
-    let png = Buffer.from(BINARY_FILES['files/dot.png'], 'base64');
-    await visits.withLinks(async (links) => {
-      await assert.rejects(
-        visits.visitInNode(visits.nodeProducer(), 'files/dot.png', links, {
-          openFile: async () =>
-            new ReadableStream<Uint8Array>(
-              {
-                start: (controller) =>
-                  controller.enqueue(new Uint8Array(png.subarray(0, 8))),
-                pull(controller) {
-                  controller.error(new Error('the connection was reset'));
-                },
-              },
-              { highWaterMark: 0 },
-            ),
-        }),
-        /the connection was reset/,
-      );
-    });
-  });
-
   // The reader, with one read of `id` answered by `answer` instead.
   function answeringOnce(
     links: LinkedCardReader,
@@ -707,15 +708,17 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a linked card whose realm doesn’t answer is a broken link that the result names', async function (assert) {
+  test('a linked card whose realm doesn’t answer is a broken link that the result names, and the next visit tries again', async function (assert) {
     await visits.withLinks(async (links) => {
+      let producer = visits.nodeProducer();
+      let failing = answeringOnce(links, `${REALM}people/bob`, async () => ({
+        status: 'error',
+        reason: 'read-failed',
+      }));
       let { card, diagnostics, failedReads } = await visits.visitInNode(
-        visits.nodeProducer(),
+        producer,
         'orders/linked.json',
-        answeringOnce(links, `${REALM}people/bob`, async () => ({
-          status: 'error',
-          reason: 'read-failed',
-        })),
+        failing,
       );
       assert.deepEqual(failedReads, [`${REALM}people/bob`]);
       assert.strictEqual(card?.serialized?.data.attributes?.sellerNick, null);
@@ -729,6 +732,45 @@ module(basename(import.meta.filename), function (hooks) {
           ['seller', 'error'],
         ],
       );
+
+      let next = await visits.visitInNode(
+        producer,
+        'orders/linked.json',
+        failing,
+      );
+      assert.deepEqual(next.failedReads, []);
+      assert.strictEqual(
+        next.card?.serialized?.data.attributes?.sellerNick,
+        'Bob',
+      );
+    });
+  });
+
+  test('a card that links to its realm’s config reads its settings and depends on it', async function (assert) {
+    await visits.withLinks(async (links) => {
+      let producer = visits.nodeProducer();
+      let { card } = await visits.visitInNode(
+        producer,
+        'branches/east.json',
+        links,
+      );
+      let { office, partnerOffice, icon } = card!.serialized!.data.attributes!;
+      assert.deepEqual(
+        { office, partnerOffice, icon },
+        {
+          office: 'Harbor office',
+          partnerOffice: 'Harbor',
+          icon: 'https://i.test/harbor.png',
+        },
+      );
+      assert.true(card!.deps!.includes(`${REALM}realm.json`));
+
+      let other = await visits.visitInNode(
+        producer,
+        'badges/named.json',
+        links,
+      );
+      assert.false(other.card!.deps!.includes(`${REALM}realm.json`));
     });
   });
 
@@ -756,7 +798,7 @@ module(basename(import.meta.filename), function (hooks) {
       // Ann, her city, Bob, his city and the receipt.
       assert.strictEqual(first.linkLoads, 5);
       let phases = [
-        first.fileReadMs,
+        first.readWaitMs,
         first.definitionsMs,
         first.evaluationMs,
         first.linksMs,

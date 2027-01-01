@@ -13,6 +13,7 @@ import {
 } from '../executable-extensions.ts';
 import type { ModuleIR } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
+import { isPastLimit } from '../syntax-nesting.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import { definitionHash, sourceHash } from './definition-hashes.ts';
 
@@ -32,9 +33,16 @@ export async function findModuleSource(
   let extensions = hasExecutableExtension(identifier)
     ? executableExtensions.filter((ext) => identifier.endsWith(ext))
     : executableExtensions;
-  for (let extension of extensions) {
+  // Each file that isn't there costs a request, so they are made together.
+  let reads = extensions.map((extension) => {
     let url = `${dep}${extension}`;
-    let file = await readFile(url);
+    let read = readFile(url);
+    // One after the file that is found isn't waited for.
+    read.catch(() => {});
+    return { url, read };
+  });
+  for (let { url, read } of reads) {
+    let file = await read;
     if ('content' in file) {
       return { url, source: file.content };
     }
@@ -197,8 +205,18 @@ export async function buildDefinitionEntry(
 // The status of the error a definition gets for what was found at the module at
 // fault.
 export function failureStatus(culprit: ModuleIR | 'missing' | undefined) {
-  return culprit === 'missing' ? 404 : culprit?.parseError ? 406 : 500;
+  if (culprit === 'missing') {
+    return 404;
+  }
+  if (!culprit?.parseError) {
+    return 500;
+  }
+  return isPastLimit(culprit) ? PAST_LIMIT_STATUS : 406;
 }
+
+// The status of the error of a module that only a limit of the parser's keeps
+// Node from building.
+export const PAST_LIMIT_STATUS = 413;
 
 // The adoption chain recorded beside a definition, from the type itself to the
 // root of its family. Only a card and a file have a URL to filter on, so any

@@ -131,7 +131,6 @@ import { DEMOS_IMAGE } from './components/image.usage';
 import { DEMOS_IN_VIEW } from './components/in-view.usage';
 import { DEMOS_INDICATOR } from './components/indicator.usage';
 import { DEMOS_INFINITE_SCROLL } from './components/infinite-scroll.usage';
-import { DEMOS_INPUT_GROUP } from './components/input-group.usage';
 import { DEMOS_INPUT } from './components/input.usage';
 import { DEMOS_INTERACTIVE_INPUT } from './components/interactive-input.usage';
 import { DEMOS_ITEM } from './components/item.usage';
@@ -243,6 +242,7 @@ import { DEMOS_STACKING_CARDS } from './components/stacking-cards.usage';
 import { DEMOS_STAT } from './components/stat.usage';
 import { DEMOS_STATEMENT_TABLE } from './components/statement-table.usage';
 import { DEMOS_STATUS_CHIP } from './components/status-chip.usage';
+import { DEMOS_STATUS_ICON } from './components/status-icon.usage';
 import { DEMOS_STEP_LIST } from './components/step-list.usage';
 import { DEMOS_STEPPER } from './components/stepper.usage';
 import { DEMOS_STEPS_WITH_MEDIA } from './components/steps-with-media.usage';
@@ -429,7 +429,6 @@ const REGISTRIES: Record<string, Record<string, unknown>> = {
   DEMOS_IN_VIEW,
   DEMOS_INDICATOR,
   DEMOS_INFINITE_SCROLL,
-  DEMOS_INPUT_GROUP,
   DEMOS_INPUT,
   DEMOS_INTERACTIVE_INPUT,
   DEMOS_ITEM,
@@ -541,6 +540,7 @@ const REGISTRIES: Record<string, Record<string, unknown>> = {
   DEMOS_STAT,
   DEMOS_STATEMENT_TABLE,
   DEMOS_STATUS_CHIP,
+  DEMOS_STATUS_ICON,
   DEMOS_STEP_LIST,
   DEMOS_STEPPER,
   DEMOS_STEPS_WITH_MEDIA,

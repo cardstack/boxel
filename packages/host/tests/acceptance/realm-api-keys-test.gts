@@ -3,11 +3,15 @@ import { click, settled, waitFor, waitUntil } from '@ember/test-helpers';
 import window from 'ember-window-mock';
 import { module, test } from 'qunit';
 
-import { SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  SupportedMimeType,
+  type PolicyShareAudit,
+} from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
 
 import {
+  percySnapshot,
   realmConfigCardJSON,
   setupAcceptanceTestRealm,
   setupLocalIndexing,
@@ -933,6 +937,108 @@ module('Acceptance | realm config | API Keys', function (hooks) {
           `${share('Weather')} [data-test-realm-key-share-confirm="suspend"]`,
         )
         .exists();
+    });
+
+    test('calls the policy holds back from visitors are allowed only through the confirmation', async function (assert) {
+      let held: PolicyShareAudit | null = {
+        confirmation: 'confirmation-of-the-held-list',
+        entries: [
+          {
+            realm: testRealmURL,
+            policy: `${testRealmURL}policies/team`,
+            share: '00000000-0000-4000-8000-000000000002',
+            label: 'Weather',
+            owner: OTHER_WRITER,
+            keyAllowsAnonymous: true,
+            operations: [`${testRealmURL}weather#Weather.forecast`],
+          },
+          {
+            realm: testRealmURL,
+            policy: `${testRealmURL}policies/team`,
+            share: '00000000-0000-4000-8000-000000000003',
+            label: 'Weather alerts',
+            owner: OTHER_WRITER,
+            keyAllowsAnonymous: false,
+            operations: [`${testRealmURL}weather#Weather.alerts`],
+          },
+        ],
+      };
+      let confirmations: unknown[] = [];
+      // The first confirmation finds the list changed since it was shown.
+      let stale = true;
+      registerRealmServerRoute({
+        path: '/_policy-held-openings',
+        handler: async (req) => {
+          if (req.method === 'POST') {
+            let body = await req.json();
+            if (stale) {
+              stale = false;
+              return json(409, {
+                errors: [
+                  'what is waiting for confirmation has changed since it was shown; show it again',
+                ],
+              });
+            }
+            confirmations.push(body.data.attributes);
+            held = null;
+            return new Response(null, { status: 204 });
+          }
+          return json(200, {
+            data: held
+              ? { type: 'policy-held-openings', attributes: { audit: held } }
+              : null,
+          });
+        },
+      });
+      try {
+        await visitConfig();
+        await waitFor('[data-test-realm-api-keys-held]');
+        assert
+          .dom('[data-test-realm-api-keys-held]')
+          .containsText('2 shared keys', 'the notice counts the held keys');
+        await percySnapshot('Acceptance | realm api keys | held calls');
+
+        await click('[data-test-realm-api-keys-held-review]');
+        await waitFor('[data-test-policy-audit-held]');
+        assert
+          .dom('[data-test-policy-audit-entry="Weather"]')
+          .exists('the dialog names the held key');
+        await percySnapshot('Acceptance | realm api keys | held calls review');
+        await click('[data-test-policy-audit-cancel]');
+
+        assert.deepEqual(confirmations, [], 'Not now allows nothing');
+        assert.dom('[data-test-realm-api-keys-held]').exists();
+
+        await click('[data-test-realm-api-keys-held-review]');
+        await waitFor('[data-test-policy-audit-confirm]');
+        await click('[data-test-policy-audit-confirm]');
+        await waitFor('[data-test-realm-api-keys-held-error]');
+        assert
+          .dom('[data-test-realm-api-keys-held-error]')
+          .hasText(
+            'The held calls changed while you were reviewing them. Review them again.',
+          );
+        assert.deepEqual(confirmations, [], 'a stale list allows nothing');
+        await percySnapshot(
+          'Acceptance | realm api keys | held calls changed while reviewed',
+        );
+
+        await click('[data-test-realm-api-keys-held-review]');
+        await waitFor('[data-test-policy-audit-confirm]');
+        await click('[data-test-policy-audit-confirm]');
+        await waitUntil(
+          () => !document.querySelector('[data-test-realm-api-keys-held]'),
+        );
+        assert.deepEqual(confirmations, [
+          {
+            realm: testRealmURL,
+            confirmation: 'confirmation-of-the-held-list',
+          },
+        ]);
+        assert.dom('[data-test-realm-api-keys-held-error]').doesNotExist();
+      } finally {
+        unregisterRealmServerRoute('/_policy-held-openings');
+      }
     });
 
     test('the entry is a section of the isolated config too', async function (assert) {

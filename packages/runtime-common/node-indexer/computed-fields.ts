@@ -17,7 +17,7 @@ import {
 import { RuntimeLimitError } from '@cardstack/bxl/jqtools/evaluate/runtimeState';
 
 import type { CodeRef } from '../code-ref.ts';
-import type { DefinitionKind } from '../definitions.ts';
+import type { DefinitionKind, FieldDefinition } from '../definitions.ts';
 import type {
   ComputedField,
   ResolvedDefinition,
@@ -63,8 +63,8 @@ export interface ComputedFieldsInput
   // The card's own resource, as its file holds it.
   resource: LooseCardResource;
   // What the realm keeps beside the card's fields, as the browser's index
-  // visit gives it to the card: `lastModified` in epoch seconds, `realmInfo`,
-  // and the `captures` the card has.
+  // visit gives it to the card: `lastModified` in epoch seconds and the
+  // `captures` the card has.
   meta?: LinkedCardMeta;
   // The index pass the card is computed in. Without one, the card gets a pass
   // of its own in which every link reads as one that couldn't be loaded.
@@ -160,8 +160,9 @@ export interface ComputedFieldsPassOptions
 // Evaluates the computed fields of a card, and of every compound value in it,
 // adds their values to the stored ones, and builds the card's search doc from
 // both. A field whose value depends on a query's results has none, as the
-// browser's row leaves it out: one the definition marks `tainted` isn't run,
-// and any other shows it when it runs. Nor has a computed link that links to
+// browser's row leaves it out, which shows when it runs: a formula can name a
+// query's field and return before it reads it. Nor has one that reads a path
+// nothing is known about, which isn't run, or a computed link that links to
 // nothing. A field whose evaluation fails is `null`.
 //
 // Throws for a computed field of the base realm's that has no implementation
@@ -258,6 +259,13 @@ export class ComputedFieldsPass {
     this.#pass = createLinkedEvaluationPass({
       read: (id) => this.#load(id),
     });
+  }
+
+  // Whether a target's read failed for a reason that says nothing about it. The
+  // pass keeps the link broken, so a card computed after such a read needs a new
+  // pass to have it tried again.
+  get hasFailedReads(): boolean {
+    return this.#failed.size > 0;
   }
 
   // How much work the pass has done and saved, for every card computed
@@ -497,7 +505,7 @@ export class ComputedFieldsPass {
       throw new Error(`${internalKeyOf(codeRef)} does not have '${name}'`);
     }
     let field = fieldDefs[fields[name]];
-    if (!field.isComputed || id === evaluation.input.id) {
+    if (!isEvaluated(field) || id === evaluation.input.id) {
       return stored.queryDependent.has(name)
         ? 'omitted'
         : stored.values.get(name);
@@ -649,8 +657,10 @@ export class ComputedFieldsPass {
       case 'found': {
         let resource = (JSON.parse(read.content) as { data: LooseCardResource })
           .data;
+        let realm = await links.realmOf(id);
         return await this.#hold(id, resource, {
           id: rri(id),
+          ...(realm ? { realmURL: new URL(realm) } : {}),
           lookupDefinition,
         });
       }
@@ -734,7 +744,7 @@ export class ComputedFieldsPass {
     let { fields, fieldDefs } = stored.definition;
     for (let [name, id] of Object.entries(fields)) {
       let field: ResolvedFieldDefinition = fieldDefs[id];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         let result = await this.#evaluateField(
           evaluation,
           card,
@@ -757,7 +767,7 @@ export class ComputedFieldsPass {
       }
     }
     for (let [name, value] of stored.values) {
-      let isComputed = fieldDefs[fields[name]].isComputed;
+      let isComputed = isEvaluated(fieldDefs[fields[name]]);
       if (isComputed && depth === MAX_COMPUTED_DEPTH) {
         throw new Error(`computed field '${name}' computes values without end`);
       }
@@ -791,7 +801,7 @@ export class ComputedFieldsPass {
     compound: LinkedCompound | undefined,
     path: string,
   ): Promise<StoredValue | 'omitted' | undefined> {
-    if (field.computed?.tainted) {
+    if (field.computed?.tainted?.reason === 'unresolved-read') {
       return 'omitted';
     }
     let {
@@ -893,6 +903,7 @@ export class ComputedFieldsPass {
       fields,
       keys,
       displayName: definition.typeName ?? undefined,
+      members: definition.otherMembers,
     };
     this.#types.set(keys[0], type);
     this.#definitions.set(fields, definition);
@@ -952,8 +963,10 @@ export class ComputedFieldsPass {
         ? await this.#typeNamed(field.fieldOrCard, context, true)
         : {}),
       ...(empty?.kind === 'primitive' ? { emptyValue: empty.value } : {}),
-      ...(field.query || field.computed?.tainted ? { tainted: true } : {}),
-      ...(field.isComputed
+      ...(field.query || field.computed?.tainted?.reason === 'unresolved-read'
+        ? { tainted: true }
+        : {}),
+      ...(isEvaluated(field)
         ? { computed: await this.#computedOf(name, field, definition, context) }
         : {}),
     };
@@ -1038,7 +1051,7 @@ export class ComputedFieldsPass {
     let fields: LinkedStoredFields = {};
     for (let [name, value] of values) {
       let field = definition.fieldDefs[definition.fields[name]];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         continue;
       }
       let targetOf = async (reference: string | null) =>
@@ -1177,7 +1190,7 @@ export class ComputedFieldsPass {
     let values: StoredFields['values'] = new Map();
     for (let [fieldName, id] of Object.entries(definition.fields)) {
       let field = definition.fieldDefs[id];
-      if (field.isComputed) {
+      if (isEvaluated(field)) {
         continue;
       }
       let held = Object.hasOwn(compound.fields, fieldName)
@@ -1221,7 +1234,7 @@ function* linksIn({ definition, values, base }: StoredFields): Generator<{
   for (let [name, fieldId] of Object.entries(fields)) {
     let value = values.get(name);
     let field = fieldDefs[fieldId];
-    if (!value || field.isComputed || field.query) {
+    if (!value || isEvaluated(field) || field.query) {
       continue;
     }
     switch (value.kind) {
@@ -1245,6 +1258,12 @@ function* linksIn({ definition, values, base }: StoredFields): Generator<{
         break;
     }
   }
+}
+
+// Whether evaluating the card gives the field its value. An `ownRealm` link is
+// computed, but has its target from `readStoredFields`, as a stored link does.
+function isEvaluated({ isComputed, ownRealm }: FieldDefinition): boolean {
+  return isComputed && !ownRealm;
 }
 
 // A card's id as the pass keys what it holds: without `.json`, which a link

@@ -76,6 +76,7 @@ import {
   coerceRenderError,
   normalizeRenderError,
 } from '../utils/render-error';
+import { waitForRenderLoadStability } from '../utils/render-load-stability';
 import {
   enableRenderTimerStub,
   beginTimerBlock,
@@ -136,9 +137,6 @@ type ModelState = {
 };
 
 const renderReadyLogger = runtimeLogger('render-ready');
-const READY_SETTLE_MAX_PASSES = 20;
-const READY_SETTLE_REQUIRED_STABLE_PASSES = 2;
-const SETTLE_LOG_PRECISION = 1;
 
 // What the card branch needs to build a model, once a stash has been validated
 // and parsed: the same three values the `card+source` GET otherwise supplies.
@@ -477,7 +475,7 @@ export default class RenderRoute extends Route<Model> {
     > => {
       try {
         return await this.#authGuard.race(() =>
-          this.#waitForRenderLoadStability(this.#normalizeCardId(id)),
+          waitForRenderLoadStability(this.store, this.#normalizeCardId(id)),
         );
       } catch (error) {
         if (this.#authGuard.isAuthError(error)) {
@@ -499,12 +497,12 @@ export default class RenderRoute extends Route<Model> {
     };
     beginRuntimeDependencyTrackingSession({
       sessionKey: key,
-      // Canonicalized to the same form the tracked consumers carry. The route's
-      // `id` arrives URL-shaped, while the instance ids card-api records as
-      // consumers are canonical — and root exclusion is a string comparison, so
-      // a root in the other spelling fails to exclude itself and the rendered
-      // row is emitted as its own dependency.
-      rootURL: this.network.virtualNetwork.unresolveURL(id),
+      // Both spellings, since root exclusion is a string comparison. The
+      // instance ids card-api records as consumers are canonical, while a load
+      // is recorded by the URL it was asked for, as a file extract's consumer
+      // is. In a realm with a prefix the two differ, and one left out makes the
+      // rendered row its own dependency.
+      rootURL: [id, this.network.virtualNetwork.unresolveURL(id)],
       // A fused index render (cardRender + fileExtract in one pass) hydrates
       // the card, so its session root is the instance; the file extract it
       // performs runs in its own session (see the render.meta route).
@@ -934,6 +932,7 @@ export default class RenderRoute extends Route<Model> {
               relativeTo: rri(id),
               realm: realmURL,
               hydrateFieldsMs,
+              fromFile: true,
             },
           );
           // What the settle drains is attributed the same way module
@@ -1024,6 +1023,7 @@ export default class RenderRoute extends Route<Model> {
       return;
     }
     this.store.resetCache();
+    this.realm.forgetRenderRealmMeta();
     this.lastStoreResetKey = resetKey;
   }
 
@@ -1039,7 +1039,7 @@ export default class RenderRoute extends Route<Model> {
   // without one. The error doc then reads as a resolution fault on its own.
   async #ensureVisitRealmMeta(realmURL: string): Promise<void> {
     try {
-      await this.realm.ensureRealmMeta(realmURL);
+      await this.realm.ensureRealmMetaForRender(realmURL);
     } catch (err) {
       let resolved = this.realm.url(realmURL);
       let vn = this.network.virtualNetwork;
@@ -1464,7 +1464,7 @@ export default class RenderRoute extends Route<Model> {
       `settleModelAfterRender start cardId=${model.cardId} status=${model.status}`,
     );
     await this.#authGuard.race(() =>
-      this.#waitForRenderLoadStability(model.cardId),
+      waitForRenderLoadStability(this.store, model.cardId),
     );
     renderReadyLogger.debug(
       `settleModelAfterRender store.loaded resolved cardId=${model.cardId}`,
@@ -1518,86 +1518,6 @@ export default class RenderRoute extends Route<Model> {
       microtaskYields: (globalThis as any).__boxelDomDesyncMicrotaskYields,
       settleHopsMs: (globalThis as any).__boxelDomDesyncSettleHopsMs,
     });
-  }
-
-  async #waitForRenderLoadStability(
-    cardId: string,
-  ): Promise<RenderSettleReport> {
-    (globalThis as any).__boxelSetRenderStage?.('waiting-stability');
-    let settleStartMs = nowMs();
-    let stablePasses = 0;
-    let passesCompleted = 0;
-    let generationChanges = 0;
-    let storeLoadWaitMs = 0;
-    let frameWaitMs = 0;
-    let observedGeneration = this.store.loadGeneration;
-    for (let pass = 0; pass < READY_SETTLE_MAX_PASSES; pass++) {
-      let storeLoadStartMs = nowMs();
-      await this.store.loaded();
-      storeLoadWaitMs += nowMs() - storeLoadStartMs;
-      let frameWaitStartMs = nowMs();
-      await this.#waitForNextRenderFrame();
-      frameWaitMs += nowMs() - frameWaitStartMs;
-      passesCompleted = pass + 1;
-      let nextGeneration = this.store.loadGeneration;
-      let generationChanged = nextGeneration !== observedGeneration;
-      if (generationChanged) {
-        observedGeneration = nextGeneration;
-        stablePasses = 0;
-        generationChanges++;
-      } else {
-        stablePasses++;
-      }
-      renderReadyLogger.debug(
-        `waitForRenderLoadStability pass=${pass + 1}/${READY_SETTLE_MAX_PASSES} cardId=${cardId} generation=${nextGeneration} stablePasses=${stablePasses}`,
-      );
-      if (stablePasses >= READY_SETTLE_REQUIRED_STABLE_PASSES) {
-        break;
-      }
-    }
-    let finalStoreLoadStartMs = nowMs();
-    await this.store.loaded();
-    storeLoadWaitMs += nowMs() - finalStoreLoadStartMs;
-    let totalSettleMs = nowMs() - settleStartMs;
-    let reachedMaxPasses = passesCompleted >= READY_SETTLE_MAX_PASSES;
-
-    renderReadyLogger.debug(
-      `waitForRenderLoadStability settled cardId=${cardId} passes=${passesCompleted}/${READY_SETTLE_MAX_PASSES} stablePasses=${stablePasses} generationChanges=${generationChanges} totalMs=${formatMs(totalSettleMs)} storeLoadMs=${formatMs(storeLoadWaitMs)} frameWaitMs=${formatMs(frameWaitMs)} reachedMaxPasses=${reachedMaxPasses}`,
-    );
-    if (
-      reachedMaxPasses &&
-      stablePasses < READY_SETTLE_REQUIRED_STABLE_PASSES
-    ) {
-      renderReadyLogger.warn(
-        `waitForRenderLoadStability hit max passes cardId=${cardId} stablePasses=${stablePasses} requiredStablePasses=${READY_SETTLE_REQUIRED_STABLE_PASSES} totalMs=${formatMs(totalSettleMs)}`,
-      );
-    }
-    return {
-      passes: passesCompleted,
-      storeLoadMs: roundMs(storeLoadWaitMs),
-      frameWaitMs: roundMs(frameWaitMs),
-      totalMs: roundMs(totalSettleMs),
-    };
-  }
-
-  async #waitForNextRenderFrame(): Promise<void> {
-    if (typeof requestAnimationFrame !== 'function') {
-      await Promise.resolve();
-      return;
-    }
-    // In the prerender context, requestAnimationFrame is throttled in
-    // background tabs (~1 frame/10s) and may be slow in headless browsers.
-    // Use a native setTimeout(0) instead — this yields to the event loop so
-    // Ember's runloop can flush, without being subject to RAF throttling.
-    // The timer bypasses the prerender timer stub via scheduleNativeTimeout.
-    if ((globalThis as any).__boxelRenderContext) {
-      await new Promise<void>((resolve) => scheduleNativeTimeout(resolve, 0));
-      return;
-    }
-    await new Promise<void>((resolve) =>
-      // eslint-disable-next-line @cardstack/boxel/no-raf-for-state -- needs actual paint callback for render timing
-      requestAnimationFrame(() => resolve()),
-    );
   }
 
   #settleModelAfterRenderSafely(model: Model) {
@@ -2436,40 +2356,14 @@ export default class RenderRoute extends Route<Model> {
     return undefined;
   }
 
+  // The files of the cards with the given ids. The id alone would name the
+  // module of the same name, as `boom` does when `boom.gts` is beside
+  // `boom.json`.
   #fallbackDepsFromIds(ids: (string | undefined)[]): string[] {
-    // Seed dependency ids in every shape we might see in index/module rows:
-    // original id, normalized card id, and `.json` variants. This keeps error
-    // propagation resilient when callers provide extensionless ids while index
-    // entries are stored with concrete instance urls.
-    let deps = new Set<string>();
-    for (let id of ids) {
-      if (!id) {
-        continue;
-      }
-      deps.add(id);
-      let normalized = this.#normalizeCardId(id);
-      deps.add(normalized);
-      if (!id.endsWith('.json')) {
-        deps.add(`${id}.json`);
-      }
-      if (!normalized.endsWith('.json')) {
-        deps.add(`${normalized}.json`);
-      }
-    }
-    return [...deps];
+    return [
+      ...new Set(
+        ids.flatMap((id) => (id ? [`${this.#normalizeCardId(id)}.json`] : [])),
+      ),
+    ];
   }
-}
-
-function nowMs(): number {
-  if (
-    typeof performance !== 'undefined' &&
-    typeof performance.now === 'function'
-  ) {
-    return performance.now();
-  }
-  return Date.now();
-}
-
-function formatMs(value: number): string {
-  return value.toFixed(SETTLE_LOG_PRECISION);
 }

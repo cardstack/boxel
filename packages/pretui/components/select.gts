@@ -1,6 +1,6 @@
 // Pretui — Select: BoxelSelect (ember-power-select) behind Pretui's value API.
 import Component from '@glimmer/component';
-import { tracked } from '@glimmer/tracking';
+import { cached, tracked } from '@glimmer/tracking';
 import { modifier } from 'ember-modifier';
 import { guidFor } from '@ember/object/internals';
 import { consume } from 'ember-provide-consume-context';
@@ -17,6 +17,8 @@ import type { ControlNotifyArgs } from '../pretui-primitives';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import type { ComponentLike } from '@glint/template';
 
+type SelectIcon = ComponentLike<{ Element: SVGSVGElement }>;
+
 export interface SelectOption {
   value: string;
   label: string;
@@ -29,11 +31,14 @@ export interface SelectOption {
    * technology, and the search and the trigger's typeahead read the label
    * alone, so typing a name's first letter still finds it. */
   glyph?: string;
+  /** an icon drawn before the label, on the trigger and in the list, in the
+   * row's color. It is decorative: hidden from assistive technology, so it
+   * adds nothing to the option's name. Use this or `glyph`, not both. */
+  icon?: SelectIcon;
 }
 
 export const SELECT_DISPLAYS = ['full', 'icon'] as const;
 export type SelectDisplay = (typeof SELECT_DISPLAYS)[number];
-type SelectIcon = ComponentLike<{ Element: SVGSVGElement }>;
 
 // The trigger's face under @display 'icon'; the list keeps its labels.
 const SelectIconFace: TemplateOnlyComponent<{ Args: { icon: SelectIcon } }> =
@@ -354,6 +359,11 @@ class SelectSearch extends Component<SelectSearchSignature> {
           padding-block: 0;
           padding-inline: var(--_select-px);
         }
+        /* BoxelSelect centers the check in a wider slot; this ends it at the
+           row's padding */
+        .pretui-select-dropdown :deep(.boxel-select-option-checkmark-container) {
+          width: 1rem;
+        }
         /* the options' rows grow on touch screens, as Autocomplete's do */
         @media (pointer: coarse) {
           .pretui-select-dropdown :deep(.boxel-select-option-item) {
@@ -506,6 +516,12 @@ export class Select extends Component<SelectSignature> {
   get options(): SelectOption[] {
     return firstDefined(this.args.options, this.args.items) ?? [];
   }
+  // Read from every option, not the ones a search leaves, so the labels don't
+  // shift as the list is filtered.
+  @cached
+  get hasIcons(): boolean {
+    return this.options.some((option) => option.icon);
+  }
   get disabled() {
     return firstDefined(this.args.disabled, this.args.isDisabled);
   }
@@ -571,20 +587,37 @@ export class Select extends Component<SelectSignature> {
         data-test-pretui-select-trigger
         as |option|
       >
-        {{#if option.glyph}}
-          <span
-            class='pretui-select-glyph'
-            aria-hidden='true'
-            data-test-pretui-select-option-glyph
-          >{{option.glyph}}</span>
-        {{/if}}
-        <span data-test-pretui-select-option>{{option.label}}</span>
-        {{#if option.meta}}
-          <span
-            class='pretui-select-meta'
-            data-test-pretui-select-option-meta
-          >{{option.meta}}</span>
-        {{/if}}
+        <span
+          class='pretui-select-row'
+          data-list-has-icons={{if this.hasIcons 'true'}}
+          data-test-pretui-select-row
+        >
+          {{#if option.icon}}
+            <option.icon
+              class='pretui-select-icon'
+              width='1rem'
+              height='1rem'
+              aria-hidden='true'
+              data-test-pretui-select-option-icon
+            />
+          {{/if}}
+          <span class='pretui-select-text'>
+            {{#if option.glyph}}
+              <span
+                class='pretui-select-glyph'
+                aria-hidden='true'
+                data-test-pretui-select-option-glyph
+              >{{option.glyph}}</span>
+            {{/if}}
+            <span data-test-pretui-select-option>{{option.label}}</span>
+            {{#if option.meta}}
+              <span
+                class='pretui-select-meta'
+                data-test-pretui-select-option-meta
+              >{{option.meta}}</span>
+            {{/if}}
+          </span>
+        </span>
       </PoweredSelect>
     </div>
     <style scoped>
@@ -592,6 +625,8 @@ export class Select extends Component<SelectSignature> {
         /* the icon and the caret, no wider */
         .pretui-selectwrap[data-display='icon'] {
           inline-size: max-content;
+          /* centers the icon, which in a block line sits on the baseline */
+          --boxel-select-trigger-content-display: flex;
         }
         .pretui-selectwrap {
           min-width: 0;
@@ -683,13 +718,13 @@ export class Select extends Component<SelectSignature> {
         .pretui-selectwrap :deep(.boxel-trigger-content) {
           min-width: 0;
           overflow: hidden;
-          text-overflow: ellipsis;
           white-space: nowrap;
         }
         .pretui-selectwrap :deep(.boxel-trigger-placeholder) {
           color: var(--muted-foreground);
         }
-        .pretui-selectwrap :deep(.pretui-selecttrigger svg) {
+        .pretui-selectwrap
+          :deep(.pretui-selecttrigger svg:not(.pretui-select-icon)) {
           --icon-color: var(--muted-foreground);
 
           flex: none;
@@ -705,6 +740,36 @@ export class Select extends Component<SelectSignature> {
               --boxel-form-control-line-height-sm
             );
           }
+        }
+        .pretui-select-row {
+          display: flex;
+          align-items: flex-start;
+          gap: var(--boxel-sp-2xs);
+        }
+        /* BoxelSelect aligns its rows left; in right-to-left text that would
+           pull a label away from its icon */
+        .pretui-select-text {
+          min-width: 0;
+          text-align: start;
+        }
+        /* on the trigger the text ends in an ellipsis; in the list it wraps,
+           and a clip there would cut its descenders on touch screens */
+        .boxel-trigger-content .pretui-select-text {
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        /* where some options have an icon, the others leave its room in the
+           list, so the labels line up */
+        .pretui-select-dropdown
+          .pretui-select-row[data-list-has-icons]:not(:has(.pretui-select-icon)) {
+          padding-inline-start: calc(1rem + var(--boxel-sp-2xs));
+        }
+        /* centered on the text's first line, in the row's color */
+        .pretui-select-icon {
+          --icon-color: currentColor;
+
+          flex: none;
+          margin-block: calc((1lh - 1rem) / 2);
         }
         /* an option's meta follows its label on the same line, a shade
            quieter; it takes the row's color, so it reads on a highlighted

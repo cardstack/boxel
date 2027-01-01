@@ -25,8 +25,8 @@ import type { FormFieldHandle, FormIssue, FormMode, FormSeverity } from '../inte
 //     it into the field element is what makes the SLDS component take
 //     twenty-six props.
 //   • `hasLeftIcon` / `hasRightIcon` / `hasRightIconGroup` — icon affordances
-//     inside the control belong to the control (Pretui's InputGroup already
-//     does this properly); a field should not be telling its slot where its
+//     inside the control belong to the control (Pretui's Input takes its
+//     own @prefix and @suffix); a field should not be telling its slot where its
 //     own icons go.
 //   • `slds-hint-parent` — a hover-reveal for the inline-edit pencil. Reveal
 //     -on-hover hides an affordance from touch and keyboard users; the
@@ -594,7 +594,7 @@ export class FormField
           --input: var(--destructive-ink);
         }
         .pretui-formfield[data-severity='warning'] {
-          --input: var(--warning, var(--boxel-warning));
+          --input: var(--warning-ink);
           --field: color-mix(in oklch, var(--warning, var(--boxel-warning)) 5%, var(--card));
         }
         /* SLDS `_readonly`: the chrome goes away, the value does not. Distinct

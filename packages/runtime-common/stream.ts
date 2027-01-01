@@ -157,6 +157,9 @@ export interface TextFileRef {
   // counted them. Decoding can change the length, so it isn't derivable from
   // `content`.
   size?: number;
+  // Those bytes, where the reader has them. Text can't stand in for the bytes
+  // of a file that isn't text.
+  bytes?: Uint8Array;
 }
 
 export async function readFileAsText(

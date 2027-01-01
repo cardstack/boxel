@@ -12,6 +12,7 @@
 
 import * as Sentry from '@sentry/node';
 import {
+  fetchEffectivePermissionsByRealm,
   fetchSessionRoom,
   fetchUserPermissions,
   param,
@@ -139,26 +140,10 @@ async function mintRealmSessionsRun(
     }
   }
 
-  // The session room is keyed by the user, not by realm, so it is resolved
-  // once per call. A missing one is made with the realm server's Matrix
-  // client, as `_server-session` makes one; `login()` is idempotent.
-  let sessionRoom: string | null = await fetchSessionRoom(
+  let sessionRoom = await ensureSessionRoom(matrixUserId, {
     dbAdapter,
-    matrixUserId,
-  );
-  if (!sessionRoom) {
-    try {
-      await matrixClient.login();
-      sessionRoom = await matrixClient.createDM(matrixUserId);
-      await upsertSessionRoom(dbAdapter, matrixUserId, sessionRoom);
-    } catch (error) {
-      Sentry.withScope((scope) => {
-        scope.setExtra('matrixUserId', matrixUserId);
-        Sentry.captureException(error);
-      });
-      throw new ProcedureFailure(500, 'Failed to ensure session room');
-    }
-  }
+    matrixClient,
+  });
 
   for (let realmUrl of accessibleRealmUrls) {
     if (!registeredUrls.has(realmUrl)) {
@@ -187,9 +172,18 @@ async function mintRealmSessionsRun(
     }
   }
 
+  // Each session claims what its realm enforces for the user, which a
+  // realm's `*` or `users` row can widen beyond the user's own row; the
+  // realm refuses a session whose claim differs.
+  let effectivePermissions = await fetchEffectivePermissionsByRealm(dbAdapter, {
+    userId: matrixUserId,
+    realmURLs: orderedRealmUrls,
+    matrixServerName: matrixClient.serverName,
+  });
+
   let sessions: RealmSessions = {};
   for (let realmUrl of orderedRealmUrls) {
-    let permissions = permissionsForAllRealms[realmUrl];
+    let permissions = effectivePermissions[realmUrl];
     // A session that gives neither read nor write says whether the realm
     // names a policy, as the realm's own sign-in does, since the realm
     // refuses such a session whose claim is out of date. Read without
@@ -222,11 +216,37 @@ async function mintRealmSessionsRun(
       Sentry.withScope((scope) => {
         scope.setExtra('realmUrl', realmUrl);
         scope.setExtra('matrixUserId', matrixUserId);
-        scope.setExtra('permissionsForAllRealms', permissionsForAllRealms);
+        scope.setExtra('permissions', permissions);
         Sentry.captureException(error);
       });
       continue;
     }
   }
   return sessions;
+}
+
+// The room the user's sessions name. It is keyed by the user, not by realm,
+// so a call that mints several sessions resolves it once. A missing one is
+// made with the realm server's Matrix client, as `_server-session` makes one;
+// `login()` is idempotent.
+export async function ensureSessionRoom(
+  matrixUserId: string,
+  { dbAdapter, matrixClient }: Pick<Reads, 'dbAdapter' | 'matrixClient'>,
+): Promise<string> {
+  let sessionRoom = await fetchSessionRoom(dbAdapter, matrixUserId);
+  if (sessionRoom) {
+    return sessionRoom;
+  }
+  try {
+    await matrixClient.login();
+    sessionRoom = await matrixClient.createDM(matrixUserId);
+    await upsertSessionRoom(dbAdapter, matrixUserId, sessionRoom);
+    return sessionRoom;
+  } catch (error) {
+    Sentry.withScope((scope) => {
+      scope.setExtra('matrixUserId', matrixUserId);
+      Sentry.captureException(error);
+    });
+    throw new ProcedureFailure(500, 'Failed to ensure session room');
+  }
 }

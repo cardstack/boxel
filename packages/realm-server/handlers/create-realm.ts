@@ -1,4 +1,4 @@
-import { resolve, join } from 'path';
+import { dirname, resolve, join } from 'path';
 import fsExtra from 'fs-extra';
 const { ensureDirSync, writeFileSync, writeJSONSync } = fsExtra;
 import * as Sentry from '@sentry/node';
@@ -22,6 +22,7 @@ import {
   withChangeEvent,
 } from '@cardstack/runtime-common';
 import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
+import { mkdir, readFile, rename } from '../lib/limited-fs.ts';
 import { insertSourceRealmInRegistry } from '../lib/realm-registry-writes.ts';
 import {
   REALM_README_FILENAME,
@@ -51,6 +52,10 @@ export type CreateRealmInput = {
   name: string;
   backgroundURL?: string;
   iconURL?: string;
+  // A directory of realm files the realm starts with, instead of the seed
+  // files. It is moved into place, so it must be on the filesystem that holds
+  // the realms.
+  filesFrom?: string;
 };
 
 export type CreateRealmResult = {
@@ -75,15 +80,33 @@ export { realmURLFor };
 
 export async function createRealm(
   deps: CreateRealmDeps,
-  { ownerUserId, endpoint, name, backgroundURL, iconURL }: CreateRealmInput,
+  input: CreateRealmInput,
 ): Promise<CreateRealmResult> {
+  let { url, info } = await registerRealm(deps, input);
+  let realm = await mountCreatedRealm(deps, url);
+  return { url, realm, info };
+}
+
+// The part of `createRealm` that makes the realm: its files, permissions,
+// metadata and registry row. The realm is not mounted or indexed yet, which
+// `mountCreatedRealm` does.
+export async function registerRealm(
+  deps: CreateRealmDeps,
+  {
+    ownerUserId,
+    endpoint,
+    name,
+    backgroundURL,
+    iconURL,
+    filesFrom,
+  }: CreateRealmInput,
+): Promise<Omit<CreateRealmResult, 'realm'>> {
   let {
     serverURL,
     realms,
     dbAdapter,
     virtualNetwork,
     realmsRootPath,
-    reconciler,
     changeJournal,
   } = deps;
 
@@ -140,7 +163,13 @@ export async function createRealm(
   }
 
   let realmPath = resolve(join(realmsRootPath, ownerUsername, endpoint));
-  ensureDirSync(realmPath);
+  if (filesFrom) {
+    await prepareRealmConfig(filesFrom, name);
+    await mkdir(dirname(realmPath), { recursive: true });
+    await rename(filesFrom, realmPath);
+  } else {
+    ensureDirSync(realmPath);
+  }
 
   let info: Partial<RealmInfo> = {
     name,
@@ -154,10 +183,10 @@ export async function createRealm(
   //
   // The journal writes the event only for a realm whose `realm_history_state`
   // row is already enabled. The realm's registry row is inserted on this same
-  // transaction, so recording for a new realm has to be turned on there too,
-  // before the append. A realm whose recording is turned on any later, such
-  // as from the registry's NOTIFY, gets no scan, and its first revision isn't
-  // its creator's.
+  // transaction, so the journal turns recording on for it there too, before
+  // the append, when it records new realms. A realm whose recording is turned
+  // on any later, such as from the registry's NOTIFY, gets no scan, and its
+  // first revision isn't its creator's.
   let seedScan: ChangeEventInput = {
     realmURL: url,
     author: ownerUserId,
@@ -200,59 +229,46 @@ export async function createRealm(
         param(null),
         `) ON CONFLICT (url) DO UPDATE SET publishable = true, show_as_catalog = NULL, updated_at = now()`,
       ]);
-      writeJSONSync(
-        join(realmPath, 'realm.json'),
-        {
+      if (!filesFrom) {
+        writeJSONSync(
+          join(realmPath, 'realm.json'),
+          realmConfigDocument({ name, iconURL, backgroundURL }),
+          { spaces: 2 },
+        );
+        let indexCard: Record<string, any> = {
           data: {
             type: 'card',
-            attributes: {
-              cardInfo: { name },
-              ...(iconURL ? { iconURL } : {}),
-              ...(backgroundURL ? { backgroundURL } : {}),
-            },
             meta: {
               adoptsFrom: {
-                module: '@cardstack/base/realm-config',
-                name: 'RealmConfig',
+                module: '@cardstack/base/workspace',
+                name: 'Workspace',
               },
             },
           },
-        },
-        { spaces: 2 },
-      );
-      let indexCard: Record<string, any> = {
-        data: {
-          type: 'card',
-          meta: {
-            adoptsFrom: {
-              module: '@cardstack/base/workspace',
-              name: 'Workspace',
-            },
-          },
-        },
-      };
-      // Seed a Home README into the user's personal (first) realm. Best-effort:
-      // a template read/write hiccup must not fail realm creation, so on error we
-      // fall back to a README-less index card. When it succeeds, link the file via
-      // the Workspace card's `readme` field so it renders on Home.
-      if (shouldSeedRealmReadme(endpoint)) {
-        try {
-          writeFileSync(
-            join(realmPath, REALM_README_FILENAME),
-            realmReadmeTemplate(),
-          );
-          indexCard.data.relationships = {
-            readme: {
-              links: { self: `./${REALM_README_FILENAME}` },
-              data: { type: 'file-meta', id: `./${REALM_README_FILENAME}` },
-            },
-          };
-        } catch (err) {
-          log.error(`failed to seed README for realm ${url}: ${err}`);
-          Sentry.captureException(err);
+        };
+        // Seed a Home README into the user's personal (first) realm. Best-effort:
+        // a template read/write hiccup must not fail realm creation, so on error we
+        // fall back to a README-less index card. When it succeeds, link the file via
+        // the Workspace card's `readme` field so it renders on Home.
+        if (shouldSeedRealmReadme(endpoint)) {
+          try {
+            writeFileSync(
+              join(realmPath, REALM_README_FILENAME),
+              realmReadmeTemplate(),
+            );
+            indexCard.data.relationships = {
+              readme: {
+                links: { self: `./${REALM_README_FILENAME}` },
+                data: { type: 'file-meta', id: `./${REALM_README_FILENAME}` },
+              },
+            };
+          } catch (err) {
+            log.error(`failed to seed README for realm ${url}: ${err}`);
+            Sentry.captureException(err);
+          }
         }
+        writeJSONSync(join(realmPath, 'index.json'), indexCard, { spaces: 2 });
       }
-      writeJSONSync(join(realmPath, 'index.json'), indexCard, { spaces: 2 });
 
       // Register the source realm in realm_registry. The INSERT emits
       // NOTIFY realm_registry; the reconciler on every instance picks
@@ -274,6 +290,23 @@ export async function createRealm(
         },
         txQuerier,
       );
+      // Like the append, turning recording on runs under a savepoint, so a
+      // journal failure costs the realm only its history, never its creation.
+      // It has a savepoint of its own: a failed append must not undo it, or
+      // the realm would never be backfilled either.
+      if (changeJournal) {
+        await txQuerier(['SAVEPOINT record_new_realm']);
+        try {
+          await changeJournal.recordNewRealm(txQuerier, url);
+          await txQuerier(['RELEASE SAVEPOINT record_new_realm']);
+        } catch (err) {
+          await txQuerier(['ROLLBACK TO SAVEPOINT record_new_realm']);
+          log.error(
+            `could not turn realm-history recording on for the new realm ${url}, so it records nothing until it is turned on with realm-historian's scripts/enable.ts: ${err}`,
+          );
+          Sentry.captureException(err);
+        }
+      }
       await appendChangeEvent(txQuerier);
     }),
   );
@@ -289,6 +322,16 @@ export async function createRealm(
     virtualNetwork.addURLMapping(new URL(url), actualRealmURL);
   }
 
+  return { url, info };
+}
+
+// Mounts a realm `registerRealm` made, and indexes it. Resolves once its
+// first index is done, which for a realm that started with many files can take
+// minutes.
+export async function mountCreatedRealm(
+  { reconciler }: Pick<CreateRealmDeps, 'reconciler'>,
+  url: string,
+): Promise<Realm> {
   // Mount the realm on the *handling* instance and let the mount
   // pipeline itself drive the one-and-only from-scratch-index, at
   // userInitiatedPriority so a backed-up queue of system-priority
@@ -314,7 +357,56 @@ export async function createRealm(
     );
   }
 
-  return { url, realm, info };
+  return realm;
+}
+
+function realmConfigDocument({
+  name,
+  iconURL,
+  backgroundURL,
+}: Pick<CreateRealmInput, 'name' | 'iconURL' | 'backgroundURL'>) {
+  return {
+    data: {
+      type: 'card',
+      attributes: {
+        cardInfo: { name },
+        ...(iconURL ? { iconURL } : {}),
+        ...(backgroundURL ? { backgroundURL } : {}),
+      },
+      meta: {
+        adoptsFrom: {
+          module: '@cardstack/base/realm-config',
+          name: 'RealmConfig',
+        },
+      },
+    },
+  };
+}
+
+// Names the realm whose files are in `path`, and takes the policy pointer out
+// of its `realm.json`. A new realm is its owner's alone, and a policy could
+// admit others. A `realm.json` that is missing or doesn't parse, which a realm
+// reads no settings from, is written anew.
+async function prepareRealmConfig(path: string, name: string): Promise<void> {
+  let realmJsonPath = join(path, 'realm.json');
+  let document: any;
+  try {
+    document = JSON.parse(await readFile(realmJsonPath));
+  } catch (error: any) {
+    if (error?.code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+      throw error;
+    }
+  }
+  if (document?.data?.attributes) {
+    let { policy: _policy, ...attributes } = document.data.attributes;
+    document.data.attributes = {
+      ...attributes,
+      cardInfo: { ...attributes.cardInfo, name },
+    };
+  } else {
+    document = realmConfigDocument({ name });
+  }
+  writeJSONSync(realmJsonPath, document, { spaces: 2 });
 }
 
 // Asserts a `/_create-realm` body is a realm's JSON:API document, naming

@@ -1,10 +1,10 @@
 // Pretui — Alert: an inline message with a tone, a title and an optional action.
 import Component from '@glimmer/component';
-import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CheckIcon from '@cardstack/boxel-icons/check';
 import InfoIcon from '@cardstack/boxel-icons/info-circle';
 import XIcon from '@cardstack/boxel-icons/x';
 import { keepStyle, type KeptProperty } from '../internal/keep-style';
+import { WarningTriangle } from '../internal/warning-triangle';
 import { resolveTone } from '../pretui-primitives';
 import type { PretuiToneArg } from '../pretui-primitives';
 import { VisuallyHidden } from './visually-hidden';
@@ -48,7 +48,7 @@ const ALERT_COLORS: Record<AlertTone, { hue: string; onHue: string }> = {
 const ALERT_ICONS = {
   info: InfoIcon,
   success: CheckIcon,
-  warning: AlertTriangleIcon,
+  warning: WarningTriangle,
   danger: XIcon,
 };
 // The glyph is hidden from assistive technology, so the tone is spoken as a
@@ -108,28 +108,42 @@ export class Alert extends Component<AlertSignature> {
   }
   <template>
     <div class='pretui-alert' role={{this.role}} {{keepStyle this.keptStyle}} data-test-pretui-alert ...attributes>
-      <span class='pretui-alert-glyph' aria-hidden='true'>
-        <this.Glyph width='12' height='12' />
+      <span class='pretui-alert-mark'>
+        <span class='pretui-alert-glyph' data-tone={{this.tone}} aria-hidden='true'>
+          <this.Glyph class='pretui-alert-icon' width='12' height='12' />
+        </span>
       </span>
       <VisuallyHidden>{{this.spokenTone}}</VisuallyHidden>
-      <div class='pretui-alert-body'>
-        {{#if @title}}<p class='pretui-alert-title'>{{@title}}</p>{{/if}}
-        {{#if (has-block)}}<div>{{yield}}</div>{{/if}}
-        {{#if (has-block 'action')}}<div class='pretui-alert-action'>{{yield to='action'}}</div>{{/if}}
-      </div>
+      {{#if @title}}<p class='pretui-alert-title'>{{@title}}</p>{{/if}}
+      {{#if (has-block)}}<div class='pretui-alert-body'>{{yield}}</div>{{/if}}
+      {{#if (has-block 'action')}}<div class='pretui-alert-action'>{{yield to='action'}}</div>{{/if}}
     </div>
     <style scoped>
       @layer PretComponent {
         .pretui-alert {
           --pretui-alert-mix: 20%;
-          display: flex;
-          gap: var(--boxel-sp-xs);
+          /* tells controls inside that they sit on a tint; see RadioGroup */
+          --pretui-surface: tinted;
+          /* the glyph sits in line with the title, and the message and action
+             go under both; with no title the message takes its place */
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          align-items: start;
+          gap: var(--boxel-sp-6xs) var(--boxel-sp-3xs);
           padding: var(--boxel-sp-2xs) var(--boxel-sp-xs);
           border-radius: var(--boxel-border-radius);
           background-color: color-mix(in oklch, var(--pretui-alert-hue) var(--pretui-alert-mix), var(--card));
           color: var(--foreground);
           box-shadow: 0 0 0 1px color-mix(in oklch, var(--pretui-alert-hue) 25%, var(--border));
           font-size: var(--boxel-font-size-xs);
+          overflow-wrap: break-word;
+        }
+        /* one line tall, so the glyph centers on the first line of a wrapped
+           title */
+        .pretui-alert-mark {
+          display: flex;
+          align-items: center;
+          block-size: 1lh;
         }
         .pretui-alert-glyph {
           width: 1rem;
@@ -140,16 +154,27 @@ export class Alert extends Component<AlertSignature> {
           place-items: center;
           background-color: var(--pretui-alert-hue);
           color: var(--pretui-alert-on-hue);
-          margin-top: 1px;
         }
-        .pretui-alert-body {
-          display: grid;
-          gap: var(--boxel-sp-6xs);
-          min-width: 0;
+        /* the triangle is its own shape, so no disc behind it */
+        .pretui-alert-glyph[data-tone='warning'] {
+          background-color: transparent;
+          color: var(--pretui-alert-hue);
+        }
+        .pretui-alert-glyph[data-tone='warning'] .pretui-alert-icon {
+          inline-size: 100%;
+          block-size: 100%;
         }
         .pretui-alert-title {
           margin: 0;
           font-weight: 600;
+        }
+        .pretui-alert-body,
+        .pretui-alert-action {
+          grid-column: 2;
+          min-width: 0;
+        }
+        .pretui-alert-title ~ :is(.pretui-alert-body, .pretui-alert-action) {
+          grid-column: 1 / -1;
         }
         .pretui-alert-action {
           margin-top: var(--boxel-sp-3xs);

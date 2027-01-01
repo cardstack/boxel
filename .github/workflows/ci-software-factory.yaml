@@ -14,6 +14,8 @@ on:
       - "packages/runtime-common/**"
       - "packages/base/**"
       - "packages/boxel-icons/**"
+      # The realm's computed fields are BXL formulas.
+      - "packages/bxl/**"
       - "packages/host/**"
       - "packages/matrix/support/**"
       - "packages/postgres/**"

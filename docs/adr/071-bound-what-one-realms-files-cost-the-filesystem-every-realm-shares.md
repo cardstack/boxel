@@ -3,10 +3,13 @@ status: proposed
 date: 2026-12-22
 scope:
   - packages/realm-server/lib/limited-fs.ts
+  - packages/realm-server/lib/disk-reader.ts
   - packages/realm-server/node-realm.ts
   - packages/realm-server/lib/upload-staging.ts
   - packages/realm-server/lib/realm-policy-pointer.ts
   - packages/realm-server/lib/realm-registry-backfill.ts
+  - packages/realm-server/lib/keep-published-copy.ts
+  - packages/realm-server/handlers/create-realm.ts
   - packages/realm-server/handlers/handle-publish-realm.ts
   - packages/realm-server/realm-procedures/procedures/publish-realm.ts
   - packages/realm-server/handlers/handle-download-realm.ts

@@ -2,7 +2,6 @@ import {
   type AffinityArgs,
   type AffinityType,
   type RenderRouteOptions,
-  type ModuleRenderResponse,
   type PrerenderVisitArgs,
   type ReleaseBatchArgs,
   type RenderVisitResponse,
@@ -19,7 +18,12 @@ import {
   StandbyTargetNotReadyError,
   type ConsoleErrorEntry,
 } from './page-pool.ts';
-import { RenderRunner, type Timings } from './render-runner.ts';
+import {
+  RenderRunner,
+  type ModuleAttemptArgs,
+  type ModuleRouteResponse,
+  type Timings,
+} from './render-runner.ts';
 import { isEnvironmentMode, serviceURL } from '../lib/dev-service-registry.ts';
 import {
   isAffinityOfRealm,
@@ -82,6 +86,9 @@ type PoolMeta = {
   evicted: boolean;
   timedOut: boolean;
 };
+
+// The attempt's arguments, less what the Prerenderer supplies itself.
+type ModuleCallArgs = Omit<ModuleAttemptArgs, 'onTabAcquired'>;
 
 export class Prerenderer {
   #stopped = false;
@@ -529,34 +536,50 @@ export class Prerenderer {
     return decision.gatedArgs as T;
   }
 
-  async prerenderModule({
-    affinityType,
-    affinityValue,
-    realm,
-    url,
-    auth,
-    opts,
-    renderOptions,
-    separateTab,
-    priority,
-    signal,
-  }: {
-    affinityType: AffinityType;
-    affinityValue: string;
-    realm: string;
-    url: string;
-    auth: string;
-    opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
-    renderOptions?: RenderRouteOptions;
-    separateTab?: boolean;
-    // Priority threaded from the producer side. Stamped into
-    // `response.meta.diagnostics.priority` for telemetry, and honored
-    // by PagePool's tab queue / per-affinity admission semaphore /
-    // global render semaphore for priority-aware dequeue.
-    priority?: number;
-    signal?: AbortSignal;
-  }): Promise<{
-    response: ModuleRenderResponse;
+  async prerenderModule(args: ModuleCallArgs) {
+    return await this.#renderFromModule(args, 'module', args.url, (attempt) =>
+      this.#renderRunner.prerenderModuleAttempt(attempt),
+    );
+  }
+
+  // The icon that the definition `name`, exported by the module `url`,
+  // declares. It takes a module render's queue, retries and time limit.
+  async prerenderDefinitionIcon({
+    name,
+    ...args
+  }: ModuleCallArgs & { name: string }) {
+    return await this.#renderFromModule(
+      args,
+      'definition icon',
+      `${args.url}/${name}`,
+      (attempt) =>
+        this.#renderRunner.prerenderDefinitionIconAttempt({ ...attempt, name }),
+    );
+  }
+
+  async #renderFromModule<R extends ModuleRouteResponse>(
+    {
+      affinityType,
+      affinityValue,
+      realm,
+      url,
+      auth,
+      opts,
+      renderOptions,
+      separateTab,
+      priority,
+      signal,
+    }: ModuleCallArgs,
+    label: string,
+    // What is rendered, for logs.
+    target: string,
+    runAttempt: (args: ModuleAttemptArgs) => Promise<{
+      response: R;
+      timings: Timings;
+      pool: PoolMeta;
+    }>,
+  ): Promise<{
+    response: R;
     timings: Timings;
     pool: PoolMeta;
   }> {
@@ -589,7 +612,7 @@ export class Prerenderer {
       let attemptOptions = renderOptions;
       let lastResult:
         | {
-            response: ModuleRenderResponse;
+            response: R;
             timings: Timings;
             pool: PoolMeta;
           }
@@ -610,12 +633,12 @@ export class Prerenderer {
         throwIfAborted(signal);
         attemptStart = Date.now();
         let result: {
-          response: ModuleRenderResponse;
+          response: R;
           timings: Timings;
           pool: PoolMeta;
         };
         try {
-          result = await this.#renderRunner.prerenderModuleAttempt({
+          result = await runAttempt({
             affinityType,
             affinityValue,
             realm,
@@ -644,17 +667,17 @@ export class Prerenderer {
           // a restart would only cost every other affinity its warm tabs.
           if (e instanceof RendererCrashedTabError) {
             log.warn(
-              `module prerender of ${url} (realm ${realm}): ${e.message}`,
+              `${label} prerender of ${target} (realm ${realm}): ${e.message}`,
             );
             throw e;
           }
           log.error(
-            `module prerender attempt for ${url} (realm ${realm}) failed with error, restarting browser`,
+            `${label} prerender attempt for ${target} (realm ${realm}) failed with error, restarting browser`,
             e,
           );
           await this.#restartBrowser();
           try {
-            result = await this.#renderRunner.prerenderModuleAttempt({
+            result = await runAttempt({
               affinityType,
               affinityValue,
               realm,
@@ -678,7 +701,7 @@ export class Prerenderer {
               throw e2;
             }
             log.error(
-              `module prerender attempt for ${url} (realm ${realm}) failed again after browser restart`,
+              `${label} prerender attempt for ${target} (realm ${realm}) failed again after browser restart`,
               e2,
             );
             throw e2;
@@ -703,7 +726,7 @@ export class Prerenderer {
 
         if (!isClearCacheAttempt && retrySignature) {
           log.warn(
-            `retrying module prerender for ${url} with clearCache due to error signature: ${retrySignature.join(
+            `retrying ${label} prerender for ${target} with clearCache due to error signature: ${retrySignature.join(
               ' | ',
             )}`,
           );
@@ -716,9 +739,9 @@ export class Prerenderer {
 
         if (isClearCacheAttempt && retrySignature && result.response.error) {
           log.warn(
-            `module prerender retry with clearCache did not resolve error signature ${retrySignature.join(
+            `${label} prerender retry with clearCache did not resolve error signature ${retrySignature.join(
               ' | ',
-            )} for ${url}`,
+            )} for ${target}`,
           );
         }
 
@@ -729,14 +752,14 @@ export class Prerenderer {
           // The evicted tab can never import that chunk again, but a fresh
           // tab fetches it anew, so the next attempt gets one.
           log.warn(
-            `retrying module prerender for ${url} on a fresh tab: the evicted tab failed to import host chunk ${failedChunk}`,
+            `retrying ${label} prerender for ${target} on a fresh tab: the evicted tab failed to import host chunk ${failedChunk}`,
           );
           freshTabRetried = true;
           continue;
         }
         if (failedChunk) {
           log.warn(
-            `module prerender for ${url} failed to import host chunk ${failedChunk} on a fresh tab too`,
+            `${label} prerender for ${target} failed to import host chunk ${failedChunk} on a fresh tab too`,
           );
         }
 
@@ -747,21 +770,21 @@ export class Prerenderer {
           // to finish, so the failed attempt's result stands.
           if (remainingMs >= attemptMs) {
             log.warn(
-              `retrying module prerender for ${url} with ${remainingMs}ms left: the attempt failed a fetch: ${fetchFailure}`,
+              `retrying ${label} prerender for ${target} with ${remainingMs}ms left: the attempt failed a fetch: ${fetchFailure}`,
             );
             fetchRetried = true;
             attemptOpts = { ...opts, timeoutMs: remainingMs };
             continue;
           }
           log.warn(
-            `not retrying module prerender for ${url}: the attempt failed a fetch after ${attemptMs}ms and ${Math.max(
+            `not retrying ${label} prerender for ${target}: the attempt failed a fetch after ${attemptMs}ms and ${Math.max(
               0,
               remainingMs,
             )}ms remain: ${fetchFailure}`,
           );
         } else if (fetchFailure && !failedChunk) {
           log.error(
-            `module prerender for ${url} failed a fetch on its retry too: ${fetchFailure}`,
+            `${label} prerender for ${target} failed a fetch on its retry too: ${fetchFailure}`,
           );
         }
 
@@ -780,7 +803,7 @@ export class Prerenderer {
       if (lastResult) {
         if (lastResult.response.error) {
           log.error(
-            `module prerender attempts exhausted for ${url} in realm ${realm}, returning last error response`,
+            `${label} prerender attempts exhausted for ${target} in realm ${realm}, returning last error response`,
           );
         }
         Prerenderer.decorateRenderErrorsWithTimings(
@@ -795,7 +818,7 @@ export class Prerenderer {
         );
         return lastResult;
       }
-      throw new Error(`module prerender attempts exhausted for ${url}`);
+      throw new Error(`${label} prerender attempts exhausted for ${target}`);
     } finally {
       poller?.stop();
       activity.release();

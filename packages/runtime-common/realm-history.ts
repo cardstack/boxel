@@ -343,8 +343,14 @@ export interface ChangeEvent extends ChangeEventInput {
 // or through `appendStandaloneChangeEvent` when it has no transaction of its
 // own. Those two own the savepoint, the rollback and the
 // `boxel:change-journal` record.
+//
+// `recordNewRealm` turns recording on for a realm that was just registered,
+// on the transaction that registered it, when the journal records new realms.
+// It runs before the realm's first append, so that append is written. It
+// never turns a published realm on, and says whether it turned the realm on.
 export interface ChangeJournal {
   append(querier: Querier, event: ChangeEventInput): Promise<boolean>;
+  recordNewRealm(querier: Querier, realmURL: string): Promise<boolean>;
 }
 
 // The savepoint a writer's change event is appended under.

@@ -9,6 +9,7 @@
 // throws whatever fails unworded; the adapter logs it and answers it.
 
 import {
+  dbAdapterQuerier,
   notifyAllFileChanges,
   param,
   PUBLISHED_DIRECTORY_NAME,
@@ -21,6 +22,7 @@ import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/cont
 import { join } from 'path';
 import {
   collectAllFilePaths,
+  deleteRowHistory,
   removeRealmFiles,
 } from '../../handlers/realm-destruction-utils.ts';
 import { deleteRegistryRowByUrl } from '../../lib/realm-registry-writes.ts';
@@ -118,82 +120,100 @@ export const unpublishRealm: ServerProcedure<
       );
     }
 
-    let publishedRealmPath = join(
+    let publishedRealm = await removePublishedRealm(published, {
+      dbAdapter,
       realmsRootPath,
-      PUBLISHED_DIRECTORY_NAME,
-      published.disk_id,
-    );
-
-    // Mount the published realm on this instance (no-op if already mounted)
-    // so there is a Realm instance to drive the tombstone path before files
-    // are deleted. Sibling instances see deleteRegistryRowByUrl's NOTIFY
-    // realm_registry and unmount through the reconciler.
-    let publishedRealm = await reconciler.lookupOrMount(publishedRealmURL);
-
-    // Tombstone before the lock: realm.deleteAll enqueues an indexer job whose
-    // execution runs on a worker connection of its own, so it is not
-    // transactional with the lock-holder's DB cleanup either way. Doing it
-    // before the transaction keeps the tombstones (which mark every
-    // boxel_index entry as deleted and bump generation) in place if the
-    // registry/permissions DELETEs fail, so a retry of the same unpublish
-    // succeeds without re-tombstoning the same content.
-    if (publishedRealm) {
-      let allFilePaths = collectAllFilePaths(publishedRealmPath);
-      if (allFilePaths.length > 0) {
-        await publishedRealm.deleteAll(allFilePaths);
-      }
-    }
-
-    // Concurrent writers for this realm URL are serialized by the per-URL
-    // advisory lock, and all DB cleanup is one transaction: the registry-row
-    // delete and the permissions delete go through the lock-holder's pinned
-    // querier, so a failure mid-cleanup rolls back both. realms[] and
-    // virtualNetwork stay in the reconciler's hands: it reacts to the
-    // registry DELETE and its NOTIFY.
-    await dbAdapter.withWriteLock(publishedRealmURL, async (txQuerier) => {
-      await deleteRegistryRowByUrl(dbAdapter, publishedRealmURL, txQuerier);
-      await removeRealmPermissions(
-        dbAdapter,
-        new URL(publishedRealmURL),
-        txQuerier,
-      );
+      reconciler,
     });
-
-    // Files are removed after the transaction commits. If the removal fails,
-    // the realm's row and permissions are already gone and the realm is
-    // unpublished; orphan files are recoverable by an out-of-band sweep.
-    // Removing them inside the transaction would risk the worse failure, files
-    // gone while the registry row stays.
-    removeRealmFiles(publishedRealmPath);
-
-    // A bulk cache invalidation for peer replicas, so any that still have the
-    // realm mounted drop their source and transpiled-module caches before the
-    // reconciler's unmount lands. The per-file deleteAll above already emitted
-    // per-path NOTIFYs for what was on disk; this closes the window between
-    // the registry-row delete's commit and the peers' reaction. Best-effort.
-    await notifyAllFileChanges(dbAdapter, publishedRealmURL);
-
-    // Removing this derivative changed the source realm's
-    // `RealmInfo.lastPublishedAt` map (rows where `source_url` is the source).
-    // Without invalidating the source's cached realm info, its card+json ETag
-    // (which folds in a hash of the realm info) would keep matching
-    // pre-unpublish If-None-Match headers and serve a 304 with stale
-    // `meta.realmInfo`.
-    let sourceRealmURL = published.source_url;
-    if (sourceRealmURL) {
-      try {
-        let sourceRealm = await reconciler.lookupOrMount(sourceRealmURL);
-        sourceRealm?.invalidateCachedRealmInfo();
-      } catch (err) {
-        log.warn(
-          `Could not invalidate source realm cached realm-info for ${sourceRealmURL} after unpublish: ${err}`,
-        );
-      }
-    }
 
     return {
       published,
-      realm: publishedRealm ?? { url: publishedRealmURL },
+      realm: publishedRealm,
     };
   },
 );
+
+// Deletes a published realm: its index entries, its registry row and
+// permissions, and then its files. Returns the realm the answer names,
+// mounted or not. Taking over a legacy address calls it too, once
+// every process serves the address from the host URL
+// (`procedures/host-urls.ts`).
+export async function removePublishedRealm(
+  published: PublishedRealmRow,
+  { dbAdapter, realmsRootPath, reconciler }: Reads,
+): Promise<Pick<Realm, 'url'>> {
+  let publishedRealmPath = join(
+    realmsRootPath,
+    PUBLISHED_DIRECTORY_NAME,
+    published.disk_id,
+  );
+
+  // Mount the published realm on this instance (no-op if already mounted)
+  // so there is a Realm instance to drive the tombstone path before files
+  // are deleted. Sibling instances see deleteRegistryRowByUrl's NOTIFY
+  // realm_registry and unmount through the reconciler.
+  let publishedRealm = await reconciler.lookupOrMount(published.url);
+
+  // Tombstone before the lock: realm.deleteAll enqueues an indexer job whose
+  // execution runs on a worker connection of its own, so it is not
+  // transactional with the lock-holder's DB cleanup either way. Doing it
+  // before the transaction keeps the tombstones (which mark every
+  // boxel_index entry as deleted and bump generation) in place if the
+  // registry/permissions DELETEs fail, so a retry of the same unpublish
+  // succeeds without re-tombstoning the same content.
+  if (publishedRealm) {
+    let allFilePaths = collectAllFilePaths(publishedRealmPath);
+    if (allFilePaths.length > 0) {
+      await publishedRealm.deleteAll(allFilePaths);
+    }
+  }
+
+  // Concurrent writers for this realm URL are serialized by the per-URL
+  // advisory lock, and all DB cleanup is one transaction: the registry-row,
+  // permissions and row-history deletes go through the lock-holder's pinned
+  // querier, so a failure mid-cleanup rolls back all three. realms[] and
+  // virtualNetwork stay in the reconciler's hands: it reacts to the
+  // registry DELETE and its NOTIFY.
+  await dbAdapter.withWriteLock(published.url, async (txQuerier) => {
+    await deleteRegistryRowByUrl(dbAdapter, published.url, txQuerier);
+    await removeRealmPermissions(dbAdapter, new URL(published.url), txQuerier);
+    await deleteRowHistory(
+      txQuerier ?? dbAdapterQuerier(dbAdapter),
+      published.url,
+    );
+  });
+
+  // Files are removed after the transaction commits. If the removal fails,
+  // the realm's row and permissions are already gone and the realm is
+  // unpublished; orphan files are recoverable by an out-of-band sweep.
+  // Removing them inside the transaction would risk the worse failure, files
+  // gone while the registry row stays.
+  removeRealmFiles(publishedRealmPath);
+
+  // A bulk cache invalidation for peer replicas, so any that still have the
+  // realm mounted drop their source and transpiled-module caches before the
+  // reconciler's unmount lands. The per-file deleteAll above already emitted
+  // per-path NOTIFYs for what was on disk; this closes the window between
+  // the registry-row delete's commit and the peers' reaction. Best-effort.
+  await notifyAllFileChanges(dbAdapter, published.url);
+
+  // Removing this derivative changed the source realm's
+  // `RealmInfo.lastPublishedAt` map (rows where `source_url` is the source).
+  // Without invalidating the source's cached realm info, its card+json ETag
+  // (which folds in a hash of the realm info) would keep matching
+  // pre-unpublish If-None-Match headers and serve a 304 with stale
+  // `meta.realmInfo`.
+  let sourceRealmURL = published.source_url;
+  if (sourceRealmURL) {
+    try {
+      let sourceRealm = await reconciler.lookupOrMount(sourceRealmURL);
+      sourceRealm?.invalidateCachedRealmInfo();
+    } catch (err) {
+      log.warn(
+        `Could not invalidate source realm cached realm-info for ${sourceRealmURL} after unpublish: ${err}`,
+      );
+    }
+  }
+
+  return publishedRealm ?? { url: published.url };
+}

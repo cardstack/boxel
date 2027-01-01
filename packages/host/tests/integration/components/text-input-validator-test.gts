@@ -306,7 +306,7 @@ module('Integration | text-input-validator', function (hooks) {
     assert.dom(input).hasAttribute('aria-invalid', 'true');
     assert
       .dom(
-        '[data-test-field="baseNumber"] [data-test-pretui-text-control-invalid]',
+        '[data-test-field="baseNumber"] [data-test-pretui-text-control-icon]',
       )
       .doesNotExist('the message stands without an error icon');
     assert

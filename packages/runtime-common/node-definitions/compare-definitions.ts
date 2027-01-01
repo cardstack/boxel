@@ -8,6 +8,7 @@ import type { Definition, FieldDefinition } from '../definitions.ts';
 import type { ModuleDefinitionResult } from '../index.ts';
 import { joinKey } from '../index-runner/compare-index-results.ts';
 import { isPlainObject } from '../is-plain-object.ts';
+import { PAST_LIMIT_STATUS } from './build-entry.ts';
 import {
   DEFINITION_CODES,
   FIELD_CODES,
@@ -41,7 +42,9 @@ export type DefinitionDifferenceCode =
   // The module has the definition on one side only.
   | 'missing-in-node'
   | 'missing-in-browser'
-  // One side answered with an error where the other built the definition.
+  // One side answered with an error where the other built the definition. When
+  // Node's is that the module is past a limit of the parser's, the definition is
+  // rejected as `module-past-limit`.
   | 'node-error'
   | 'browser-error';
 
@@ -61,7 +64,7 @@ export interface DefinitionCheck {
   verdict: DefinitionVerdict;
   // Each code among the differences, or for a rejected definition among the
   // reasons it is rejected, once.
-  reasons: (DefinitionDifferenceCode | RejectCode)[];
+  reasons: (DefinitionDifferenceCode | RejectCode | 'module-past-limit')[];
   // A rejected definition's too, which is compared as far as it goes.
   differences: DefinitionDifference[];
   // Null when the Node builder has no such definition.
@@ -118,19 +121,23 @@ export function compareDefinitions(
       (ofNode?.definition as ResolvedDefinition | undefined)?.translation ??
       null;
     let rejected = translation?.status === 'rejected' ? translation : undefined;
+    let isPastLimit = !ofNode && node.error?.error.status === PAST_LIMIT_STATUS;
     return [
       {
         name,
-        verdict: rejected
-          ? 'rejected'
-          : differences.length > 0
-            ? 'mismatch'
-            : 'match',
-        reasons: [
-          ...new Set(
-            (rejected?.reasons ?? differences).map(({ code }) => code),
-          ),
-        ],
+        verdict:
+          rejected || isPastLimit
+            ? 'rejected'
+            : differences.length > 0
+              ? 'mismatch'
+              : 'match',
+        reasons: isPastLimit
+          ? ['module-past-limit']
+          : [
+              ...new Set(
+                (rejected?.reasons ?? differences).map(({ code }) => code),
+              ),
+            ],
         differences,
         translation,
       },

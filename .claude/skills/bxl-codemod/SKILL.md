@@ -45,7 +45,8 @@ BOXEL_PROFILE=<id> boxel realm list            # realms a local stack serves
 ```
 
 - **Leave `packages/base` as it is.** It is platform code, not a realm to convert.
-- **Leave a card that exists to show or test a JavaScript `computeVia`.** The task has no option to skip a file, so restore it after writing, and say so in the pull request.
+- **Leave a card that exists to show or test a JavaScript `computeVia`.** The task has no option to skip a file, so restore it after writing, mark the field with a [`@js-compute-fixture` comment](#8-cards-declared-in-test-files), and say so in the pull request. A second run still reports such a file, and that is the only change it should.
+- **A fixture directory with no `realm.json`** gets its root from whoever serves it, as `packages/ai-assistant-evals/eval-realm` does. Add one that holds `{}` for the run, and remove it afterwards.
 - **The task reads realm files, not cards declared in a test file.** For those, see [Cards declared in test files](#8-cards-declared-in-test-files).
 - **boxel-catalog is its own repo.** Convert a checkout of it in a pull request there, after loading `catalog-pairing`. `packages/catalog/contents` is a clone that boxel's git ignores.
 
@@ -160,7 +161,12 @@ mise run codemod:bxl -- packages/experiments-realm --write
 
 A synced workspace often has no commit to go back to. Copy the directory before you write. Outside a git checkout nothing is checked, and in a directory a checkout ignores you need `--allow-dirty`.
 
-The codemod doesn't format what it writes. Run Prettier on the changed files, and then the codemod again: it should say "Nothing to change".
+The codemod doesn't format what it writes. Run Prettier on the changed files, and then the codemod again: it should say "Nothing to change". Leave out a file that wasn't formatted before the conversion, or the whole file is reformatted: `prettier --list-different` finds those when you run it before `--write`.
+
+The codemod leaves two things in the module for you:
+
+- **A constant that only a converted field read.** The formula holds its value, so delete the constant, and move a comment that explains it to the field.
+- **A number elsewhere that describes the file,** such as an evaluation's criterion that counts a module's lines.
 
 ### Writing to a realm by its URL
 
@@ -183,9 +189,15 @@ Each comment names its reason codes and what to change. [`translator-reasons.md`
 Choose the first of these that fits:
 
 1. **Reword the JavaScript so it translates,** when the fix is small: a `??` fallback, `===` in place of `==`, a function moved to the top level of a module. Run the codemod again and it converts the field.
-2. **Write the formula by hand,** when BXL has a function for what the JavaScript did.
+2. **Write the formula by hand,** when BXL has a function for what the JavaScript did. For the name of the card's realm, or another setting in its `realm.json`, add a link to the realm's config, `@field realmConfig = linksTo(() => RealmConfig, { ownRealm: true })`, and read `.realmConfig.cardInfo.name`. The codemod doesn't convert `this[realmInfo]`, since the card needs that field. The rest of the realm's info, such as its visibility, isn't in `realm.json`, and a formula can't read it.
 3. **Move the value to a getter or the template,** when it is only shown. This is the only fix for `reads-clock`. Check first that no query, `searchable` route or other computed field reads it, since the field leaves the index.
 4. **Leave the field and its comment,** when none of these is small. List it in the pull request.
+
+Some fields need a particular rewrite:
+
+- **`reads-getter`:** the code reads a getter, a method or a plain property. A formula sees only fields, so it would get `null`. Make the getter a computed field, or write what it gives into the field. When each subclass overrides the getter with its own name, read `this.constructor.displayName`, which a formula can read.
+- **`Number.isNaN(value)` after a null check:** a formula has no `NaN`. Write `!Number.isFinite(value)`, which gives the same answer for every number JSON can hold.
+- **A query kept in a constant, or built by a call:** write it out in the field's options. `on` can go when it names the field's own type.
 
 Don't delete a comment by hand. Every run removes them all and writes back the ones still needed, so run the codemod with `--write` after your edits.
 
@@ -265,7 +277,7 @@ Read each test before you convert it, because the codemod doesn't warn about the
 Mark each one with a comment on the line above its `computeVia` that says what the test checks, such as `// @js-compute-fixture: checks that a computeVia that throws makes an error row`. Stage 3 finds them all by it:
 
 ```sh
-grep -rn '@js-compute-fixture' packages/*/tests
+grep -rn '@js-compute-fixture' packages/*/tests packages/test-realm-cards
 ```
 
 Tests of the translator, the codemod, the module IR parser, the definition resolver, the Node indexer and lint keep their JavaScript without the comment. It is their input, whichever indexer runs the cards.

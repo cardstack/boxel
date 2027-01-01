@@ -78,7 +78,7 @@ export class SelectUsage extends Component {
         <Args.Object
           @name='options'
           @required={{true}}
-          @description='The options to list, as {value, label, meta?, glyph?} objects.'
+          @description='The options to list, as {value, label, meta?, glyph?, icon?} objects. icon is a component drawn before the label, on the trigger and in the list.'
           @value={{this.countryOptions}}
         />
         <Args.Action

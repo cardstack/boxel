@@ -187,6 +187,7 @@ class Point extends FieldDef {
 }
 const Level = enumField(StringField, { displayName: 'Level', options: ['low', 'high'] });
 export const Status = markDefinition(enumField(StringField, { options: ['open'] }));
+export const Priority = enumField(StringField, { options: ['low'] });
 
 export class Shape extends CardDef {
   static displayName = 'Shape';
@@ -195,6 +196,7 @@ export class Shape extends CardDef {
   @field corners = containsMany(Point);
   @field level = contains(Level);
   @field status = contains(Status);
+  @field priority = contains(Priority);
   @field tone = contains(enumField(StringField, { options: ['a'] }));
 }
 export class Square extends Shape {
@@ -1355,10 +1357,12 @@ export class SnapshotHolder extends FieldDef {
   @field inner = contains(Snapshot);
 }
 export class SubPolicy extends Policy {}
+export class Hiding extends FieldDef { @field amount = makeField(); }
 export class Card extends CardDef {
   @field title = contains(StringField);
   @field owner = linksTo(() => Person);
   @field broken = linksTo(() => Broken);
+  @field hiding = contains(Hiding);
   @field people = linksToMany(() => Person, { query: { filter: { eq: { name: 'x' } } } });
   @field policy = contains(Policy);
   @field policies = containsMany(Policy);
@@ -1383,8 +1387,10 @@ export class Card extends CardDef {
   @field byJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsCount\`) });
   @field byRejected = contains(StringField, { computeVia: bxl(jq\`.owner.clock\`) });
   @field byRejectedJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsClock\`) });
-  @field unknown = contains(StringField, { computeVia: bxl(jq\`.owner.nickname.first\`) });
+  @field hidden = contains(StringField, { computeVia: bxl(jq\`.hiding.amount\`) });
   @field missing = contains(StringField, { computeVia: bxl(jq\`.broken.gone.name\`) });
+  @field both = contains(StringField, { computeVia: bxl(jq\`(.people | length), .broken.gone.name\`) });
+  @field bothInside = contains(StringField, { computeVia: bxl(jq\`.owner.petCount, .owner.clock\`) });
 
   @field inside = contains(StringField, { computeVia: bxl(jq\`.policy.label\`) });
   @field policyCopy = contains(Policy, { computeVia: bxl(jq\`.policy\`) });
@@ -1394,6 +1400,9 @@ export class Card extends CardDef {
   @field baseComputed = contains(StringField, { computeVia: bxl(jq\`.owner.cardTitle\`) });
   @field asSlim = contains(Slim, { computeVia: bxl(jq\`{ who: .owner, label: "x" }\`, { as: Slim }) });
   @field policyAsSlim = contains(Slim, { computeVia: bxl(jq\`.policy\`, { as: Slim }) });
+  @field undeclared = contains(StringField, { computeVia: bxl(jq\`.cardInfo.title // .title\`) });
+  @field undeclaredOnLink = contains(StringField, { computeVia: bxl(jq\`.owner.nickname.first\`) });
+  @field byUndeclared = contains(StringField, { computeVia: bxl\`Undeclared\` });
   @field pastPrimitive = contains(StringField, { computeVia: bxl(jq\`.title.anything\`) });
   @field one = contains(StringField, { computeVia: bxl\`Two\` });
   @field two = contains(StringField, { computeVia: bxl\`One\` });
@@ -1418,8 +1427,10 @@ export class Card extends CardDef {
         ['byJavaScript', 'reads-query-field', 'owner.pets'],
         ['byRejected', 'unresolved-read', 'owner.clock'],
         ['byRejectedJavaScript', 'unresolved-read', 'owner.jsClock'],
-        ['unknown', 'unresolved-read', 'owner.nickname'],
+        ['hidden', 'unresolved-read', 'hiding.amount'],
         ['missing', 'unresolved-read', 'broken.gone'],
+        ['both', 'unresolved-read', 'broken.gone'],
+        ['bothInside', 'unresolved-read', 'owner.clock'],
       ]) {
         assert.deepEqual(
           computedOf(card, name)!.tainted as any,
@@ -1442,11 +1453,227 @@ export class Card extends CardDef {
         'baseComputed',
         'asSlim',
         'policyAsSlim',
+        'undeclared',
+        'undeclaredOnLink',
+        'byUndeclared',
         'pastPrimitive',
         'one',
       ]) {
         assert.strictEqual(computedOf(card, name)!.tainted, undefined, name);
       }
+    });
+
+    test('rejects a definition whose JavaScript reads a getter, a method or a plain property, or converts an undeclared name', async function (assert) {
+      let files = {
+        'result.gts': `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+import { Deep } from './deep';
+export class Window extends FieldDef {
+  @field days = contains(StringField);
+  get met() { return true; }
+}
+export class Result extends CardDef {
+  static kinds = ['a'];
+  @field name = contains(StringField);
+  @field window = contains(Window);
+  @field other = linksTo(() => Result);
+  @field deep = linksTo(() => Deep);
+  color = 'red';
+  set tint(value) {}
+  get label() { return 'Result'; }
+  shout() { return 'RESULT'; }
+}
+export class Own extends Result {
+  @field cardTitle = contains(StringField, { computeVia: function () { return this.label; } });
+}
+export class Overrides extends Own {
+  get label() { return 'Override'; }
+}
+export class Declares extends Own {
+  @field label = contains(StringField);
+}
+export class Hides extends Result {
+  get name() { return 'hidden'; }
+  @field shown = contains(StringField, { computeVia: function () { return this.name; } });
+}
+export class Property extends Result {
+  @field x = contains(StringField, { computeVia: function () { return this.color; } });
+}
+export class Contained extends Result {
+  @field x = contains(StringField, { computeVia: function () { return this.window?.met; } });
+}
+export class Linked extends Result {
+  @field x = contains(StringField, { computeVia: function () { return this.other?.window?.met; } });
+}
+export class Setter extends Result {
+  @field x = contains(StringField, { computeVia: function () { return this.tint ?? this.name; } });
+}
+export class Field extends Result {
+  @field x = contains(StringField, { computeVia: function () { return this.other?.name; } });
+}
+export class Authored extends Result {
+  @field x = contains(StringField, { computeVia: bxl(jq\`.label // .name\`) });
+}
+export class Fallback extends Result {
+  @field x = contains(StringField, { computeVia: function () { return \`\${this.window?.gone ?? this.name}\`; } });
+}
+export class Text extends Result {
+  @field x = contains(StringField, { computeVia: function () { return \`t:\${this.gone}\`; } });
+}
+export class Inside extends Result {
+  @field x = contains(StringField, { computeVia: function () { return String(this.window?.gone); } });
+}
+export class InHelper extends Result {
+  @field x = contains(StringField, { computeVia: function () { return shout(this.gone); } });
+}
+export class Beside extends Result {
+  @field x = contains(StringField, { computeVia: function () { return (this.gone ?? '') + this.name; } });
+}
+export class Returned extends Result {
+  @field x = contains(StringField, { computeVia: function () { return this.gone; } });
+}
+function shout(value) { return \`\${value}!\`; }
+export class ReadsRejected extends Result {
+  @field x = contains(StringField, { computeVia: bxl(jq\`.deep.title\`) });
+}
+`,
+        'deep.gts': `
+${CARD_API}
+export class Deep extends CardDef {
+  get inner() { return 1; }
+  @field title = contains(StringField, { computeVia: function () { return this.inner; } });
+}
+`,
+      };
+      let codes: Record<string, unknown> = {};
+      for (let name of [
+        'Own',
+        'Overrides',
+        'Declares',
+        'Hides',
+        'Property',
+        'Contained',
+        'Linked',
+        'Setter',
+        'Field',
+        'Authored',
+        'ReadsRejected',
+        'Fallback',
+        'Text',
+        'Inside',
+        'InHelper',
+        'Beside',
+        'Returned',
+      ]) {
+        codes[name] = reasonsOf(
+          await resolveOne(files, 'result.gts', name),
+        ).map(({ code, field }) => [code, field]);
+      }
+      assert.deepEqual(codes, {
+        Own: [['reads-getter', 'cardTitle']],
+        Overrides: [['reads-getter', 'cardTitle']],
+        Declares: [],
+        Hides: [['reads-getter', 'shown']],
+        Property: [['reads-getter', 'x']],
+        Contained: [['reads-getter', 'x']],
+        Linked: [['reads-getter', 'x']],
+        Setter: [],
+        Field: [],
+        Authored: [],
+        ReadsRejected: [],
+        Fallback: [],
+        Text: [['converts-undeclared', 'x']],
+        Inside: [['converts-undeclared', 'x']],
+        InHelper: [['converts-undeclared', 'x']],
+        Beside: [],
+        Returned: [],
+      });
+      let own = await resolveOne(files, 'result.gts', 'Own');
+      assert.strictEqual(computedOf(own, 'cardTitle'), undefined);
+      assert.strictEqual(
+        textAt(files['result.gts'], reasonsOf(own)[0]),
+        'function () { return this.label; }',
+      );
+      let authored = await resolveOne(files, 'result.gts', 'Authored');
+      assert.strictEqual(
+        computedOf(authored, 'x')!.tainted,
+        undefined,
+        'a formula reads null for a getter in the browser too',
+      );
+      let reader = await resolveOne(files, 'result.gts', 'ReadsRejected');
+      assert.deepEqual(computedOf(reader, 'x')!.tainted as any, {
+        reason: 'unresolved-read',
+        path: 'deep.title',
+      });
+    });
+
+    test('rejects only the definitions with a link to something its module does not export', async function (assert) {
+      let files = {
+        'app.gts': `
+${CARD_API}
+export class Profile extends CardDef {}
+`,
+        'contact.gts': `
+${CARD_API}
+import { App } from './app';
+export class Social extends FieldDef {
+  @field handle = contains(StringField);
+}
+export class Contact extends CardDef {
+  @field name = contains(StringField);
+  @field social = contains(Social);
+  @field app = linksTo(() => App, { searchable: true });
+}
+export class Lead extends Contact {}
+export class Note extends CardDef {
+  @field about = linksTo(() => Contact);
+}
+`,
+        'eager.gts': `
+${CARD_API}
+import { App } from './app';
+export class Eager extends CardDef {
+  @field app = linksTo(App);
+}
+`,
+      };
+      let codes: Record<string, unknown> = {};
+      for (let name of ['Social', 'Contact', 'Lead', 'Note']) {
+        codes[name] = reasonsOf(
+          await resolveOne(files, 'contact.gts', name),
+        ).map(({ code, field, at }) => ({ code, field, at }));
+      }
+      assert.deepEqual(codes, {
+        Social: [],
+        Contact: [{ code: 'missing-export', field: 'app', at: undefined }],
+        Lead: [
+          {
+            code: 'missing-export',
+            field: 'app',
+            at: { module: `${REALM}contact`, name: 'Contact' },
+          },
+        ],
+        Note: [],
+      });
+      let contact = await resolveOne(files, 'contact.gts', 'Contact');
+      assert.true('name' in contact.fields);
+      assert.false('app' in contact.fields);
+      assert.strictEqual(
+        textAt(files['contact.gts'], reasonsOf(contact)[0]),
+        '@field app = linksTo(() => App, { searchable: true });',
+      );
+      let { Eager } = await resolveAll(files, 'eager.gts');
+      assert.deepEqual(
+        Eager as any,
+        {
+          error: {
+            module: `${REALM}app`,
+            message: `${REALM}app does not export App`,
+          },
+        },
+        'a type named without a thunk fails the module in the browser too',
+      );
     });
 
     test('names each export by the class it leads to', async function (assert) {
@@ -1490,7 +1717,7 @@ export class Card extends CardDef {
       let definitions = await resolveAll(FIXTURE, 'private-types.gts');
       assert.deepEqual(
         Object.keys(definitions).sort(),
-        ['Shape', 'Square', 'Status'],
+        ['Priority', 'Shape', 'Square', 'Status'],
         'a component is not a definition',
       );
       let shape = await resolveOne(FIXTURE, 'private-types.gts', 'Shape');
@@ -1511,6 +1738,11 @@ export class Card extends CardDef {
         module: `${REALM}private-types`,
         name: 'Status',
       });
+      assert.deepEqual(
+        fieldOf(shape, 'priority').fieldOrCard as any,
+        { module: `${REALM}private-types`, name: 'Priority' },
+        'an exported enumField is named by its export, wrapped or not',
+      );
       assert.false(fieldOf(shape, 'start').isPrimitive);
       assert.deepEqual(shape.translation, { status: 'authored' });
       let status = await resolveOne(FIXTURE, 'private-types.gts', 'Status');
@@ -1944,6 +2176,62 @@ export class Card extends CardDef {
       }
     });
 
+    test('rejects a definition whose operation names a field Node left out of another', async function (assert) {
+      let files = {
+        'factory.ts': `
+import { FieldDef } from '@cardstack/base/card-api';
+export function statusField() {
+  return class Status extends FieldDef {};
+}
+`,
+        'a.gts': `
+${CARD_API}
+import { operation } from '@cardstack/base/operations';
+import { statusField } from './factory';
+export const Status = statusField();
+export class Visit extends CardDef {
+  @field status = contains(Status);
+  @field name = contains(StringField);
+}
+export class Trip extends CardDef {
+  @field name = contains(StringField);
+  @field url = contains(StringField, {
+    computeVia: function () { return window.location.href; },
+  });
+}
+export class Misspells extends CardDef {
+  @operation static add = { base: 'create', of: Trip, fill: { nmae: 'x' } };
+}
+export class Books extends CardDef {
+  @operation static book = { base: 'create', of: Visit, fill: { status: 'new' } };
+}
+export class Names extends CardDef {
+  @operation static name = { base: 'create', of: Visit, fill: { name: 'Ann' } };
+}
+`,
+      };
+      let books = await resolveOne(files, 'a.gts', 'Books');
+      assert.deepEqual(
+        reasonsOf(books).map(({ code, at }) => ({ code, at })),
+        [
+          {
+            code: 'non-reference-type',
+            at: { module: rri(`${REALM}a`), name: 'Visit' },
+          },
+        ],
+      );
+      let names = await resolveOne(files, 'a.gts', 'Names');
+      assert.notOk(names.operations!.name.invalid);
+      assert.deepEqual(reasonsOf(names), []);
+      let misspells = await resolveOne(files, 'a.gts', 'Misspells');
+      assert.ok(misspells.operations!.add.invalid);
+      assert.deepEqual(
+        reasonsOf(misspells),
+        [],
+        'a field Node kept is no reason, whatever else it can’t do with it',
+      );
+    });
+
     test('rejects an operation that uses an imported value', async function (assert) {
       let source = `
 ${CARD_API}
@@ -2244,7 +2532,7 @@ export class NoIcon extends BaseDef {}
       );
     });
 
-    test("gives an error for an icon a tab can't load", async function (assert) {
+    test("gives an error for an icon a tab can't load, and the 404 icon for a boxel-icons module that doesn't exist", async function (assert) {
       let definitions = await resolveAll(
         {
           'cards.gts': `
@@ -2252,12 +2540,16 @@ ${CARD_API}
 import Gone from './gone';
 import NoSuchIcon from '@cardstack/boxel-icons/no-such-icon';
 import LongIcon from '@cardstack/boxel-icons/${'a'.repeat(300)}';
+import { Named } from '@cardstack/boxel-icons/no-such-icon';
 import { Misspelled } from '@cardstack/boxel-ui/icons';
+import NotFound from '@cardstack/boxel-icons/error-404';
 export class A extends CardDef { static icon = Gone; }
 export class B extends CardDef { static icon = NoSuchIcon; }
 export class C extends CardDef { static icon = LongIcon; }
 export class D extends CardDef { static icon = Misspelled; }
 export class E extends CardDef {}
+export class F extends CardDef { static icon = Named; }
+export class G extends CardDef { static icon = NotFound; }
 `,
         },
         'cards.gts',
@@ -2266,17 +2558,140 @@ export class E extends CardDef {}
         let entry = definitions[name];
         return 'error' in entry ? entry.error.module : undefined;
       };
+      let svg = (name: string) => {
+        let entry = definitions[name];
+        let icon = 'definition' in entry ? entry.definition.icon : undefined;
+        return icon?.kind === 'literal' ? icon.svg : undefined;
+      };
       assert.strictEqual(errorModule('A'), `${REALM}gone`);
-      assert.strictEqual(
-        errorModule('B'),
-        '@cardstack/boxel-icons/no-such-icon',
-      );
-      assert.strictEqual(
-        errorModule('C'),
-        `@cardstack/boxel-icons/${'a'.repeat(300)}`,
-      );
       assert.strictEqual(errorModule('D'), '@cardstack/boxel-ui/icons');
       assert.strictEqual(errorModule('E'), undefined);
+      let notFound = svg('G');
+      assert.true(
+        notFound?.includes('icon-tabler-error-404'),
+        'the 404 icon reads as itself',
+      );
+      assert.strictEqual(
+        svg('B'),
+        notFound,
+        'a missing module is the 404 icon',
+      );
+      assert.strictEqual(
+        svg('C'),
+        notFound,
+        'so is one whose name is too long for a file',
+      );
+      let named = definitions['F'];
+      assert.strictEqual(
+        'definition' in named ? named.definition.icon?.kind : 'error',
+        'pending',
+        'a name it lacks is no error, and left to a render, since the 404 module exports only its default',
+      );
+    });
+
+    test('rejects an export a factory builds, and what imports it, but not a call to an ordinary function', async function (assert) {
+      let cards = `
+${CARD_API}
+import { statusField, label } from './status';
+import * as status from './status';
+export const TicketStatus = statusField(['open']);
+export const Plain = label('x');
+export const Namespaced = status.statusField(['closed']);
+`;
+      let files = {
+        'cards.gts': cards,
+        'status.gts': `
+${CARD_API}
+export function statusField(options: string[]) {
+  return class Status extends StringField {
+    static options = options;
+  };
+}
+export function label(text: string) {
+  return text;
+}
+`,
+        'uses.gts': `
+${CARD_API}
+import { TicketStatus } from './cards';
+export class Ticket extends CardDef {
+  @field status = contains(TicketStatus);
+}
+export class Rush extends TicketStatus {}
+`,
+      };
+      assert.deepEqual(
+        Object.keys(await resolveAll(files, 'cards.gts')).sort(),
+        ['Namespaced', 'TicketStatus'],
+        'a call to a function that builds no class is not a definition',
+      );
+      let reasons = async (file: string, name: string) =>
+        reasonsOf(await resolveOne(files, file, name)).map((r) => ({
+          code: r.code as string,
+          field: r.field,
+          module: r.module as string,
+          text: textAt(cards, r),
+        }));
+      let built = {
+        code: 'class-factory',
+        module: `${REALM}cards`,
+        text: "TicketStatus = statusField(['open'])",
+      };
+      assert.deepEqual(await reasons('cards.gts', 'TicketStatus'), [
+        { ...built, field: undefined },
+      ]);
+      assert.deepEqual(await reasons('cards.gts', 'Namespaced'), [
+        {
+          ...built,
+          field: undefined,
+          text: "Namespaced = status.statusField(['closed'])",
+        },
+      ]);
+      assert.deepEqual(
+        await reasons('uses.gts', 'Ticket'),
+        [{ ...built, field: 'status' }],
+        'a field whose type it is',
+      );
+      assert.deepEqual(
+        await reasons('uses.gts', 'Rush'),
+        [{ ...built, field: undefined }],
+        'a class that extends it',
+      );
+    });
+
+    test('rejects a member whose field decorator a realm module re-exports, unless a nearer class declares it', async function (assert) {
+      let files = {
+        'cards.gts': `
+${CARD_API}
+import GlimmerComponent from '@glimmer/component';
+import { field as f, contains as has } from './helpers';
+export class Lost extends CardDef { @f label = contains(StringField); }
+export class Kept extends Lost { @field label = contains(StringField); }
+export class Called extends CardDef { @field label = has(StringField); }
+export class Form extends GlimmerComponent { @f email = ''; }
+`,
+        'helpers.gts': `export { field, contains } from '@cardstack/base/card-api';`,
+      };
+      assert.deepEqual(
+        Object.keys(await resolveAll(files, 'cards.gts')).sort(),
+        ['Called', 'Kept', 'Lost'],
+        "a class on a package's is no definition",
+      );
+      let codes = async (name: string) =>
+        reasonsOf(await resolveOne(files, 'cards.gts', name)).map(
+          ({ code }) => code,
+        );
+      assert.deepEqual(await codes('Lost'), ['platform-name-not-imported']);
+      assert.deepEqual(
+        await codes('Kept'),
+        [],
+        'its own label replaces the one the parser could not read',
+      );
+      assert.deepEqual(
+        await codes('Called'),
+        ['platform-name-not-imported'],
+        'a field call a realm module re-exports names the import too',
+      );
     });
 
     test('reads no module of an icon package but the icons a realm can import', async function (assert) {
@@ -2387,6 +2802,17 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
       'icons.gts': ICON_FIXTURE['icons.gts'],
       'icon-cards.gts': ICON_FIXTURE['icon-cards.gts'],
     };
+    let missingExport: Record<string, string> = {
+      'app.gts': `${CARD_API}\nexport class Profile extends CardDef {}\n`,
+      'contact.gts': `
+${CARD_API}
+import { App } from './app';
+export class Social extends FieldDef { @field handle = contains(StringField); }
+export class Contact extends CardDef { @field app = linksTo(() => App); }
+export class Lead extends Contact {}
+export class Note extends CardDef { @field about = linksTo(() => Contact); }
+`,
+    };
 
     setupPermissionedRealmCached(hooks, {
       realmURL: new URL(realmURL),
@@ -2394,6 +2820,7 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
       fileSystem: {
         ...FIXTURE,
         ...ICON_FIXTURE,
+        ...missingExport,
         ...Object.fromEntries(
           ICON_CARDS.map((name) => [
             `${name}/1.json`,
@@ -2420,6 +2847,9 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
         definitions: Record<string, ModuleDefinitionResult | ErrorEntry>;
         error_doc: unknown;
       }[];
+      rows = rows.filter(
+        ({ url }) => !(url.slice(realmURL.length) in missingExport),
+      );
       assert.deepEqual(
         rows.map(({ url }) => url.slice(realmURL.length)).sort(),
         Object.keys(modules).sort(),
@@ -2447,6 +2877,7 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
               extends: _extends,
               displayNames: _displayNames,
               typeName: _typeName,
+              otherMembers: _otherMembers,
               serializerName: _serializerName,
               icon: _icon,
               thumbnailCapture: _thumbnailCapture,
@@ -2472,6 +2903,37 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
         );
         assert.deepEqual(JSON.parse(JSON.stringify(node)), tab, file);
       }
+    });
+
+    test('a link to something its module does not export fails only the definitions with the link', async function (assert) {
+      let [row] = (await dbAdapter.execute(
+        `SELECT definitions, error_doc FROM modules WHERE url = $1 AND builder = 'tab'`,
+        { bind: [`${realmURL}contact.gts`] },
+      )) as unknown as {
+        definitions: Record<string, ModuleDefinitionResult | ErrorEntry>;
+        error_doc: unknown;
+      }[];
+      assert.strictEqual(row.error_doc, null);
+      let tab = Object.entries(row.definitions).map(([key, { type }]) => [
+        key.slice(key.lastIndexOf('/') + 1),
+        type === 'definition',
+      ]);
+      let node = await resolveFile(realmURL, missingExport, 'contact.gts');
+      if ('error' in node) {
+        throw new Error(node.error.message);
+      }
+      let builds = Object.entries(node.definitions).map(([name, entry]) => [
+        name,
+        !('error' in entry) &&
+          entry.definition.translation.status !== 'rejected',
+      ]);
+      assert.deepEqual(Object.fromEntries(tab), {
+        Contact: false,
+        Lead: false,
+        Note: true,
+        Social: true,
+      });
+      assert.deepEqual(Object.fromEntries(builds), Object.fromEntries(tab));
     });
 
     test('every literal icon in a fixture realm', async function (assert) {

@@ -128,7 +128,12 @@ import {
   operatorAuthorization,
 } from './middleware/index.ts';
 import type Koa from 'koa';
-import { checksItself } from './lib/route-guards.ts';
+import { checksItself, nameOnlyFor, nameRoute } from './lib/route-guards.ts';
+import {
+  FEDERATED_READ_METHODS,
+  OAUTH_SIGN_IN_TOKEN_ROUTE_NAME,
+  OPENROUTER_PASSTHROUGH_ROUTE_NAME,
+} from './lib/oauth-provider/registry.ts';
 import { createUserCodec } from './handlers/handle-create-user.ts';
 import { clientTelemetryCodec } from './handlers/handle-client-telemetry.ts';
 import { recordClientTelemetry } from './realm-procedures/procedures/client-telemetry.ts';
@@ -189,6 +194,10 @@ import {
 import { handleAIBatchCallback } from './handlers/handle-ai-batch-callback.ts';
 import { waitingAutomationApprovals } from './realm-procedures/procedures/waiting-automation-approvals.ts';
 import {
+  allowHeldSharedKeyOpenings,
+  listHeldSharedKeyOpenings,
+} from './realm-procedures/procedures/policy-held-openings.ts';
+import {
   AI_BATCHES_PATH,
   AI_BATCH_CALLBACK_PATH,
 } from './lib/openrouter-batches.ts';
@@ -199,6 +208,8 @@ import { runPostDeployment } from './realm-procedures/procedures/post-deployment
 import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-check-boxel-domain-availability.ts';
 import { realmAuthCodec } from './handlers/handle-realm-auth.ts';
 import { mintRealmSessions } from './realm-procedures/procedures/mint-realm-sessions.ts';
+import { editablePublishedRealmsCodec } from './handlers/handle-editable-published-realms.ts';
+import { openEditablePublishedRealms } from './realm-procedures/procedures/editable-published-realms.ts';
 import { realmEventRoomsCodec } from './handlers/handle-realm-event-rooms.ts';
 import { findRealmEventRooms } from './realm-procedures/procedures/realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
@@ -221,6 +232,7 @@ import {
   handleHostURLHomePageCheck,
   visitorAccessCodec,
   handleListHostURLs,
+  handleTakeOverLegacyAddress,
   handleMountHostURL,
   handleUnmountHostURL,
   handleUpdateHostURL,
@@ -311,6 +323,7 @@ import {
   KEY_BINDINGS_PATH,
   KEY_LIMIT_NOTICES_PATH,
   KEY_POLICY_NOTICES_PATH,
+  POLICY_HELD_OPENINGS_PATH,
   KEY_SHARE_NOTICES_PATH,
   KEY_SHARES_PATH,
   HANDOFF_REDEEM_PATH,
@@ -372,7 +385,9 @@ import {
   handleRevokeKeyBinding,
 } from './handlers/handle-key-bindings.ts';
 import {
+  allowHeldSharedKeyOpeningsCodec,
   handleDeclineKeyPolicyNotice,
+  listHeldSharedKeyOpeningsCodec,
   handleListKeyPolicyNotices,
   handleListKeyShareNotices,
   handleListKeyShares,
@@ -797,7 +812,9 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     OAUTH_SIGN_IN_TOKEN_PATH,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleOAuthSignInToken(args),
+    nameRoute(handleOAuthSignInToken(args), {
+      name: OAUTH_SIGN_IN_TOKEN_ROUTE_NAME,
+    }),
   );
   router.post(
     `${SECURE_SESSION_PATH}/renewal`,
@@ -974,6 +991,16 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleDeclineKeyPolicyNotice(args),
   );
   router.get(
+    POLICY_HELD_OPENINGS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(listHeldSharedKeyOpenings, server, listHeldSharedKeyOpeningsCodec),
+  );
+  router.post(
+    POLICY_HELD_OPENINGS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(allowHeldSharedKeyOpenings, server, allowHeldSharedKeyOpeningsCodec),
+  );
+  router.get(
     KEY_LIMIT_NOTICES_PATH,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleListKeyLimitNotices(args),
@@ -1104,28 +1131,36 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter, {
       admitsCommandTabTokens: true,
     }),
-    handleOpenRouterPassthrough({
-      dbAdapter: args.dbAdapter,
-    }),
+    nameRoute(
+      handleOpenRouterPassthrough({
+        dbAdapter: args.dbAdapter,
+      }),
+      { name: OPENROUTER_PASSTHROUGH_ROUTE_NAME },
+    ),
   );
   // The federated search, served from its procedure: the realms it names,
   // each host URL among them translated to its realm's URL first, are
   // Clear's `realms` target, read by the codec (`federatedRealmsTarget`)
-  // once `identifyFederatedCaller` has verified the credential.
+  // once `identifyFederatedCaller` has verified the credential. Each
+  // federated read answers every method, and is named, for an OAuth token's
+  // route map, only for the ones a client reads it with.
   router.all(
     '/_federated-search',
     translateFederatedSearchAtHostURLs(args.hostURLResolver),
     identifyFederatedCaller(federatedDeps),
-    serve(
-      searchEntries,
-      server,
-      searchCodec({
-        reconciler: args.reconciler,
-        searchCache,
-        dbAdapter: args.dbAdapter,
-        virtualNetwork: args.virtualNetwork,
-        liveSearchCache: args.liveSearchCache,
-      }),
+    nameOnlyFor(
+      FEDERATED_READ_METHODS,
+      serve(
+        searchEntries,
+        server,
+        searchCodec({
+          reconciler: args.reconciler,
+          searchCache,
+          dbAdapter: args.dbAdapter,
+          virtualNetwork: args.virtualNetwork,
+          liveSearchCache: args.liveSearchCache,
+        }),
+      ),
     ),
   );
   // The other federated reads, each served from its procedure the same way:
@@ -1134,17 +1169,26 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.all(
     '/_federated-info',
     identifyFederatedCaller(federatedDeps),
-    serve(readRealmInfo, server, realmInfoCodec),
+    nameOnlyFor(
+      FEDERATED_READ_METHODS,
+      serve(readRealmInfo, server, realmInfoCodec),
+    ),
   );
   router.all(
     '/_federated-index-counts',
     identifyFederatedCaller(federatedDeps),
-    serve(readRealmIndexCounts, server, realmIndexCountsCodec),
+    nameOnlyFor(
+      FEDERATED_READ_METHODS,
+      serve(readRealmIndexCounts, server, realmIndexCountsCodec),
+    ),
   );
   router.all(
     '/_federated-types',
     identifyFederatedCaller(federatedDeps),
-    serve(readCardTypeSummaries, server, cardTypeSummariesCodec),
+    nameOnlyFor(
+      FEDERATED_READ_METHODS,
+      serve(readCardTypeSummaries, server, cardTypeSummariesCodec),
+    ),
   );
   // The card render, the module check and the file extract: procedures whose
   // Clear refuses every credential with a ceiling, since the code each runs
@@ -1471,6 +1515,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     serve(mintRealmSessions, server, realmAuthCodec),
   );
   router.post(
+    '/_editable-published-realms',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(openEditablePublishedRealms, server, editablePublishedRealmsCodec),
+  );
+  router.post(
     '/_realm-event-rooms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     serve(findRealmEventRooms, server, realmEventRoomsCodec),
@@ -1532,6 +1581,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_host-urls',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMountHostURL(server),
+  );
+  router.post(
+    '/_host-urls/take-over-legacy-address',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleTakeOverLegacyAddress(server),
   );
   router.patch(
     '/_host-urls/:id',

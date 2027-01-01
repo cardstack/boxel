@@ -10,11 +10,24 @@ The same node tree drives **CommandPalette** (⌘K) and **Menubar**. That is del
 
 `@items` is a `MenuEntry[]`, where `MenuEntry` is `MenuNode | '---'`. `MenuNode` is a discriminated union of five shapes:
 
-- **`CommandNode`** — the ordinary item. `{ label, kbd?, icon?, destructive?, disabled?, onSelect? }`.
+- **`CommandNode`** — the ordinary item. `{ label, kbd?, icon?, iconURL?, description?, meta?, destructive?, disabled?, onSelect? }`.
 - **`ToggleNode`** — carries a `checked` state of `'on' | 'off' | 'mixed'`, rendered with `role="menuitemcheckbox"`.
 - **`RadioNode`** — one of a mutually-exclusive set, `role="menuitemradio"`.
 - **`SubmenuNode`** — nests a further `MenuEntry[]`. Arbitrary depth.
 - **`SectionNode`** — a labelled group, which is how you get a heading rather than a bare rule.
+
+Every node but a section can also show:
+
+| Field         | Type                | What it draws                                                                                                                 |
+| ------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `icon`        | component or string | An icon before the label. A string is an icon-registry name. The menu sets the size and color.                                |
+| `iconURL`     | string              | An image in the icon's place, such as a workspace's own icon. `icon` wins when both are set.                                  |
+| `description` | string or component | A second line under the label. A component is for layout, such as a short list; nothing in it can be clicked or focused.      |
+| `meta`        | string              | Quiet text at the end of the row, such as a file extension or "READ ONLY". A shortcut goes in `kbd`, which also announces it. |
+
+When any row in a level has an icon, every row in it keeps room for one, so labels line up. The check mark of a toggle or radio item sits at the end of the row, so a row can show an icon and a check mark together.
+
+A **Menubar** title shows only `icon`. **CommandPalette** shows none of `icon`, `iconURL` and `meta`; it shows and searches a `description` that is text, and skips one that is a component.
 
 `MenuItemSpec` is retained as an alias for `CommandNode`, so **every pre-rebuild `@items` array remains valid unchanged** — the old `{ label, kbd?, destructive?, disabled?, onSelect? }` objects and the `'---'` separator literal both still work.
 
@@ -28,7 +41,7 @@ Placement is `@align` (`'start' | 'end'`) for the common case, or `@placement` f
 
 ### Three decisions worth calling out
 
-**Items are data, not children.** shadcn, Radix, and Web Awesome all model menu contents as child elements (`<DropdownMenuItem>`, `<wa-dropdown-item>`); Pretui takes a tree. That buys uniform row rendering, keyboard-hint alignment, and destructive styling with no per-call-site discipline — and it makes a menu trivially serializable, so a card can compute its own command set and hand the identical tree to the palette. The cost is that an item cannot contain arbitrary markup. The rebuild removed the sharp edge of that trade: submenus, checkable items, radio groups, and sections are now first-class node types rather than things you were told to use a different component for.
+**Items are data, not children.** shadcn, Radix, and Web Awesome all model menu contents as child elements (`<DropdownMenuItem>`, `<wa-dropdown-item>`); Pretui takes a tree. That buys uniform row rendering, keyboard-hint alignment, and destructive styling with no per-call-site discipline — and it makes a menu trivially serializable, so a card can compute its own command set and hand the identical tree to the palette. The cost is that an item cannot contain arbitrary markup, apart from a `description` component's read-only second line. The rebuild removed the sharp edge of that trade: submenus, checkable items, radio groups, and sections are now first-class node types rather than things you were told to use a different component for.
 
 **The trigger is instrumented, not merely wrapped.** The component finds the focusable control inside the `:trigger` block and applies `aria-haspopup`, a live `aria-expanded`, and the APG arrow-key contract itself. A caller who wires only `{{on 'click' toggle}}` still gets the full keyboard contract. Web Awesome does something similar by stamping onto whatever native button it finds in the slot; Pretui does it and also owns the arrow keys.
 
@@ -47,11 +60,11 @@ Where Pretui improves on all of them:
 
 ## Accessibility
 
-`role="menu"` with `menuitem` / `menuitemcheckbox` / `menuitemradio` rows and `group` sections. Roving tabindex; ArrowUp/ArrowDown to move, ArrowRight/ArrowLeft to enter and leave a submenu (mirrored under RTL), Home/End, Escape to close the current level only, Tab to dismiss the whole stack. Typeahead buffers keystrokes to jump by label. `aria-expanded` on submenu triggers, `aria-checked` on toggles and radios including the `'mixed'` state, `aria-keyshortcuts` on anything with a `kbd`. Disabled items are `aria-disabled` and remain focusable, per the HIG rationale above. Focus returns to the trigger on close.
+`role="menu"` with `menuitem` / `menuitemcheckbox` / `menuitemradio` rows and `group` sections. Roving tabindex; ArrowUp/ArrowDown to move, ArrowRight/ArrowLeft to enter and leave a submenu (mirrored under RTL), Home/End, Escape to close the current level only, Tab to dismiss the whole stack. Typeahead buffers keystrokes to jump by label. `aria-expanded` on submenu triggers, `aria-checked` on toggles and radios including the `'mixed'` state, `aria-keyshortcuts` on anything with a `kbd`. An item's name is its label alone: icons and images are hidden, and `description` and `meta` are read after the name as its description. Disabled items are `aria-disabled` and remain focusable, per the HIG rationale above. Focus returns to the trigger on close.
 
 ## Theming
 
-Panel surface, text, border, and shadow come from the popover tokens; row highlights from `--hover`; the destructive tone from the theme's destructive ramp. `--pretui-menu-icon-color` sets the item icons' color (default `--muted-foreground`); a destructive item's icon keeps its text color. Check and submenu indicators are glyph-plus-position, not color alone, so state survives grayscale and the screenshot test. No fixed dimensions — the panel sizes to its widest row with shortcuts right-aligned in their own column, so keyboard hints line up down the panel regardless of label length.
+Panel surface, text, border, and shadow come from the popover tokens; row highlights from `--hover`; the destructive tone from the theme's destructive ramp. Icons take the label's color. `description` and `meta` use `--muted-foreground`. Check and submenu indicators are glyph-plus-position, not color alone, so state survives grayscale and the screenshot test. No fixed dimensions — the panel sizes to its widest row, with shortcuts at the end of the label's line, before any check mark or submenu arrow.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

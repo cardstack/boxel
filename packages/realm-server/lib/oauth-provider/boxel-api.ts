@@ -30,6 +30,7 @@ import {
 } from './registry.ts';
 import { clientIdForLogs } from './client-metadata-document.ts';
 import { logCallerRefused, refusedRoute } from './events.ts';
+import { routeNameOf } from '../route-guards.ts';
 import {
   bearerChallenge,
   bearerToken,
@@ -161,8 +162,8 @@ export function admitOAuthCaller(
 ): boolean {
   let label = resourceLabel(api, resource.id);
   let admitted = admitsRoute(resource.scopes, caller, {
-    method: ctxt.method,
-    path: String(ctxt._matchedRoute ?? ''),
+    on: 'server',
+    name: routeNameOf(ctxt) ?? '',
   });
   if (!admitted.admitted) {
     let route = refusedRoute({

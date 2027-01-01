@@ -21,6 +21,7 @@ import { ResultDetailRow } from './result-detail-row.gts';
 import FileCode from '@cardstack/boxel-icons/file-code';
 import CircleCheck from '@cardstack/boxel-icons/circle-check';
 import CircleX from '@cardstack/boxel-icons/circle-x';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class ParseError extends FieldDef {
   static displayName = 'Parse Error';
@@ -49,9 +50,9 @@ export class ParseFileResult extends FieldDef {
   @field errors = containsMany(ParseError);
 
   @field errorCount = contains(NumberField, {
-    computeVia: function (this: ParseFileResult) {
-      return this.errors?.length ?? 0;
-    },
+    computeVia: bxl(
+      jq`((js_length(.errors)) as $value | if $value == null then 0 else $value end)`,
+    ),
   });
 
   get passed() {
@@ -95,23 +96,16 @@ export class ParseResult extends ValidationResult {
   @field fileResults = containsMany(ParseFileResult);
 
   @field totalErrors = contains(NumberField, {
-    computeVia: function (this: ParseResult) {
-      return (this.fileResults ?? []).reduce(
-        (sum, fr) => sum + (fr.errorCount ?? 0),
-        0,
-      );
-    },
+    computeVia: bxl(
+      jq`reduce (if .fileResults == null then [] else .fileResults end)[] as $fr (0; . as $sum | js_add($sum; if $fr.errorCount == null then 0 else $fr.errorCount end))`,
+    ),
   });
 
   @field filesChecked = contains(NumberField, {
-    computeVia: function (this: ParseResult) {
-      return this.fileResults?.length ?? 0;
-    },
+    computeVia: bxl(
+      jq`((js_length(.fileResults)) as $value | if $value == null then 0 else $value end)`,
+    ),
   });
-
-  get resultLabel() {
-    return 'ParseResult';
-  }
 
   get filesWithErrors() {
     return (this.fileResults ?? []).filter((fr) => !fr.passed).length;

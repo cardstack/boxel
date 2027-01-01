@@ -88,6 +88,19 @@ export function hostKey(url: URL): string {
   return domainHostOf(url).host;
 }
 
+// Whether a stored host URL serves `url`, read from the table rather than a
+// process's cache.
+export async function isServedAtHostURL(
+  dbAdapter: DBAdapter,
+  url: URL,
+): Promise<boolean> {
+  let rows = (await query(dbAdapter, [
+    `SELECT path_prefix FROM realm_host_urls WHERE host =`,
+    param(hostKey(url)),
+  ])) as { path_prefix: string }[];
+  return rows.some(({ path_prefix }) => url.pathname.startsWith(path_prefix));
+}
+
 export class HostURLResolver {
   #dbAdapter: DBAdapter;
   #ttlMs: number;
@@ -127,6 +140,12 @@ export class HostURLResolver {
     this.#maxHosts = opts.maxHosts ?? DEFAULT_MAX_HOSTS;
     this.#mayHaveHostURLs = opts.mayHaveHostURLs;
     this.#now = opts.now ?? Date.now;
+  }
+
+  // How long a process trusts a host's cached entries without hearing of a
+  // change to them.
+  get ttlMs(): number {
+    return this.#ttlMs;
   }
 
   // The host URL the request falls under, the one with the longest path
@@ -233,6 +252,10 @@ export class HostURLResolver {
       }
     }
     let invalidationsBefore = this.#invalidations;
+    // The entry's lifetime starts when the read starts, so a read that began
+    // before a change committed is never trusted past the change by more than
+    // `ttlMs`, however long the read took.
+    let readStartedAt = this.#now();
     // A host's entries name its realms' canonical host URLs, which can be on
     // other hosts. So a change to which host URL is canonical changes the
     // entries of every host the realm has, and is announced for each of them.
@@ -259,7 +282,7 @@ export class HostURLResolver {
       this.#entries.delete(host);
       this.#entries.set(host, {
         entries,
-        expiresAt: this.#now() + this.#ttlMs,
+        expiresAt: readStartedAt + this.#ttlMs,
       });
       for (let oldest of this.#entries.keys()) {
         if (this.#entries.size <= this.#maxHosts) {

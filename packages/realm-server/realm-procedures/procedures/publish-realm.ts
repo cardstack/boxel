@@ -39,6 +39,7 @@ import {
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { getUnlistedSlug } from '../../lib/unlisted-realm-path.ts';
+import { isServedAtHostURL } from '../../lib/realm-host-urls.ts';
 import {
   domainHostOf,
   isOnDomain,
@@ -69,7 +70,7 @@ import {
 } from '@cardstack/runtime-common/matrix-client';
 import { enqueueReindexRealmJob } from '@cardstack/runtime-common/jobs/reindex-realm';
 import { upsertPublishedRealmInRegistry } from '../../lib/realm-registry-writes.ts';
-import { removeTranspiledModulesOfMissingFiles } from '../../handlers/realm-destruction-utils.ts';
+import { removeRecordsOfMissingFiles } from '../../handlers/realm-destruction-utils.ts';
 
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
@@ -84,6 +85,26 @@ const log = logger('handle-publish');
 export class PublishedRealmURLTakenError extends Error {
   constructor(publishedRealmURL: string) {
     super(`${publishedRealmURL} is already published from another realm`);
+  }
+}
+
+// The published URL is a host URL, where a realm itself is served (ADR 033
+// §1.2), so a copy there would never be seen.
+export class PublishedRealmAtHostURLError extends Error {
+  constructor(publishedRealmURL: string) {
+    super(
+      `${publishedRealmURL} is a workspace's host URL, which shows the workspace live, so there is nothing to publish there`,
+    );
+  }
+}
+
+// The published copy was edited after it was last published, and the caller
+// asked not to replace edits (`PublishRealmInput.refuseIfEdited`).
+export class PublishedRealmEditedError extends Error {
+  constructor(publishedRealmURL: string) {
+    super(
+      `${publishedRealmURL} was edited after it was last published, and publishing again replaces those edits`,
+    );
   }
 }
 
@@ -271,7 +292,8 @@ async function ensureRealmIndexBoilerplateOptIn(
 // modules. A published realm keeps only that policy's grants on a `callApi`
 // whose every credential slot takes a key shared with the realm
 // (`sharedKeyCallsOnly`), which send a request outside the realm and write
-// nothing in it; so the copy still admits no write by any caller. A pointer to
+// nothing in it; so the policy admits no write by any caller, and a copy's
+// editors write it by their own permission rows (ADR 033 §1.10). A pointer to
 // a card in any other realm is removed, and the published realm answers on its
 // ACL alone. Either way the file is rewritten before the copy is swapped in,
 // so the file a mounted published realm reads after the swap never names the
@@ -450,6 +472,38 @@ async function touchFilesModifiedSince(
   }
 }
 
+// How long after a publish a file's time still counts as the publish's own:
+// the filesystem and the database, whose times are compared, keep separate
+// clocks.
+const PUBLISH_CLOCK_TOLERANCE_MS = 5000;
+
+// Whether anything in a published copy changed after `publishedAt`, when its
+// last publish wrote its registry row, which is after it put the copy's files
+// in place. A publish leaves no file or directory with a later time, so one
+// that has it was written by an editor. A directory's own time says that a
+// file was added to it or deleted from it.
+async function editedSincePublish(
+  path: string,
+  publishedAt: number,
+): Promise<boolean> {
+  let isLater = async (path: string) =>
+    (await stat(path)).mtimeMs > publishedAt + PUBLISH_CLOCK_TOLERANCE_MS;
+  if (await isLater(path)) {
+    return true;
+  }
+  for (let { name, kind } of await listDirectory(path)) {
+    let entry = join(path, name);
+    if (
+      kind === 'directory'
+        ? await editedSincePublish(entry, publishedAt)
+        : await isLater(entry)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface PublishRealmInput {
   sourceRealmURL: string;
   // With one trailing slash, and on the override domain in override mode.
@@ -457,6 +511,9 @@ export interface PublishRealmInput {
   // The session room the source realm's session names: the caller's own
   // session's, or the one the user's account records.
   sessionRoom: string | undefined;
+  // Refuse, with `PublishedRealmEditedError`, to replace a copy that was
+  // edited after it was last published.
+  refuseIfEdited: boolean;
 }
 
 export interface PublishedRealm {
@@ -609,6 +666,7 @@ async function publish(
     sourceRealmURL,
     publishedRealmURL,
     sessionRoom: tokenSessionRoom,
+    refuseIfEdited,
   }: PublishRealmInput,
   clearance: ServerClearance<UserRequester>,
   {
@@ -703,16 +761,43 @@ async function publish(
   // /<publishedRealmURL>/_readiness-check to learn when it's ready.
   let { lastPublishedAt, publishedRealmId, isNewRealm, renderEveryCard } =
     await dbAdapter.withWriteLock(publishedRealmURL, async () => {
+      // Checked inside the write lock, which a takeover of the address takes to
+      // delete the copy, so a publish that waited for one sees its host URL.
+      if (await isServedAtHostURL(dbAdapter, new URL(publishedRealmURL))) {
+        throw new PublishedRealmAtHostURLError(publishedRealmURL);
+      }
       let existingRows = (await query(dbAdapter, [
-        `SELECT disk_id, owner_username, source_url, last_published_at FROM realm_registry WHERE kind = 'published' AND url =`,
+        `SELECT disk_id, owner_username, source_url, last_published_at, updated_at FROM realm_registry WHERE kind = 'published' AND url =`,
         param(publishedRealmURL),
       ])) as {
         disk_id: string;
         owner_username: string;
         source_url: string;
         last_published_at: string | number | null;
+        updated_at: string;
       }[];
       let isNewRealm = existingRows.length === 0;
+
+      // Checked inside the write lock, which an edit of the copy takes too,
+      // so no edit lands between the check and the swap below. It comes before
+      // the check for a taken URL: a caller told the URL is taken may remove
+      // the copy, and its edits with it.
+      if (refuseIfEdited && !isNewRealm) {
+        let copyPath = join(
+          realmsRootPath,
+          PUBLISHED_DIRECTORY_NAME,
+          existingRows[0].disk_id,
+        );
+        if (
+          (await pathExists(copyPath)) &&
+          (await editedSincePublish(
+            copyPath,
+            new Date(existingRows[0].updated_at).getTime(),
+          ))
+        ) {
+          throw new PublishedRealmEditedError(publishedRealmURL);
+        }
+      }
 
       // A published URL belongs to the realm it was first published
       // from. Republishing it from any other source realm would replace
@@ -902,7 +987,7 @@ async function publish(
       // would keep their cached rows + generation counters until
       // their own next invalidation arrived.
       await definitionLookup.clearRealmDefinitions(publishedRealmURL);
-      await removeTranspiledModulesOfMissingFiles({
+      await removeRecordsOfMissingFiles({
         dbAdapter,
         realmURL: publishedRealmURL,
         realmPath: publishedRealmPath,

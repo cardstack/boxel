@@ -4,6 +4,7 @@ import DateField from '@cardstack/base/date';
 import EmailField from '@cardstack/base/email';
 import enumField from '@cardstack/base/enum';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 
 export class Agent extends CardDef {
   static displayName = 'Agent';
@@ -11,9 +12,9 @@ export class Agent extends CardDef {
   @field email = contains(EmailField);
   @field team = contains(StringField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Agent) {
-      return this.fullName ?? 'Unnamed agent';
-    },
+    computeVia: bxl(
+      jq`if .fullName == null then "Unnamed agent" else .fullName end`,
+    ),
   });
 }
 
@@ -34,8 +35,8 @@ export class SupportTicket extends CardDef {
   @field openedOn = contains(DateField);
   @field assignee = linksTo(() => Agent);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: SupportTicket) {
-      return this.subject ?? 'Untitled ticket';
-    },
+    computeVia: bxl(
+      jq`if .subject == null then "Untitled ticket" else .subject end`,
+    ),
   });
 }

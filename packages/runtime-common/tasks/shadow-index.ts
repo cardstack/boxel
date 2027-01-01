@@ -9,7 +9,6 @@ import {
   query,
   rri,
   separatedByCommas,
-  SupportedMimeType,
   type DBAdapter,
   type Expression,
   type JobInfo,
@@ -51,7 +50,9 @@ import {
   type UntrustedReason,
 } from '../node-definitions/definition-trust.ts';
 import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
+import { deleteFailuresOfMissingCards } from '../node-definitions/row-history.ts';
 import type {
+  EarlyReads,
   NodeVisitSettings,
   RowCheck,
   RowCheckContext,
@@ -98,16 +99,12 @@ export interface ShadowIndexResult extends JSONTypes.Object {
 export const NODE_PRODUCER_UNAVAILABLE = 'node-producer-unavailable';
 
 // How long a realm's `shadow_index` rows are kept: twice the two weeks of
-// matching traffic a definition needs before it is indexed in Node.
+// matching traffic a definition needs before it is indexed in Node. What they
+// say of a definition is kept after them (`node-definitions/row-history.ts`).
 export const SHADOW_INDEX_RETENTION_MS = 28 * 24 * 60 * 60 * 1000;
 
 // URLs recorded per statement, which bounds the statement's bind parameters.
 const RECORD_CHUNK_SIZE = 500;
-
-// Files checked against one snapshot of the index. The snapshot holds a
-// transaction open, and what a check makes is held until all of them are
-// compared.
-const CHECK_CHUNK_SIZE = 50;
 
 // How many of a check's differences its log line lists. Its row has them all.
 const MAX_LOGGED_DIFFERENCES = 20;
@@ -273,6 +270,7 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = (taskArgs) =>
     if (nodeDefinitions) {
       await nodeDefinitions.deleteOtherVersions(realmURL);
       await deleteVerdictsOfMissingModules(dbAdapter, realmURL);
+      await deleteFailuresOfMissingCards(dbAdapter, realmURL);
     }
 
     await query(dbAdapter, [
@@ -403,6 +401,8 @@ class JobDefinitionParity {
         for (let [name, stored] of await readVerdicts(dbAdapter, node)) {
           if (stored.reasons.includes('node-error')) {
             untrusted.set(name, 'mismatch');
+          } else if (stored.reasons.includes('module-past-limit')) {
+            untrusted.set(name, 'rejected');
           }
         }
       } else if (node) {
@@ -485,15 +485,19 @@ async function checkAndRecordRows(
   });
   // Loaded when a job needs it: it brings the module parser, and it can't be
   // evaluated before the package's index, which loads this file.
-  let { checkRows } = await import('../shadow-index/check-rows.ts');
-  let context: RowCheckContext = {
+  let { batchesToCheck, checkRows, startReading } =
+    await import('../shadow-index/check-rows.ts');
+  let overHTTP = taskArgs.getReader(fetch, realmURL);
+  // Made for each chunk, so that a realm archived while the job runs stops being
+  // read from disk (ADR 078 §1.1).
+  let makeReader = async () =>
+    (await taskArgs.readFromDisk?.(realmURL, overHTTP)) ?? overHTTP;
+  let context: Omit<RowCheckContext, 'reader'> = {
     dbAdapter,
     virtualNetwork,
     realmURL,
     realmUserId: owner,
     fetch,
-    reader: taskArgs.getReader(fetch, realmURL),
-    realmInfo: await fetchRealmInfo(fetch, realmURL),
     nodeDefinitions,
     settings,
     jobInfo,
@@ -504,12 +508,47 @@ async function checkAndRecordRows(
         error,
       ),
   };
-  for (let chunk of chunksOf(urls, CHECK_CHUNK_SIZE)) {
-    if (!beforeEach()) {
+  let chunks = batchesToCheck(urls, { dbAdapter, realmURL });
+  let next = chunks.next();
+  let nextReads:
+    | Promise<{ earlyReads?: EarlyReads; isFromDisk: boolean }>
+    | undefined;
+  for (;;) {
+    let { value: chunk } = await next;
+    if (!chunk || !beforeEach()) {
       break;
     }
+    let following: typeof next | undefined;
     let startedAt = Date.now();
-    let { checks, failed } = await checkRows(chunk, context);
+    let reader = await makeReader();
+    let { earlyReads, isFromDisk } = (await nextReads) ?? {};
+    nextReads = undefined;
+    if (isFromDisk && reader === overHTTP) {
+      await earlyReads?.dropAllBut(new Set());
+      earlyReads = undefined;
+    }
+    let { checks, failed } = await checkRows(chunk, {
+      ...context,
+      reader,
+      earlyReads,
+      // The next chunk's first files are read while this one's rows are
+      // compared, so that its first visit doesn't wait for a whole read.
+      onFilesRead() {
+        following = chunks.next();
+        nextReads = Promise.all([following, makeReader()]).then(
+          async ([{ value: urls }, reader]) => ({
+            earlyReads:
+              urls && (await startReading(urls, { ...context, reader })),
+            isFromDisk: reader !== overHTTP,
+          }),
+        );
+        // The next chunk hears of it.
+        nextReads.catch(() => {});
+      },
+    });
+    next = following ?? chunks.next();
+    // Whatever ends the job first, the next chunk hears of it.
+    next.catch(() => {});
     done.checkMs += Date.now() - startedAt;
     done.failed += failed;
     // Made once the snapshot is closed, since it can wait on a tab for minutes.
@@ -538,21 +577,6 @@ async function checkAndRecordRows(
     }
   }
   return done;
-}
-
-async function fetchRealmInfo(
-  fetch: typeof globalThis.fetch,
-  realmURL: string,
-): Promise<Record<string, unknown>> {
-  let response = await fetch(`${realmURL}_info`, {
-    headers: { Accept: SupportedMimeType.RealmInfo },
-  });
-  if (!response.ok) {
-    throw new Error(
-      `could not read the info of ${realmURL}: ${response.status}`,
-    );
-  }
-  return (await response.json()).data.attributes;
 }
 
 type RecordedCheck = RowCheck & {
@@ -593,6 +617,17 @@ function againstDefinitions(
   };
 }
 
+// Records each check in `shadow_index`, and what it adds to its definition's
+// history (`row-history.ts`), in one statement, so that neither is without the
+// other. Jobs of other realms can be writing the same definitions, and each
+// takes them in order, so that none waits on another in a circle. A job that
+// waited can record its checks after newer ones, so a history keeps the newest
+// by time.
+//
+// A realm can be deleted while its job is still running. The statement locks
+// the realm's registry row, which the deletion removes before it touches these
+// tables, ahead of any other row. So the two never wait on each other in a
+// circle, and a job of a deleted realm records nothing.
 async function recordChecks({
   dbAdapter,
   realmURL,
@@ -625,7 +660,12 @@ async function recordChecks({
     pass_committed_at: check.passCommittedAt,
   }));
   await query(dbAdapter, [
-    `INSERT INTO shadow_index
+    `WITH realm AS MATERIALIZED (
+     SELECT url FROM realm_registry WHERE url =`,
+    param(realmURL),
+    `FOR KEY SHARE
+     ), checked AS (
+     INSERT INTO shadow_index
        (realm_url, job_id, indexer_version, checked_at, url, pass_id,
         browser_generation, verdict, reason, definition, node_row, differences,
         browser_cost_ms, node_cost_ms, node_visit, failed_fields,
@@ -644,7 +684,46 @@ async function recordChecks({
                    verdict text, reason text, definition text, node_row jsonb,
                    differences jsonb, browser_cost_ms double precision,
                    node_cost_ms double precision, node_visit jsonb,
-                   failed_fields jsonb, pass_committed_at bigint)`,
+                   failed_fields jsonb, pass_committed_at bigint), realm
+     RETURNING realm_url, url, definition, verdict = 'match' AS matched,
+               verdict IN ('match', 'mismatch', 'timeout') AS counts,
+               checked_at, indexer_version
+     ), history AS (
+     INSERT INTO shadow_row_history AS h
+       (definition, first_checked_at, last_matched_at, last_failed_at,
+        last_failed_url, last_failed_version)
+     SELECT definition, min(checked_at),
+            max(checked_at) FILTER (WHERE matched),
+            max(checked_at) FILTER (WHERE NOT matched),
+            min(url) FILTER (WHERE NOT matched),
+            min(indexer_version) FILTER (WHERE NOT matched)
+       FROM checked WHERE counts AND definition IS NOT NULL
+      GROUP BY definition ORDER BY definition
+     ON CONFLICT (definition) DO UPDATE SET
+       first_checked_at = least(excluded.first_checked_at, h.first_checked_at),
+       last_matched_at = greatest(excluded.last_matched_at, h.last_matched_at),
+       last_failed_at = greatest(excluded.last_failed_at, h.last_failed_at),
+       last_failed_url =
+         CASE WHEN h.last_failed_at IS NULL
+                OR excluded.last_failed_at >= h.last_failed_at
+              THEN excluded.last_failed_url ELSE h.last_failed_url END,
+       last_failed_version =
+         CASE WHEN h.last_failed_at IS NULL
+                OR excluded.last_failed_at >= h.last_failed_at
+              THEN excluded.last_failed_version ELSE h.last_failed_version END
+     ), mended AS (
+     DELETE FROM shadow_failing_cards f USING checked c
+      WHERE c.matched AND c.definition IS NOT NULL
+        AND f.realm_url = c.realm_url AND f.url = c.url
+     )
+     INSERT INTO shadow_failing_cards
+       (realm_url, url, definition, failed_at, indexer_version)
+     SELECT realm_url, url, definition, checked_at, indexer_version
+       FROM checked WHERE counts AND NOT matched AND definition IS NOT NULL
+     ON CONFLICT (realm_url, url) DO UPDATE SET
+       definition = excluded.definition,
+       failed_at = excluded.failed_at,
+       indexer_version = excluded.indexer_version`,
   ]);
 }
 

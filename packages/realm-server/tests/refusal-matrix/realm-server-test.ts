@@ -13,6 +13,7 @@ import {
   OPENROUTER_PASSTHROUGH_PATH,
   PLATFORM_OAUTH_CLIENTS_PATH,
   PLATFORM_SECRETS_PATH,
+  POLICY_HELD_OPENINGS_PATH,
   REQUEST_FORWARD_PATH,
   SECURE_SESSION_PATH,
   SECURE_SESSIONS_PATH,
@@ -31,7 +32,6 @@ import type { RouteDescription, RouteGuard } from '../../lib/route-guards.ts';
 import {
   boxelApiResource,
   buildRegistry,
-  type OAuthRouteMethod,
 } from '../../lib/oauth-provider/registry.ts';
 import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
@@ -107,6 +107,15 @@ const SERVER_PROBES: ServerProbe[] = [
     method: 'POST',
     path: '/_realm-auth?include-public=false',
     accept: SupportedMimeType.JSON,
+  },
+  {
+    // It mints sessions as `/_realm-auth` does, and may give its caller
+    // `write` on a copy, so Clear admits a user's own session at write.
+    label: 'POST /_editable-published-realms (write, no OAuth scope maps it)',
+    lands: 'POST /_editable-published-realms',
+    method: 'POST',
+    path: '/_editable-published-realms',
+    accept: SupportedMimeType.JSONAPI,
   },
   {
     label: 'GET /_archived-realms (read)',
@@ -597,6 +606,28 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
       }),
   },
   {
+    // The realm is read from the body, then Clear checks that the caller
+    // administers it, holding an OAuth token to write. The site named isn't
+    // one the realm published, so a caller it admits is answered 404 and
+    // nothing changes.
+    label: 'POST /_host-urls/take-over-legacy-address (realm-owner, write)',
+    lands: 'POST /_host-urls/take-over-legacy-address',
+    method: 'POST',
+    path: '/_host-urls/take-over-legacy-address',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: {
+          type: 'legacy-address-takeover',
+          attributes: {
+            realmURL,
+            publishedRealmURL: 'http://nowhere.example/not-a-copy/',
+          },
+        },
+      }),
+  },
+  {
     // A declared procedure: the server clears the caller to administer the
     // realm before the procedure runs.
     label: 'GET /_host-urls/visitor-access (realm-owner)',
@@ -632,6 +663,32 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSON,
     body: (realmURL) => JSON.stringify({ realm: realmURL, version: 'any' }),
+  },
+  {
+    // The realm's direct writers, in their own session only: Clear admits an
+    // administrator at read, and refuses an OAuth token whatever it holds.
+    label: `GET ${POLICY_HELD_OPENINGS_PATH} (administrators, own session, read)`,
+    lands: `GET ${POLICY_HELD_OPENINGS_PATH}`,
+    method: 'GET',
+    path: `${POLICY_HELD_OPENINGS_PATH}?realm=<realm-encoded>`,
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The same, at write. No realm holds anything back, so a caller it
+    // admits is answered 409 and nothing is allowed.
+    label: `POST ${POLICY_HELD_OPENINGS_PATH} (administrators, own session, write)`,
+    lands: `POST ${POLICY_HELD_OPENINGS_PATH}`,
+    method: 'POST',
+    path: POLICY_HELD_OPENINGS_PATH,
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: {
+          type: 'policy-held-openings',
+          attributes: { realm: realmURL, confirmation: 'none' },
+        },
+      }),
   },
   {
     label: 'QUERY /_federated-info',
@@ -683,7 +740,7 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
   },
 ];
 
-const OAUTH_ROUTE_METHODS: OAuthRouteMethod[] = [
+const OAUTH_ROUTE_METHODS = [
   'GET',
   'HEAD',
   'QUERY',
@@ -703,17 +760,25 @@ const BOXEL_API_SCOPES = boxelApiResource(
 
 // The first Boxel API scope that maps the route, or `none`.
 function oauthLevelOf(route: RouteDescription): string {
+  let { name } = route;
+  if (!name) {
+    return 'none';
+  }
   let methods = route.methods.includes('*')
     ? OAUTH_ROUTE_METHODS
     : route.methods;
-  let admitting = methods.flatMap((method) => {
-    let admitted = admitsRoute(
-      BOXEL_API_SCOPES,
-      { scopes: [] },
-      { method, path: route.path },
-    );
-    return admitted.admitted ? [] : admitted.scopes;
-  });
+  let named = methods.some(
+    (method) => !name.methods || name.methods.includes(method),
+  );
+  if (!named) {
+    return 'none';
+  }
+  let admitted = admitsRoute(
+    BOXEL_API_SCOPES,
+    { scopes: [] },
+    { on: 'server', name: name.name },
+  );
+  let admitting = admitted.admitted ? [] : admitted.scopes;
   return (
     BOXEL_API_SCOPES.find(({ name }) => admitting.includes(name))?.name ??
     'none'

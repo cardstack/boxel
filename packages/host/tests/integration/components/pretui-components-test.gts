@@ -1,10 +1,12 @@
 import { array, hash } from '@ember/helper';
+import { on } from '@ember/modifier';
 import { htmlSafe } from '@ember/template';
 import { click } from '@ember/test-helpers';
 
 import GlimmerComponent from '@glimmer/component';
 
 import PlusIcon from '@cardstack/boxel-icons/plus';
+
 import { Button } from '@cardstack/pretui/components/button';
 import { Collapsible } from '@cardstack/pretui/components/collapsible';
 import { CommandPalette } from '@cardstack/pretui/components/command-palette';
@@ -20,6 +22,8 @@ import { Switch } from '@cardstack/pretui/components/switch';
 import { Textarea as PretuiTextarea } from '@cardstack/pretui/components/textarea';
 import { TreeSelect } from '@cardstack/pretui/components/tree-select';
 import { module, test } from 'qunit';
+
+import { BoxelDropdown } from '@cardstack/boxel-ui/components';
 
 import { renderComponent } from '../../helpers/render-component';
 import { setupRenderingTest } from '../../helpers/setup';
@@ -300,6 +304,71 @@ module('Integration | pretui components', function (hooks) {
     );
   });
 
+  test('a button keeps a fill while the menu it opens is open, and a disclosure button does not', async function (assert) {
+    let noop = () => {};
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          {{! template-lint-disable no-inline-styles }}
+          <div style='--pretui-dur-snap: 0s'>
+            <Menu @items={{array (hash label='Open' onSelect=noop)}}>
+              <:trigger as |_open toggle|>
+                <IconButton
+                  @label='Menu'
+                  @appearance='plain'
+                  {{on 'click' toggle}}
+                  data-test-menu-trigger
+                />
+              </:trigger>
+            </Menu>
+            <BoxelDropdown>
+              <:trigger as |bindings|>
+                <Button
+                  @tone='neutral'
+                  @appearance='outlined'
+                  {{bindings}}
+                  data-test-dropdown-trigger
+                >Sections</Button>
+              </:trigger>
+              <:content>Content</:content>
+            </BoxelDropdown>
+            <Button
+              @tone='neutral'
+              @appearance='plain'
+              aria-expanded='true'
+              data-test-disclosure
+            >Details</Button>
+          </div>
+        </template>
+      },
+    );
+
+    let fill = (selector: string) =>
+      getComputedStyle(document.querySelector(selector)!).backgroundColor;
+    let none = 'rgba(0, 0, 0, 0)';
+
+    for (let trigger of [
+      '[data-test-menu-trigger]',
+      '[data-test-dropdown-trigger]',
+    ]) {
+      assert.strictEqual(fill(trigger), none, `${trigger}: no fill at rest`);
+      await click(trigger);
+      assert.dom(trigger).hasAttribute('aria-expanded', 'true');
+      assert.notStrictEqual(fill(trigger), none, `${trigger}: filled open`);
+      await click(trigger);
+      assert.strictEqual(
+        fill(trigger),
+        none,
+        `${trigger}: no fill once closed`,
+      );
+    }
+    assert.strictEqual(
+      fill('[data-test-disclosure]'),
+      none,
+      'an expanded disclosure button has no fill',
+    );
+  });
+
   test('an invalid Field gives every wrapped control the -ink edge and no tint', async function (assert) {
     await renderComponent(
       class TestDriver extends GlimmerComponent {
@@ -541,6 +610,35 @@ module('Integration | pretui components', function (hooks) {
     assert
       .dom('[data-test-pretui-menu-panel] [role="menuitem"]')
       .hasStyle({ color: 'rgb(255, 255, 255)' });
+  });
+
+  test('a long Menu label wraps inside the panel where the caller sets nowrap', async function (assert) {
+    let noop = () => {};
+    let label = 'example-site.example.com/with/a/long/path/to/one/page';
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          {{! template-lint-disable no-inline-styles }}
+          <div style='white-space: nowrap'>
+            <Menu
+              @open={{true}}
+              @items={{array (hash label=label onSelect=noop)}}
+            >
+              <:trigger>
+                <Button>Actions</Button>
+              </:trigger>
+            </Menu>
+          </div>
+        </template>
+      },
+    );
+
+    let panel = document.querySelector('[data-test-pretui-menu-panel]')!;
+    assert.strictEqual(
+      panel.scrollWidth,
+      panel.clientWidth,
+      'nothing runs past the panel',
+    );
   });
 
   test("a destructive Menu item takes the theme's -ink in light and dark", async function (assert) {

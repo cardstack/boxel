@@ -307,6 +307,19 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'a card field named realmConfig and the realmConfig builtin are read apart',
+    run: () => {
+      deepStrictEqual(
+        runBxlTransform(
+          '{link: .realmConfig.cardInfo.name, setting: realmConfig("timezone")}',
+          { realmConfig: { cardInfo: { name: 'Harbor' }, timezone: 'EST' } },
+          { realmConfig: { timezone: 'UTC' } },
+        ),
+        { link: 'Harbor', setting: 'UTC' },
+      );
+    },
+  },
+  {
     name: 'a realm setting the host did not supply is refused at evaluation',
     run: () => {
       let error = caught(() =>

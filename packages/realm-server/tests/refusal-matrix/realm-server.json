@@ -446,6 +446,17 @@
       ],
       "telemetry": []
     },
+    "061a1ae35f": {
+      "status": 401,
+      "headers": "fd2802742c",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "062f0829c0": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -567,6 +578,16 @@
       ],
       "telemetry": []
     },
+    "0ba8c50d66": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "0c81d6c0d7": {
       "status": 403,
       "headers": "c0fb315247",
@@ -668,6 +689,16 @@
       ],
       "telemetry": []
     },
+    "0fd7d63336": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token expired\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "11066fc292": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -759,6 +790,16 @@
       ],
       "telemetry": []
     },
+    "1466295def": {
+      "status": 200,
+      "headers": "257e0a35e1",
+      "body": "<served application/vnd.api+json>",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_policy-held-openings: 200 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "1478f8ddfe": {
       "status": 401,
       "headers": "15942bbb0f",
@@ -787,6 +828,16 @@
       "logs": [
         "info realm:requests: <-- POST application/vnd.api+json <origin>/_archive-realm",
         "info realm:requests: --> POST application/vnd.api+json <origin>/_archive-realm: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "17ccb64f1f": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Session revoked\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -819,6 +870,16 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_user-display-name",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_user-display-name: 404 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "1b592bbe58": {
+      "status": 403,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"only the workspace's administrators can see or confirm what its policy opens\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_policy-held-openings: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -900,6 +961,16 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_publish-progress?published_realm_url=<published-archived-private-encoded>",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_publish-progress?published_realm_url=<published-archived-private-encoded>: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "1ef0ae016b": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address?token=REDACTED",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address?token=REDACTED: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1259,6 +1330,16 @@
       ],
       "telemetry": []
     },
+    "2fa39eb0f2": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Session revoked\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "2ff00a937d": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -1359,6 +1440,16 @@
       "logs": [
         "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
         "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "34fffd6a93": {
+      "status": 200,
+      "headers": "257e0a35e1",
+      "body": "<served application/vnd.api+json>",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms: 200 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1466,6 +1557,17 @@
       ],
       "telemetry": []
     },
+    "3bd23382ef": {
+      "status": 401,
+      "headers": "fd2802742c",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_policy-held-openings",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST /_policy-held-openings\",\"message\":\"token refused: route not mapped, Boxel API, POST /_policy-held-openings, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "3bd491aca5": {
       "status": 401,
       "headers": "fd2802742c",
@@ -1505,6 +1607,16 @@
         "info realm:requests: <-- POST application/vnd.api+json <origin>/_prerender-module",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> POST application/vnd.api+json <origin>/_prerender-module: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "3e1acda6b0": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms?token=REDACTED",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms?token=REDACTED: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1854,6 +1966,16 @@
       ],
       "telemetry": []
     },
+    "4ae5f71d70": {
+      "status": 403,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"only the workspace's administrators can see or confirm what its policy opens\"]}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_policy-held-openings: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "4b61d137cb": {
       "status": 403,
       "headers": "09ae86d170",
@@ -1862,6 +1984,17 @@
         "info realm:requests: <-- POST undefined <origin>/_request-forward",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST /_request-forward\",\"message\":\"token refused: insufficient scope, Boxel API, POST /_request-forward, client boxel-cli\"}",
         "info realm:requests: --> POST undefined <origin>/_request-forward: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "4baf0f317d": {
+      "status": 403,
+      "headers": "d7dad90e1f",
+      "body": "{\"error\":\"insufficient_scope\",\"scope\":\"boxel:spend-credit boxel:write\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST /_host-urls/take-over-legacy-address\",\"message\":\"token refused: insufficient scope, Boxel API, POST /_host-urls/take-over-legacy-address, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2087,6 +2220,17 @@
       ],
       "telemetry": []
     },
+    "5605d70e94": {
+      "status": 401,
+      "headers": "fd2802742c",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_policy-held-openings",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "56e503dd1e": {
       "status": 400,
       "headers": "f1fd6cd519",
@@ -2094,6 +2238,17 @@
       "logs": [
         "info realm:requests: <-- POST undefined <origin>/_stripe-webhook",
         "info realm:requests: --> POST undefined <origin>/_stripe-webhook: 400 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "57398c87c0": {
+      "status": 403,
+      "headers": "09a5b194c9",
+      "body": "{\"error\":\"insufficient_scope\",\"scope\":\"boxel:read boxel:write\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST /_host-urls/take-over-legacy-address\",\"message\":\"token refused: insufficient scope, Boxel API, POST /_host-urls/take-over-legacy-address, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2176,6 +2331,16 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_user-keys",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_user-keys: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "59d6eabf29": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token invalid\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2558,6 +2723,16 @@
       ],
       "telemetry": []
     },
+    "6f7e9a4b61": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token expired\"]}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "6fb305e08f": {
       "status": 401,
       "headers": "fd2802742c",
@@ -2722,13 +2897,24 @@
       ],
       "telemetry": []
     },
-    "7d921a43ca": {
-      "status": 200,
+    "7b650a4139": {
+      "status": 401,
       "headers": "257e0a35e1",
-      "body": "<served application/vnd.api+json>",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
       "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <origin>/_host-urls/visitor-access?realm=<realm-encoded>",
-        "info realm:requests: --> GET application/vnd.api+json <origin>/_host-urls/visitor-access?realm=<realm-encoded>: 200 dur=<n>"
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "7c69db085a": {
+      "status": 401,
+      "headers": "fd2802742c",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_policy-held-openings",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2749,6 +2935,16 @@
       "logs": [
         "info realm:requests: <-- PATCH application/json <origin>/_codemod/batches/open",
         "info realm:requests: --> PATCH application/json <origin>/_codemod/batches/open: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "7efec3d5a1": {
+      "status": 404,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"http://nowhere.example/not-a-copy/ is not a site published from this workspace\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 404 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3100,6 +3296,16 @@
       ],
       "telemetry": []
     },
+    "8efec34e0c": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token expired\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8fc04c85e3": {
       "status": 403,
       "headers": "c0fb315247",
@@ -3193,6 +3399,17 @@
       ],
       "telemetry": []
     },
+    "91b7ec85b7": {
+      "status": 401,
+      "headers": "fd2802742c",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_policy-held-openings",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"GET /_policy-held-openings\",\"message\":\"token refused: route not mapped, Boxel API, GET /_policy-held-openings, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "923ed806b2": {
       "status": 200,
       "headers": "7e8a77885d",
@@ -3210,6 +3427,16 @@
       "logs": [
         "info realm:requests: <-- POST application/vnd.api+json <origin>/_unlisted-realm-path",
         "info realm:requests: --> POST application/vnd.api+json <origin>/_unlisted-realm-path: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "93527f120c": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token invalid\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3417,6 +3644,16 @@
       ],
       "telemetry": []
     },
+    "a0434cb03a": {
+      "status": 409,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"nothing is waiting for confirmation\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_policy-held-openings: 409 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "a127fe0492": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -3536,6 +3773,16 @@
       "logs": [
         "info realm:requests: <-- POST application/vnd.api+json <origin>/_bot-commands",
         "info realm:requests: --> POST application/vnd.api+json <origin>/_bot-commands: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "a791adce10": {
+      "status": 403,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"@matrix-reader:localhost does not have enough permission to manage the host URLs of this realm\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3816,6 +4063,16 @@
       ],
       "telemetry": []
     },
+    "b47716bd1a": {
+      "status": 422,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"The home page, <realm>/index, could not be read.\"]}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_host-urls/visitor-access?realm=<realm-encoded>",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_host-urls/visitor-access?realm=<realm-encoded>: 422 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b48921376d": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -3833,6 +4090,16 @@
       "logs": [
         "info realm:requests: <-- POST undefined <origin>/_webhooks/refusal-matrix?token=REDACTED",
         "info realm:requests: --> POST undefined <origin>/_webhooks/refusal-matrix?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "b5a9ccf856": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token invalid\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3919,6 +4186,16 @@
       ],
       "telemetry": []
     },
+    "ba47195f69": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "bab9ff7086": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -3926,6 +4203,16 @@
       "logs": [
         "info realm:requests: <-- GET application/json <origin>/_platform-oauth-clients?token=REDACTED",
         "info realm:requests: --> GET application/json <origin>/_platform-oauth-clients?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "bc3063ee00": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4450,6 +4737,16 @@
       ],
       "telemetry": []
     },
+    "d5f36ea042": {
+      "status": 422,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"User in JWT not found\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms: 422 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d60308fce5": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -4601,6 +4898,27 @@
       "logs": [
         "info realm:requests: <-- POST application/json <origin>/_realm-auth?include-public=false",
         "info realm:requests: --> POST application/json <origin>/_realm-auth?include-public=false: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "dd2b969774": {
+      "status": 401,
+      "headers": "fd2802742c",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST /_editable-published-realms\",\"message\":\"token refused: route not mapped, Boxel API, POST /_editable-published-realms, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "de005dd433": {
+      "status": 403,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"@matrix-stranger:localhost does not have enough permission to manage the host URLs of this realm\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4919,6 +5237,16 @@
       ],
       "telemetry": []
     },
+    "f0a8b00d77": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token invalid\"]}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "f133c6044f": {
       "status": 401,
       "headers": "f1fd6cd519",
@@ -5043,6 +5371,16 @@
       ],
       "telemetry": []
     },
+    "f7d50bcc08": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Session revoked\"]}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> GET application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "f83b2443a5": {
       "status": 401,
       "headers": "f1fd6cd519",
@@ -5073,6 +5411,16 @@
       ],
       "telemetry": []
     },
+    "f99f74ba01": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token expired\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_policy-held-openings",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_policy-held-openings: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "faf9b8d739": {
       "status": 403,
       "headers": "f1fd6cd519",
@@ -5080,6 +5428,16 @@
       "logs": [
         "info realm:requests: <-- GET undefined <origin>/_run-journal",
         "info realm:requests: --> GET undefined <origin>/_run-journal: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "fb11578425": {
+      "status": 403,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"@node-test_realm-server:localhost does not have enough permission to manage the host URLs of this realm\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5133,6 +5491,17 @@
       ],
       "telemetry": []
     },
+    "fca12853d7": {
+      "status": 401,
+      "headers": "fd2802742c",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_host-urls/take-over-legacy-address: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "fceae526f4": {
       "status": 401,
       "headers": "f1fd6cd519",
@@ -5180,6 +5549,16 @@
       "logs": [
         "info realm:requests: <-- POST application/vnd.api+json <origin>/_user?token=REDACTED",
         "info realm:requests: --> POST application/vnd.api+json <origin>/_user?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "ffdf42f3d5": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Session revoked\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_editable-published-realms",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_editable-published-realms: 401 dur=<n>"
       ],
       "telemetry": []
     }
@@ -5339,16 +5718,16 @@
         "OAuth token: boxel:write": "f60a4d56ba",
         "operator token: system-keys": "eda0b96a92",
         "realm session: expired": "e2eaf69cac",
-        "realm session: owner": "7d921a43ca",
+        "realm session: owner": "b47716bd1a",
         "realm session: owner, carrying realm authority": "eda0b96a92",
         "realm session: reader": "3975eb374d",
         "realm session: revoked": "0e9f75de4d",
         "realm session: stale permissions": "3975eb374d",
         "realm session: stranger": "bec031f440",
-        "realm session: writer": "7d921a43ca",
+        "realm session: writer": "b47716bd1a",
         "realm-server session: expired": "e2eaf69cac",
         "realm-server session: expired over a week ago": "e2eaf69cac",
-        "realm-server session: owner": "7d921a43ca",
+        "realm-server session: owner": "b47716bd1a",
         "realm-server session: revoked": "0e9f75de4d",
         "realm's own Matrix user": "9462a2898b",
         "render session: owner": "eda0b96a92",
@@ -5395,6 +5774,48 @@
         "realm's own Matrix user": "e19936160c",
         "render session: owner": "0ad3f405f6",
         "webhook signature": "b70c5da696"
+      },
+      "GET /_policy-held-openings (administrators, own session, read)": {
+        "assume-user: realm's own user as reader": "4ae5f71d70",
+        "automation run token: acts as a revoked user": "f0a8b00d77",
+        "automation run token: acts as the realm's own user": "f0a8b00d77",
+        "automation run token: another realm": "f0a8b00d77",
+        "automation run token: finished run": "f0a8b00d77",
+        "automation run token: may only read this realm": "f0a8b00d77",
+        "automation run token: this realm": "f0a8b00d77",
+        "capture-URL token: reader": "ba47195f69",
+        "delegated session: reader, another realm": "f0a8b00d77",
+        "delegated session: reader, this realm": "f0a8b00d77",
+        "delegation signature": "ba47195f69",
+        "diagnostic session: reader": "f0a8b00d77",
+        "failed token: JWT-shaped": "f0a8b00d77",
+        "failed token: not a JWT": "5605d70e94",
+        "Grafana secret": "f0a8b00d77",
+        "monitoring token": "5605d70e94",
+        "none": "ba47195f69",
+        "OAuth tab token: capture": "f0a8b00d77",
+        "OAuth tab token: run-command": "f0a8b00d77",
+        "OAuth tab token: run-command, boxel:spend-credit": "f0a8b00d77",
+        "OAuth token: boxel:read": "91b7ec85b7",
+        "OAuth token: boxel:read, assuming the reader": "91b7ec85b7",
+        "OAuth token: boxel:spend-credit": "91b7ec85b7",
+        "OAuth token: boxel:write": "91b7ec85b7",
+        "operator token: system-keys": "f0a8b00d77",
+        "realm session: expired": "6f7e9a4b61",
+        "realm session: owner": "1466295def",
+        "realm session: owner, carrying realm authority": "f0a8b00d77",
+        "realm session: reader": "4ae5f71d70",
+        "realm session: revoked": "f7d50bcc08",
+        "realm session: stale permissions": "4ae5f71d70",
+        "realm session: stranger": "4ae5f71d70",
+        "realm session: writer": "1466295def",
+        "realm-server session: expired": "6f7e9a4b61",
+        "realm-server session: expired over a week ago": "6f7e9a4b61",
+        "realm-server session: owner": "1466295def",
+        "realm-server session: revoked": "f7d50bcc08",
+        "realm's own Matrix user": "4ae5f71d70",
+        "render session: owner": "f0a8b00d77",
+        "webhook signature": "ba47195f69"
       },
       "GET /_publish-progress (realm-owner of the source realm)": {
         "assume-user: realm's own user as reader": "44c37fa23f",
@@ -5563,6 +5984,90 @@
         "realm's own Matrix user": "500f3ca05f",
         "render session: owner": "e4da5d04bb",
         "webhook signature": "112a627e28"
+      },
+      "POST /_host-urls/take-over-legacy-address (realm-owner, write)": {
+        "assume-user: realm's own user as reader": "fb11578425",
+        "automation run token: acts as a revoked user": "b5a9ccf856",
+        "automation run token: acts as the realm's own user": "b5a9ccf856",
+        "automation run token: another realm": "b5a9ccf856",
+        "automation run token: finished run": "b5a9ccf856",
+        "automation run token: may only read this realm": "b5a9ccf856",
+        "automation run token: this realm": "b5a9ccf856",
+        "capture-URL token: reader": "1ef0ae016b",
+        "delegated session: reader, another realm": "b5a9ccf856",
+        "delegated session: reader, this realm": "b5a9ccf856",
+        "delegation signature": "bc3063ee00",
+        "diagnostic session: reader": "b5a9ccf856",
+        "failed token: JWT-shaped": "b5a9ccf856",
+        "failed token: not a JWT": "fca12853d7",
+        "Grafana secret": "b5a9ccf856",
+        "monitoring token": "fca12853d7",
+        "none": "bc3063ee00",
+        "OAuth tab token: capture": "b5a9ccf856",
+        "OAuth tab token: run-command": "b5a9ccf856",
+        "OAuth tab token: run-command, boxel:spend-credit": "b5a9ccf856",
+        "OAuth token: boxel:read": "57398c87c0",
+        "OAuth token: boxel:read, assuming the reader": "57398c87c0",
+        "OAuth token: boxel:spend-credit": "4baf0f317d",
+        "OAuth token: boxel:write": "7efec3d5a1",
+        "operator token: system-keys": "b5a9ccf856",
+        "realm session: expired": "8efec34e0c",
+        "realm session: owner": "7efec3d5a1",
+        "realm session: owner, carrying realm authority": "b5a9ccf856",
+        "realm session: reader": "a791adce10",
+        "realm session: revoked": "2fa39eb0f2",
+        "realm session: stale permissions": "a791adce10",
+        "realm session: stranger": "de005dd433",
+        "realm session: writer": "7efec3d5a1",
+        "realm-server session: expired": "8efec34e0c",
+        "realm-server session: expired over a week ago": "8efec34e0c",
+        "realm-server session: owner": "7efec3d5a1",
+        "realm-server session: revoked": "2fa39eb0f2",
+        "realm's own Matrix user": "fb11578425",
+        "render session: owner": "b5a9ccf856",
+        "webhook signature": "bc3063ee00"
+      },
+      "POST /_policy-held-openings (administrators, own session, write)": {
+        "assume-user: realm's own user as reader": "1b592bbe58",
+        "automation run token: acts as a revoked user": "59d6eabf29",
+        "automation run token: acts as the realm's own user": "59d6eabf29",
+        "automation run token: another realm": "59d6eabf29",
+        "automation run token: finished run": "59d6eabf29",
+        "automation run token: may only read this realm": "59d6eabf29",
+        "automation run token: this realm": "59d6eabf29",
+        "capture-URL token: reader": "0ba8c50d66",
+        "delegated session: reader, another realm": "59d6eabf29",
+        "delegated session: reader, this realm": "59d6eabf29",
+        "delegation signature": "0ba8c50d66",
+        "diagnostic session: reader": "59d6eabf29",
+        "failed token: JWT-shaped": "59d6eabf29",
+        "failed token: not a JWT": "7c69db085a",
+        "Grafana secret": "59d6eabf29",
+        "monitoring token": "7c69db085a",
+        "none": "0ba8c50d66",
+        "OAuth tab token: capture": "59d6eabf29",
+        "OAuth tab token: run-command": "59d6eabf29",
+        "OAuth tab token: run-command, boxel:spend-credit": "59d6eabf29",
+        "OAuth token: boxel:read": "3bd23382ef",
+        "OAuth token: boxel:read, assuming the reader": "3bd23382ef",
+        "OAuth token: boxel:spend-credit": "3bd23382ef",
+        "OAuth token: boxel:write": "3bd23382ef",
+        "operator token: system-keys": "59d6eabf29",
+        "realm session: expired": "f99f74ba01",
+        "realm session: owner": "a0434cb03a",
+        "realm session: owner, carrying realm authority": "59d6eabf29",
+        "realm session: reader": "1b592bbe58",
+        "realm session: revoked": "17ccb64f1f",
+        "realm session: stale permissions": "1b592bbe58",
+        "realm session: stranger": "1b592bbe58",
+        "realm session: writer": "a0434cb03a",
+        "realm-server session: expired": "f99f74ba01",
+        "realm-server session: expired over a week ago": "f99f74ba01",
+        "realm-server session: owner": "a0434cb03a",
+        "realm-server session: revoked": "17ccb64f1f",
+        "realm's own Matrix user": "1b592bbe58",
+        "render session: owner": "59d6eabf29",
+        "webhook signature": "0ba8c50d66"
       },
       "QUERY /_federated-info": {
         "assume-user: realm's own user as reader": "516dd91887",
@@ -5803,16 +6308,16 @@
         "OAuth token: boxel:write": "f60a4d56ba",
         "operator token: system-keys": "eda0b96a92",
         "realm session: expired": "e2eaf69cac",
-        "realm session: owner": "7d921a43ca",
+        "realm session: owner": "b47716bd1a",
         "realm session: owner, carrying realm authority": "eda0b96a92",
         "realm session: reader": "3975eb374d",
         "realm session: revoked": "0e9f75de4d",
         "realm session: stale permissions": "3975eb374d",
         "realm session: stranger": "bec031f440",
-        "realm session: writer": "7d921a43ca",
+        "realm session: writer": "b47716bd1a",
         "realm-server session: expired": "e2eaf69cac",
         "realm-server session: expired over a week ago": "e2eaf69cac",
-        "realm-server session: owner": "7d921a43ca",
+        "realm-server session: owner": "b47716bd1a",
         "realm-server session: revoked": "0e9f75de4d",
         "realm's own Matrix user": "9462a2898b",
         "render session: owner": "eda0b96a92",
@@ -5859,6 +6364,48 @@
         "realm's own Matrix user": "e19936160c",
         "render session: owner": "0ad3f405f6",
         "webhook signature": "b70c5da696"
+      },
+      "GET /_policy-held-openings (administrators, own session, read)": {
+        "assume-user: realm's own user as reader": "4ae5f71d70",
+        "automation run token: acts as a revoked user": "f0a8b00d77",
+        "automation run token: acts as the realm's own user": "f0a8b00d77",
+        "automation run token: another realm": "f0a8b00d77",
+        "automation run token: finished run": "f0a8b00d77",
+        "automation run token: may only read this realm": "f0a8b00d77",
+        "automation run token: this realm": "f0a8b00d77",
+        "capture-URL token: reader": "ba47195f69",
+        "delegated session: reader, another realm": "f0a8b00d77",
+        "delegated session: reader, this realm": "f0a8b00d77",
+        "delegation signature": "ba47195f69",
+        "diagnostic session: reader": "f0a8b00d77",
+        "failed token: JWT-shaped": "f0a8b00d77",
+        "failed token: not a JWT": "5605d70e94",
+        "Grafana secret": "f0a8b00d77",
+        "monitoring token": "5605d70e94",
+        "none": "ba47195f69",
+        "OAuth tab token: capture": "f0a8b00d77",
+        "OAuth tab token: run-command": "f0a8b00d77",
+        "OAuth tab token: run-command, boxel:spend-credit": "f0a8b00d77",
+        "OAuth token: boxel:read": "91b7ec85b7",
+        "OAuth token: boxel:read, assuming the reader": "91b7ec85b7",
+        "OAuth token: boxel:spend-credit": "91b7ec85b7",
+        "OAuth token: boxel:write": "91b7ec85b7",
+        "operator token: system-keys": "f0a8b00d77",
+        "realm session: expired": "6f7e9a4b61",
+        "realm session: owner": "1466295def",
+        "realm session: owner, carrying realm authority": "f0a8b00d77",
+        "realm session: reader": "4ae5f71d70",
+        "realm session: revoked": "f7d50bcc08",
+        "realm session: stale permissions": "4ae5f71d70",
+        "realm session: stranger": "4ae5f71d70",
+        "realm session: writer": "1466295def",
+        "realm-server session: expired": "6f7e9a4b61",
+        "realm-server session: expired over a week ago": "6f7e9a4b61",
+        "realm-server session: owner": "1466295def",
+        "realm-server session: revoked": "f7d50bcc08",
+        "realm's own Matrix user": "4ae5f71d70",
+        "render session: owner": "f0a8b00d77",
+        "webhook signature": "ba47195f69"
       },
       "GET /_publish-progress (realm-owner of the source realm)": {
         "assume-user: realm's own user as reader": "8c168a3feb",
@@ -6027,6 +6574,90 @@
         "realm's own Matrix user": "500f3ca05f",
         "render session: owner": "e4da5d04bb",
         "webhook signature": "112a627e28"
+      },
+      "POST /_host-urls/take-over-legacy-address (realm-owner, write)": {
+        "assume-user: realm's own user as reader": "fb11578425",
+        "automation run token: acts as a revoked user": "b5a9ccf856",
+        "automation run token: acts as the realm's own user": "b5a9ccf856",
+        "automation run token: another realm": "b5a9ccf856",
+        "automation run token: finished run": "b5a9ccf856",
+        "automation run token: may only read this realm": "b5a9ccf856",
+        "automation run token: this realm": "b5a9ccf856",
+        "capture-URL token: reader": "1ef0ae016b",
+        "delegated session: reader, another realm": "b5a9ccf856",
+        "delegated session: reader, this realm": "b5a9ccf856",
+        "delegation signature": "bc3063ee00",
+        "diagnostic session: reader": "b5a9ccf856",
+        "failed token: JWT-shaped": "b5a9ccf856",
+        "failed token: not a JWT": "fca12853d7",
+        "Grafana secret": "b5a9ccf856",
+        "monitoring token": "fca12853d7",
+        "none": "bc3063ee00",
+        "OAuth tab token: capture": "b5a9ccf856",
+        "OAuth tab token: run-command": "b5a9ccf856",
+        "OAuth tab token: run-command, boxel:spend-credit": "b5a9ccf856",
+        "OAuth token: boxel:read": "57398c87c0",
+        "OAuth token: boxel:read, assuming the reader": "57398c87c0",
+        "OAuth token: boxel:spend-credit": "4baf0f317d",
+        "OAuth token: boxel:write": "7efec3d5a1",
+        "operator token: system-keys": "b5a9ccf856",
+        "realm session: expired": "8efec34e0c",
+        "realm session: owner": "7efec3d5a1",
+        "realm session: owner, carrying realm authority": "b5a9ccf856",
+        "realm session: reader": "a791adce10",
+        "realm session: revoked": "2fa39eb0f2",
+        "realm session: stale permissions": "a791adce10",
+        "realm session: stranger": "de005dd433",
+        "realm session: writer": "7efec3d5a1",
+        "realm-server session: expired": "8efec34e0c",
+        "realm-server session: expired over a week ago": "8efec34e0c",
+        "realm-server session: owner": "7efec3d5a1",
+        "realm-server session: revoked": "2fa39eb0f2",
+        "realm's own Matrix user": "fb11578425",
+        "render session: owner": "b5a9ccf856",
+        "webhook signature": "bc3063ee00"
+      },
+      "POST /_policy-held-openings (administrators, own session, write)": {
+        "assume-user: realm's own user as reader": "1b592bbe58",
+        "automation run token: acts as a revoked user": "59d6eabf29",
+        "automation run token: acts as the realm's own user": "59d6eabf29",
+        "automation run token: another realm": "59d6eabf29",
+        "automation run token: finished run": "59d6eabf29",
+        "automation run token: may only read this realm": "59d6eabf29",
+        "automation run token: this realm": "59d6eabf29",
+        "capture-URL token: reader": "0ba8c50d66",
+        "delegated session: reader, another realm": "59d6eabf29",
+        "delegated session: reader, this realm": "59d6eabf29",
+        "delegation signature": "0ba8c50d66",
+        "diagnostic session: reader": "59d6eabf29",
+        "failed token: JWT-shaped": "59d6eabf29",
+        "failed token: not a JWT": "7c69db085a",
+        "Grafana secret": "59d6eabf29",
+        "monitoring token": "7c69db085a",
+        "none": "0ba8c50d66",
+        "OAuth tab token: capture": "59d6eabf29",
+        "OAuth tab token: run-command": "59d6eabf29",
+        "OAuth tab token: run-command, boxel:spend-credit": "59d6eabf29",
+        "OAuth token: boxel:read": "3bd23382ef",
+        "OAuth token: boxel:read, assuming the reader": "3bd23382ef",
+        "OAuth token: boxel:spend-credit": "3bd23382ef",
+        "OAuth token: boxel:write": "3bd23382ef",
+        "operator token: system-keys": "59d6eabf29",
+        "realm session: expired": "f99f74ba01",
+        "realm session: owner": "a0434cb03a",
+        "realm session: owner, carrying realm authority": "59d6eabf29",
+        "realm session: reader": "1b592bbe58",
+        "realm session: revoked": "17ccb64f1f",
+        "realm session: stale permissions": "1b592bbe58",
+        "realm session: stranger": "1b592bbe58",
+        "realm session: writer": "a0434cb03a",
+        "realm-server session: expired": "f99f74ba01",
+        "realm-server session: expired over a week ago": "f99f74ba01",
+        "realm-server session: owner": "a0434cb03a",
+        "realm-server session: revoked": "17ccb64f1f",
+        "realm's own Matrix user": "1b592bbe58",
+        "render session: owner": "59d6eabf29",
+        "webhook signature": "0ba8c50d66"
       },
       "QUERY /_federated-info": {
         "assume-user: realm's own user as reader": "516dd91887",
@@ -6267,16 +6898,16 @@
         "OAuth token: boxel:write": "f60a4d56ba",
         "operator token: system-keys": "eda0b96a92",
         "realm session: expired": "e2eaf69cac",
-        "realm session: owner": "7d921a43ca",
+        "realm session: owner": "b47716bd1a",
         "realm session: owner, carrying realm authority": "eda0b96a92",
         "realm session: reader": "3975eb374d",
         "realm session: revoked": "0e9f75de4d",
         "realm session: stale permissions": "3975eb374d",
         "realm session: stranger": "bec031f440",
-        "realm session: writer": "7d921a43ca",
+        "realm session: writer": "b47716bd1a",
         "realm-server session: expired": "e2eaf69cac",
         "realm-server session: expired over a week ago": "e2eaf69cac",
-        "realm-server session: owner": "7d921a43ca",
+        "realm-server session: owner": "b47716bd1a",
         "realm-server session: revoked": "0e9f75de4d",
         "realm's own Matrix user": "9462a2898b",
         "render session: owner": "eda0b96a92",
@@ -6323,6 +6954,48 @@
         "realm's own Matrix user": "e19936160c",
         "render session: owner": "0ad3f405f6",
         "webhook signature": "b70c5da696"
+      },
+      "GET /_policy-held-openings (administrators, own session, read)": {
+        "assume-user: realm's own user as reader": "4ae5f71d70",
+        "automation run token: acts as a revoked user": "f0a8b00d77",
+        "automation run token: acts as the realm's own user": "f0a8b00d77",
+        "automation run token: another realm": "f0a8b00d77",
+        "automation run token: finished run": "f0a8b00d77",
+        "automation run token: may only read this realm": "f0a8b00d77",
+        "automation run token: this realm": "f0a8b00d77",
+        "capture-URL token: reader": "ba47195f69",
+        "delegated session: reader, another realm": "f0a8b00d77",
+        "delegated session: reader, this realm": "f0a8b00d77",
+        "delegation signature": "ba47195f69",
+        "diagnostic session: reader": "f0a8b00d77",
+        "failed token: JWT-shaped": "f0a8b00d77",
+        "failed token: not a JWT": "5605d70e94",
+        "Grafana secret": "f0a8b00d77",
+        "monitoring token": "5605d70e94",
+        "none": "ba47195f69",
+        "OAuth tab token: capture": "f0a8b00d77",
+        "OAuth tab token: run-command": "f0a8b00d77",
+        "OAuth tab token: run-command, boxel:spend-credit": "f0a8b00d77",
+        "OAuth token: boxel:read": "91b7ec85b7",
+        "OAuth token: boxel:read, assuming the reader": "91b7ec85b7",
+        "OAuth token: boxel:spend-credit": "91b7ec85b7",
+        "OAuth token: boxel:write": "91b7ec85b7",
+        "operator token: system-keys": "f0a8b00d77",
+        "realm session: expired": "6f7e9a4b61",
+        "realm session: owner": "1466295def",
+        "realm session: owner, carrying realm authority": "f0a8b00d77",
+        "realm session: reader": "4ae5f71d70",
+        "realm session: revoked": "f7d50bcc08",
+        "realm session: stale permissions": "4ae5f71d70",
+        "realm session: stranger": "4ae5f71d70",
+        "realm session: writer": "1466295def",
+        "realm-server session: expired": "6f7e9a4b61",
+        "realm-server session: expired over a week ago": "6f7e9a4b61",
+        "realm-server session: owner": "1466295def",
+        "realm-server session: revoked": "f7d50bcc08",
+        "realm's own Matrix user": "4ae5f71d70",
+        "render session: owner": "f0a8b00d77",
+        "webhook signature": "ba47195f69"
       },
       "GET /_publish-progress (realm-owner of the source realm)": {
         "assume-user: realm's own user as reader": "4c9de7e921",
@@ -6491,6 +7164,90 @@
         "realm's own Matrix user": "500f3ca05f",
         "render session: owner": "e4da5d04bb",
         "webhook signature": "112a627e28"
+      },
+      "POST /_host-urls/take-over-legacy-address (realm-owner, write)": {
+        "assume-user: realm's own user as reader": "fb11578425",
+        "automation run token: acts as a revoked user": "b5a9ccf856",
+        "automation run token: acts as the realm's own user": "b5a9ccf856",
+        "automation run token: another realm": "b5a9ccf856",
+        "automation run token: finished run": "b5a9ccf856",
+        "automation run token: may only read this realm": "b5a9ccf856",
+        "automation run token: this realm": "b5a9ccf856",
+        "capture-URL token: reader": "1ef0ae016b",
+        "delegated session: reader, another realm": "b5a9ccf856",
+        "delegated session: reader, this realm": "b5a9ccf856",
+        "delegation signature": "bc3063ee00",
+        "diagnostic session: reader": "b5a9ccf856",
+        "failed token: JWT-shaped": "b5a9ccf856",
+        "failed token: not a JWT": "fca12853d7",
+        "Grafana secret": "b5a9ccf856",
+        "monitoring token": "fca12853d7",
+        "none": "bc3063ee00",
+        "OAuth tab token: capture": "b5a9ccf856",
+        "OAuth tab token: run-command": "b5a9ccf856",
+        "OAuth tab token: run-command, boxel:spend-credit": "b5a9ccf856",
+        "OAuth token: boxel:read": "57398c87c0",
+        "OAuth token: boxel:read, assuming the reader": "57398c87c0",
+        "OAuth token: boxel:spend-credit": "4baf0f317d",
+        "OAuth token: boxel:write": "7efec3d5a1",
+        "operator token: system-keys": "b5a9ccf856",
+        "realm session: expired": "8efec34e0c",
+        "realm session: owner": "7efec3d5a1",
+        "realm session: owner, carrying realm authority": "b5a9ccf856",
+        "realm session: reader": "a791adce10",
+        "realm session: revoked": "2fa39eb0f2",
+        "realm session: stale permissions": "a791adce10",
+        "realm session: stranger": "de005dd433",
+        "realm session: writer": "7efec3d5a1",
+        "realm-server session: expired": "8efec34e0c",
+        "realm-server session: expired over a week ago": "8efec34e0c",
+        "realm-server session: owner": "7efec3d5a1",
+        "realm-server session: revoked": "2fa39eb0f2",
+        "realm's own Matrix user": "fb11578425",
+        "render session: owner": "b5a9ccf856",
+        "webhook signature": "bc3063ee00"
+      },
+      "POST /_policy-held-openings (administrators, own session, write)": {
+        "assume-user: realm's own user as reader": "1b592bbe58",
+        "automation run token: acts as a revoked user": "59d6eabf29",
+        "automation run token: acts as the realm's own user": "59d6eabf29",
+        "automation run token: another realm": "59d6eabf29",
+        "automation run token: finished run": "59d6eabf29",
+        "automation run token: may only read this realm": "59d6eabf29",
+        "automation run token: this realm": "59d6eabf29",
+        "capture-URL token: reader": "0ba8c50d66",
+        "delegated session: reader, another realm": "59d6eabf29",
+        "delegated session: reader, this realm": "59d6eabf29",
+        "delegation signature": "0ba8c50d66",
+        "diagnostic session: reader": "59d6eabf29",
+        "failed token: JWT-shaped": "59d6eabf29",
+        "failed token: not a JWT": "7c69db085a",
+        "Grafana secret": "59d6eabf29",
+        "monitoring token": "7c69db085a",
+        "none": "0ba8c50d66",
+        "OAuth tab token: capture": "59d6eabf29",
+        "OAuth tab token: run-command": "59d6eabf29",
+        "OAuth tab token: run-command, boxel:spend-credit": "59d6eabf29",
+        "OAuth token: boxel:read": "3bd23382ef",
+        "OAuth token: boxel:read, assuming the reader": "3bd23382ef",
+        "OAuth token: boxel:spend-credit": "3bd23382ef",
+        "OAuth token: boxel:write": "3bd23382ef",
+        "operator token: system-keys": "59d6eabf29",
+        "realm session: expired": "f99f74ba01",
+        "realm session: owner": "a0434cb03a",
+        "realm session: owner, carrying realm authority": "59d6eabf29",
+        "realm session: reader": "1b592bbe58",
+        "realm session: revoked": "17ccb64f1f",
+        "realm session: stale permissions": "1b592bbe58",
+        "realm session: stranger": "1b592bbe58",
+        "realm session: writer": "a0434cb03a",
+        "realm-server session: expired": "f99f74ba01",
+        "realm-server session: expired over a week ago": "f99f74ba01",
+        "realm-server session: owner": "a0434cb03a",
+        "realm-server session: revoked": "17ccb64f1f",
+        "realm's own Matrix user": "1b592bbe58",
+        "render session: owner": "59d6eabf29",
+        "webhook signature": "0ba8c50d66"
       },
       "QUERY /_federated-info": {
         "assume-user: realm's own user as reader": "516dd91887",
@@ -6731,16 +7488,16 @@
         "OAuth token: boxel:write": "f60a4d56ba",
         "operator token: system-keys": "eda0b96a92",
         "realm session: expired": "e2eaf69cac",
-        "realm session: owner": "7d921a43ca",
+        "realm session: owner": "b47716bd1a",
         "realm session: owner, carrying realm authority": "eda0b96a92",
         "realm session: reader": "3975eb374d",
         "realm session: revoked": "0e9f75de4d",
         "realm session: stale permissions": "3975eb374d",
         "realm session: stranger": "bec031f440",
-        "realm session: writer": "7d921a43ca",
+        "realm session: writer": "b47716bd1a",
         "realm-server session: expired": "e2eaf69cac",
         "realm-server session: expired over a week ago": "e2eaf69cac",
-        "realm-server session: owner": "7d921a43ca",
+        "realm-server session: owner": "b47716bd1a",
         "realm-server session: revoked": "0e9f75de4d",
         "realm's own Matrix user": "9462a2898b",
         "render session: owner": "eda0b96a92",
@@ -6787,6 +7544,48 @@
         "realm's own Matrix user": "e19936160c",
         "render session: owner": "0ad3f405f6",
         "webhook signature": "b70c5da696"
+      },
+      "GET /_policy-held-openings (administrators, own session, read)": {
+        "assume-user: realm's own user as reader": "4ae5f71d70",
+        "automation run token: acts as a revoked user": "f0a8b00d77",
+        "automation run token: acts as the realm's own user": "f0a8b00d77",
+        "automation run token: another realm": "f0a8b00d77",
+        "automation run token: finished run": "f0a8b00d77",
+        "automation run token: may only read this realm": "f0a8b00d77",
+        "automation run token: this realm": "f0a8b00d77",
+        "capture-URL token: reader": "ba47195f69",
+        "delegated session: reader, another realm": "f0a8b00d77",
+        "delegated session: reader, this realm": "f0a8b00d77",
+        "delegation signature": "ba47195f69",
+        "diagnostic session: reader": "f0a8b00d77",
+        "failed token: JWT-shaped": "f0a8b00d77",
+        "failed token: not a JWT": "5605d70e94",
+        "Grafana secret": "f0a8b00d77",
+        "monitoring token": "5605d70e94",
+        "none": "ba47195f69",
+        "OAuth tab token: capture": "f0a8b00d77",
+        "OAuth tab token: run-command": "f0a8b00d77",
+        "OAuth tab token: run-command, boxel:spend-credit": "f0a8b00d77",
+        "OAuth token: boxel:read": "91b7ec85b7",
+        "OAuth token: boxel:read, assuming the reader": "91b7ec85b7",
+        "OAuth token: boxel:spend-credit": "91b7ec85b7",
+        "OAuth token: boxel:write": "91b7ec85b7",
+        "operator token: system-keys": "f0a8b00d77",
+        "realm session: expired": "6f7e9a4b61",
+        "realm session: owner": "1466295def",
+        "realm session: owner, carrying realm authority": "f0a8b00d77",
+        "realm session: reader": "4ae5f71d70",
+        "realm session: revoked": "f7d50bcc08",
+        "realm session: stale permissions": "4ae5f71d70",
+        "realm session: stranger": "4ae5f71d70",
+        "realm session: writer": "1466295def",
+        "realm-server session: expired": "6f7e9a4b61",
+        "realm-server session: expired over a week ago": "6f7e9a4b61",
+        "realm-server session: owner": "1466295def",
+        "realm-server session: revoked": "f7d50bcc08",
+        "realm's own Matrix user": "4ae5f71d70",
+        "render session: owner": "f0a8b00d77",
+        "webhook signature": "ba47195f69"
       },
       "GET /_publish-progress (realm-owner of the source realm)": {
         "assume-user: realm's own user as reader": "78c66b10f9",
@@ -6955,6 +7754,90 @@
         "realm's own Matrix user": "500f3ca05f",
         "render session: owner": "e4da5d04bb",
         "webhook signature": "112a627e28"
+      },
+      "POST /_host-urls/take-over-legacy-address (realm-owner, write)": {
+        "assume-user: realm's own user as reader": "fb11578425",
+        "automation run token: acts as a revoked user": "b5a9ccf856",
+        "automation run token: acts as the realm's own user": "b5a9ccf856",
+        "automation run token: another realm": "b5a9ccf856",
+        "automation run token: finished run": "b5a9ccf856",
+        "automation run token: may only read this realm": "b5a9ccf856",
+        "automation run token: this realm": "b5a9ccf856",
+        "capture-URL token: reader": "1ef0ae016b",
+        "delegated session: reader, another realm": "b5a9ccf856",
+        "delegated session: reader, this realm": "b5a9ccf856",
+        "delegation signature": "bc3063ee00",
+        "diagnostic session: reader": "b5a9ccf856",
+        "failed token: JWT-shaped": "b5a9ccf856",
+        "failed token: not a JWT": "fca12853d7",
+        "Grafana secret": "b5a9ccf856",
+        "monitoring token": "fca12853d7",
+        "none": "bc3063ee00",
+        "OAuth tab token: capture": "b5a9ccf856",
+        "OAuth tab token: run-command": "b5a9ccf856",
+        "OAuth tab token: run-command, boxel:spend-credit": "b5a9ccf856",
+        "OAuth token: boxel:read": "57398c87c0",
+        "OAuth token: boxel:read, assuming the reader": "57398c87c0",
+        "OAuth token: boxel:spend-credit": "4baf0f317d",
+        "OAuth token: boxel:write": "7efec3d5a1",
+        "operator token: system-keys": "b5a9ccf856",
+        "realm session: expired": "8efec34e0c",
+        "realm session: owner": "7efec3d5a1",
+        "realm session: owner, carrying realm authority": "b5a9ccf856",
+        "realm session: reader": "a791adce10",
+        "realm session: revoked": "2fa39eb0f2",
+        "realm session: stale permissions": "a791adce10",
+        "realm session: stranger": "de005dd433",
+        "realm session: writer": "7efec3d5a1",
+        "realm-server session: expired": "8efec34e0c",
+        "realm-server session: expired over a week ago": "8efec34e0c",
+        "realm-server session: owner": "7efec3d5a1",
+        "realm-server session: revoked": "2fa39eb0f2",
+        "realm's own Matrix user": "fb11578425",
+        "render session: owner": "b5a9ccf856",
+        "webhook signature": "bc3063ee00"
+      },
+      "POST /_policy-held-openings (administrators, own session, write)": {
+        "assume-user: realm's own user as reader": "1b592bbe58",
+        "automation run token: acts as a revoked user": "59d6eabf29",
+        "automation run token: acts as the realm's own user": "59d6eabf29",
+        "automation run token: another realm": "59d6eabf29",
+        "automation run token: finished run": "59d6eabf29",
+        "automation run token: may only read this realm": "59d6eabf29",
+        "automation run token: this realm": "59d6eabf29",
+        "capture-URL token: reader": "0ba8c50d66",
+        "delegated session: reader, another realm": "59d6eabf29",
+        "delegated session: reader, this realm": "59d6eabf29",
+        "delegation signature": "0ba8c50d66",
+        "diagnostic session: reader": "59d6eabf29",
+        "failed token: JWT-shaped": "59d6eabf29",
+        "failed token: not a JWT": "7c69db085a",
+        "Grafana secret": "59d6eabf29",
+        "monitoring token": "7c69db085a",
+        "none": "0ba8c50d66",
+        "OAuth tab token: capture": "59d6eabf29",
+        "OAuth tab token: run-command": "59d6eabf29",
+        "OAuth tab token: run-command, boxel:spend-credit": "59d6eabf29",
+        "OAuth token: boxel:read": "3bd23382ef",
+        "OAuth token: boxel:read, assuming the reader": "3bd23382ef",
+        "OAuth token: boxel:spend-credit": "3bd23382ef",
+        "OAuth token: boxel:write": "3bd23382ef",
+        "operator token: system-keys": "59d6eabf29",
+        "realm session: expired": "f99f74ba01",
+        "realm session: owner": "a0434cb03a",
+        "realm session: owner, carrying realm authority": "59d6eabf29",
+        "realm session: reader": "1b592bbe58",
+        "realm session: revoked": "17ccb64f1f",
+        "realm session: stale permissions": "1b592bbe58",
+        "realm session: stranger": "1b592bbe58",
+        "realm session: writer": "a0434cb03a",
+        "realm-server session: expired": "f99f74ba01",
+        "realm-server session: expired over a week ago": "f99f74ba01",
+        "realm-server session: owner": "a0434cb03a",
+        "realm-server session: revoked": "17ccb64f1f",
+        "realm's own Matrix user": "1b592bbe58",
+        "render session: owner": "59d6eabf29",
+        "webhook signature": "0ba8c50d66"
       },
       "QUERY /_federated-info": {
         "assume-user: realm's own user as reader": "516dd91887",
@@ -7195,16 +8078,16 @@
         "OAuth token: boxel:write": "f60a4d56ba",
         "operator token: system-keys": "eda0b96a92",
         "realm session: expired": "e2eaf69cac",
-        "realm session: owner": "7d921a43ca",
+        "realm session: owner": "b47716bd1a",
         "realm session: owner, carrying realm authority": "eda0b96a92",
         "realm session: reader": "3975eb374d",
         "realm session: revoked": "0e9f75de4d",
         "realm session: stale permissions": "3975eb374d",
         "realm session: stranger": "bec031f440",
-        "realm session: writer": "7d921a43ca",
+        "realm session: writer": "b47716bd1a",
         "realm-server session: expired": "e2eaf69cac",
         "realm-server session: expired over a week ago": "e2eaf69cac",
-        "realm-server session: owner": "7d921a43ca",
+        "realm-server session: owner": "b47716bd1a",
         "realm-server session: revoked": "0e9f75de4d",
         "realm's own Matrix user": "9462a2898b",
         "render session: owner": "eda0b96a92",
@@ -7251,6 +8134,48 @@
         "realm's own Matrix user": "e19936160c",
         "render session: owner": "0ad3f405f6",
         "webhook signature": "b70c5da696"
+      },
+      "GET /_policy-held-openings (administrators, own session, read)": {
+        "assume-user: realm's own user as reader": "4ae5f71d70",
+        "automation run token: acts as a revoked user": "f0a8b00d77",
+        "automation run token: acts as the realm's own user": "f0a8b00d77",
+        "automation run token: another realm": "f0a8b00d77",
+        "automation run token: finished run": "f0a8b00d77",
+        "automation run token: may only read this realm": "f0a8b00d77",
+        "automation run token: this realm": "f0a8b00d77",
+        "capture-URL token: reader": "ba47195f69",
+        "delegated session: reader, another realm": "f0a8b00d77",
+        "delegated session: reader, this realm": "f0a8b00d77",
+        "delegation signature": "ba47195f69",
+        "diagnostic session: reader": "f0a8b00d77",
+        "failed token: JWT-shaped": "f0a8b00d77",
+        "failed token: not a JWT": "5605d70e94",
+        "Grafana secret": "f0a8b00d77",
+        "monitoring token": "5605d70e94",
+        "none": "ba47195f69",
+        "OAuth tab token: capture": "f0a8b00d77",
+        "OAuth tab token: run-command": "f0a8b00d77",
+        "OAuth tab token: run-command, boxel:spend-credit": "f0a8b00d77",
+        "OAuth token: boxel:read": "91b7ec85b7",
+        "OAuth token: boxel:read, assuming the reader": "91b7ec85b7",
+        "OAuth token: boxel:spend-credit": "91b7ec85b7",
+        "OAuth token: boxel:write": "91b7ec85b7",
+        "operator token: system-keys": "f0a8b00d77",
+        "realm session: expired": "6f7e9a4b61",
+        "realm session: owner": "1466295def",
+        "realm session: owner, carrying realm authority": "f0a8b00d77",
+        "realm session: reader": "4ae5f71d70",
+        "realm session: revoked": "f7d50bcc08",
+        "realm session: stale permissions": "4ae5f71d70",
+        "realm session: stranger": "4ae5f71d70",
+        "realm session: writer": "1466295def",
+        "realm-server session: expired": "6f7e9a4b61",
+        "realm-server session: expired over a week ago": "6f7e9a4b61",
+        "realm-server session: owner": "1466295def",
+        "realm-server session: revoked": "f7d50bcc08",
+        "realm's own Matrix user": "4ae5f71d70",
+        "render session: owner": "f0a8b00d77",
+        "webhook signature": "ba47195f69"
       },
       "GET /_publish-progress (realm-owner of the source realm)": {
         "assume-user: realm's own user as reader": "646cfc6067",
@@ -7419,6 +8344,90 @@
         "realm's own Matrix user": "500f3ca05f",
         "render session: owner": "e4da5d04bb",
         "webhook signature": "112a627e28"
+      },
+      "POST /_host-urls/take-over-legacy-address (realm-owner, write)": {
+        "assume-user: realm's own user as reader": "fb11578425",
+        "automation run token: acts as a revoked user": "b5a9ccf856",
+        "automation run token: acts as the realm's own user": "b5a9ccf856",
+        "automation run token: another realm": "b5a9ccf856",
+        "automation run token: finished run": "b5a9ccf856",
+        "automation run token: may only read this realm": "b5a9ccf856",
+        "automation run token: this realm": "b5a9ccf856",
+        "capture-URL token: reader": "1ef0ae016b",
+        "delegated session: reader, another realm": "b5a9ccf856",
+        "delegated session: reader, this realm": "b5a9ccf856",
+        "delegation signature": "bc3063ee00",
+        "diagnostic session: reader": "b5a9ccf856",
+        "failed token: JWT-shaped": "b5a9ccf856",
+        "failed token: not a JWT": "fca12853d7",
+        "Grafana secret": "b5a9ccf856",
+        "monitoring token": "fca12853d7",
+        "none": "bc3063ee00",
+        "OAuth tab token: capture": "b5a9ccf856",
+        "OAuth tab token: run-command": "b5a9ccf856",
+        "OAuth tab token: run-command, boxel:spend-credit": "b5a9ccf856",
+        "OAuth token: boxel:read": "57398c87c0",
+        "OAuth token: boxel:read, assuming the reader": "57398c87c0",
+        "OAuth token: boxel:spend-credit": "4baf0f317d",
+        "OAuth token: boxel:write": "7efec3d5a1",
+        "operator token: system-keys": "b5a9ccf856",
+        "realm session: expired": "8efec34e0c",
+        "realm session: owner": "7efec3d5a1",
+        "realm session: owner, carrying realm authority": "b5a9ccf856",
+        "realm session: reader": "a791adce10",
+        "realm session: revoked": "2fa39eb0f2",
+        "realm session: stale permissions": "a791adce10",
+        "realm session: stranger": "de005dd433",
+        "realm session: writer": "7efec3d5a1",
+        "realm-server session: expired": "8efec34e0c",
+        "realm-server session: expired over a week ago": "8efec34e0c",
+        "realm-server session: owner": "7efec3d5a1",
+        "realm-server session: revoked": "2fa39eb0f2",
+        "realm's own Matrix user": "fb11578425",
+        "render session: owner": "b5a9ccf856",
+        "webhook signature": "bc3063ee00"
+      },
+      "POST /_policy-held-openings (administrators, own session, write)": {
+        "assume-user: realm's own user as reader": "1b592bbe58",
+        "automation run token: acts as a revoked user": "59d6eabf29",
+        "automation run token: acts as the realm's own user": "59d6eabf29",
+        "automation run token: another realm": "59d6eabf29",
+        "automation run token: finished run": "59d6eabf29",
+        "automation run token: may only read this realm": "59d6eabf29",
+        "automation run token: this realm": "59d6eabf29",
+        "capture-URL token: reader": "0ba8c50d66",
+        "delegated session: reader, another realm": "59d6eabf29",
+        "delegated session: reader, this realm": "59d6eabf29",
+        "delegation signature": "0ba8c50d66",
+        "diagnostic session: reader": "59d6eabf29",
+        "failed token: JWT-shaped": "59d6eabf29",
+        "failed token: not a JWT": "7c69db085a",
+        "Grafana secret": "59d6eabf29",
+        "monitoring token": "7c69db085a",
+        "none": "0ba8c50d66",
+        "OAuth tab token: capture": "59d6eabf29",
+        "OAuth tab token: run-command": "59d6eabf29",
+        "OAuth tab token: run-command, boxel:spend-credit": "59d6eabf29",
+        "OAuth token: boxel:read": "3bd23382ef",
+        "OAuth token: boxel:read, assuming the reader": "3bd23382ef",
+        "OAuth token: boxel:spend-credit": "3bd23382ef",
+        "OAuth token: boxel:write": "3bd23382ef",
+        "operator token: system-keys": "59d6eabf29",
+        "realm session: expired": "f99f74ba01",
+        "realm session: owner": "a0434cb03a",
+        "realm session: owner, carrying realm authority": "59d6eabf29",
+        "realm session: reader": "1b592bbe58",
+        "realm session: revoked": "17ccb64f1f",
+        "realm session: stale permissions": "1b592bbe58",
+        "realm session: stranger": "1b592bbe58",
+        "realm session: writer": "a0434cb03a",
+        "realm-server session: expired": "f99f74ba01",
+        "realm-server session: expired over a week ago": "f99f74ba01",
+        "realm-server session: owner": "a0434cb03a",
+        "realm-server session: revoked": "17ccb64f1f",
+        "realm's own Matrix user": "1b592bbe58",
+        "render session: owner": "59d6eabf29",
+        "webhook signature": "0ba8c50d66"
       },
       "QUERY /_federated-info": {
         "assume-user: realm's own user as reader": "48c564b90d",
@@ -9185,6 +10194,48 @@
         "realm's own Matrix user": "b10a2c4165",
         "render session: owner": "b10a2c4165",
         "webhook signature": "954c652ce0"
+      },
+      "POST /_editable-published-realms (write, no OAuth scope maps it)": {
+        "assume-user: realm's own user as reader": "d5f36ea042",
+        "automation run token: acts as a revoked user": "93527f120c",
+        "automation run token: acts as the realm's own user": "93527f120c",
+        "automation run token: another realm": "93527f120c",
+        "automation run token: finished run": "93527f120c",
+        "automation run token: may only read this realm": "93527f120c",
+        "automation run token: this realm": "93527f120c",
+        "capture-URL token: reader": "3e1acda6b0",
+        "delegated session: reader, another realm": "93527f120c",
+        "delegated session: reader, this realm": "93527f120c",
+        "delegation signature": "7b650a4139",
+        "diagnostic session: reader": "93527f120c",
+        "failed token: JWT-shaped": "93527f120c",
+        "failed token: not a JWT": "061a1ae35f",
+        "Grafana secret": "93527f120c",
+        "monitoring token": "061a1ae35f",
+        "none": "7b650a4139",
+        "OAuth tab token: capture": "93527f120c",
+        "OAuth tab token: run-command": "93527f120c",
+        "OAuth tab token: run-command, boxel:spend-credit": "93527f120c",
+        "OAuth token: boxel:read": "dd2b969774",
+        "OAuth token: boxel:read, assuming the reader": "dd2b969774",
+        "OAuth token: boxel:spend-credit": "dd2b969774",
+        "OAuth token: boxel:write": "dd2b969774",
+        "operator token: system-keys": "93527f120c",
+        "realm session: expired": "0fd7d63336",
+        "realm session: owner": "34fffd6a93",
+        "realm session: owner, carrying realm authority": "93527f120c",
+        "realm session: reader": "34fffd6a93",
+        "realm session: revoked": "ffdf42f3d5",
+        "realm session: stale permissions": "34fffd6a93",
+        "realm session: stranger": "d5f36ea042",
+        "realm session: writer": "34fffd6a93",
+        "realm-server session: expired": "0fd7d63336",
+        "realm-server session: expired over a week ago": "0fd7d63336",
+        "realm-server session: owner": "34fffd6a93",
+        "realm-server session: revoked": "ffdf42f3d5",
+        "realm's own Matrix user": "d5f36ea042",
+        "render session: owner": "93527f120c",
+        "webhook signature": "7b650a4139"
       },
       "POST /_grafana-reindex": {
         "assume-user: realm's own user as reader": "edb0955b7b",

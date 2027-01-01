@@ -3,10 +3,14 @@
 // No assertion touches a computed style: the component's own `<style scoped>`
 // is inert in this harness.
 import { module, test } from 'qunit';
-import { render } from '@ember/test-helpers';
+import { render, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Field } from './field';
+import type { FieldStatusIcon } from './field';
+import { Input } from './input';
+import { PasswordInput } from './password-input';
 
 const Mark: TemplateOnlyComponent<{ Element: SVGSVGElement }> = <template>
   <svg data-test-mark ...attributes></svg>
@@ -105,6 +109,130 @@ module('Pretui | components/field', function (hooks) {
       </template>,
     );
     assert.dom('[data-test-pretui-field-message]').includesText('Required', 'an error still shows');
+  });
+
+  test('a status icon sits by its text, and inside the control only without text', async function (assert) {
+    class State {
+      @tracked status?: string = 'Saved';
+      @tracked error?: string;
+      @tracked icon?: FieldStatusIcon;
+    }
+    let state = new State();
+    let byMessage = '[data-test-pretui-cue-glyph]';
+    let inside = '[data-test-pretui-text-control-icon]';
+    await render(
+      <template>
+        <Field
+          @label='Name'
+          @hint='Letters only'
+          @status={{state.status}}
+          @statusTone='success'
+          @statusIcon={{state.icon}}
+          @statusIconStyle='outline'
+          @error={{state.error}}
+          as |controlId|
+        >
+          <Input @controlId={{controlId}} />
+          <Input @controlId='another' />
+        </Field>
+      </template>,
+    );
+    assert.dom(byMessage).exists({ count: 1 });
+    assert.dom(byMessage).hasAttribute('data-style', 'outline');
+    assert.dom(inside).doesNotExist('the text has the icon');
+
+    state.error = 'Name is taken';
+    await settled();
+    assert.dom(byMessage).doesNotExist('an error with text is text alone');
+    assert.dom(inside).doesNotExist();
+
+    state.error = undefined;
+    state.status = undefined;
+    await settled();
+    assert.dom(byMessage).doesNotExist();
+    assert.dom(inside).exists({ count: 1 }, 'only in the control the field labels');
+    assert.dom(inside).hasAttribute('data-test-pretui-text-control-icon', 'success');
+    assert.dom(inside).hasAttribute('data-style', 'outline');
+    assert.dom(inside).hasAttribute('aria-label', 'Success');
+    assert
+      .dom('input[aria-describedby]')
+      .hasAttribute('aria-describedby', document.querySelector(inside)!.id, 'the icon describes its control');
+
+    state.icon = 'none';
+    await settled();
+    assert.dom(inside).doesNotExist();
+    state.status = 'Saved';
+    await settled();
+    assert.dom(byMessage).doesNotExist();
+    assert.dom('[data-test-pretui-field-status]').hasText('Saved');
+
+    state.icon = 'field';
+    await settled();
+    assert.dom(byMessage).doesNotExist();
+    assert.dom(inside).hasAttribute('data-test-pretui-text-control-icon', 'success');
+    assert.dom(inside).hasAttribute('aria-hidden', 'true', 'the text says it');
+    state.error = 'Name is taken';
+    await settled();
+    assert.dom(inside).hasAttribute('data-test-pretui-text-control-icon', 'danger');
+  });
+
+  test('an empty error or status counts as none', async function (assert) {
+    await render(
+      <template>
+        <Field @error='' @status='Saved' @statusTone='success' @hint='Letters only' data-status as |controlId|>
+          <input id={{controlId}} />
+        </Field>
+        <Field @error='' @status='' @hint='Letters only' data-hint as |controlId|>
+          <input id={{controlId}} />
+        </Field>
+      </template>,
+    );
+    assert.dom('[data-status] [data-test-pretui-field-message]').hasText('Saved');
+    assert.dom('[data-hint] [data-test-pretui-field-message]').hasText('Letters only');
+  });
+
+  test('an inside error icon keeps clear of a button, and leaves a disabled control', async function (assert) {
+    await render(
+      <template>
+        <Field @statusTone='danger' data-enabled as |controlId|>
+          <PasswordInput @controlId={{controlId}} />
+        </Field>
+        <Field @statusTone='danger' data-disabled as |controlId|>
+          <PasswordInput @controlId={{controlId}} @disabled={{true}} />
+        </Field>
+        <fieldset disabled>
+          <Field @statusTone='danger' data-disabled as |controlId|>
+            <PasswordInput @controlId={{controlId}} />
+          </Field>
+        </fieldset>
+        <Field @statusTone='danger' data-invalid-input as |controlId|>
+          <Input @controlId={{controlId}} @invalid={{true}} />
+        </Field>
+        <Field @statusTone='success' data-disagrees as |controlId|>
+          <Input @controlId={{controlId}} @invalid={{true}} />
+        </Field>
+      </template>,
+    );
+    assert.dom('[data-enabled] input').hasAttribute('data-has-end', 'button-and-icon');
+    assert.dom('[data-enabled] [data-test-pretui-text-control-icon]').hasAttribute('aria-label', 'Error');
+    assert.dom('[data-disabled] [data-test-pretui-text-control-icon]').doesNotExist();
+    assert
+      .dom('[data-invalid-input] [data-test-pretui-text-control-icon]')
+      .hasAttribute('aria-hidden', 'true', 'aria-invalid says it');
+    assert
+      .dom('[data-disagrees] [data-test-pretui-text-control-icon="danger"]')
+      .exists('an invalid entry never shows a success icon');
+  });
+
+  test('@statusIconStyle also styles the icon of an invalid input with no message', async function (assert) {
+    await render(
+      <template>
+        <Field @label='Name' @statusIconStyle='outline' as |controlId|>
+          <Input @controlId={{controlId}} @invalid={{true}} />
+        </Field>
+      </template>,
+    );
+    assert.dom('[data-test-pretui-text-control-icon="danger"]').hasAttribute('data-style', 'outline');
   });
 
   test('horizontal with no label gives the control the whole row', async function (assert) {

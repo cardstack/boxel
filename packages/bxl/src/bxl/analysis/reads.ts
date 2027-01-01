@@ -193,9 +193,11 @@ const TESTS_ARGUMENT = new Set([
   'ISTEXT/1',
   'NOT/1',
   'ROWS/1',
+  'js_is_date/1',
   'js_number_is_finite/1',
   'js_number_is_nan/1',
   'js_truthy/1',
+  'js_typeof/1',
 ]);
 
 /**
@@ -1131,6 +1133,17 @@ class ReadAnalysis {
           value.fields?.get('length') ?? this.#none,
           this.#deeper(value),
         );
+      }
+      case 'js_index/2': {
+        const value = arg(0);
+        const key = arg(1);
+        if (key.paths.length > 0 || key.computed) {
+          // Unlike a jq path, it takes a key that isn't known as naming one
+          // entry, never as a list to search for.
+          this.#readWhole(key);
+          return this.#join(this.#entry(value), this.#literal);
+        }
+        return this.#lookup(value, key);
       }
       case 'js_slice/2':
       case 'js_slice/3':

@@ -44,7 +44,7 @@ import {
 import { retryWithPoll } from './retry-with-poll.ts';
 import { startSpan, withSpan } from './run-trace.ts';
 import { RenderGate } from './render-gate.ts';
-import { RunLogWriter } from './run-log.ts';
+import { RunLogWriter, runSlugForBriefUrl } from './run-log.ts';
 import { RunTelemetryWriter } from './run-telemetry.ts';
 import { RunMonitor, type MonitorLevel } from './run-monitor.ts';
 import {
@@ -490,18 +490,7 @@ export async function runFactoryIssueLoop(
   let runLog: RunLogWriter | undefined;
   let telemetry: RunTelemetryWriter | undefined;
   {
-    // Last NONEMPTY path segment: a trailing slash (common for --repo-url)
-    // must not yield an empty slug, or every such run writes Runs/.json
-    // and successive runs overwrite each other's history.
-    let runSlug =
-      (
-        config.briefUrl
-          .split('/')
-          .filter((segment) => segment.length > 0)
-          .pop() ?? ''
-      )
-        .replace(/\.json$/i, '')
-        .toLowerCase() || 'factory-run';
+    let runSlug = runSlugForBriefUrl(config.briefUrl);
     runLog = new RunLogWriter({
       workspaceDir,
       targetRealm,

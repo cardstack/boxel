@@ -355,7 +355,7 @@ you change it, change it everywhere — `alloy/config.alloy` (local) and
 | Label       | Local source                                                                                                                                                                     | Staging / production source                                                                                                                                                    | When set                                 |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
 | `env`       | constant `local` — Alloy relabel rule (Docker source) and inline target attribute (file source)                                                                                  | constant `staging` / `production` (Fluent Bit static `Labels`)                                                                                                                 | always                                   |
-| `service`   | Docker container name, leading `/` stripped (Docker source) — or `realm-server` / `worker` / `prerender` / `prerender-manager` / `realm-historian` (file source, mise dev tasks) | ECS task family — `realm-server`, `worker`, `prerender`, `prerender-manager`, `realm-historian` (staging), `synapse`                                                           | always                                   |
+| `service`   | Docker container name, leading `/` stripped (Docker source) — or `realm-server` / `worker` / `prerender` / `prerender-manager` / `realm-historian` (file source, mise dev tasks) | ECS task family — `realm-server`, `worker`, `prerender`, `prerender-manager`, `realm-historian`, `synapse`                                                                     | always                                   |
 | `realm`     | opt-in via Docker label `boxel.realm=<name>`                                                                                                                                     | task env when the task pins a single realm (omitted on multi-realm workloads)                                                                                                  | when meaningful                          |
 | `worker_id` | not set locally                                                                                                                                                                  | per-process worker id (`<instance-id>-pid-<pid>`), parsed from `[worker <id> priority N]:` log line prefixes by a Fluent Bit Lua filter. Matches `job_reservations.worker_id`. | worker tasks only, lines with the prefix |
 
@@ -717,6 +717,36 @@ the web ACL in front of the realm server refuses any request under its
 `Requests_Per_Address` rule (`configs/aws-waf` in `cardstack/infra`). It matches
 the rule by its metric name, `waf-regional-acl-requests-per-address`, so a
 renamed metric leaves it watching nothing.
+
+The realm history alerts (`realm-history-group.json`, one copy for each
+environment) post to the same channel. They watch realm-historian, which
+records each realm's writes as git revisions (`packages/realm-historian`). The
+first three read the Boxel database, the same state the liveness queries in
+the realm-historian README read, so they work whether or not realm-historian
+runs. All three stay quiet while no realm has recording turned on.
+
+- "Realm historian not recording" fires when no realm-historian task has held
+  a shard lease for 5 minutes. That covers the service being down, scaled to
+  0 or failing to renew its lease, since a task that loses its lease exits.
+  A deploy hands the lease over in seconds.
+- "Realm history recording behind" fires for each realm whose oldest
+  unrecorded write is more than 30 minutes old while a task runs. A healthy
+  realm records a write within a minute. A maintenance pass holds a realm's
+  recording while it repacks, 2 to 3 minutes under load and about 20 minutes
+  for the first repack of a realm with 100,000 files, larger than any
+  production realm. After an outage, every realm written meanwhile fires
+  until the task catches up, which took about 20 minutes per hour of outage.
+- "Realm history recording stalled" fires for each realm whose recording has
+  stalled, with the reason, for as long as it stays stalled. A stall lasts
+  until someone sets the realm's status back to `ok` and restarts
+  realm-historian.
+- "Realm history background job keeps failing" reads realm-historian's
+  `boxel:realm-history` log channel in Loki, the lines the Realm History
+  dashboard reads. It fires when one background job (the `maintain` repack
+  pass, `backfill`, `sweep`, `reconcile` or `commit-graph`) fails twice or
+  more on one realm in 30 minutes. A failed job is retried after 1 minute, or
+  10 for `backfill` and `sweep`, so that is a job failing every time. A job a
+  deploy or the realm's own writes cut short doesn't count as failed.
 
 ## Staging / production workflow
 

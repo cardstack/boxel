@@ -113,13 +113,21 @@ its scopes, what consent says for each, the kinds of client it accepts
 MUST be the issuer followed by the resource's path, with no trailing slash.
 
 A controller MUST refuse an OAuth token on a route its entry doesn't map to
-one of the token's scopes, so a route added later refuses OAuth tokens until
-an entry maps it. An entry MUST name a route as its router registers it: by
-method and path pattern, and in the realm by MIME type too. A controller MUST
-match the route its router selected for the request, after any method
-override, and never the request's URL against an entry. An entry MUST NOT
-name a method or path pattern that no route is registered with. The realm
-server MUST hand each realm the part of the map that names realm routes,
+one of the token's scopes, so a route added later under a name of its own
+refuses OAuth tokens until an entry maps it. A route registered under a name
+an entry already maps is admitted with it, so a test MUST list every
+registered route each scope reaches, and a change to that list MUST be
+reviewed with the change that causes it. An entry MUST name a route by the name its router
+registers it under, and say whether the realm or the realm server registers
+it: a route that serves a procedure by its descriptor's name (ADR 055 §1.2),
+and any other route by the name it is declared with. A controller MUST match
+the name of the route its router selected for the request, after any method
+override, and never the request's URL against an entry. A variant of a route
+that answers some of its paths MUST answer under the name of the route that
+carries it. A route registered for every method MAY carry its name for only
+the methods its call answers; on any other method it has no name, and no
+entry admits it. An entry MUST NOT name a route that no router registers. The
+realm server MUST hand each realm the part of the map that names realm routes,
 since the realm can't read the registry. The check against the map MUST be
 one shared function, which each controller calls right after the lookup, and
 besides the map it MUST take only the verified caller and the route its
@@ -138,8 +146,12 @@ route, or the token's own purpose is what refused it, the challenge MUST name
 none.
 
 A resource that needs more than its scopes describe MUST be a new entry, not a
-wider scope. Each resource MUST publish protected-resource metadata (RFC 9728)
-naming the issuer and its scopes.
+wider scope. Letting a `boxel:write` token change a realm's policy (§1.6) is
+not a wider scope: the scope's ceiling is the user's write permission, which
+reaches the policy for a realm's administrators (ADR 024 §1.3). A grant made
+before §1.6 allowed it MAY change policy without its user consenting again.
+Each resource MUST publish protected-resource metadata (RFC 9728) naming the
+issuer and its scopes.
 
 Each consent MUST create a new OAuth grant, holding exactly the scopes the
 user approved at each resource the flow named, with its own expiry. A consent
@@ -312,13 +324,25 @@ system key the caller never sees is not key management. A call already sent
 upstream when its grant ends MUST be let finish and charged to the grant's
 user, since the AI provider charges for it either way.
 
-An OAuth token MUST NOT change what a realm's policy admits (ADR 006 §1.3): a
-write that changes `realm.json`'s `policy`, `config` or type, any change to a
-`realm.json` whose type is a RealmConfig subclass (which may compute `config`
-from any field), or a write to the `RealmPolicy` card `policy` names, MUST be
-refused. A policy grant that reads the card it
-guards gives that part of the decision to anyone who can write the card, OAuth
-tokens included.
+An OAuth token MAY change what a realm's policy admits (ADR 006 §1.3), as its
+user may: the realm MUST judge its writes to `realm.json`, to the
+`RealmPolicy` card `policy` names and to the modules that card is built from
+as it judges the same user's writes, and MUST NOT refuse one for changing the
+policy. Consent MUST say, on each scope that writes, that the app can change
+who can open a workspace, including letting in people who aren't signed in. A
+write whose policy opens shared keys to people who aren't signed in is still
+refused until it carries the confirmation of that list
+(`policy-share-audit.ts`): a Boxel API caller MAY send it, and `/mcp` MUST
+NOT. The confirmation tells the caller which keys would open; it doesn't prove
+that a person agreed. A write the realm can't judge that way, such as one to a
+module the policy card is built from, or to a card a computed `rules` reads,
+MUST NOT open shared keys to people who aren't signed in on its own: when the
+compiled policy opens such a call that a shared key's binding reaches and no
+direct writer has allowed, the realm MUST hold it back, refusing those people
+as before, until a direct writer allows it in the app under a session. An
+OAuth token MUST NOT allow it. A policy grant that reads the card
+it guards gives that part of the decision to anyone who can write the card,
+OAuth tokens included.
 
 A named query's unshareable formats MUST be withheld from an OAuth caller's
 search, whatever it says about being a render.
@@ -455,10 +479,15 @@ method would fail both ways: `_capabilities` is a `POST` that only reads, a
 a signed URL. An entry names the route its router selected, not a pattern
 over URLs, because realm routes share paths: every card document is read
 through one pattern, and a URL pattern broad enough for card paths would also
-match `_sign-capture-urls`. The check reads only who is calling and which
-route was selected, never how the credential arrived, so how a token reached
-the server can't change what it admits, and one shared function keeps the
-check in one place.
+match `_sign-capture-urls`. It names the route by its descriptor's name rather
+than its method, MIME type and path, because the name says what the call does
+whichever registration reached it: one name covers the operations read in both
+media types it is served in, a search by `GET` and by `QUERY`, and a capture at
+each of its paths, so a scope can't admit one registration and miss another,
+and a route's path can change without its scopes changing. The check reads
+only who is calling and which route was selected, never how the credential
+arrived, so how a token reached the server can't change what it admits, and
+one shared function keeps the check in one place.
 
 A refusal's challenge names the token's scopes beside the ones that would
 admit the route because a client steps up by signing in again for exactly the
@@ -475,9 +504,20 @@ whose pages users write, so a flow started there would set its cookies on a
 host a user controls. Clients compare the issuer and resource identifiers as
 strings, and grants hold them, so their form is fixed here.
 
-An outside app acts on content the user didn't write, so widening who can
-reach a realm stays with the user in Boxel itself, whether by its permissions
-or by its policy.
+An outside app acts on content the user didn't write, so changing a realm's
+permissions stays with the user in Boxel itself. A realm's policy is a card in
+the realm, which can be built from modules in realms the user can write, and
+an app that
+may write them may change it as the user may. Refusing that would need the
+realm to refuse an app's write to any module a policy imports, and to render
+policy cards apart from every other card, while boxel-cli, which pushes a
+realm's policy with the rest of its files, would still have to change it.
+Consent says instead that the app can change who can open a workspace. The
+connector at `/mcp` is still kept from deleting, archiving and publishing a
+realm (ADR 056 §1.5), and that difference is deliberate: those act on the
+realm as a whole and reach past what any `/mcp` scope describes, while a
+policy is a card the user can write, changed under a scope whose consent
+names what the change can do.
 
 Reading and changing workspaces costs the user nothing, and spending AI
 credits costs them money, so consent names spending on a line of its own and
@@ -674,6 +714,11 @@ it, and the provider warns before it does.
 - **Judging every tab token by the Boxel API's route map.** An `/mcp` grant's
   tab would reach whatever the Boxel API's scope of the same name maps, by a
   coincidence of scope names, not by what `/mcp`'s consent describes.
+- **Entries naming each route by its method, path pattern and, in the realm,
+  MIME type.** A call registered for several media types, methods or paths
+  needed one entry for each, and the map had to change whenever a route's
+  path did. The descriptor's name is already what the route's level and
+  posture are read from (ADR 055).
 - **Only `/mcp` accepts OAuth tokens.** boxel-cli could not sign in with
   OAuth, since it calls realm and realm-server routes directly.
 - **One resource derived from the server's URL.** A second resource would need
@@ -752,6 +797,19 @@ it, and the provider warns before it does.
   refresh, such as an AI SDK with a fixed `Authorization` header.** A longer
   lifetime breaks §1.9, and a session is an exchange (§1.5). Such a client
   calls through a local forwarder of the app, which refreshes.
+- **Refusing an OAuth token's change to a realm's policy, with a guard on the
+  modules a policy card is built from.** The realm refused an OAuth caller's
+  change to `realm.json`'s policy and config and to the policy card, but an
+  app could still rewrite the module the card is built from. Closing that
+  needed a refusal of every app write to a module a policy imports and a fresh
+  tab for each policy render, and boxel-cli, which pushes a realm's policy
+  with its other files, still needed to change it.
+- **Refusing it, and compiling the policy from its stored source.** Compiling
+  the policy card's stored attributes rather than its render, with a guard on
+  the card the pointer names, closes the same gap without a module guard. It
+  stops computed fields on policy and config cards from counting, and leaves
+  every policy realm closed until its policy card is indexed again, for the
+  same refusal of boxel-cli's push.
 
 ## 4. Sources
 

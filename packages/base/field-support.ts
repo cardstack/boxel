@@ -181,6 +181,11 @@ export function markQueryFieldRead(): void {
   }
 }
 
+// Whether a computed field is being evaluated right now.
+export function isComputing(): boolean {
+  return computeFrames.length > 0;
+}
+
 // Whether `fieldName` on this instance was computed from a query-backed field.
 // Read in two roles: the two serializers consult it under `omitQueryFields` to
 // decide which computeds to drop, and `getter` / `computeWithTaintFrame` replay
@@ -269,7 +274,9 @@ export function getter<CardT extends BaseDefConstructor>(
   // this establishes that our field should rerender when cardTracking for this card changes
   cardTracking.get(instance);
 
-  if (field.computeVia) {
+  // An `ownRealm` link is read as a declared one is: its `emptyValue` is the
+  // link to the realm's config, which loads into the data bucket.
+  if (field.computeVia && !field.ownRealm) {
     // No pass open (a format render, or any other read in the host): the
     // turn memo collapses repeated reads until the next microtask checkpoint
     // into a single `computeVia`, and leaves the pass counters alone.
@@ -470,18 +477,40 @@ export function getFieldOverrides<T extends BaseDef>(
   return overrides;
 }
 
+// Replaces the types an instance's data gave its fields, and returns the ones
+// it had.
+export function replaceFieldOverrides(
+  instance: BaseDef,
+  overrides: Map<string, any>,
+): Map<string, any> {
+  let previous = getFieldOverrides(instance);
+  fieldOverrides.set(instance, overrides);
+  renderFieldsCache.delete(instance);
+  return previous;
+}
+
+// Drops the values an instance holds for the named fields.
+export function clearFieldValues(instance: BaseDef, names: string[]) {
+  let values = getDataBucket(instance);
+  for (let name of names) {
+    values.delete(name);
+  }
+  renderFieldsCache.delete(instance);
+}
+
 // A render/indexing pass reads the same instances' field maps over and over —
 // per serialize, per searchDoc, per getDeps/findInstances recursion — and
 // `computeFields` walks the prototype chain and resolves every field on each
 // call. The result is determined by the prototype chain plus, for an instance,
 // its polymorphic field overrides and — under `usedLinksToFieldsOnly` — the set
 // of links it has (authored or set): a link joins the map as its data-bucket
-// entry appears. A read-only render only ever GROWS both, so their sizes are a
-// sound validity token: an unchanged token means an identical result. Gated to
-// the render context so the live app — where
-// instances mutate freely (same-size override swaps, field clears) — is never
-// served a memoized map. Keyed on the instance/class via a WeakMap so entries
-// fall away with their subjects; the token guards reuse across passes.
+// entry appears. A read-only render only ever GROWS both, except through
+// `replaceFieldOverrides` and `clearFieldValues`, which drop the memoized maps, so
+// their sizes are a sound validity token: an unchanged token means an identical
+// result. Gated to the render context so the live app — where instances mutate
+// freely (same-size override swaps, field clears) — is never served a memoized
+// map. Keyed on the instance/class via a WeakMap so entries fall away with
+// their subjects; the token guards reuse across passes.
 const renderFieldsCache = new WeakMap<
   object,
   Map<
@@ -1159,8 +1188,9 @@ export interface BrokenLinkFinding {
 // `'not-loaded'` slot is an in-flight fetch, so callers must scan only after
 // the store has settled.
 //
-// Computed relationship fields are skipped: `lazilyLoadLink` only plants
-// sentinels on a declared field's bucket, and a computed read derives from its
+// Computed fields are skipped, apart from an `ownRealm` link, which loads as a
+// declared link does: `lazilyLoadLink` only plants sentinels on such a field's
+// bucket, and a computed read derives from its
 // declared fields anyway, so the declared field is the single place a real
 // broken-link state can live.
 export function getBrokenLinks(
@@ -1173,9 +1203,11 @@ export function getBrokenLinks(
   visited.add(instance);
   let findings: BrokenLinkFinding[] = [];
   let bucket = getDataBucket(instance);
-  let fields = getFields(instance);
+  let fields = getFields(instance, { includeComputeds: true });
   for (let [fieldName, field] of Object.entries(fields)) {
-    if (!field || field.computeVia) {
+    // An `ownRealm` link keeps its target in the data bucket, as a declared
+    // link does, so its broken state is found here too.
+    if (!field || (field.computeVia && !field.ownRealm)) {
       continue;
     }
     // Query-backed `linksTo` / `linksToMany` fields (the `{ query }` form

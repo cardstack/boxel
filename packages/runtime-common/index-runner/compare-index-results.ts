@@ -1,5 +1,6 @@
 import type { SerializedError } from '../error.ts';
 import type { BrokenLinkSummary, Diagnostics } from '../index.ts';
+import { isBundledModule } from '../node-indexer/bundled-modules.ts';
 import type { LinkCheck } from './linked-card-reader.ts';
 import {
   isPrefixForm,
@@ -49,8 +50,9 @@ export type AllowedDifferenceCode =
   // its linked cards' included, imports statically: a bug in today's
   // dependency tracking rather than a mismatch. A module reached only
   // through a dynamic `import()` whose target isn't a literal is in no static
-  // graph either, so it is counted here too; a literal target is in the
-  // caller's graph, so dropping it is a mismatch.
+  // graph either, so it is counted here too, and so is one that a package on
+  // another server, such as `https://esm.sh/three`, imports; a literal target
+  // is in the caller's graph, so dropping it is a mismatch.
   | 'browser-overcapture'
   // A difference in a computed field translated from JavaScript whose value
   // a read reached that JavaScript sees as `undefined` and BXL as `null`: a
@@ -331,10 +333,17 @@ export function compareIndexResults(
         ),
       ),
       // The search doc holds absolute ids, so the target's own differs from the
-      // card's spelling only by a realm's prefix and the `.json`.
+      // card's spelling only by a realm's prefix and the `.json`. The browser
+      // resolves a link the tab hasn't loaded against the card's URL, and the
+      // Node result against its id, which has the prefix.
       isLoadedSpelling: (loaded, stored) => {
-        let target = options.unresolveURL?.(stored) ?? stored;
-        return loaded === target || `${loaded}.json` === target;
+        let { unresolveURL = (url: string) => url } = options;
+        let target = unresolveURL(stored);
+        return (
+          loaded === target ||
+          `${loaded}.json` === target ||
+          (isPrefixForm(stored) && unresolveURL(loaded) === stored)
+        );
       },
     };
     // Each fallback-null field, by column and path, with its fallback text
@@ -376,7 +385,9 @@ export function compareIndexResults(
     let errorDifferences = compareErrors(browser, node);
     differences.push(...errorDifferences);
     if (browser.kind === 'error' && node.kind === 'error') {
-      differences.push(...compareDeps(browser, node, options, 'both-ways'));
+      // The browser stops at the first module it can't load, so its deps lack
+      // those it hadn't got to, and the Node result need only cover them.
+      differences.push(...compareDeps(browser, node, options, 'one-way'));
     } else if (
       browser.kind === 'error' &&
       node.kind === 'card' &&
@@ -715,8 +726,8 @@ interface FieldAllowances {
   undefinedReads: string[];
   // The links the search doc holds as `{ id }`, by path.
   unexpandedLinks: Set<string>;
-  // Whether the first is the own id of the card that the second, a link's
-  // absolute reference, leads to.
+  // Whether the first is a spelling the browser can give the card that the
+  // second, the Node result's absolute reference, leads to.
   isLoadedSpelling(loaded: string, stored: string): boolean;
 }
 
@@ -943,8 +954,10 @@ function hasValue(object: Record<string, unknown>, key: string): boolean {
 // when it is outside the card's schema and the Node render edge holds it, or
 // when no definition the card reaches imports it. A card or file dep on one
 // side only is a mismatch, and so is a schema module, which the modules of
-// the browser's own `types` always are. One way, the Node deps need only
-// cover the browser's.
+// the browser's own `types` always are, down to the first the host bundles.
+// Neither side follows that one to what it extends, so a later one is there for
+// another reason, such as a realm module's own import of `field`. One way, the
+// Node deps need only cover the browser's.
 function compareDeps(
   browser: { deps: string[]; types?: string[] | null },
   node: { deps: string[] } & NodeIndexResultFacts,
@@ -955,8 +968,12 @@ function compareDeps(
   let nodeDeps = new Set(node.deps);
   let browserSet = new Set(browser.deps);
   let renderEdge = new Set(node.renderEdgeModules ?? []);
+  let ownModules = (browser.types ?? []).map((type) =>
+    type.slice(0, type.lastIndexOf('/')),
+  );
+  let firstBundled = ownModules.findIndex(isBundledModule);
   let typeModules = new Set(
-    (browser.types ?? []).map((type) => type.slice(0, type.lastIndexOf('/'))),
+    firstBundled === -1 ? ownModules : ownModules.slice(0, firstBundled + 1),
   );
   for (let dep of [...browserSet].sort()) {
     if (nodeDeps.has(dep)) {
@@ -1015,18 +1032,24 @@ function compareRelationshipLinks(
 // whose target the browser loaded isn't one the render never loaded, so Node
 // calling it broken is a mismatch. A target is in the browser's deps once the
 // render tried to load it, so it counts as loaded only when the browser found
-// no broken link to it.
+// no broken link to it. A reference's realm may be spelled by its prefix or its
+// URL.
 function compareBrokenLinks(
   browserResult: ComparedCardResult,
   node: BrokenLinkSummary[],
-  { depFormsForReference = defaultDepForms }: CompareIndexResultsOptions,
+  {
+    depFormsForReference = defaultDepForms,
+    unresolveURL = (url) => url,
+  }: CompareIndexResultsOptions,
 ): IndexResultDifference[] {
   let browser = browserResult.brokenLinks;
   let browserDeps = new Set(browserResult.deps);
   let keyOf = (l: BrokenLinkSummary) =>
-    JSON.stringify([l.fieldName, l.reference, l.kind]);
+    JSON.stringify([l.fieldName, unresolveURL(l.reference), l.kind]);
   let browserKeys = new Set(browser.map(keyOf));
-  let browserBrokenTargets = new Set(browser.map((l) => l.reference));
+  let browserBrokenTargets = new Set(
+    browser.map((l) => unresolveURL(l.reference)),
+  );
   let nodeKeys = new Set(node.map(keyOf));
   let differences: IndexResultDifference[] = [];
   for (let link of browser) {
@@ -1041,7 +1064,7 @@ function compareBrokenLinks(
   for (let link of node) {
     if (!browserKeys.has(keyOf(link))) {
       let loaded =
-        !browserBrokenTargets.has(link.reference) &&
+        !browserBrokenTargets.has(unresolveURL(link.reference)) &&
         depFormsForReference(link.reference).some((form) =>
           browserDeps.has(form),
         );

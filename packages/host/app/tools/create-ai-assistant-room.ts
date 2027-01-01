@@ -1,6 +1,7 @@
 import { service } from '@ember/service';
 
 import format from 'date-fns/format';
+import { uniqBy } from 'lodash-es';
 
 import {
   APP_BOXEL_ACTIVE_LLM,
@@ -20,6 +21,7 @@ import {
 } from '../lib/skill-tools';
 
 import type MatrixService from '../services/matrix-service';
+import type NetworkService from '../services/network';
 import type StoreService from '../services/store';
 import type { CardDef } from '@cardstack/base/card-api';
 import type * as BaseToolModule from '@cardstack/base/command';
@@ -31,6 +33,7 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
   typeof BaseToolModule.CreateAIAssistantRoomResult
 > {
   @service declare private matrixService: MatrixService;
+  @service declare private network: NetworkService;
   @service declare private store: StoreService;
 
   static actionVerb = 'Create';
@@ -64,8 +67,10 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
   }
 
   // Collect skill ids from both the id fields (preferred, kind-agnostic) and
-  // the legacy loaded-`Skill`-card fields, de-duped. A skill listed as both
-  // enabled and disabled is treated as enabled.
+  // the legacy loaded-`Skill`-card fields, de-duped. Two ids are the same skill
+  // when they fold to the same key: a caller can name one by its URL and
+  // another by its prefix-form id. A skill listed as both enabled and disabled
+  // is treated as enabled.
   private collectSkillIds(input: BaseToolModule.CreateAIAssistantRoomInput): {
     enabledIds: string[];
     disabledIds: string[];
@@ -80,13 +85,17 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
         .filter((id): id is NonNullable<typeof id> => Boolean(id)),
     ];
 
-    let enabledIds = Array.from(
-      new Set(idsOf(input.enabledSkillIds, input.enabledSkills)),
+    let keyOf = (id: string) =>
+      this.network.virtualNetwork.keyForIdentifier(id);
+    let enabledIds = uniqBy(
+      idsOf(input.enabledSkillIds, input.enabledSkills),
+      keyOf,
     );
-    let enabledSet = new Set(enabledIds);
-    let disabledIds = Array.from(
-      new Set(idsOf(input.disabledSkillIds, input.disabledSkills)),
-    ).filter((id) => !enabledSet.has(id));
+    let enabledKeys = new Set(enabledIds.map(keyOf));
+    let disabledIds = uniqBy(
+      idsOf(input.disabledSkillIds, input.disabledSkills),
+      keyOf,
+    ).filter((id) => !enabledKeys.has(keyOf(id)));
 
     return { enabledIds, disabledIds };
   }
