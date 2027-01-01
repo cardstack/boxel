@@ -2,9 +2,11 @@
 // `FilePreviewStage` — and the content-only component an embedding author
 // imports from the `file-formats/index` barrel to render a waveform and player
 // without any shell chrome. The browser is the decoder, so the reading formats
-// mount one native `<audio controls>` — but a sound file has no picture, so the
-// visual the shells hand their stage is the amplitude envelope the extract pass
-// read out of the bytes, drawn as a waveform.
+// mount one native `<audio controls>` through the `FileAudio` primitive, which
+// loads protected realm bytes for Safari-safe playback and keeps its transport
+// events from bubbling into an enclosing card — but a sound file has no picture,
+// so the visual the shells hand their stage is the amplitude envelope the
+// extract pass read out of the bytes, drawn as a waveform.
 //
 // The envelope arrives already resampled and bounded by `fileViewModel`
 // (`waveformBars`, 64 bars in a fitted cell, 256 in the reading formats), so
@@ -25,6 +27,7 @@ import { cn } from '@cardstack/boxel-ui/helpers';
 
 import { formatClock } from './file-presentation';
 import type { ContentPreviewSignature } from './file-preview-stage';
+import { FileAudio } from './file-resources';
 import {
   ensureFileViewModel,
   type FileFormat,
@@ -249,20 +252,16 @@ export class AudioPreview extends GlimmerComponent<ContentPreviewSignature> {
         </div>
 
         {{#if this.mediaUrl}}
-          {{! An arbitrary audio file ships no caption track, so an empty
-          <track> would only mislead (and warn); omit it. The a11y rule that
-          wants one doesn't apply when no captions exist. }}
-          {{! template-lint-disable require-media-caption }}
-          <audio
+          <FileAudio
             class='audio-player'
-            src={{this.mediaUrl}}
-            controls
-            preload='metadata'
+            @src={{this.mediaUrl}}
+            @preload='metadata'
+            @loadAsBlob={{true}}
             data-test-audio-player
             {{on 'timeupdate' this.updatePlayed}}
             {{on 'seeking' this.updatePlayed}}
             {{on 'emptied' this.updatePlayed}}
-          ></audio>
+          />
         {{else}}
           <p class='audio-empty'>No audio source</p>
         {{/if}}

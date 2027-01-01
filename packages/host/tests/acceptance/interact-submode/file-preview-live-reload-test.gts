@@ -211,6 +211,11 @@ module(
         timeout: 5000,
         timeoutMessage: 'the first track did not load',
       });
+      let firstSrc = player()?.getAttribute('src') ?? '';
+      assert.true(
+        firstSrc.startsWith('blob:'),
+        'the audio player loads protected realm bytes through a blob URL',
+      );
 
       await realm.write('tone.wav', wavOfSeconds(3));
 
@@ -222,6 +227,16 @@ module(
         player()!.duration,
         3,
         'the player loaded the rewritten file',
+      );
+      let secondSrc = player()?.getAttribute('src') ?? '';
+      assert.true(
+        secondSrc.startsWith('blob:'),
+        'the rewritten audio file loads through a blob URL',
+      );
+      assert.notStrictEqual(
+        secondSrc,
+        firstSrc,
+        'the audio player refreshes its blob URL after a write',
       );
     });
 
