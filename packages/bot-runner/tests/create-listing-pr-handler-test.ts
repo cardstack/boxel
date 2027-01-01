@@ -17,6 +17,7 @@ module('create-listing-pr handler', () => {
         return { number: 1, html_url: 'https://example.com/pr/1' };
       },
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
     };
@@ -104,6 +105,7 @@ module('create-listing-pr handler', () => {
         return { number: 2, html_url: 'https://example.com/pr/2' };
       },
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
     };
@@ -153,6 +155,7 @@ module('create-listing-pr handler', () => {
         throw new Error('A pull request already exists for this branch');
       },
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
     };
@@ -186,6 +189,7 @@ module('create-listing-pr handler', () => {
     let githubClient: GitHubClient = {
       openPullRequest: async () => ({ number: 1, html_url: 'x' }),
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         writeCalls.push({
@@ -244,6 +248,7 @@ module('create-listing-pr handler', () => {
         calls.push('createBranch');
         return { ref: 'refs/heads/test', sha: 'abc123' };
       },
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => {
         calls.push('writeFilesToBranch');
@@ -299,6 +304,7 @@ module('create-listing-pr handler', () => {
     let githubClient: GitHubClient = {
       openPullRequest: async () => ({ number: 1, html_url: 'x' }),
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => {
         writes++;
@@ -355,6 +361,7 @@ module('create-listing-pr handler', () => {
     let githubClient: GitHubClient = {
       openPullRequest: async () => ({ number: 1, html_url: 'x' }),
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => {
         writes++;
@@ -389,6 +396,7 @@ module('create-listing-pr handler', () => {
     let githubClient: GitHubClient = {
       openPullRequest: async () => ({ number: 1, html_url: 'x' }),
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         asked.push(params.folderMustBeNewOn);
@@ -430,6 +438,7 @@ module('create-listing-pr handler', () => {
     let githubClient: GitHubClient = {
       openPullRequest: async () => ({ number: 1, html_url: 'x' }),
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         writeCalls.push(params.files.map((f) => ({ path: f.path })));
@@ -466,6 +475,7 @@ module('create-listing-pr handler', () => {
     let githubClient: GitHubClient = {
       openPullRequest: async () => ({ number: 1, html_url: 'x' }),
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         folders.push(params.files[0].path.split('/')[0]);
@@ -504,6 +514,7 @@ module('create-listing-pr handler', () => {
         throw new Error('No commits between main and feature-branch');
       },
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
     };

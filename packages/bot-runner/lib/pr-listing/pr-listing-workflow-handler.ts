@@ -69,6 +69,8 @@ interface WorkflowContext {
   syntheticCreateEvent: BotTriggerEventContent;
   existingPrCardUrl: string | null;
   isRetry: boolean;
+  // Set when a retry moved to a new branch, which the workflow card records.
+  startedNewBranch: boolean;
 }
 
 class StepError extends Error {
@@ -188,6 +190,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       },
       existingPrCardUrl: null,
       isRetry: false,
+      startedNewBranch: false,
     };
   }
 
@@ -243,6 +246,14 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
           'workflow card prCard.self',
         )
       : null;
+    // A submission whose pull request was merged or closed goes to a new
+    // branch and pull request; one still open takes the new commit.
+    let startedNewBranch =
+      await this.createListingPRHandler.pullRequestIsSettled(branchName);
+    if (startedNewBranch) {
+      branchName = toBranchName(listingName ?? 'UntitledListing');
+      existingPrCardUrl = null;
+    }
 
     return {
       runAs,
@@ -272,6 +283,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       },
       existingPrCardUrl,
       isRetry: true,
+      startedNewBranch,
     };
   }
 
@@ -281,6 +293,12 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     try {
       if (ctx.isRetry) {
         await this.clearStaleWorkflowError(ctx);
+      }
+      if (ctx.startedNewBranch) {
+        await this.patchWorkflowCard(ctx, {
+          attributes: { branchName: ctx.branchName },
+          relationships: { prCard: { links: { self: null } } },
+        });
       }
       let prCardData = await this.runFreshPrCardFlow(ctx);
 
