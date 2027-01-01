@@ -1,7 +1,7 @@
 import { service } from '@ember/service';
 
 import format from 'date-fns/format';
-import { uniqBy } from 'lodash-es';
+import { sortBy, uniqBy } from 'lodash-es';
 
 import {
   APP_BOXEL_ACTIVE_LLM,
@@ -66,6 +66,9 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
     return CreateAIAssistantRoomInput;
   }
 
+  private keyOf = (id: string | null | undefined) =>
+    this.network.virtualNetwork.keyForIdentifier(id ?? '');
+
   // Collect skill ids from both the id fields (preferred, kind-agnostic) and
   // the legacy loaded-`Skill`-card fields, de-duped. Two ids are the same skill
   // when they fold to the same key: a caller can name one by its URL and
@@ -85,17 +88,15 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
         .filter((id): id is NonNullable<typeof id> => Boolean(id)),
     ];
 
-    let keyOf = (id: string) =>
-      this.network.virtualNetwork.keyForIdentifier(id);
     let enabledIds = uniqBy(
       idsOf(input.enabledSkillIds, input.enabledSkills),
-      keyOf,
+      this.keyOf,
     );
-    let enabledKeys = new Set(enabledIds.map(keyOf));
+    let enabledKeys = new Set(enabledIds.map(this.keyOf));
     let disabledIds = uniqBy(
       idsOf(input.disabledSkillIds, input.disabledSkills),
-      keyOf,
-    ).filter((id) => !enabledKeys.has(keyOf(id)));
+      this.keyOf,
+    ).filter((id) => !enabledKeys.has(this.keyOf(id)));
 
     return { enabledIds, disabledIds };
   }
@@ -103,16 +104,15 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
   // Resolve skill ids to their room-skills-config file defs, uploading skill
   // cards and `.md` skill files by their respective paths (mirrors the split in
   // `UpdateRoomSkillsTool`). Returns the uploaded FileDefs plus the resolved
-  // skill sources so the caller can gather commands.
+  // skill sources so the caller can gather commands. Both are in the order of
+  // the ids, because the bot puts skills in the system prompt in the room's
+  // order. Two ids that load the same skill, such as a card's with and without
+  // `.json`, give one entry.
   private async resolveSkills(ids: string[]): Promise<{
     fileDefs: FileDef[];
     sources: SkillSource[];
   }> {
-    let skillCardsToUpload: SkillModule.Skill[] = [];
-    let markdownSkillsToUpload: FileDef[] = [];
-    let sources: SkillSource[] = [];
-
-    await Promise.all(
+    let loaded = await Promise.all(
       ids.map(async (id) => {
         try {
           let source = await loadSkillSource(this.store, id);
@@ -120,21 +120,30 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
             console.warn(
               `[CreateAiAssistantRoomTool] skipping skill "${id}": not a skill card or skill markdown file`,
             );
-            return;
           }
-          sources.push(source);
-          if (isSkillCard in source) {
-            skillCardsToUpload.push(source as SkillModule.Skill);
-          } else {
-            markdownSkillsToUpload.push(source as FileDef);
-          }
+          return source;
         } catch (e) {
           console.warn(
             `[CreateAiAssistantRoomTool] skipping skill "${id}": ${e}`,
           );
+          return undefined;
         }
       }),
     );
+    let sources = uniqBy(
+      loaded.filter((source): source is SkillSource => Boolean(source)),
+      (source) => this.keyOf(source.id),
+    );
+
+    let skillCardsToUpload: SkillModule.Skill[] = [];
+    let markdownSkillsToUpload: FileDef[] = [];
+    for (let source of sources) {
+      if (isSkillCard in source) {
+        skillCardsToUpload.push(source as SkillModule.Skill);
+      } else {
+        markdownSkillsToUpload.push(source as FileDef);
+      }
+    }
 
     let fileDefs: FileDef[] = [];
     if (skillCardsToUpload.length) {
@@ -147,7 +156,13 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
         await this.matrixService.uploadFiles(markdownSkillsToUpload),
       );
     }
-    return { fileDefs, sources };
+    let order = sources.map((source) => this.keyOf(source.id));
+    return {
+      fileDefs: sortBy(fileDefs, (fileDef) =>
+        order.indexOf(this.keyOf(fileDef.sourceUrl)),
+      ),
+      sources,
+    };
   }
 
   protected async run(
