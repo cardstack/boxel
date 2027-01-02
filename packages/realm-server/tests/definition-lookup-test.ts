@@ -4681,6 +4681,7 @@ module(basename(import.meta.filename), function () {
       let imageFile = `${realmURL}images/hero.png`;
       let helperModule = `${realmURL}lib/helpers.ts`;
       let dottedModule = `${realmURL}components/accordion.usage`;
+      let npmPackage = '@cardstack/boxel-ui/components';
       let unusedReader: Reader = {
         readFile: () => {
           throw new Error('reader should not be consulted in this test');
@@ -4702,7 +4703,13 @@ module(basename(import.meta.filename), function () {
             {
               url: markdownFile,
               type: 'file',
-              deps: [markdownFile, imageFile, helperModule, dottedModule],
+              deps: [
+                markdownFile,
+                imageFile,
+                helperModule,
+                dottedModule,
+                npmPackage,
+              ],
               hasError: false,
               isDeleted: false,
               errorDoc: null,
@@ -4730,7 +4737,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         prerenderedModuleUrls.sort(),
         [helperModule, `${dottedModule}.gts`].sort(),
-        'only module deps were warmed; the markdown and image files were not',
+        'only module deps were warmed; the markdown and image files and the npm package were not',
       );
     });
   });

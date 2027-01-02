@@ -14,6 +14,7 @@ import type { CacheScope, DefinitionLookup } from '../definition-lookup.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import { isScopedCSSRequest } from '../scoped-css.ts';
 import { referenceNamesFile } from '../file-def-code-ref.ts';
+import { isUrlLike } from '../realm-identifiers.ts';
 import { canonicalURL } from './dependency-url.ts';
 import { jobReleased } from '../queue.ts';
 import {
@@ -270,6 +271,14 @@ export async function preWarmModulesTable({
     let row = bestByUrl.get(url.href);
     if (row?.deps?.length) {
       for (let dep of row.deps) {
+        // A bare specifier that is not a registered prefix (an npm package
+        // such as `@cardstack/boxel-ui/components`) names nothing in any
+        // realm. Resolving it against the card's URL would invent a module
+        // path under the card's directory that fails to prerender after a
+        // probe of every executable extension.
+        if (!isUrlLike(dep) && !virtualNetwork.isRegisteredPrefix(dep)) {
+          continue;
+        }
         let resolved = canonicalURL(dep, url.href, virtualNetwork);
         // `.json` marks an instance dep, any other registered file extension
         // that isn't executable a file dep (a markdown file, a linked image),
