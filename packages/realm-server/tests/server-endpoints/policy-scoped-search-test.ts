@@ -44,8 +44,11 @@ import {
   realmSecretSeed,
   runTestRealmServerWithRealms,
   setupDB,
+  statementsDuring,
   testCreatePrerenderAuth,
   waitUntil,
+  withFreshPolicy,
+  type IssuedStatement,
 } from '../helpers/index.ts';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
@@ -2285,49 +2288,46 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     module('the query', function () {
-      // Every statement issued against the index while `fn` runs, with its
-      // bindings, in a canonical order. A search issues its page and count
-      // statements concurrently, and each is compiled through card-definition
-      // lookups that are database reads of their own, so which of the two
-      // reaches the database first is a race rather than a property of the
-      // query. Sorted, two searches compare equal exactly when they ran the
-      // same statements.
+      // Every index read `fn` issues, with its bindings, in a canonical order.
+      // A search issues its page and count statements concurrently, and each
+      // is compiled through card-definition lookups that are database reads of
+      // their own, so which of the two reaches the database first is a race
+      // rather than a property of the query. Sorted, two searches compare
+      // equal exactly when they ran the same statements.
       //
-      // `trace` is every statement in the order it was issued, definition
-      // lookups included, each with its offset from the start. It is for a
-      // failed comparison to report the interleaving the sort hides, and the
-      // definitions each search looked up while resolving and compiling its
-      // query. A federated request also reads what the endpoint itself needs,
-      // the caller's session and permissions and the realm registry, which a
-      // direct search never reads. And it starts a type-key warm-up that
-      // nothing awaits, which looks up the query's type definition when its
-      // cached keys are cold and can land in either window. None of those is
-      // an index read, and none is a sign of a divergence.
-      async function indexQueriesDuring(fn: () => Promise<unknown>) {
-        let statements: { sql: string; bind: unknown }[] = [];
-        let trace: { atMs: number; sql: string; bind: unknown }[] = [];
-        let start = performance.now();
-        let execute = db.execute;
-        db.execute = function (this: PgAdapter, ...args) {
-          statements.push({ sql: args[0], bind: args[1]?.bind });
-          trace.push({
-            atMs: Math.round((performance.now() - start) * 10) / 10,
-            sql: args[0].slice(0, 120),
-            bind: args[1]?.bind,
-          });
-          return execute.apply(this, args);
-        };
-        try {
-          await fn();
-        } finally {
-          db.execute = execute;
-        }
+      // `trace` is every statement issued while `fn` ran, in order, whoever
+      // issued it. It is for a failed comparison to report the interleaving
+      // the sort hides, and the definitions each search looked up while
+      // resolving and compiling its query. A federated request also reads what
+      // the endpoint itself needs, the caller's session and permissions and
+      // the realm registry, which a direct search never reads. And it starts a
+      // type-key warm-up that nothing awaits, which looks up the query's type
+      // definition when its cached keys are cold and can land in either
+      // window. None of those is an index read, and none is a sign of a
+      // divergence.
+      async function indexQueriesDuring(
+        fn: Parameters<typeof statementsDuring>[2],
+      ) {
+        let trace = await statementsDuring(db, server, fn);
         let key = (statement: { sql: string; bind: unknown }) =>
           JSON.stringify(statement);
-        let reads = indexReads(statements).sort((a, b) =>
-          key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0,
-        );
+        let reads = indexReads(trace.filter(({ own }) => own))
+          .map(({ sql, bind }) => ({ sql, bind }))
+          .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
         return { reads, trace };
+      }
+
+      function logTraces(traces: Record<string, IssuedStatement[]>) {
+        for (let [label, trace] of Object.entries(traces)) {
+          console.log(
+            `[policy-scoped-search-diag] ${label} trace=${JSON.stringify(
+              trace.map(({ sql, ...rest }) => ({
+                ...rest,
+                sql: sql.slice(0, 120),
+              })),
+            )}`,
+          );
+        }
       }
 
       test('a realm contributing no fragment runs the query a direct search of it runs', async function (assert) {
@@ -2340,8 +2340,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           realms: [COARSE],
           page: { number: 0, size: 4 },
         };
-        let served = await indexQueriesDuring(() =>
-          federatedSearch(body, PROVIDER_A),
+        let served = await indexQueriesDuring((measured) =>
+          federatedSearch(body, PROVIDER_A).set(measured),
         );
         assert.true(served.reads.length > 0, 'the search read the index');
 
@@ -2362,14 +2362,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         });
 
         if (!QUnit.equiv(served.reads, direct.reads)) {
-          for (let [label, { trace }] of [
-            ['served', served],
-            ['direct', direct],
-          ] as const) {
-            console.log(
-              `[policy-scoped-search-diag] ${label} trace=${JSON.stringify(trace)}`,
-            );
-          }
+          logTraces({ served: served.trace, direct: direct.trace });
         }
         assert.deepEqual(
           served.reads,
@@ -2387,38 +2380,34 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           realms: [GRANTS],
           page: { number: 0, size: 3 },
         };
-        // The compiled policy is revalidated once a few seconds have passed
-        // since it was last validated, by a read or in the background, and
-        // that revalidation is an index read of its own rather than the
-        // search's. So the policy cache's clock is pinned past its bound: the
-        // read here, outside the window measured, waits for a revalidation,
-        // and the entry it leaves stays fresh while the clock stands still.
-        // What is counted below is then the search's statements alone.
-        let pinned = globalThis as { __boxelNow?: number };
-        pinned.__boxelNow = Date.now() + 10_000;
-        type Reads = Awaited<ReturnType<typeof indexQueriesDuring>>['reads'];
-        let scoped: Reads;
-        let unscoped: Reads;
-        try {
-          await realms[GRANTS].getCompiledPolicy();
-          ({ reads: scoped } = await indexQueriesDuring(() =>
-            federatedSearch(body, PROVIDER_A),
-          ));
-          ({ reads: unscoped } = await indexQueriesDuring(() =>
-            federatedSearch(body, OWNER),
-          ));
-        } finally {
-          delete pinned.__boxelNow;
-        }
+        let { scoped, unscoped } = await withFreshPolicy(
+          realms[GRANTS],
+          async () => ({
+            scoped: await indexQueriesDuring((measured) =>
+              federatedSearch(body, PROVIDER_A).set(measured),
+            ),
+            unscoped: await indexQueriesDuring((measured) =>
+              federatedSearch(body, OWNER).set(measured),
+            ),
+          }),
+        );
 
-        assert.true(unscoped.length > 0, 'the unscoped search read the index');
+        if (scoped.reads.length !== unscoped.reads.length) {
+          logTraces({ scoped: scoped.trace, unscoped: unscoped.trace });
+        }
+        assert.true(
+          unscoped.reads.length > 0,
+          'the unscoped search read the index',
+        );
         assert.strictEqual(
-          scoped.length,
-          unscoped.length,
-          `one query plan either way (${unscoped.length} index read${unscoped.length === 1 ? '' : 's'})`,
+          scoped.reads.length,
+          unscoped.reads.length,
+          `one query plan either way (${unscoped.reads.length} index read${unscoped.reads.length === 1 ? '' : 's'})`,
         );
         assert.true(
-          scoped.some(({ bind }) => JSON.stringify(bind).includes(PROVIDER_A)),
+          scoped.reads.some(({ bind }) =>
+            JSON.stringify(bind).includes(PROVIDER_A),
+          ),
           "and the scoped one carries the grant's filter, bound to the caller",
         );
       });

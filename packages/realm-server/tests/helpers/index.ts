@@ -27,6 +27,8 @@ import {
   startAutomationRunAttempt,
   type AutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { IncomingHttpHeaders } from 'node:http';
 import { dirname, join } from 'path';
 import { createHash, randomUUID } from 'crypto';
 import type {
@@ -363,6 +365,83 @@ export async function connectionTenantsDuring<T>(
     return { result: await fn(), statements };
   } finally {
     dbAdapter.execute = execute;
+  }
+}
+
+export interface IssuedStatement {
+  sql: string;
+  bind: unknown;
+  // When it was issued, from the start of the run.
+  atMs: number;
+  // Whether the measured work issued it, rather than something else that
+  // shares the adapter.
+  own: boolean;
+}
+
+const MEASURED_REQUEST_HEADER = 'x-test-measured-request';
+
+// Run `fn` and report each database statement issued while it ran, in order,
+// each marked with whether `fn` issued it.
+//
+// A server's realms share one adapter, and they read the database on their own
+// schedule: a realm whose policy is in use revalidates it on a timer, for one,
+// which reads the policy card's index row. So a statement issued while `fn`
+// runs isn't necessarily `fn`'s. Its own are the ones issued in its async
+// context, or in the context of a request it sent `server` with the headers it
+// is given. A request arrives in a context of its own, so one sent without
+// them counts as someone else's.
+export async function statementsDuring(
+  dbAdapter: PgAdapter,
+  server: Server,
+  fn: (measured: Record<string, string>) => Promise<unknown>,
+): Promise<IssuedStatement[]> {
+  let statements: IssuedStatement[] = [];
+  let measuring = new AsyncLocalStorage<true>();
+  let start = performance.now();
+  let markRequest = (request: { headers: IncomingHttpHeaders }) => {
+    if (request.headers[MEASURED_REQUEST_HEADER]) {
+      measuring.enterWith(true);
+    }
+  };
+  let execute = dbAdapter.execute;
+  dbAdapter.execute = function (this: PgAdapter, ...args) {
+    statements.push({
+      sql: args[0],
+      bind: args[1]?.bind,
+      atMs: Math.round((performance.now() - start) * 10) / 10,
+      own: measuring.getStore() === true,
+    });
+    return execute.apply(this, args);
+  };
+  // Ahead of the server's own listener, which then runs in the marked context.
+  server.prependListener('request', markRequest);
+  try {
+    await measuring.run(true, () => fn({ [MEASURED_REQUEST_HEADER]: 'true' }));
+  } finally {
+    server.off('request', markRequest);
+    dbAdapter.execute = execute;
+  }
+  return statements;
+}
+
+// Run `fn` with `realm`'s compiled policy freshly validated, and the policy
+// cache's clock stopped so that it stays so. A search that reads a policy a
+// few seconds after it was last validated starts a revalidation, whose index
+// read is the search's own but no part of its query.
+//
+// The clock is stopped past the cache's staleness bound, so the read here
+// waits for a revalidation rather than being answered from an aging entry.
+export async function withFreshPolicy<T>(
+  realm: Realm,
+  fn: () => Promise<T>,
+): Promise<T> {
+  let pinned = globalThis as { __boxelNow?: number };
+  pinned.__boxelNow = Date.now() + 10_000;
+  try {
+    await realm.getCompiledPolicy();
+    return await fn();
+  } finally {
+    delete pinned.__boxelNow;
   }
 }
 

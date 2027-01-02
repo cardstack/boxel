@@ -31,6 +31,8 @@ import {
   runTestRealmServerWithRealms,
   setupDB,
   setupTestDatabaseTemplate,
+  statementsDuring,
+  withFreshPolicy,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { holdIndexingLane } from './helpers/indexing.ts';
@@ -335,20 +337,12 @@ module(basename(import.meta.filename), function (hooks) {
     return count;
   }
 
-  // Every index read the database is asked for while `run` runs.
-  async function indexReadsDuring(run: () => Promise<unknown>) {
-    let statements: { sql: string; bind: unknown }[] = [];
-    let execute = db.execute;
-    db.execute = function (this: PgAdapter, ...args) {
-      statements.push({ sql: args[0], bind: args[1]?.bind });
-      return execute.apply(this, args);
-    };
-    try {
-      await run();
-    } finally {
-      db.execute = execute;
-    }
-    return indexReads(statements);
+  // Every index read `user`'s listing of their schedules issues.
+  async function indexReadsOfListing(user: string) {
+    let statements = await statementsDuring(db, server, (measured) =>
+      listMySchedules(user).set(measured),
+    );
+    return indexReads(statements.filter(({ own }) => own));
   }
 
   function explain(
@@ -717,11 +711,10 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test('a scoped listing reads the index as many times as the IT admin’s unscoped one', async function (assert) {
-      // Revalidating the compiled policy is an index read of its own, so it is
-      // done here, outside the window measured.
-      await education.getCompiledPolicy();
-      let scoped = await indexReadsDuring(() => listMySchedules(CARMEN));
-      let unscoped = await indexReadsDuring(() => listMySchedules(IT_ADMIN));
+      let { scoped, unscoped } = await withFreshPolicy(education, async () => ({
+        scoped: await indexReadsOfListing(CARMEN),
+        unscoped: await indexReadsOfListing(IT_ADMIN),
+      }));
       assert.true(unscoped.length > 0, 'the unscoped listing read the index');
       assert.strictEqual(
         scoped.length,
