@@ -65,6 +65,7 @@ import {
   minTokenRefreshIntervalSec,
   TokenRefreshSchedule,
 } from '@cardstack/host/lib/token-refresh-schedule';
+import { isVisitorPreview } from '@cardstack/host/lib/visitor-preview';
 
 import { assertNever } from '@cardstack/host/utils/assert-never';
 
@@ -350,6 +351,11 @@ class RealmResource {
   // authorization middleware never re-authenticates, so a re-authentication
   // waiting on this can't be joined by a request it sent itself.
   async mintSession(): Promise<void> {
+    // A visitor preview frame shows what a visitor who isn't signed in
+    // sees, so it never signs in.
+    if (isVisitorPreview()) {
+      return;
+    }
     if (!this.loggingIn) {
       this.loggingIn = this.loginTask.perform();
     }
@@ -2147,8 +2153,13 @@ export default class RealmService extends Service {
       return await this.boxelConnect.renewedToken(refused.token!);
     }
     // With no Matrix session, signed in or persisted to sign in from, there
-    // is no realm session to mint: the caller gets its 401 at once.
-    if (!this.matrixService.isLoggedIn && !this.matrixService.persistedUserId) {
+    // is no realm session to mint: the caller gets its 401 at once. A
+    // visitor preview frame mints none either, though it can read the
+    // author's persisted Matrix session.
+    if (
+      isVisitorPreview() ||
+      (!this.matrixService.isLoggedIn && !this.matrixService.persistedUserId)
+    ) {
       return undefined;
     }
     let inProgress = this.reauthentications.get(realmURL);
