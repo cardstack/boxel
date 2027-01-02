@@ -146,7 +146,10 @@ export default class HostModeContent extends Component<Signature> {
         visibility: hidden;
         opacity: 0;
         position: absolute;
-        inset: 0;
+        /* at the top and as tall as it will be, not stretched over the screen:
+           a page taller than that would be centered, most of it above the top,
+           and what the page measures while it draws would be wrong */
+        inset: 0 0 auto;
       }
 
       @media screen {

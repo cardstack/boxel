@@ -339,7 +339,9 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
     document.addEventListener('input', onInput, true);
     void waitForPromise(
       Promise.race([
-        waitForLoadsToSettle(this.store, this.network, stop.signal),
+        waitForLoadsToSettle(this.store, this.network, stop.signal).then(() =>
+          waitForPicturesAndFonts(element),
+        ),
         new Promise((resolve) => {
           timer = setTimeout(resolve, STORED_PAGE_MAX_WAIT_MS);
         }),
@@ -481,6 +483,40 @@ async function waitForLoadsToSettle(
       settledFrames = 0;
     }
   }
+}
+
+// The app's draw is new elements. A picture the visitor is looking at has to
+// be decoded again, even from the cache, and text is drawn in another font
+// until the draw's own font stylesheet and its fonts arrive. Swapped in before
+// that, the page goes blank or changes type for a frame. Only pictures on
+// screen count: the swap keeps the visitor's place, and a page can hold many
+// more below.
+async function waitForPicturesAndFonts(page: HTMLElement) {
+  await Promise.all(Array.from(page.querySelectorAll('style'), importsLoaded));
+  let onScreen = Array.from(page.querySelectorAll('img')).filter((image) => {
+    let { top, bottom, width } = image.getBoundingClientRect();
+    return width > 0 && bottom > 0 && top < window.innerHeight;
+  });
+  await Promise.all([
+    // the measuring above laid the text out, which asks for its fonts
+    document.fonts.ready,
+    // a picture that is broken has nothing to wait for
+    ...onScreen.map((image) => image.decode().catch(() => undefined)),
+  ]);
+}
+
+// A style element that imports others (a theme's fonts) loads when they have.
+function importsLoaded(style: HTMLStyleElement): Promise<void> | undefined {
+  let pending = Array.from(style.sheet?.cssRules ?? []).some(
+    (rule) => rule instanceof CSSImportRule && !rule.styleSheet,
+  );
+  if (!pending) {
+    return undefined;
+  }
+  return new Promise((resolve) => {
+    style.addEventListener('load', () => resolve(), { once: true });
+    style.addEventListener('error', () => resolve(), { once: true });
+  });
 }
 
 async function networkIdle(network: NetworkService, signal: AbortSignal) {
