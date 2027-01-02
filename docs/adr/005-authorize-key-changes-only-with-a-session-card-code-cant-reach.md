@@ -225,9 +225,11 @@ the secure origin's, and MUST check that the device still exists. Ending a
 window's session (§1.6) MUST also end its binding, so the device can't renew
 it. The CLI's sessions MUST NOT be bound.
 
-A kept session (§1.4) MUST NOT be renewed: the app device it was bound to was
-signed out at the switch, so it ends at its stored expiry. A switch back to
-it MUST bind it to the device the realm server chooses for that hand-off.
+A kept session (§1.4) MUST NOT be renewed: it ends at its stored expiry. The
+secure origin MUST say a session is kept when it checks one, and the realm
+server MUST then end its binding, since the switch's sign-out of the app
+device it was bound to can fail. A switch back to it MUST bind it to the
+device the realm server chooses for that hand-off.
 
 ## 2. Rationale
 

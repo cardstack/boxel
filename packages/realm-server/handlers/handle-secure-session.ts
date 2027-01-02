@@ -505,7 +505,9 @@ function noMatrixAccount() {
 // token, renewed while the app device it handed its sign-in to still exists
 // (`renewSecureSession`). The token presented may have expired. Answered only
 // for the secure origin, since only the window holds a session to renew: 401
-// `signed-out` once its session has ended.
+// `signed-out` once its session has ended. `?kept=true` asks for a session
+// the window set aside when it switched accounts: that one is unbound and not
+// renewed (ADR 005 §1.8).
 export function handleRenewSecureSession(args: CreateRoutesArgs): Handler {
   return secureSessionHandler(async (ctxt) => {
     requireSecureOrigin(ctxt, args.secureOriginURL);
@@ -514,6 +516,7 @@ export function handleRenewSecureSession(args: CreateRoutesArgs): Handler {
       await renewSecureSession(
         deps(args),
         ctxt.state.token as RealmServerTokenClaim | undefined,
+        { kept: ctxt.query.kept === 'true' },
       ),
     );
   });

@@ -20,8 +20,12 @@ const ALICE = '@alice:example.test';
 const BOB = '@bob:example.test';
 const CAROL = '@carol:example.test';
 
-function session(user: string, token = `token-of-${user}`) {
-  return { token, user, expiresAt: '2099-01-01T00:00:00.000Z' };
+function session(
+  user: string,
+  token = `token-of-${user}`,
+  expiresAt = '2099-01-01T00:00:00.000Z',
+) {
+  return { token, user, expiresAt };
 }
 
 type Answer = { status: number; body?: unknown };
@@ -30,15 +34,19 @@ type Seen = { method: string; path: string; token?: string; body?: any };
 // A realm server whose secure sessions are the tokens in `live`: it answers
 // a check of a live one, ends one on DELETE, mints a hand-off token for a live
 // one (or answers 500 when `mintFails`), and signs in with a password as
-// `signsInAs`.
+// `signsInAs`. It renews a live one for a week, as the realm server renews a
+// session whose app device still exists, and answers a kept one as it stands,
+// ending at `endsAt`.
 function realmServer({
   live,
   signsInAs,
   mintFails,
+  endsAt,
 }: {
   live: Set<string>;
   signsInAs?: string;
   mintFails?: boolean;
+  endsAt?: Record<string, string>;
 }) {
   let seen: Seen[] = [];
   let original = window.fetch;
@@ -82,6 +90,20 @@ function realmServer({
                 },
               }
             : { status: 401 };
+      } else if (method === 'POST' && path === '_secure-session/renewal') {
+        if (isLive) {
+          let renewed = session(
+            token!.replace(/^token-of-/, ''),
+            `renewed-${token}`,
+            url.searchParams.get('kept') === 'true'
+              ? endsAt?.[token!]
+              : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          );
+          live.add(renewed.token);
+          answer = { status: 201, body: { data: { attributes: renewed } } };
+        } else {
+          answer = { status: 401 };
+        }
       } else if (method === 'POST' && path === '_secure-session' && signsInAs) {
         let signedIn = session(signsInAs, `fresh-token-of-${signsInAs}`);
         live.add(signedIn.token);
@@ -137,9 +159,12 @@ module('Integration | account switch', function (hooks) {
   }
 
   // The browser keeps `kept`, with the window signed in as `current`.
-  function keep(kept: { user: string; token?: string }[], current?: string) {
-    for (let { user, token } of kept) {
-      storeSession(session(user, token));
+  function keep(
+    kept: { user: string; token?: string; expiresAt?: string }[],
+    current?: string,
+  ) {
+    for (let { user, token, expiresAt } of kept) {
+      storeSession(session(user, token, expiresAt));
       setCurrentAside();
     }
     if (current) {
@@ -314,6 +339,37 @@ module('Integration | account switch', function (hooks) {
 
     assert.strictEqual(handOff().fragment['userId'], BOB);
     assert.strictEqual(storedSession()?.user, BOB);
+  });
+
+  test('switching back to a kept account in its last day hands it over without renewing it', async function (assert) {
+    // The switch away from Bob failed to sign his app device out, so the
+    // realm server would still renew his session as the window's own.
+    let lastDay = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    keep([{ user: BOB, expiresAt: lastDay }], ALICE);
+    let { seen } = serve({
+      live: new Set([`token-of-${ALICE}`, `token-of-${BOB}`]),
+      endsAt: { [`token-of-${BOB}`]: lastDay },
+    });
+    visit({ user: BOB, switch: '1' });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-confirm]');
+    await click('[data-test-secure-switch-confirm-continue]');
+    await settled();
+
+    assert.strictEqual(handOff().fragment['userId'], BOB);
+    assert.strictEqual(storedSession()?.user, BOB);
+    assert.strictEqual(
+      storedSession()?.expiresAt,
+      lastDay,
+      'his session still ends where it did',
+    );
+    assert.deepEqual(
+      seen
+        .filter((request) => request.path === '_secure-session/renewal')
+        .map((request) => request.token),
+      [`token-of-${BOB}`],
+      "only Bob's kept session was checked",
+    );
   });
 
   test('signing in as another account than the one switched to ends that session and says so', async function (assert) {
