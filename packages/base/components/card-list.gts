@@ -24,7 +24,7 @@ import {
 import FileIcon from '@cardstack/boxel-icons/file';
 import TriangleAlert from '@cardstack/boxel-icons/triangle-alert';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn, eq } from '@cardstack/boxel-ui/helpers';
 
 import { Pagination } from '@cardstack/pretui/components/pagination';
 
@@ -370,6 +370,7 @@ export default class CardList extends Component<Signature> {
                     instance-error=entry.isError
                     clickable=(if this.cardCrudFunctions.viewCard true false)
                     fallback=(this.shouldRenderFallback entry)
+                    strip-item=(eq @viewOption 'strip')
                   }}
                   data-test-instance-error={{entry.isError}}
                   data-test-cards-grid-item={{removeFileExtension entry.id}}
@@ -572,6 +573,7 @@ export default class CardList extends Component<Signature> {
       }
       .boxel-card-list-item {
         position: relative;
+        list-style: none;
         max-width: 100%;
         width: var(--item-width);
         height: var(--item-height);
@@ -660,12 +662,14 @@ export default class CardList extends Component<Signature> {
         -webkit-line-clamp: 3;
         -webkit-box-orient: vertical;
       }
-      .strip-view .card-fallback {
+      /* On the row, not the list: a row that leaves fades out in Choreo's own
+         layer, outside the list. */
+      .strip-item .card-fallback {
         flex-direction: row;
         justify-content: flex-start;
         text-align: left;
       }
-      .strip-view .card-fallback__icon {
+      .strip-item .card-fallback__icon {
         width: 1.5rem;
         height: 1.5rem;
       }
