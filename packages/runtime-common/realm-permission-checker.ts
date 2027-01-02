@@ -58,9 +58,12 @@ export function accountCheck(
   return async () => await userExists(dbAdapter, username);
 }
 
-// A checker answers from the rows it was made with, and each caller makes one
-// for the decision in hand, so it works out a user's permissions, and looks
-// their account up, once for however many questions the decision asks.
+// A checker answers from the rows it was made with, and works out a user's
+// permissions, and looks their account up, once for however many questions it
+// is asked. So a checker must not outlive the request it was made for: past
+// that, a change to the rows or to whether the user has an account would go
+// unseen. Callers make one per call, and the realm shares one between the
+// decisions of a single request (`Realm#accessDecisionHost`).
 export default class RealmPermissionChecker {
   private realmPermissions: RealmPermissions = {};
   private dbAdapter: DBAdapter;

@@ -4067,7 +4067,10 @@ interface RunStaged {
 export interface InProcessRequestOptions {
   // For a search: the read scope its definition lookups share with the
   // caller's other searches, and whether to count the matches only when the
-  // page comes back full.
+  // page comes back full. The call is also judged against the realm's
+  // permission rows as the scope first read them (`createRequestContext`), so
+  // a scope must not outlive the one request whose calls share it: past that,
+  // a permission change would not reach the calls made with it.
   search?: Pick<SearchOpts, 'definitionReadScope' | 'totalFromShortPage'>;
 }
 
