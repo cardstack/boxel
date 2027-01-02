@@ -55,9 +55,9 @@ module('Pretui | components/cue', function (hooks) {
     );
     let glyphs = all('[data-test-pretui-cue]').map((e) => {
       let g = e.querySelector('[data-test-pretui-cue-glyph]');
-      return g?.querySelector('svg') ? 'icon' : g?.textContent?.trim();
+      return Boolean(g?.querySelector('svg'));
     });
-    assert.deepEqual(glyphs, ['i', 'icon', 'icon', undefined]);
+    assert.deepEqual(glyphs, [true, true, true, false]);
     assert.deepEqual(
       all('[data-test-pretui-cue-glyph]').map((g) => g.getAttribute('aria-hidden')),
       Array(3).fill('true'),

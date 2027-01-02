@@ -971,7 +971,12 @@ export class PeriodInput extends Component<PeriodInputSignature> {
             0 0 0 2px var(--ring);
         }
         .pretui-period[data-invalid='true'] .pretui-period-shell {
-          box-shadow: 0 0 0 1px var(--destructive);
+          box-shadow: 0 0 0 1px var(--destructive-ink);
+        }
+        .pretui-period[data-invalid='true'] .pretui-period-shell:focus-within {
+          box-shadow:
+            0 0 0 1px var(--destructive-ink),
+            0 0 0 2px var(--ring);
         }
         .pretui-period-box {
           position: relative;

@@ -10,7 +10,7 @@ import { Button } from './button';
 import type { PretuiTone } from '../pretui-primitives';
 import { listenDocument, listenDocumentCapture } from '../focus';
 import { controlIn } from '../internal/overlay-confirm';
-import { WarningTriangle } from '../internal/warning-triangle';
+import { StatusIcon } from './status-icon';
 
 /**
  * Focuses the element on install. The panels here are rendered only while
@@ -254,7 +254,7 @@ export class Popconfirm extends Component<PopconfirmSignature> {
             {{listenDocument 'pointerdown' this.onDocumentPointerDown true}}
           >
             <div class='pretui-pc-body'>
-              <span class='pretui-pc-mark' aria-hidden='true'><WarningTriangle /></span>
+              <span class='pretui-pc-mark'><StatusIcon @tone='warning' /></span>
               {{#if (has-block)}}
                 <div class='pretui-pc-text'>{{yield}}</div>
               {{else}}
@@ -350,7 +350,6 @@ export class Popconfirm extends Component<PopconfirmSignature> {
           display: flex;
           align-items: center;
           block-size: 1lh;
-          color: var(--warning);
         }
         .pretui-pc-text {
           display: grid;

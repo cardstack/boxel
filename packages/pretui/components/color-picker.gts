@@ -618,7 +618,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
           outline-offset: 1px;
         }
         .pretui-picker-input[aria-invalid='true'] {
-          box-shadow: 0 0 0 1px var(--destructive);
+          box-shadow: 0 0 0 1px var(--destructive-ink);
         }
         .pretui-picker-error {
           font-size: var(--text-ui-sm, 11px);

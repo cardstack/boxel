@@ -1,15 +1,11 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
+import { StatusIcon } from '@cardstack/pretui/components/status-icon';
 import { eq, or } from '@cardstack/pretui/helpers';
 
 import { BoxelButton, CircleSpinner } from '@cardstack/boxel-ui/components';
 import { cn } from '@cardstack/boxel-ui/helpers';
-import {
-  CheckMark,
-  Exclamation,
-  IconX,
-  WarningTriangleFilled,
-} from '@cardstack/boxel-ui/icons';
+import { CheckMark, IconX } from '@cardstack/boxel-ui/icons';
 
 export type ApplyButtonState =
   | 'ready'
@@ -54,9 +50,9 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
     {{else if (eq @state 'applied')}}
       <CheckMark width='16' height='16' />
     {{else if (eq @state 'applied-with-error')}}
-      <WarningTriangleFilled width='20' height='20' />
+      <StatusIcon class='status' @tone='warning' />
     {{else if (or (eq @state 'failed') (eq @state 'invalid'))}}
-      <Exclamation width='16' height='16' />
+      <StatusIcon class='status' @tone='danger' />
     {{else if (eq @state 'canceled')}}
       <IconX width='10' height='10' />
     {{else if (eq @state 'preparing')}}
@@ -218,29 +214,26 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
       visibility: hidden;
       pointer-events: none;
     }
-    .state-indicator.compact svg {
+    .state-indicator.compact > svg {
       width: 10px;
       height: 10px;
     }
-    .state-indicator.compact.applied-with-error svg {
-      width: 1rem;
-      height: 1rem;
-    }
+    /* StatusIcon draws its own shape, so there is no disc behind it */
     .state-indicator.failed,
-    .state-indicator.invalid {
-      --icon-color: var(--boxel-light);
-      background-color: var(--boxel-error-400);
-      border-color: var(--boxel-error-400);
+    .state-indicator.invalid,
+    .state-indicator.applied-with-error {
+      background-color: transparent;
+    }
+    .status {
+      --pretui-status-icon-size: 1.5rem;
+    }
+    .compact .status {
+      --pretui-status-icon-size: 1rem;
     }
     .state-indicator.canceled {
       --icon-color: var(--boxel-light);
       background-color: var(--boxel-450);
       border-color: var(--boxel-450);
-    }
-    .state-indicator.applied-with-error {
-      --icon-background-color: var(--boxel-warning-200);
-      /* the triangle is its own shape, so no disc behind it */
-      background-color: transparent;
     }
 
     @keyframes spin {

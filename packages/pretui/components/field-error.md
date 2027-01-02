@@ -51,10 +51,10 @@ Gaps and cautions:
 
 ## Theming
 
-`--warning` and `--pretui-info` fill the warning and info glyphs. The text is the severity's ink: `--destructive-ink`, `--warning-ink`, `--info-ink`. Type: `--text-ui-sm`. Provenance: **Token**'s `--font-mono`, `--inset`, `--muted-foreground`, `--pretui-shadow-hairline`.
+The warning and info glyphs are **StatusIcon**s. The text is the severity's ink: `--destructive-ink`, `--warning-ink`, `--info-ink`. Type: `--text-ui-sm`. Provenance: **Token**'s `--font-mono`, `--inset`, `--muted-foreground`, `--pretui-shadow-hairline`.
 
 The three severities stay apart without relying on color (WCAG 1.4.1): a warning shows a triangle, info shows `i`, and an error shows no glyph.
 
-A theme must define `--warning` and `--pretui-info` legibly at 11.5px against `--card`; amber and pale blue at small sizes are the two most common contrast failures in this territory.
+A theme must define `--warning-ink` and `--info-ink` legibly at 11.5px against `--card`; amber and pale blue at small sizes are the two most common contrast failures in this territory.
 
 The styles sit in `@layer PretComposite`, above Token's `PretComponent` layer, so what this component sets on Token wins by layer order. A caller's unlayered CSS overrides both without a more specific selector.

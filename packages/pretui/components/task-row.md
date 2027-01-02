@@ -19,7 +19,7 @@ One task in a queue: a state ring, a claim, an optional amount, a status pill, a
 
 **Without `@details` the row does not offer to open.** Same rule as **CompactionChip**: no disclosure onto nothing.
 
-**`@index` sits inside the ring while pending or running** and gives way once the task settles — position matters while you are waiting and not afterwards.
+**`@index` sits inside the ring while pending or running** and gives way to a **StatusIcon** once the task settles — position matters while you are waiting and not afterwards.
 
 **`@amount` is a tabular figure**, so a column of rows aligns.
 

@@ -22,7 +22,7 @@ Reach for a neighbour when the situation is different:
 Element: HTMLElement (a <section>)
 ```
 
-**A code is a status, and it still gets a hue.** `404` is information, `403` a warning and `500` danger. Each code renders as its numerals, set large in the serif, because "404" is the most recognisable thing that can be said about a missing page. `success`, `info` and `danger` get a tinted disc with a glyph, and `warning` gets the filled triangle **Alert** uses.
+**A code is a status, and it still gets a hue.** `404` is information, `403` a warning and `500` danger. Each code renders as its numerals, set large in the serif, because "404" is the most recognizable thing that can be said about a missing page. The tone statuses draw their filled **StatusIcon**, the one **Alert** uses.
 
 **Codes come with a title.** A bare `<Result @status='404' />` reads "This page does not exist". `403` and `500` have their own defaults. Any `@title` wins. A tone status without a `@title` renders no heading, because there is no honest default for "success".
 
@@ -50,9 +50,9 @@ No APG pattern. A Result is a section with a heading, and it is only as good as 
 
 ## Theming
 
-`--pretui-result-hue` (set from the status: `--success`, `--info`, `--warning` or `--destructive`), `--pretui-result-ink` (the matching `--*-ink`, which colors an `icon` block), `--pretui-result-code-size` (the numerals, default 4.5rem), `--pretui-chip-mix` (the disc tint, shared with **Chip**), `--font-serif` (title and numerals), `--text-heading`, `--text-ui-md`, `--foreground`, `--muted-foreground`, `--card`, `--border`, and `--space-2` / `--space-3` / `--space-6` / `--space-9` for rhythm.
+`--pretui-result-hue` (set from the status: `--success`, `--info`, `--warning` or `--destructive`), `--pretui-result-ink` (the matching `--*-ink`, which colors an `icon` block), `--pretui-result-code-size` (the numerals, default 4.5rem), **StatusIcon**'s tokens (the icon), `--font-serif` (title and numerals), `--text-heading`, `--text-ui-md`, `--foreground`, `--muted-foreground`, and `--space-2` / `--space-3` / `--space-6` / `--space-9` for rhythm.
 
-A theme changes every Result through the four status hues, their `--*-ink` partners (the icon), and the chip mix, the same knobs that retune Chip. The centered layout, the 3.5rem disc or triangle and the description's 44ch measure are fixed.
+A theme changes every Result through the four status hues and their `--*-ink` partners (an `icon` block). The centered layout, the 3.5rem icon and the description's 44ch measure are fixed.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

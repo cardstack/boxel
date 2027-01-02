@@ -5,6 +5,7 @@ import { on } from '@ember/modifier';
 import { guidFor } from '@ember/object/internals';
 import { Collapse } from '../internal/agentic-chat';
 import { cssStyleFrom } from '../pretui-css';
+import { StatusIcon } from './status-icon';
 
 // ── TaskRow ──────────────────────────────────────────────────────────────
 // A queue of agent work reads as a list of rows, each one a claim ("Reprice
@@ -13,7 +14,7 @@ import { cssStyleFrom } from '../pretui-css';
 // the named sub-results with their figures.
 //
 // The state is never colour alone: `completed` carries a check glyph AND the
-// word, `failed` carries a cross AND the named error, and `pending`/
+// word, `failed` carries an exclamation AND the named error, and `pending`/
 // `running` carry the queue position inside the ring. In greyscale the row
 // still says which of the four it is.
 
@@ -105,18 +106,11 @@ class TaskFace extends Component<TaskFaceSignature> {
             {{/if}}
           </svg>
           <span class='index'>{{@index}}</span>
-        {{else if this.isCompleted}}
-          <span class='disc' data-tone='ok'>
-            <svg viewBox='0 0 24 24' aria-hidden='true' focusable='false'>
-              <path d='M20 6L9 17l-5-5' fill='none' stroke='currentColor' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round' />
-            </svg>
-          </span>
         {{else}}
-          <span class='disc' data-tone='bad'>
-            <svg viewBox='0 0 24 24' aria-hidden='true' focusable='false'>
-              <path d='M18 6L6 18M6 6l12 12' fill='none' stroke='currentColor' stroke-width='3.5' stroke-linecap='round' />
-            </svg>
-          </span>
+          <StatusIcon
+            @tone={{if this.isCompleted 'success' 'danger'}}
+            class='settled'
+          />
         {{/if}}
       </span>
       <span class='label'>{{@label}}</span>
@@ -164,23 +158,8 @@ class TaskFace extends Component<TaskFaceSignature> {
           font-weight: 600;
           font-variant-numeric: tabular-nums;
         }
-        .disc {
-          display: inline-grid;
-          place-items: center;
-          width: 22px;
-          height: 22px;
-          border-radius: 50%;
-          color: var(--pretui-on-neutral, var(--boxel-light));
-        }
-        .disc[data-tone='ok'] {
-          background: var(--success, var(--boxel-success));
-        }
-        .disc[data-tone='bad'] {
-          background: var(--destructive);
-        }
-        .disc svg {
-          width: 12px;
-          height: 12px;
+        .settled {
+          --pretui-status-icon-size: 1.375rem;
         }
         .label {
           min-width: 0;

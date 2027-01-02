@@ -71,9 +71,6 @@
 //     `role='status'` for the rest.
 // 5. **The remaining time is a non-color channel** — the
 //     life bar is the only "how long have I got" signal in any of the three.
-import AlertCircleIcon from '@cardstack/boxel-icons/alert-circle';
-import CheckIcon from '@cardstack/boxel-icons/check';
-import InfoIcon from '@cardstack/boxel-icons/info-circle';
 import XIcon from '@cardstack/boxel-icons/x';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -86,7 +83,8 @@ import { modifier } from 'ember-modifier';
 import { OwnedTimers, listenDocument, listenDocumentCapture } from '../focus';
 import { Button } from './button';
 import { IconButton } from './icon-button';
-import { WarningTriangle } from '../internal/warning-triangle';
+import { StatusIcon } from './status-icon';
+import type { StatusIconTone } from './status-icon';
 
 // ── The toast model ──────────────────────────────────────────────────────
 
@@ -329,24 +327,13 @@ export function resolveToastPlacement(
   return (PLACEMENT_ALIASES[value] ?? value) as ToastPlacement;
 }
 
-// Danger takes the circled alert, not Alert's X, so it never reads as a
-// second dismiss control beside the real one.
-const TOAST_ICONS = {
-  info: InfoIcon,
-  success: CheckIcon,
-  warning: WarningTriangle,
-  danger: AlertCircleIcon,
-};
-
-/** A tone's glyph, shared with Notification; a neutral tone has none. */
-export function toneIcon(tone: ToastTone | undefined) {
-  return tone && tone !== 'neutral' ? TOAST_ICONS[tone] : undefined;
-}
-
-/** The glyph a toast shows, or undefined when it turned it off or is
- * neutral. */
-export function toastIcon(item: ToastItem) {
-  return item.icon === false ? undefined : toneIcon(item.tone);
+/** The StatusIcon tone of a toast or a Notification, or undefined when it
+ * turned its icon off or is neutral. */
+export function iconTone(item: {
+  tone?: ToastTone;
+  icon?: boolean;
+}): StatusIconTone | undefined {
+  return item.icon === false || item.tone === 'neutral' ? undefined : item.tone;
 }
 
 const FOCUSABLE_IN_TOAST = 'button, a[href], [tabindex]:not([tabindex="-1"])';
@@ -457,7 +444,7 @@ export class Toaster extends Component<ToasterSignature> {
   toneOf = (item: ToastItem): ToastTone => item.tone ?? 'neutral';
   roleOf = (item: ToastItem): string => toastRole(item.tone, item.priority);
   liveOf = (item: ToastItem): string => toastLive(item.tone, item.priority);
-  iconOf = (item: ToastItem) => toastIcon(item);
+  iconOf = (item: ToastItem) => iconTone(item);
   isDismissible = (item: ToastItem): boolean => item.dismissible ?? true;
 
   /** Seconds, resolved against the host default. 0 means sticky. */
@@ -767,13 +754,13 @@ export class Toaster extends Component<ToasterSignature> {
               {{#if (has-block 'toast')}}
                 <div class='pretui-toast-body'>{{yield item to='toast'}}</div>
               {{else}}
-                {{#let (this.iconOf item) as |Icon|}}
-                  {{#if Icon}}
+                {{#let (this.iconOf item) as |tone|}}
+                  {{#if tone}}
                     <span
                       class='pretui-toast-icon'
                       aria-hidden='true'
                       data-test-pretui-toast-icon
-                    ><Icon width='1.25rem' height='1.25rem' /></span>
+                    ><StatusIcon @tone={{tone}} /></span>
                   {{/if}}
                 {{/let}}
                 <span
@@ -961,15 +948,12 @@ export class Toaster extends Component<ToasterSignature> {
           gap: var(--boxel-sp-xs);
         }
         .pretui-toast-icon {
+          --pretui-status-icon-size: 1.25rem;
+
           flex: none;
           display: grid;
           place-items: center;
           block-size: var(--_toast-row);
-          color: var(--pretui-toast-icon-color, var(--pretui-toast-ink));
-        }
-        /* the filled triangle takes the tone itself, as in Alert */
-        .pretui-toast-item[data-tone='warning'] .pretui-toast-icon {
-          color: var(--pretui-toast-icon-color, var(--pretui-toast-tone));
         }
         .pretui-toast-title,
         .pretui-toast-body {
@@ -1008,9 +992,9 @@ export class Toaster extends Component<ToasterSignature> {
           overflow-wrap: break-word;
         }
 
-        /* Tone. The glyph and the action's label and outline paint the
-           tone's ink, which holds contrast on the toast's surface, and the
-           life bar paints the fill. A neutral toast is genuinely neutral. */
+        /* Tone. The action's label and outline paint the tone's ink, which
+           holds contrast on the toast's surface, and the life bar paints the
+           fill. A neutral toast is genuinely neutral. */
         .pretui-toast-item[data-tone='info'] {
           --pretui-toast-tone: var(--info);
           --pretui-toast-ink: var(--info-ink);
@@ -1098,9 +1082,8 @@ export class Toaster extends Component<ToasterSignature> {
           align-self: start;
           margin-inline-start: var(--boxel-sp-xs);
         }
-        /* The label and its outline take the tone's ink, the glyph's color
-           and the theme's text color for that tone, rather than Button's own
-           mix. */
+        /* The label and its outline take the tone's ink, the theme's text
+           color for that tone, rather than Button's own mix. */
         .pretui-toast-do {
           --pretui-button-fg: var(--pretui-toast-ink);
           --pretui-button-edge: var(--pretui-toast-ink);

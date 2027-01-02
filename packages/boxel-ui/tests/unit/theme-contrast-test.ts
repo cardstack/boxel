@@ -29,6 +29,17 @@ const INK_HUES = [
 ];
 const INK_SURFACES = ['background', 'card', 'canvas'];
 const TARGET_APCA_LC = 60;
+// The error red for filled icons and dots: WCAG's 3:1 for non-text, on the
+// neutral surfaces, and for the exclamation drawn on it.
+const MARK_SURFACES = [
+  'background',
+  'field',
+  'popover',
+  'muted',
+  'card',
+  'destructive-mark-foreground',
+];
+const TARGET_NON_TEXT_CONTRAST = 3;
 // Decoration (an aria-hidden glyph) has no WCAG contrast requirement, so it
 // keeps the hue's fill rather than its ink. It still has to stay visible:
 // Lc 15 is APCA's floor for non-text meant to be noticed at all.
@@ -102,6 +113,16 @@ module('Unit | theme contrast', function () {
             check(surface, `${hue}-ink`);
           }
         }
+        for (const surface of MARK_SURFACES) {
+          const ratio = calculateContrast(
+            calculateLuminance(resolveColor(scope, surface)),
+            calculateLuminance(resolveColor(scope, 'destructive-mark')),
+          );
+          assert.true(
+            ratio >= TARGET_NON_TEXT_CONTRAST,
+            `--destructive-mark on --${surface}: WCAG ${ratio.toFixed(2)}:1`,
+          );
+        }
         for (const hue of DECORATIVE_HUES) {
           for (const surface of DECORATIVE_SURFACES) {
             const lc = Math.abs(
@@ -116,6 +137,36 @@ module('Unit | theme contrast', function () {
             );
           }
         }
+      } finally {
+        scope.remove();
+      }
+    });
+  }
+
+  for (const [scheme, foreground] of [
+    ['light', 'white'],
+    ['dark', 'black'],
+  ] as const) {
+    test(`the error mark's exclamation reads in the ${scheme} scheme of a theme whose text is ${foreground}`, function (assert) {
+      const scope = document.createElement('div');
+      scope.setAttribute('data-theme', scheme);
+      scope.style.setProperty('--foreground', foreground);
+      scope.style.setProperty(
+        '--destructive',
+        foreground === 'white' ? '#ff6b6b' : '#a11212',
+      );
+      document.body.append(scope);
+      try {
+        const ratio = calculateContrast(
+          calculateLuminance(resolveColor(scope, 'destructive-mark')),
+          calculateLuminance(
+            resolveColor(scope, 'destructive-mark-foreground'),
+          ),
+        );
+        assert.true(
+          ratio >= TARGET_NON_TEXT_CONTRAST,
+          `--destructive-mark-foreground on --destructive-mark: WCAG ${ratio.toFixed(2)}:1`,
+        );
       } finally {
         scope.remove();
       }

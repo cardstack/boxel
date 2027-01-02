@@ -286,25 +286,6 @@ export class RadioGroup extends Component<RadioGroupSignature> {
           .pretui-choice:not(:has(.pretui-radio:is(:disabled, [aria-disabled='true']))) {
           --_invalid-edge: var(--destructive-ink);
         }
-        /* the dark scheme's --destructive-ink is pale, so --destructive
-           reddens it */
-        @container style(--boxel-color-scheme: dark) {
-          .pretui-radiogroup[aria-invalid='true']
-            .pretui-choice:not(:has(.pretui-radio:is(:disabled, [aria-disabled='true']))) {
-            --_invalid-edge: color-mix(
-              in oklch,
-              var(--destructive),
-              var(--destructive-ink)
-            );
-          }
-        }
-        /* that red is too close to a dark tint, so the pale ink stays there */
-        @container style(--pretui-surface: tinted) and style(--boxel-color-scheme: dark) {
-          .pretui-radiogroup[aria-invalid='true']
-            .pretui-choice:not(:has(.pretui-radio:is(:disabled, [aria-disabled='true']))) {
-            --_invalid-edge: var(--destructive-ink);
-          }
-        }
         /* the edge's second pixel goes inward, so the radio keeps its size */
         .pretui-radiogroup[aria-invalid='true']
           .pretui-radio:not(:disabled, [aria-disabled='true']) {

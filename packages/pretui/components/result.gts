@@ -2,9 +2,9 @@
 import Component from '@glimmer/component';
 import { htmlSafe } from '@ember/template';
 import { resolveTone } from '../pretui-primitives';
-import type { PretuiTone } from '../pretui-primitives';
 import { TONE_HUES, TONE_INKS } from '../internal/corner-mark';
-import { WarningTriangle } from '../internal/warning-triangle';
+import { StatusIcon } from './status-icon';
+import type { StatusIconTone } from './status-icon';
 
 export type ResultStatus =
   | 'success'
@@ -27,7 +27,7 @@ const STATUSES: readonly ResultStatus[] = [
 
 // An HTTP code is a status, not a tone, but it still takes a tone's hue: a missing
 // page is information, a refused one a warning, a server failure danger.
-const STATUS_TONES: Record<ResultStatus, PretuiTone> = {
+const STATUS_TONES: Record<ResultStatus, StatusIconTone> = {
   success: 'success',
   info: 'info',
   warning: 'warning',
@@ -35,15 +35,6 @@ const STATUS_TONES: Record<ResultStatus, PretuiTone> = {
   '403': 'warning',
   '404': 'info',
   '500': 'danger',
-};
-
-const GLYPHS: Record<Exclude<ResultStatus, 'warning'>, string> = {
-  success: '✓',
-  info: 'i',
-  danger: '✕',
-  '403': '403',
-  '404': '404',
-  '500': '500',
 };
 
 // The title a code gets when the caller gives none, so a bare
@@ -101,13 +92,11 @@ export class Result extends Component<ResultSignature> {
     let level = this.args.headingLevel ?? 2;
     return level >= 1 && level <= 6 ? level : 2;
   }
-  /** undefined for a warning, which draws the warning triangle instead */
-  get glyph(): string | undefined {
-    return this.status === 'warning' ? undefined : GLYPHS[this.status];
+  get tone(): StatusIconTone {
+    return STATUS_TONES[this.status];
   }
   get hueStyle() {
-    let tone = STATUS_TONES[this.status];
-    return htmlSafe(`--pretui-result-hue: ${TONE_HUES[tone]}; --pretui-result-ink: ${TONE_INKS[tone]}`);
+    return htmlSafe(`--pretui-result-hue: ${TONE_HUES[this.tone]}; --pretui-result-ink: ${TONE_INKS[this.tone]}`);
   }
 
   <template>
@@ -118,15 +107,13 @@ export class Result extends Component<ResultSignature> {
       data-test-pretui-result
       ...attributes
     >
-      <div class='pretui-result-mark' aria-hidden='true'>
+      <div class='pretui-result-mark' aria-hidden='true' data-test-pretui-result-mark>
         {{#if (has-block 'icon')}}
           {{yield to='icon'}}
         {{else if this.isCode}}
-          <span class='pretui-result-code'>{{this.glyph}}</span>
-        {{else if this.glyph}}
-          <span class='pretui-result-glyph'>{{this.glyph}}</span>
+          <span class='pretui-result-code'>{{this.status}}</span>
         {{else}}
-          <WarningTriangle class='pretui-result-triangle' width='56' height='56' />
+          <StatusIcon @tone={{this.tone}} class='pretui-result-icon' />
         {{/if}}
       </div>
       {{#if this.title}}
@@ -160,21 +147,8 @@ export class Result extends Component<ResultSignature> {
           margin-block-end: var(--space-2, 0.375rem);
           color: var(--pretui-result-ink);
         }
-        .pretui-result-glyph {
-          display: grid;
-          place-items: center;
-          inline-size: 3.5rem;
-          block-size: 3.5rem;
-          border-radius: 50%;
-          font-size: 1.5rem;
-          font-weight: 600;
-          line-height: 1;
-          color: color-mix(in oklch, var(--foreground) 30%, var(--pretui-result-hue));
-          background: color-mix(in oklch, var(--pretui-result-hue) var(--pretui-chip-mix, 20%), var(--card));
-          box-shadow: 0 0 0 1px color-mix(in oklch, var(--pretui-result-hue) 45%, var(--border));
-        }
-        .pretui-result-triangle {
-          color: var(--pretui-result-hue);
+        .pretui-result-icon {
+          --pretui-status-icon-size: 3.5rem;
         }
         .pretui-result-code {
           font-family: var(--font-serif);

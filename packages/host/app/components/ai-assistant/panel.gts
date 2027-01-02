@@ -327,11 +327,6 @@ export default class AiAssistantPanel extends Component<Signature> {
         --success-foreground: var(--boxel-dark);
         --success-ink: var(--boxel-highlight);
         --destructive: var(--boxel-danger);
-        --destructive-ink: color-mix(
-          in oklch,
-          var(--boxel-danger) 55%,
-          var(--boxel-light)
-        );
         /* the message box: a tinted light, raised on the dark panel, so it
            is the one thing that reads as "yours to write in"; its status is
            a dark cap on its top edge */

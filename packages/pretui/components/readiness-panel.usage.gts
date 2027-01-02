@@ -168,7 +168,7 @@ class ReadinessPanelUsage extends Component {
   <template>
     <FreestyleUsage
       @name='ReadinessPanel'
-      @description='A block: the headline verdict over a list of named gates. Composes Panel (the surface), Chip (the state pill), Token (the machine value), Skeleton (the loading rows) and EmptyState (nothing to judge) — it owns no state of its own. The two panels below are the same component with different data: a blocked panel promotes its reasons ABOVE the gate inventory, so you read WHY before you read WHAT, and a ready panel simply has no middle. That structural difference is the point; it survives greyscale, which a hue swap would not.'
+      @description='A block: the headline verdict over a list of named gates. Composes Panel (the surface), StatusIcon (each status), Chip (the state pill), Token (the machine value), Skeleton (the loading rows) and EmptyState (nothing to judge) — it owns no state of its own. The two panels below are the same component with different data: a blocked panel promotes its reasons ABOVE the gate inventory, so you read WHY before you read WHAT, and a ready panel simply has no middle. That structural difference is the point; it survives greyscale, which a hue swap would not.'
       @source={{this.usage}}
     >
       <:example>
@@ -332,7 +332,7 @@ class ReadinessPanelUsage extends Component {
         <Css.Basic
           @name='pretui-verdict-tone'
           @type='color'
-          @description='The verdict banner tone. Written from the same TypeScript record the glyph and the wording come from, so the token appears once.'
+          @description='The verdict banner tone. Written from the same TypeScript record the icon and the wording come from, so the token appears once.'
         />
         <Css.Basic
           @name='pretui-gate-tone'

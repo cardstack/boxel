@@ -30,7 +30,7 @@ A go/no-go panel: a list of gates, a verdict derived from them, and the action t
 
 **The actions sit beside the verdict**, not in a detached footer, because "Deploy" belongs next to "Ready".
 
-**A gate's `href` links its name, and only its name.** The glyph, caption, value and state chip stay outside the anchor, so the link reads as "Lint" and the state is announced from the chip beside it, not folded into the link text.
+**A gate's `href` links its name, and only its name.** The icon, caption, value and state chip stay outside the anchor, so the link reads as "Lint" and the state is announced from the chip beside it, not folded into the link text.
 
 **`@variant='list'` is the gate rows alone**, for a check list nested under another record, such as the failing CI checks under a pull request. There is no Panel surface, heading, verdict, reasons, actions or live region. The root is the `<ul>` itself and `...attributes` land on it. `@title` stays required and names the list (`@gatesLabel` overrides it), so a list is never unnamed. `@loading`, the empty state and `@applicable` behave as in the panel; `@verdict`, `@reasons`, `@summary`, `@announce`, `<:actions>` and `<:default>` are ignored. A caller who needs a verdict uses the panel. Both variants render the same row markup, so a gate looks the same in either.
 
@@ -55,7 +55,7 @@ Where it is thinner: no per-gate actions beyond a link to the source (`href`), n
 
 ## Theming
 
-The verdict and gate states take the kit's semantic hues; the panel takes the shared surface and heading tokens.
+The verdict and gate states take the kit's semantic hues, and each state draws its **StatusIcon**, outlined while there is no outcome yet; the panel takes the shared surface and heading tokens.
 
 Sharing the semantic scale is what lets a "blocked" gate here look like every other blocking state in the product, which matters for a panel whose entire job is to be believed.
 

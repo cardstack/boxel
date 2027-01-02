@@ -225,7 +225,8 @@ export type ToolLineTone = 'done' | 'live' | 'failed' | 'attention' | 'muted';
 
 export interface ToolLineSignature {
   Args: {
-    /** colours the glyph, and for failed, attention and muted the text */
+    /** colors the glyph, except a warning or error, which keeps its status's
+     * color; muted colors the text */
     tone?: ToolLineTone;
     /** the line's mark: ✓ ✕ ↻ ! ? or 'error' for outcomes; ◐ (or 'current') for a
      * line under way, drawn as the thin turning ring; · ○ or none for a note,
@@ -381,14 +382,10 @@ export class ToolLine extends Component<ToolLineSignature> {
           color: var(--primary-ink);
         }
         .pretui-toolline[data-tone='failed'] .pretui-toolline-glyph {
-          color: var(--destructive-ink);
+          color: var(--destructive-mark);
         }
         .pretui-toolline[data-tone='attention'] .pretui-toolline-glyph {
           color: var(--attention-ink);
-        }
-        .pretui-toolline[data-tone='attention']
-          .pretui-toolline-glyph:is([data-glyph='warning'], [data-glyph='!']) {
-          color: var(--warning);
         }
         .pretui-toolline[data-tone='muted'] .pretui-toolline-text {
           color: var(--muted-foreground);
@@ -984,7 +981,7 @@ class ToolRowHeading extends Component<ToolRowHeadingSignature> {
           stroke-width: 1.75;
         }
         .pretui-toolrow-disc[data-tone='failed'] {
-          color: var(--destructive-ink);
+          color: var(--destructive-mark);
         }
         .pretui-toolrow-disc[data-tone='attention'] {
           color: var(--attention-ink);

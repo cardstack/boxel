@@ -60,6 +60,21 @@ module('Pretui | components/readiness-panel', function (hooks) {
     );
   });
 
+  test("each state draws its own status icon", async function (assert) {
+    let states = ['pass', 'fail', 'blocked', 'running', 'pending', 'skipped', 'unknown'] as const;
+    let gates: ReadinessGate[] = states.map((state) => ({ name: state, state }));
+    await render(
+      <template><ReadinessPanel @title='Release' @gates={{gates}} /></template>,
+    );
+    let tones = all('[data-test-pretui-readiness-gate]').map(
+      (row) => (row.querySelector('[data-test-pretui-status-icon]') as HTMLElement | null)?.dataset['tone'],
+    );
+    assert.deepEqual(tones, ['success', 'danger', 'warning', 'running', 'pending', 'skipped', 'unknown']);
+    assert
+      .dom('[data-test-pretui-readiness-verdict] [data-test-pretui-status-icon]')
+      .hasAttribute('data-tone', 'danger', 'a failed gate blocks the verdict');
+  });
+
   test('a gate with href links its name, and only its name', async function (assert) {
     await render(
       <template><ReadinessPanel @title='CI' @gates={{CHECKS}} /></template>,

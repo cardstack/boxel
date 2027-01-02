@@ -239,6 +239,15 @@
     var(--destructive) 60%,
     var(--foreground)
   );
+  /* the error red for a filled icon or a dot, which need 3:1 rather than
+     text's 4.5:1, so the dark scheme's can be redder than its ink. Both mark
+     tokens follow the theme's own colors, so a theme doesn't set them */
+  --destructive-mark: var(--destructive-ink);
+  /* white on a dark mark and black on a light one, so it also reads when a
+     theme sets its own --destructive or --foreground */
+  --destructive-mark-foreground: oklch(
+    from var(--destructive-mark) clamp(0, (0.65 - l) * 1000, 1) 0 0
+  );
   --success-ink: color-mix(in oklch, var(--success) 60%, var(--foreground));
   --warning-ink: color-mix(in oklch, var(--warning) 60%, var(--foreground));
   --info-ink: color-mix(in oklch, var(--info) 60%, var(--foreground));
@@ -364,8 +373,16 @@
      on the dark surfaces */
   --destructive-ink: color-mix(
     in oklch,
-    var(--destructive) 30%,
+    var(--destructive) 40%,
     var(--foreground)
+  );
+  --destructive-mark: color-mix(
+    in oklch,
+    var(--destructive) 70%,
+    var(--foreground)
+  );
+  --destructive-mark-foreground: oklch(
+    from var(--destructive-mark) clamp(0, (0.65 - l) * 1000, 1) 0 0
   );
   --success-ink: color-mix(in oklch, var(--success) 40%, var(--foreground));
   --warning-ink: color-mix(in oklch, var(--warning) 60%, var(--foreground));
@@ -477,8 +494,16 @@
     --accent-ink: color-mix(in oklch, var(--accent) 60%, var(--foreground));
     --destructive-ink: color-mix(
       in oklch,
-      var(--destructive) 30%,
+      var(--destructive) 40%,
       var(--foreground)
+    );
+    --destructive-mark: color-mix(
+      in oklch,
+      var(--destructive) 70%,
+      var(--foreground)
+    );
+    --destructive-mark-foreground: oklch(
+      from var(--destructive-mark) clamp(0, (0.65 - l) * 1000, 1) 0 0
     );
     --success-ink: color-mix(in oklch, var(--success) 40%, var(--foreground));
     --warning-ink: color-mix(in oklch, var(--warning) 60%, var(--foreground));

@@ -5,7 +5,8 @@ import { on } from '@ember/modifier';
 import { Button } from './button';
 import { IconButton } from './icon-button';
 import { Spinner } from './spinner';
-import { toastLive, toastRole, toneIcon } from './toaster';
+import { StatusIcon } from './status-icon';
+import { iconTone, toastLive, toastRole } from './toaster';
 import type { ToastTone } from './toaster';
 import { resolveTone } from '../pretui-primitives';
 import type { PretuiToneArg } from '../pretui-primitives';
@@ -54,8 +55,8 @@ export class Notification extends Component<NotificationSignature> {
   get tone(): ToastTone {
     return resolveTone(this.args.tone, TONES, 'neutral');
   }
-  get toneIcon() {
-    return this.args.icon === false ? undefined : toneIcon(this.tone);
+  get iconTone() {
+    return iconTone({ tone: this.tone, icon: this.args.icon });
   }
   get message(): string | undefined {
     return this.args.message ?? this.args.description;
@@ -92,14 +93,8 @@ export class Notification extends Component<NotificationSignature> {
           <span class='pretui-notification-icon'><Spinner @size='s' aria-hidden='true' role='presentation' /></span>
         {{else if (has-block 'icon')}}
           <span class='pretui-notification-icon' aria-hidden='true'>{{yield to='icon'}}</span>
-        {{else if this.toneIcon}}
-          {{#let this.toneIcon as |Icon|}}
-            <span class='pretui-notification-icon' aria-hidden='true' data-test-pretui-notification-icon><Icon
-                class='pretui-notification-glyph'
-                width='1.25rem'
-                height='1.25rem'
-              /></span>
-          {{/let}}
+        {{else if this.iconTone}}
+          <span class='pretui-notification-icon' aria-hidden='true' data-test-pretui-notification-icon><StatusIcon @tone={{this.iconTone}} /></span>
         {{/if}}
         <span class='pretui-notification-title' data-test-pretui-notification-title>{{@title}}</span>
       </div>
@@ -174,7 +169,7 @@ export class Notification extends Component<NotificationSignature> {
           line-height: var(--boxel-body-line-height);
           letter-spacing: var(--boxel-body-letter-spacing);
         }
-        /* The tone shows in the glyph and the action, both painted in the
+        /* The tone shows in the glyph and in the action, which takes the
            tone's ink, so a neutral notification is genuinely neutral. */
         .pretui-notification[data-tone='neutral'] {
           --_notification-ink: var(--foreground);
@@ -199,6 +194,8 @@ export class Notification extends Component<NotificationSignature> {
           gap: var(--boxel-sp-xs);
         }
         .pretui-notification-icon {
+          --pretui-status-icon-size: 1.25rem;
+
           flex: none;
           display: grid;
           place-items: center;
@@ -207,10 +204,6 @@ export class Notification extends Component<NotificationSignature> {
           min-inline-size: 1.25rem;
           min-block-size: var(--_notification-row);
           color: var(--_notification-ink);
-        }
-        /* the filled triangle takes the tone itself, as in Alert */
-        .pretui-notification[data-tone='warning'] .pretui-notification-glyph {
-          color: var(--warning);
         }
         .pretui-notification-title {
           flex: 1;
@@ -246,9 +239,8 @@ export class Notification extends Component<NotificationSignature> {
           align-self: start;
           margin-inline-start: var(--boxel-sp-xs);
         }
-        /* The label and its outline take the tone's ink, the glyph's color
-           and the theme's text color for that tone, rather than Button's own
-           mix. */
+        /* The label and its outline take the tone's ink, the theme's text
+           color for that tone, rather than Button's own mix. */
         .pretui-notification-do {
           --pretui-button-fg: var(--_notification-ink);
           --pretui-button-edge: var(--_notification-ink);

@@ -33,10 +33,10 @@ module('Pretui | components/result', function (hooks) {
     );
   });
 
-  test('the glyph is decoration, hidden from assistive technology', async function (assert) {
+  test("a tone status draws that status's icon, hidden from assistive technology", async function (assert) {
     await render(<template><Result @status='danger' @title='Payment failed' /></template>);
-    let mark = document.querySelector('.pretui-result-mark');
-    assert.strictEqual(mark?.getAttribute('aria-hidden'), 'true');
+    assert.dom('[data-test-pretui-status-icon]').hasAttribute('data-tone', 'danger');
+    assert.dom('[data-test-pretui-result-mark]').hasAttribute('aria-hidden', 'true');
   });
 
   test('@headingLevel sets the level', async function (assert) {
@@ -48,6 +48,8 @@ module('Pretui | components/result', function (hooks) {
     await render(<template><Result @status='404' /></template>);
     assert.strictEqual(root().dataset['status'], '404');
     assert.strictEqual(document.querySelector('.pretui-result-code')?.textContent?.trim(), '404');
+    assert.dom('[data-test-pretui-status-icon]').doesNotExist('the numerals stand in for the icon');
+    assert.dom('[data-test-pretui-result-mark]').hasAttribute('aria-hidden', 'true', 'the title says it instead');
     assert.strictEqual(heading()?.textContent?.trim(), 'This page does not exist');
   });
 
@@ -104,7 +106,7 @@ module('Pretui | components/result', function (hooks) {
       </Result>
     </template>);
     assert.ok(document.querySelector('.pretui-result-mark .t-icon'), 'the icon replaces the glyph');
-    assert.notOk(document.querySelector('.pretui-result-glyph'));
+    assert.dom('[data-test-pretui-status-icon]').doesNotExist();
     assert.ok(document.querySelector('.pretui-result-body .t-body'));
     assert.ok(document.querySelector('[data-test-pretui-result-extra] .t-action'));
   });

@@ -41,8 +41,8 @@ module('Pretui | components/task-row', function (hooks) {
     assert.deepEqual(rows().map((r) => r.querySelector('.pill')?.textContent?.trim()), ['Queued', 'Running', 'Completed', 'Realm returned 403']);
     assert.deepEqual(rows().slice(0, 2).map((r) => r.querySelector('.index')?.textContent?.trim()), ['1', '2'], 'the position sits inside the ring');
     assert.ok(rows()[1]?.querySelector('.ring-arc'), 'running adds the moving arc');
-    assert.strictEqual((rows()[2]?.querySelector('.disc') as HTMLElement).dataset['tone'], 'ok');
-    assert.strictEqual((rows()[3]?.querySelector('.disc') as HTMLElement).dataset['tone'], 'bad');
+    assert.strictEqual((rows()[2]?.querySelector('[data-test-pretui-status-icon]') as HTMLElement).dataset['tone'], 'success');
+    assert.strictEqual((rows()[3]?.querySelector('[data-test-pretui-status-icon]') as HTMLElement).dataset['tone'], 'danger');
   });
 
   test('without details the head is static — no button, no disclosure', async function (assert) {

@@ -20,10 +20,6 @@ interface Signature {
 // in step with that toast's `bottom`.
 const CHAT_BUTTON_CLEARANCE = 'var(--boxel-sp) + var(--container-button-size)';
 
-// The AI Assistant panel's red, which reads on its purple.
-const AI_PANEL_RED =
-  'color-mix(in oklch, var(--boxel-danger) 55%, var(--boxel-light))';
-
 // The least room beside the open AI Assistant panel the toasts sit in. With
 // less, they sit over the panel instead of shrinking to nothing.
 const MIN_ROOM_BESIDE_PANEL = '20rem';
@@ -64,7 +60,6 @@ export default class HostToaster extends Component<Signature> {
       style={{cssVar
         background='var(--boxel-ai-purple)'
         foreground='var(--boxel-light)'
-        destructive-ink=AI_PANEL_RED
         pretui-toaster-offset-block-end=this.offset
         pretui-toaster-offset-inline-end=this.inlineEndOffset
         pretui-toast-title-lines=TITLE_LINES

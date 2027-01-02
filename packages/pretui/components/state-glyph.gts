@@ -1,5 +1,5 @@
 // Pretui — StateGlyph: the transcript's state marks, drawn from boxel-icons,
-// with Pret UI's own filled warning and error marks.
+// with StatusIcon for a warning or an error.
 import Component from '@glimmer/component';
 import type { ComponentLike } from '@glint/template';
 import ArrowRight from '@cardstack/boxel-icons/arrow-right';
@@ -17,8 +17,8 @@ import Point from '@cardstack/boxel-icons/point';
 import RefreshCw from '@cardstack/boxel-icons/refresh-cw';
 import Stop from '@cardstack/boxel-icons/player-stop';
 import X from '@cardstack/boxel-icons/x';
-import { ErrorCircle } from '../internal/error-circle';
-import { WarningTriangle } from '../internal/warning-triangle';
+import { StatusIcon } from './status-icon';
+import type { StatusIconTone } from './status-icon';
 
 type Icon = ComponentLike<{ Element: SVGSVGElement }>;
 
@@ -42,9 +42,6 @@ const MARKS: Record<string, Icon> = {
   '–': Minus as Icon,
   '−': Minus as Icon,
   '-': Minus as Icon,
-  warning: WarningTriangle as Icon,
-  '!': WarningTriangle as Icon,
-  error: ErrorCircle as Icon,
   note: Point as Icon,
   '·': Point as Icon,
   ask: HelpCircle as Icon,
@@ -63,13 +60,17 @@ const MARKS: Record<string, Icon> = {
   '+': Plus as Icon,
 };
 
+/** the marks StatusIcon draws, in the status's color */
+const STATUS_MARKS: Record<string, StatusIconTone> = {
+  warning: 'warning',
+  '!': 'warning',
+  error: 'danger',
+};
+
 /** the icon a mark draws, or undefined for a character with none */
 export function glyphIcon(glyph: string | undefined): Icon | undefined {
   return glyph ? MARKS[glyph] : undefined;
 }
-
-// solid shapes with an exclamation inside, which needs the extra room
-const SOLID = new Set(['warning', '!', 'error']);
 
 export interface StateGlyphSignature {
   Args: {
@@ -79,25 +80,27 @@ export interface StateGlyphSignature {
      * ('✓', '✕', '◐', '○', '↻', '–', '!', '·', '?', '◇', '↗', '→', '↳', '■',
      * '+', '●'). Any other character is drawn as text */
     glyph?: string;
-    /** px. Default 12, or 14 for a warning or error */
+    /** px. Default 12. A warning or error is always 14 */
     size?: number;
   };
   Element: HTMLSpanElement;
 }
 
 /**
- * One state mark, as an icon in the current colour, so
- * every part draws ✓ ✕ ◐ ○ ↻ the same way and a theme recolours them all.
+ * One state mark, as an icon in the current color (a warning or error keeps
+ * its status's), so every part draws ✓ ✕ ◐ ○ ↻ the same way and a theme
+ * recolors them all.
  * Decorative: the state is always said in words beside it.
  */
 export class StateGlyph extends Component<StateGlyphSignature> {
   get icon(): Icon | undefined {
     return glyphIcon(this.args.glyph);
   }
+  get status(): StatusIconTone | undefined {
+    return STATUS_MARKS[this.args.glyph ?? ''];
+  }
   get size(): string {
-    return String(
-      this.args.size ?? (SOLID.has(this.args.glyph ?? '') ? 14 : 12),
-    );
+    return String(this.args.size ?? 12);
   }
   <template>
     <span
@@ -106,7 +109,10 @@ export class StateGlyph extends Component<StateGlyphSignature> {
       data-glyph={{@glyph}}
       data-test-pretui-state-glyph={{@glyph}}
       ...attributes
-    >{{#if this.icon}}<this.icon
+    >{{#if this.status}}<StatusIcon
+          class='pretui-glyph-status'
+          @tone={{this.status}}
+        />{{else if this.icon}}<this.icon
           width={{this.size}}
           height={{this.size}}
           class='pretui-glyph-icon'
@@ -118,6 +124,10 @@ export class StateGlyph extends Component<StateGlyphSignature> {
           place-items: center;
           line-height: 1;
           vertical-align: -0.125em;
+        }
+        /* the exclamation needs more room than a plain mark */
+        .pretui-glyph-status {
+          --pretui-status-icon-size: 0.875rem;
         }
         .pretui-glyph-icon {
           display: block;
