@@ -148,6 +148,7 @@ async function runRealmCode({
   // attached, not visible
   let applyState = toolCall.locator('[data-test-tool-call-apply]');
   let gate: string | null = null;
+  let followingAtGate: string | null = null;
   try {
     // A call that needs no approval reads `applying` until it has run, so
     // this first wait can span the whole run, not just the gate.
@@ -157,6 +158,9 @@ async function runRealmCode({
       { timeout: applyTimeout },
     );
     gate = await applyState.getAttribute('data-test-tool-call-apply');
+    followingAtGate = await page
+      .locator('[data-test-ai-assistant-conversation]')
+      .getAttribute('data-following');
     if (gate === 'ready') {
       await toolCall
         .locator('[data-test-pretui-tool-gate-action="apply"]')
@@ -171,9 +175,11 @@ async function runRealmCode({
     // One line per call. When the apply runs long, the worker's
     // `lint-source` lines for the same window show whether its lint thread
     // started cold, and the realm server's `_lint` line shows the request's
-    // duration.
+    // duration. When a call stays `ready` after the click, `following=false`
+    // says the transcript had stopped following its end, so the gate may have
+    // been below the fold, where the click has to scroll to it.
     console.log(
-      `[run-realm-code] request=${toolCallId} gate=${gate} elapsedMs=${
+      `[run-realm-code] request=${toolCallId} gate=${gate} following=${followingAtGate} elapsedMs=${
         Date.now() - startedAt
       } finalState=${await applyState
         .getAttribute('data-test-tool-call-apply', { timeout: 1_000 })
