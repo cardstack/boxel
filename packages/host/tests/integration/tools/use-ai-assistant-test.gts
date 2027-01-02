@@ -16,6 +16,7 @@ import {
 import RealmService from '@cardstack/host/services/realm';
 import type ToolService from '@cardstack/host/services/tool-service';
 import UseAiAssistantTool from '@cardstack/host/tools/ai-assistant';
+import CreateAiAssistantRoomTool from '@cardstack/host/tools/create-ai-assistant-room';
 import OpenAiAssistantRoomTool from '@cardstack/host/tools/open-ai-assistant-room';
 import SetActiveLLMTool from '@cardstack/host/tools/set-active-llm';
 import UpdateRoomSkillsTool from '@cardstack/host/tools/update-room-skills';
@@ -324,6 +325,40 @@ module('Integration | tools | ai-assistant', function (hooks) {
     } finally {
       UpdateRoomSkillsTool.prototype.execute = originalExecute;
     }
+  });
+
+  test('a skill named as both enabled and disabled is only enabled', async function (assert) {
+    let skill1Id = `${testRealmURL}skill1`;
+    let matrixService = getService('matrix-service');
+    let uploadCards = matrixService.uploadCards.bind(matrixService);
+    let uploaded: string[] = [];
+    matrixService.uploadCards = async (cards) => {
+      uploaded.push(...cards.map((card) => card.id));
+      return await uploadCards(cards);
+    };
+
+    let { roomId } = await new CreateAiAssistantRoomTool(
+      toolService.toolContext,
+    ).execute({
+      name: 'Skills',
+      enabledSkillIds: [skill1Id],
+      // the same skill, by an id that only matches once it is loaded
+      disabledSkillIds: [`${skill1Id}.json`],
+    });
+
+    let skillsState = getRoomState(
+      roomId,
+      APP_BOXEL_ROOM_SKILLS_EVENT_TYPE,
+      '',
+    );
+    assert.deepEqual(
+      skillsState.enabledSkillCards.map(
+        (skill: { sourceUrl: string }) => skill.sourceUrl,
+      ),
+      [skill1Id],
+    );
+    assert.deepEqual(skillsState.disabledSkillCards, []);
+    assert.deepEqual(uploaded, [skill1Id], 'the skill is uploaded once');
   });
 
   test('opens a new room with the default skills when a requested skill cannot be added', async function (assert) {

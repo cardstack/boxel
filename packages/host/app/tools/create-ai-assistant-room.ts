@@ -109,17 +109,9 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
     return { enabledIds, disabledIds };
   }
 
-  // Resolve skill ids to their room-skills-config file defs, uploading skill
-  // cards and `.md` skill files by their respective paths (mirrors the split in
-  // `UpdateRoomSkillsTool`). Returns the uploaded FileDefs plus the resolved
-  // skill sources so the caller can gather commands. Both are in the order of
-  // the ids, because the bot puts skills in the system prompt in the room's
-  // order. Two ids that load the same skill, such as a card's with and without
-  // `.json`, give one entry.
-  private async resolveSkills(ids: string[]): Promise<{
-    fileDefs: FileDef[];
-    sources: SkillSource[];
-  }> {
+  // Load the skills the ids name, in the order of the ids. Two ids that load
+  // the same skill, such as a card's with and without `.json`, give one entry.
+  private async loadSkills(ids: string[]): Promise<SkillSource[]> {
     let loaded = await Promise.all(
       ids.map(async (id) => {
         try {
@@ -138,11 +130,17 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
         }
       }),
     );
-    let sources = uniqBy(
+    return uniqBy(
       loaded.filter((source): source is SkillSource => Boolean(source)),
       (source) => this.keyOf(source.id),
     );
+  }
 
+  // Upload skills as their room-skills-config file defs, skill cards and `.md`
+  // skill files by their respective paths (mirrors the split in
+  // `UpdateRoomSkillsTool`). The file defs are in the order of the skills,
+  // because the bot puts skills in the system prompt in the room's order.
+  private async uploadSkills(sources: SkillSource[]): Promise<FileDef[]> {
     let skillCardsToUpload: SkillModule.Skill[] = [];
     let markdownSkillsToUpload: FileDef[] = [];
     for (let source of sources) {
@@ -165,25 +163,32 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
       );
     }
     let order = sources.map((source) => this.keyOf(source.id));
-    return {
-      fileDefs: sortBy(fileDefs, (fileDef) =>
-        order.indexOf(this.keyOf(fileDef.sourceUrl)),
-      ),
-      sources,
-    };
+    return sortBy(fileDefs, (fileDef) =>
+      order.indexOf(this.keyOf(fileDef.sourceUrl)),
+    );
   }
 
   // Uploads the skills and the definitions of their tools.
   private async prepareSkills(enabledIds: string[], disabledIds: string[]) {
     let { matrixService } = this;
+    let [enabledSources, loadedDisabled] = await Promise.all([
+      this.loadSkills(enabledIds),
+      this.loadSkills(disabledIds),
+    ]);
+    // Two ids with different keys can still load one skill, so enabled wins
+    // over disabled here too.
+    let enabledKeys = new Set(enabledSources.map((s) => this.keyOf(s.id)));
+    let disabledSources = loadedDisabled.filter(
+      (source) => !enabledKeys.has(this.keyOf(source.id)),
+    );
     let [enabled, disabled] = await Promise.all([
-      this.resolveSkills(enabledIds),
-      this.resolveSkills(disabledIds),
+      this.uploadSkills(enabledSources),
+      this.uploadSkills(disabledSources),
     ]);
 
     let toolDefinitionFileDefs = [
-      ...enabled.sources,
-      ...disabled.sources,
+      ...enabledSources,
+      ...disabledSources,
     ].flatMap((source) => getSkillSourceTools(source));
     let toolFileDefs: FileDef[] = [];
     if (toolDefinitionFileDefs.length) {
@@ -249,10 +254,8 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
           {
             type: APP_BOXEL_ROOM_SKILLS_EVENT_TYPE,
             content: {
-              enabledSkillCards: enabled.fileDefs.map((fileDef) =>
-                fileDef.serialize(),
-              ),
-              disabledSkillCards: disabled.fileDefs.map((fileDef) =>
+              enabledSkillCards: enabled.map((fileDef) => fileDef.serialize()),
+              disabledSkillCards: disabled.map((fileDef) =>
                 fileDef.serialize(),
               ),
               toolDefinitions: toolFileDefs.map((commandFileDef) =>
