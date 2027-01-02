@@ -58,10 +58,17 @@ export function accountCheck(
   return async () => await userExists(dbAdapter, username);
 }
 
+// A checker answers from the rows it was made with, and works out a user's
+// permissions, and looks their account up, once for however many questions it
+// is asked. So a checker must not outlive the request it was made for: past
+// that, a change to the rows or to whether the user has an account would go
+// unseen. Callers make one per call, and the realm shares one between the
+// decisions of a single request (`Realm#accessDecisionHost`).
 export default class RealmPermissionChecker {
   private realmPermissions: RealmPermissions = {};
   private dbAdapter: DBAdapter;
   private matrixServerName: string;
+  private effective = new Map<string, Promise<RealmAction[]>>();
 
   constructor(
     realmPermissions: RealmPermissions,
@@ -74,12 +81,22 @@ export default class RealmPermissionChecker {
   }
 
   async for(username: string) {
-    return await effectiveRealmPermissions(
-      this.realmPermissions,
-      username,
-      this.matrixServerName,
-      accountCheck(this.dbAdapter, username),
-    );
+    let pending = this.effective.get(username);
+    if (!pending) {
+      pending = effectiveRealmPermissions(
+        this.realmPermissions,
+        username,
+        this.matrixServerName,
+        accountCheck(this.dbAdapter, username),
+      );
+      this.effective.set(username, pending);
+      pending.catch(() => {
+        if (this.effective.get(username) === pending) {
+          this.effective.delete(username);
+        }
+      });
+    }
+    return [...(await pending)];
   }
 
   async can(username: string, action: RealmAction) {

@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import sinon from 'sinon';
 import type { Test, SuperTest } from 'supertest';
 import {
   DefinitionReadScope,
@@ -385,6 +386,39 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         definitionReadScope.entries.size,
         entries,
         'the second search adds no definitions',
+      );
+    });
+
+    // Each route lookup is a call to the realm, judged against the realm's
+    // permission rows, and its searches' definition lookups read the realm's
+    // owner and visibility from the same rows. The lookups of one page share
+    // one read of the rows between all of them, so a page reads them twice:
+    // that read, and the page's own check of whether the realm is public.
+    // A page whose routes take two searches reads them as often.
+    test("the route lookups of one page read the realm's permissions once between them", async function (assert) {
+      let permissionReads = async (path: string) => {
+        await page(path);
+        let execute = sinon.spy(dbAdapter, 'execute');
+        try {
+          assert.strictEqual((await page(path)).status, 200, `${path} served`);
+        } finally {
+          execute.restore();
+        }
+        return execute
+          .getCalls()
+          .filter((call) =>
+            String(call.args[0]).includes('FROM realm_user_permissions'),
+          ).length;
+      };
+      assert.strictEqual(
+        await permissionReads('posts/hello'),
+        2,
+        'a page whose first route finds its card',
+      );
+      assert.strictEqual(
+        await permissionReads('about'),
+        2,
+        'a page whose first sibling route misses',
       );
     });
 

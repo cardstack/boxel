@@ -1142,6 +1142,7 @@ import {
   isTransientDefinitionLookupError,
   type DefinitionDropOptions,
   type DefinitionLookup,
+  type DefinitionReadScope,
   type FilterRefersToNonexistentTypeError,
   type PopulateCoordinator,
 } from './definition-lookup.ts';
@@ -4066,7 +4067,10 @@ interface RunStaged {
 export interface InProcessRequestOptions {
   // For a search: the read scope its definition lookups share with the
   // caller's other searches, and whether to count the matches only when the
-  // page comes back full.
+  // page comes back full. The call is also judged against the realm's
+  // permission rows as the scope first read them (`createRequestContext`), so
+  // a scope must not outlive the one request whose calls share it: past that,
+  // a permission change would not reach the calls made with it.
   search?: Pick<SearchOpts, 'definitionReadScope' | 'totalFromShortPage'>;
 }
 
@@ -12374,7 +12378,11 @@ export class Realm {
     if (!session || session.delegated) {
       return undefined;
     }
-    return (await isSessionRevoked(this.#dbAdapter, session.user, session.iat))
+    return (await this.#sessionRevoked(
+      requestContext,
+      session.user,
+      session.iat,
+    ))
       ? undefined
       : session.user;
   }
@@ -12409,7 +12417,11 @@ export class Realm {
         (!session.delegated ||
           ensureTrailingSlash(session.realm) ===
             ensureTrailingSlash(this.url)) &&
-        !(await isSessionRevoked(this.#dbAdapter, session.user, session.iat));
+        !(await this.#sessionRevoked(
+          requestContext,
+          session.user,
+          session.iat,
+        ));
       return vouched ? session.user : ANONYMOUS_RENDER;
     }
     return requestContext.authenticatedUser ?? ANONYMOUS_RENDER;
@@ -12933,21 +12945,18 @@ export class Realm {
     return await this.internalHandle(request, false, { automation: true });
   };
 
-  async getRealmOwnerUserId(): Promise<string> {
-    return this.#ownerUserId(
-      await fetchRealmPermissions(this.#dbAdapter, new URL(this.url)),
-    );
+  // A caller with a read scope shares the scope's read of the permissions
+  // (see `createRequestContext`).
+  async getRealmOwnerUserId(readScope?: DefinitionReadScope): Promise<string> {
+    return this.#ownerUserId(await this.#permissionRows(readScope));
   }
 
   // The realm's owner and its visibility, from one read of its permissions.
-  async ownerAndVisibility(): Promise<{
+  async ownerAndVisibility(readScope?: DefinitionReadScope): Promise<{
     ownerUserId: string;
     visibility: RealmVisibility;
   }> {
-    let permissions = await fetchRealmPermissions(
-      this.#dbAdapter,
-      new URL(this.url),
-    );
+    let permissions = await this.#permissionRows(readScope);
     return {
       ownerUserId: this.#ownerUserId(permissions),
       visibility: visibilityOf(permissions),
@@ -13269,7 +13278,9 @@ export class Realm {
       localPath: (url) => this.paths.local(new URL(url)),
       open: async (requester) => {
         this.#clearanceObserver?.cleared?.();
-        let requestContext = await this.createRequestContext();
+        let requestContext = await this.createRequestContext(
+          via.search?.definitionReadScope,
+        );
         if (requester.kind === 'realm-internal') {
           requestContext.realmInternal = true;
           requestContext.disclosure = disclosureOf(requestContext);
@@ -16748,7 +16759,7 @@ export class Realm {
       requiredPermission,
       requestContext.permissions,
       { entry, probe, answersWithoutCredentials },
-      this.#accessDecisionHost,
+      this.#accessDecisionHost(requestContext),
     );
     for (let line of decision.log) {
       if (line.kind === 'refusal') {
@@ -16780,8 +16791,11 @@ export class Realm {
     );
   }
 
-  // What the access decision looks up of this realm (`decideAccess`).
-  get #accessDecisionHost(): AccessDecisionHost {
+  // What the access decision looks up of this realm (`decideAccess`), for one
+  // request. A request can be decided more than once (Clear decides it, and a
+  // route may ask again), and each decision of it shares the request's
+  // revocation check and its permission checker.
+  #accessDecisionHost(requestContext: RequestContext): AccessDecisionHost {
     return {
       url: this.url,
       realmServerURL: this.#realmServerURL,
@@ -16789,16 +16803,60 @@ export class Realm {
       matrixUserId: this.#matrixClientUserId,
       sameRealmSpelling: (realm) => this.#sameRealmSpelling(realm),
       isSessionRevoked: (user, iat) =>
-        isSessionRevoked(this.#dbAdapter, user, iat),
+        this.#sessionRevoked(requestContext, user, iat),
       isHostURL: (url) => isHostURLOf(this.#dbAdapter, this.url, url),
-      permissions: (rows) =>
-        new RealmPermissionChecker(
-          rows,
-          this.#dbAdapter,
-          this.#matrixClient.serverName,
-        ),
+      permissions: (rows) => {
+        let checker = this.#permissionCheckers.get(rows);
+        if (!checker) {
+          checker = new RealmPermissionChecker(
+            rows,
+            this.#dbAdapter,
+            this.#matrixClient.serverName,
+          );
+          this.#permissionCheckers.set(rows, checker);
+        }
+        return checker;
+      },
       namesPolicy: async () => (await this.getRealmPolicy()) !== undefined,
     };
+  }
+
+  // Each request's permission checker, by the rows it was made with, which
+  // every request reads afresh (`createRequestContext`).
+  #permissionCheckers = new WeakMap<RealmPermissions, RealmPermissionChecker>();
+
+  // Each request's checks of a session for revocation, by the session's user
+  // and when it was issued. A session is checked once per request, against
+  // the revocations recorded when the request checks it; the next request
+  // checks it afresh.
+  #revocationChecks = new WeakMap<
+    RequestContext,
+    Map<string, Promise<boolean>>
+  >();
+
+  #sessionRevoked(
+    requestContext: RequestContext,
+    user: string,
+    iat: number | undefined,
+  ): Promise<boolean> {
+    let checks = this.#revocationChecks.get(requestContext);
+    if (!checks) {
+      checks = new Map();
+      this.#revocationChecks.set(requestContext, checks);
+    }
+    let key = `${user} ${iat ?? ''}`;
+    let pending = checks.get(key);
+    if (!pending) {
+      pending = isSessionRevoked(this.#dbAdapter, user, iat);
+      checks.set(key, pending);
+      let settled = checks;
+      pending.catch(() => {
+        if (settled.get(key) === pending) {
+          settled.delete(key);
+        }
+      });
+    }
+    return pending;
   }
 
   // A realm in one spelling, whichever spelling it arrived in: a prefix
@@ -30128,9 +30186,10 @@ export class Realm {
     })(automation);
   }
 
-  // No memoization. `realm_user_permissions` is indexed by realm_url and a
-  // permissions PATCH from a peer replica must take effect here without a
-  // restart, so every request fetches the rows fresh: one indexed SELECT.
+  // No memoization across requests. `realm_user_permissions` is indexed by
+  // realm_url and a permissions PATCH from a peer replica must take effect
+  // here without a restart, so every request fetches the rows fresh: one
+  // indexed SELECT.
   //
   // Every request carries the realm's full rows, whatever it is judged by. A
   // read of a realm anyone may read needs only the `*` row to be answered,
@@ -30142,14 +30201,40 @@ export class Realm {
   // nothing more; a run, OAuth or capture-URL token's read resolves its
   // user's rows, and on a realm that also has a `users` row that is one
   // account lookup, for the same answer.
-  private async createRequestContext(): Promise<RequestContext> {
-    this.#clearanceObserver?.rowsRead?.();
+  //
+  // The exception is a call made with a read scope (`DefinitionReadScope`),
+  // which lives no longer than the one request whose calls share it: those
+  // calls read the rows once between them. A read that fails is not kept.
+  private async createRequestContext(
+    readScope?: DefinitionReadScope,
+  ): Promise<RequestContext> {
+    if (!readScope?.realmPermissions.has(this.url)) {
+      this.#clearanceObserver?.rowsRead?.();
+    }
     let permissions: RealmPermissions = {
       [this.#matrixClientUserId]: ['assume-user'],
-      ...(await fetchRealmPermissions(this.#dbAdapter, new URL(this.url))),
+      ...(await this.#permissionRows(readScope)),
     };
 
     return withDisclosure({ realm: this, permissions });
+  }
+
+  #permissionRows(readScope?: DefinitionReadScope): Promise<RealmPermissions> {
+    let read = () => fetchRealmPermissions(this.#dbAdapter, new URL(this.url));
+    if (!readScope) {
+      return read();
+    }
+    let pending = readScope.realmPermissions.get(this.url);
+    if (!pending) {
+      pending = read();
+      readScope.realmPermissions.set(this.url, pending);
+      pending.catch(() => {
+        if (readScope.realmPermissions.get(this.url) === pending) {
+          readScope.realmPermissions.delete(this.url);
+        }
+      });
+    }
+    return pending;
   }
 
   public async visibility(): Promise<RealmVisibility> {
