@@ -1,4 +1,4 @@
-import { fn } from '@ember/helper';
+import { array, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { htmlSafe } from '@ember/template';
@@ -8,14 +8,23 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { isEqual } from 'lodash-es';
 import { consume } from 'ember-provide-consume-context';
 import { modifier } from 'ember-modifier';
+import { motion } from 'glimmer-motion';
 
+import { Choreo } from '@cardstack/choreo';
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
 import CardContainer from '@cardstack/boxel-host/components/card-container';
+import {
+  DURATION,
+  EASE,
+  MAX_FRAME_STEP,
+  RISE,
+  motionEnabled,
+} from '@cardstack/boxel-host/lib/motion-tokens';
 
 import FileIcon from '@cardstack/boxel-icons/file';
 import TriangleAlert from '@cardstack/boxel-icons/triangle-alert';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn, eq } from '@cardstack/boxel-ui/helpers';
 
 import { Pagination } from '@cardstack/pretui/components/pagination';
 
@@ -53,6 +62,10 @@ interface Signature {
     query?: Query;
     realms: string[];
     isLive?: boolean;
+    // Names the list the query is for, such as the chosen filter. A new name
+    // is a new list: it starts out loading, with none of the last one's rows.
+    // A query that changes under the same name updates the list in place.
+    listId?: string;
     format: Format;
     cards?: BoxComponent[];
     viewOption?: string;
@@ -120,6 +133,12 @@ export default class CardList extends Component<Signature> {
 
   @consume(CardContextName)
   declare cardContext: CardContext | undefined;
+
+  // Motion off: the region renders the same DOM and plays nothing. A prerender
+  // would otherwise capture cards partway through their fade.
+  private still =
+    !motionEnabled('boxel-card-list-motion') ||
+    Boolean((globalThis as any).__boxelRenderContext);
 
   // The `entry`-rooted query, adapted from the incoming `Query`.
   // The default fieldset (no `fields` member) resolves to "html, falling back
@@ -225,9 +244,10 @@ export default class CardList extends Component<Signature> {
 
   // The rows to show: none while another page loads, so the loading state
   // stands in for rows from the page the controls just left. Only a page turn
-  // does this — a query that differs in more than its page (a filter, sort or
+  // does this — a query that differs in more than its page (a sort or
   // search-term change, which also sends the page back to 1) keeps its rows up
-  // meanwhile, as the term changes on every keystroke.
+  // meanwhile, as the term changes on every keystroke. Another filter is
+  // another list (`@listId`), which holds no earlier rows.
   private visibleEntries = (
     results: SearchResultsYield,
   ): RenderableSearchEntryLike[] => {
@@ -315,65 +335,75 @@ export default class CardList extends Component<Signature> {
   }
 
   <template>
-    <div class='boxel-card-list-container' ...attributes>
+    <Choreo
+      class='boxel-card-list-container'
+      @idle={{this.still}}
+      @inView={{true}}
+      @maxFrameStep={{MAX_FRAME_STEP}}
+      ...attributes
+      as |c|
+    >
       {{#if @query}}
-        <@context.searchResultsComponent
-          @query={{this.searchResultsQuery}}
-          @mode='none'
-          as |results|
-        >
-          <ul
-            class={{this.listClass}}
-            {{this.followLastPage
-              (this.lastPage results.meta.page.total)
-              (this.isSettled results)
-              @page
-            }}
-            data-test-card-list
+        {{#each (array @listId) key='@identity'}}
+          <@context.searchResultsComponent
+            @query={{this.searchResultsQuery}}
+            @mode='none'
+            as |results|
           >
-            {{#each (this.visibleEntries results) key='id' as |entry|}}
-              {{! The click is delegated from the card cell inside, which is the
+            <ul
+              class={{this.listClass}}
+              {{this.followLastPage
+                (this.lastPage results.meta.page.total)
+                (this.isSettled results)
+                @page
+              }}
+              data-test-card-list
+            >
+              {{#each (this.visibleEntries results) key='id' as |entry|}}
+                {{! The click is delegated from the card cell inside, which is the
                 button; the cell sits in the date tooltip so keyboard focus
                 opens it, and the date caption opens it on hover. }}
-              {{! template-lint-disable no-invalid-interactive }}
-              <li
-                class={{cn
-                  'boxel-card-list-item'
-                  instance-error=entry.isError
-                  clickable=(if this.cardCrudFunctions.viewCard true false)
-                  fallback=(this.shouldRenderFallback entry)
-                }}
-                data-test-instance-error={{entry.isError}}
-                data-test-cards-grid-item={{removeFileExtension entry.id}}
-                {{! In order to support scrolling cards into view we use a selector that is not pruned out in production builds }}
-                data-cards-grid-item={{removeFileExtension entry.id}}
-                data-card-type-display-name={{if
-                  (this.shouldRenderFallback entry)
-                  entry.displayName
-                }}
-                data-card-type-icon-html={{if
-                  (this.shouldRenderFallback entry)
-                  entry.iconHtml
-                }}
-                {{on 'click' (fn this.handleCardClick entry.id)}}
-                {{(this.trackerFor entry)
-                  cardId=entry.id
-                  format='data'
-                  fieldType=undefined
-                  fieldName=undefined
-                }}
-              >
-                {{! template-lint-enable no-invalid-interactive }}
-                {{#let (this.entryDate entry) as |date|}}
-                  <DateTip @content={{if date (this.exactDate date)}}>
-                    <div
-                      class='card-cell'
-                      role={{if this.cardCrudFunctions.viewCard 'button'}}
-                      tabindex={{if this.cardCrudFunctions.viewCard '0'}}
-                      {{on 'keydown' (fn this.handleCardKey entry.id)}}
-                    >
-                      {{#if (this.shouldRenderErrorTile entry)}}
-                        {{! An error row with no renderable HTML (no good rendering, no
+                {{! template-lint-disable no-invalid-interactive }}
+                <li
+                  class={{cn
+                    'boxel-card-list-item'
+                    instance-error=entry.isError
+                    clickable=(if this.cardCrudFunctions.viewCard true false)
+                    fallback=(this.shouldRenderFallback entry)
+                    strip-item=(eq @viewOption 'strip')
+                  }}
+                  data-test-instance-error={{entry.isError}}
+                  data-test-cards-grid-item={{removeFileExtension entry.id}}
+                  {{! In order to support scrolling cards into view we use a selector that is not pruned out in production builds }}
+                  data-cards-grid-item={{removeFileExtension entry.id}}
+                  data-card-type-display-name={{if
+                    (this.shouldRenderFallback entry)
+                    entry.displayName
+                  }}
+                  data-card-type-icon-html={{if
+                    (this.shouldRenderFallback entry)
+                    entry.iconHtml
+                  }}
+                  {{on 'click' (fn this.handleCardClick entry.id)}}
+                  {{motion role='card'}}
+                  {{(this.trackerFor entry)
+                    cardId=entry.id
+                    format='data'
+                    fieldType=undefined
+                    fieldName=undefined
+                  }}
+                >
+                  {{! template-lint-enable no-invalid-interactive }}
+                  {{#let (this.entryDate entry) as |date|}}
+                    <DateTip @content={{if date (this.exactDate date)}}>
+                      <div
+                        class='card-cell'
+                        role={{if this.cardCrudFunctions.viewCard 'button'}}
+                        tabindex={{if this.cardCrudFunctions.viewCard '0'}}
+                        {{on 'keydown' (fn this.handleCardKey entry.id)}}
+                      >
+                        {{#if (this.shouldRenderErrorTile entry)}}
+                          {{! An error row with no renderable HTML (no good rendering, no
                         last-known-good rendering, no live item). Render the
                         full-cell error tile — centered alert icon + the result's
                         realm-local name — so the grid cell reads as a card-shaped
@@ -382,23 +412,23 @@ export default class CardList extends Component<Signature> {
                         overlay can still select/label it. Routing these through
                         `<entry.component />` would render the compact
                         `SearchResultError` row, which doesn't fill a grid cell. }}
-                        <CardContainer
-                          class='error-tile'
-                          @displayBoundaries={{true}}
-                          data-test-card-error
-                        >
-                          <div class='error'>
-                            <div class='thumbnail'>
-                              <TriangleAlert />
+                          <CardContainer
+                            class='error-tile'
+                            @displayBoundaries={{true}}
+                            data-test-card-error
+                          >
+                            <div class='error'>
+                              <div class='thumbnail'>
+                                <TriangleAlert />
+                              </div>
+                              <div
+                                class='name'
+                                data-test-instance-error-name
+                              >{{entry.name}}</div>
                             </div>
-                            <div
-                              class='name'
-                              data-test-instance-error-name
-                            >{{entry.name}}</div>
-                          </div>
-                        </CardContainer>
-                      {{else if (this.shouldRenderFallback entry)}}
-                        {{! A file row with no prerendered HTML (currently `.gts`/`.ts`
+                          </CardContainer>
+                        {{else if (this.shouldRenderFallback entry)}}
+                          {{! A file row with no prerendered HTML (currently `.gts`/`.ts`
                         FileDef rows) — render the type icon + name so the row is
                         visible and the click handler on this `<li>` can still route
                         into interact-mode (and from there into Code Mode), without
@@ -408,63 +438,64 @@ export default class CardList extends Component<Signature> {
                         overlay labels and acts on these rows, aligned to the card.
                         Error-no-HTML rows render the tile above; no-HTML card rows
                         render live (self-healing) through `<entry.component />`. }}
-                        <div class='card-fallback' data-test-card-fallback>
-                          {{#if entry.iconHtml}}
-                            <span
-                              class='card-fallback__icon card-fallback__icon--svg'
-                            >{{htmlSafe entry.iconHtml}}</span>
-                          {{else}}
-                            <FileIcon
-                              class='card-fallback__icon'
-                              role='presentation'
-                            />
-                          {{/if}}
-                          <div class='card-fallback__name'>
-                            {{this.fileNameFromUrl entry.id}}
+                          <div class='card-fallback' data-test-card-fallback>
+                            {{#if entry.iconHtml}}
+                              <span
+                                class='card-fallback__icon card-fallback__icon--svg'
+                              >{{htmlSafe entry.iconHtml}}</span>
+                            {{else}}
+                              <FileIcon
+                                class='card-fallback__icon'
+                                role='presentation'
+                              />
+                            {{/if}}
+                            <div class='card-fallback__name'>
+                              {{this.fileNameFromUrl entry.id}}
+                            </div>
                           </div>
-                        </div>
-                      {{else}}
-                        <entry.component />
-                      {{/if}}
-                    </div>
-                  </DateTip>
-                  {{#if date}}
-                    <Tooltip
-                      class='card-date'
-                      @content={{this.exactDate date}}
-                      @side='bottom'
-                      data-test-card-date-tip
-                    >
-                      <time
-                        datetime={{this.isoDate date}}
-                        data-test-card-date
-                      >{{shortDateTimeLabel date}}</time>
-                    </Tooltip>
-                  {{/if}}
-                {{/let}}
-              </li>
-            {{else}}
-              {{#if results.isLoading}}
-                <div class='loading-container' data-test-card-list-loading>
-                  <LoadingIndicator />
-                </div>
+                        {{else}}
+                          <entry.component />
+                        {{/if}}
+                      </div>
+                    </DateTip>
+                    {{#if date}}
+                      <Tooltip
+                        class='card-date'
+                        @content={{this.exactDate date}}
+                        @side='bottom'
+                        data-test-card-date-tip
+                      >
+                        <time
+                          datetime={{this.isoDate date}}
+                          data-test-card-date
+                        >{{shortDateTimeLabel date}}</time>
+                      </Tooltip>
+                    {{/if}}
+                  {{/let}}
+                </li>
               {{else}}
-                <p>No results were found</p>
+                {{#if results.isLoading}}
+                  <div class='loading-container' data-test-card-list-loading>
+                    <LoadingIndicator />
+                  </div>
+                {{else}}
+                  <p>No results were found</p>
+                {{/if}}
+              {{/each}}
+            </ul>
+            {{#let (this.pageCount results.meta.page.total) as |pages|}}
+              {{#if pages}}
+                <Pagination
+                  class='card-list-pagination'
+                  @pages={{pages}}
+                  @page={{this.currentPage pages}}
+                  @onPageChange={{@onPageChange}}
+                  data-test-card-list-pagination
+                />
               {{/if}}
-            {{/each}}
-          </ul>
-          {{#let (this.pageCount results.meta.page.total) as |pages|}}
-            {{#if pages}}
-              <Pagination
-                class='card-list-pagination'
-                @pages={{pages}}
-                @page={{this.currentPage pages}}
-                @onPageChange={{@onPageChange}}
-                data-test-card-list-pagination
-              />
-            {{/if}}
-          {{/let}}
-        </@context.searchResultsComponent>
+            {{/let}}
+          </@context.searchResultsComponent>
+        {{/each}}
       {{else if @cards}}
         <ul class={{this.listClass}}>
           {{#each @cards key='id' as |Card|}}
@@ -477,7 +508,32 @@ export default class CardList extends Component<Signature> {
           {{/each}}
         </ul>
       {{/if}}
-    </div>
+      {{! Cards that leave fade where they stood, the ones that arrive fade
+        and rise in, and the ones a sort or a live update moved glide to
+        their new place. Leavers ease out, not in, so the last filter's cards
+        are nearly gone by the time a quick search answers. }}
+      <c.Parallel>
+        <c.Tween
+          @of={{c.removed 'card'}}
+          @opacity={{0}}
+          @duration={{DURATION.feedback}}
+          @ease={{EASE}}
+        />
+        <c.Tween
+          @of={{c.inserted 'card'}}
+          @opacity={{array 0 1}}
+          @y={{array RISE 0}}
+          @duration={{DURATION.enter}}
+          @ease={{EASE}}
+        />
+        <c.Move
+          @of={{c.moved 'card'}}
+          @size={{false}}
+          @duration={{DURATION.move}}
+          @ease={{EASE}}
+        />
+      </c.Parallel>
+    </Choreo>
 
     <style scoped>
       .boxel-card-list-container {
@@ -517,6 +573,7 @@ export default class CardList extends Component<Signature> {
       }
       .boxel-card-list-item {
         position: relative;
+        list-style: none;
         max-width: 100%;
         width: var(--item-width);
         height: var(--item-height);
@@ -605,12 +662,14 @@ export default class CardList extends Component<Signature> {
         -webkit-line-clamp: 3;
         -webkit-box-orient: vertical;
       }
-      .strip-view .card-fallback {
+      /* On the row, not the list: a row that leaves fades out in Choreo's own
+         layer, outside the list. */
+      .strip-item .card-fallback {
         flex-direction: row;
         justify-content: flex-start;
         text-align: left;
       }
-      .strip-view .card-fallback__icon {
+      .strip-item .card-fallback__icon {
         width: 1.5rem;
         height: 1.5rem;
       }
@@ -673,6 +732,15 @@ export default class CardList extends Component<Signature> {
         justify-content: center;
         align-items: center;
         min-height: 50vh;
+        /* Hidden for its first 0.2 seconds, so a quick answer goes straight to
+           the cards with no flash of it. In CSS, as Choreo plays nothing on a
+           list's first render. */
+        animation: card-list-loading-in 140ms ease-out 200ms backwards;
+      }
+      @keyframes card-list-loading-in {
+        from {
+          opacity: 0;
+        }
       }
     </style>
   </template>

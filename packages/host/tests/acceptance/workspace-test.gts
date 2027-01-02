@@ -521,6 +521,46 @@ module('Acceptance | workspace card | Library pages', function (hooks) {
     assert.dom(`${STACK} [data-test-card-list-loading]`).doesNotExist();
   });
 
+  test('another filter shows a loading state, not the last filter’s cards, until it arrives', async function (assert) {
+    await openLibraryFilter('Note');
+    await waitForGridItems(PAGE_SIZE);
+
+    // Hold the next search, so the filter is caught between the click and its
+    // results.
+    let requested = new Deferred<void>();
+    let release = new Deferred<void>();
+    getService('network').virtualNetwork.mount(
+      async (request: Request) => {
+        if (request.url.endsWith('/_federated-search')) {
+          requested.fulfill();
+          await release.promise;
+        }
+        return null;
+      },
+      { prepend: true },
+    );
+
+    // Not awaited: it settles only once the held search is released.
+    let clicked = click(`${STACK} [data-test-library-filter="Memo"]`);
+    try {
+      await requested.promise;
+      await waitFor(`${STACK} [data-test-card-list-loading]`);
+      assert
+        .dom(GRID_ITEM)
+        .doesNotExist('no note is left up under the Memo filter');
+      assert
+        .dom(PAGINATION)
+        .doesNotExist('nor the page controls that counted the notes');
+    } finally {
+      release.fulfill();
+    }
+    await clicked;
+    await waitForGridItems(1);
+    assert
+      .dom(`${GRID_ITEM}[data-test-cards-grid-item="${testRealmURL}Memo/1"]`)
+      .exists('the memo arrives');
+  });
+
   test('a page emptied by deletions moves back to the last page', async function (assert) {
     await openLibraryFilter('Note');
     await waitForGridItems(PAGE_SIZE);
