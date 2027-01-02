@@ -182,6 +182,32 @@ function is a constant and is ignored.
 
 An `icon` in an `enumField` config is read as `static icon` is.
 
+An `@operation` declaration MUST hold everything the browser reads of the
+operation. Code elsewhere in the module that changes the declared object, or an
+object or list held by a constant the declaration uses, is rejecting with
+`operation-form`, marked at that code. That covers a write to a property and a
+call that changes its argument or receiver, such as `Object.assign` or `push`,
+through the class's name, `this` or `super` in a static member, or a variable
+set to the class, the operation or a part of it.
+
+When the operation is declared in another module, the resolver MUST reject each
+definition that has it and has a class, its own or one it extends, in the module
+that holds the code. Lint, which reads one module, can't report these.
+
+These are not rejecting: reading from the operation, passing it to a function,
+as cards do to derive one operation from another, and setting the class's static
+to another object, which the browser ignores.
+
+The parser can't see a change made:
+
+- by a module that holds none of the definition's classes;
+- inside a function that is passed the class or the operation;
+- through an array or object that the class, the operation or the constant is
+  put in;
+- through `this.constructor` or `getDeclaredOperations`;
+- by `Object.assign` and the like under another name, such as
+  `globalThis.Object.assign`.
+
 Of `static captures`, only the names and each `useAsThumbnail` are read, because
 a card's row holds the URL of the capture that feeds its thumbnail. A capture's
 other settings are ignored.

@@ -34,6 +34,12 @@ export interface ModuleIR {
   // Local name → lifted SVG markup, for each template-literal icon a class in
   // the module names or the module exports.
   icons: Record<string, string>;
+  // Code that changes a static of a class in another module, by the class's name
+  // or through one here that extends it, as `static { this.rename.nonGrantable =
+  // true; }` does. Only the resolver, which reads that class, can tell whether
+  // the static is an operation, so there is no marker. `name` is absent when the
+  // parser can't read it, and the list when it is empty.
+  inheritedChanges?: { through: Ref; name?: string; span: Span }[];
   // Every marker, in source order, including those also referenced in place.
   unread: Unread[];
   // Present only when the module doesn't parse at all, or is past a limit of the
@@ -159,7 +165,8 @@ export interface HelperIR {
 
 export interface OperationIR {
   name: string;
-  // The object literal, handed to today's operation lowering.
+  // The object literal, handed to today's operation lowering. The marker of one
+  // that other code changes is at that code, which may be outside the class.
   declaration: JsonLike | Unread;
   span: Span;
 }
@@ -223,7 +230,8 @@ export const unreadReasons = [
   'serializer-override',
   // static [fieldSerializer] isn't a string literal
   'non-literal-serializer',
-  // An @operation outside the forms operation lowering accepts
+  // An @operation outside the forms operation lowering accepts, or one that
+  // other code in the module changes
   'operation-form',
   // A platform function assigned to another binding, passed as an argument,
   // wrapped, or reached through a computed member (ADR 066 §1.3)

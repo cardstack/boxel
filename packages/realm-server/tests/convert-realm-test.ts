@@ -765,6 +765,26 @@ export const price = (n: number) => n * RATES.gold;
     assert.false(markdown.includes('## Left because'), markdown);
   });
 
+  test('puts code that changes an operation under the class that declares it', async function (assert) {
+    let { report } = await convert({
+      [`${REALM}pet.gts`]: `${IMPORTS}import { operation } from '@cardstack/base/operations';
+
+export class Pet extends CardDef {
+  @operation static rename = { base: 'transform', set: {} };
+}
+Object.assign(Pet.rename, { nonGrantable: true });
+`,
+    });
+    assert.deepEqual(
+      report.definitions.map(({ definition, reasons }) => [
+        definition,
+        reasons,
+      ]),
+      [['Pet', [{ code: 'operation-form' }]]],
+    );
+    assert.deepEqual(report.outsideDefinitions, []);
+  });
+
   test('says which constants a converted field holds the values of', async function (assert) {
     let { report } = await convert({
       [`${REALM}card.gts`]: `${IMPORTS}import { TAX as rate } from './tax';

@@ -1044,12 +1044,13 @@ export interface ModuleDefinitionResult {
   definition: Definition;
   types: string[];
   // A Node entry's only: hashes of the sources its build read (the realms' and
-  // the base realm's apart) and of what
-  // definition parity compares, which a verdict records to tell what changed
+  // the base realm's apart), of what definition parity compares, and of the
+  // definition's operations, which a verdict records to tell what changed
   // since the definition was checked (`node-definitions/definition-hashes.ts`).
   sourceHash?: string;
   platformHash?: string;
   definitionHash?: string;
+  operationsHash?: string;
 }
 
 export interface ModulePrerenderModel {

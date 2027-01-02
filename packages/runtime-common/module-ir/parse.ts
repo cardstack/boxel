@@ -22,6 +22,7 @@ import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { liftIcon, readIcon } from './icons.ts';
 import { readLoads, scanLoads } from './loads.ts';
 import { readClassMembers } from './members.ts';
+import { changeToConst, findOperationChanges } from './operation-changes.ts';
 import { baseRealmModuleURL, PlatformNames } from './platform-names.ts';
 import {
   findNonStaticPlatformNames,
@@ -160,6 +161,13 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
     built: reader.built,
     factories: reader.factories,
     icons: reader.icons,
+    ...(reader.inheritedChanges.length > 0
+      ? {
+          inheritedChanges: reader.inheritedChanges.sort(
+            (a, b) => a.span.start - b.span.start,
+          ),
+        }
+      : {}),
     unread: reader.unread.sort(
       (a, b) => a.span.start - b.span.start || a.span.end - b.span.end,
     ),
@@ -322,7 +330,9 @@ class ModuleReader {
   built: ModuleIR['built'] = [];
   factories: string[] = [];
   icons: Record<string, string> = {};
+  inheritedChanges: NonNullable<ModuleIR['inheritedChanges']> = [];
   unread: Unread[] = [];
+  #operationMarkers = new Map<t.Node, Unread>();
   #topLevel: Set<string>;
   #importsByLocal = new Map<string, ImportBinding>();
   // Local name → the name its own declaration exports it under.
@@ -367,6 +377,7 @@ class ModuleReader {
       this.#collectClassBound(statement);
     }
     let consts = moduleConsts(program);
+    let constChanges = new Map<string, t.Node | undefined>();
     let exportedLocals = exportedLocalNames(program);
     this.#ctx = {
       platform: this.#platform,
@@ -382,6 +393,12 @@ class ModuleReader {
           : undefined,
       marker: (reason, node) => this.#marker(reason, node),
       consts,
+      changeTo: (name, value) => {
+        if (!constChanges.has(name)) {
+          constChanges.set(name, changeToConst(programPath, name, value));
+        }
+        return constChanges.get(name);
+      },
       inlineDefinition: (node, local) =>
         this.#readInlineDefinition(node, local),
       inBaseRealm: baseModuleURL !== undefined,
@@ -412,6 +429,20 @@ class ModuleReader {
     );
     this.#readHelpers();
     this.#liftIcons(programPath);
+    findOperationChanges(
+      programPath,
+      this,
+      (operation, change) => {
+        operation.declaration = this.#marker('operation-form', change);
+      },
+      (through, name, change) => {
+        this.inheritedChanges.push({
+          through,
+          ...(name !== undefined ? { name } : {}),
+          span: spanOf(change),
+        });
+      },
+    );
     // A use inside a form that already has a marker isn't reported again:
     // each form gets one reason code (ADR 066 §1.9).
     let marked = [...this.unread];
@@ -972,9 +1003,18 @@ class ModuleReader {
     return undefined;
   }
 
+  // Code that changes several operations, or a constant several use, gets one
+  // marker, held in each.
   #marker(reason: UnreadReason, node: t.Node): Unread {
+    let known = this.#operationMarkers.get(node);
+    if (known && reason === 'operation-form') {
+      return known;
+    }
     let marker: Unread = { kind: 'unread', reason, span: spanOf(node) };
     this.unread.push(marker);
+    if (reason === 'operation-form') {
+      this.#operationMarkers.set(node, marker);
+    }
     return marker;
   }
 }

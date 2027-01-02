@@ -29,8 +29,8 @@ import {
   type ImportedTargets,
 } from './imported-targets.ts';
 import {
+  classesWith,
   codeOf,
-  contains,
   declaresField,
   hasDefinitionMembers,
   isRedeclared,
@@ -51,7 +51,7 @@ export function definitionMarkers(
 ): Unread[] {
   let reached = reachedClasses(ir, imported);
   return ir.unread.filter((marker) => {
-    let holders = ir.classes.filter((cls) => contains(cls.span, marker.span));
+    let holders = classesWith(ir, marker);
     return (
       marker.reason === 'platform-name-not-static' ||
       holders.length === 0 ||

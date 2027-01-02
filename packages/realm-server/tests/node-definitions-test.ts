@@ -35,6 +35,7 @@ import {
   DEFINITION_CODES,
   FIELD_CODES,
   definitionHash,
+  operationsHash,
 } from '@cardstack/runtime-common/node-definitions/definition-hashes';
 import {
   PgQueuePublisher,
@@ -2449,6 +2450,22 @@ ${'f(1);'.repeat(150_000)}`,
         'a verdict recorded before verdicts had hashes',
       );
 
+      await runShadowJob(true, clinic, `${clinic}address.gts`);
+      await dbAdapter.execute(
+        `UPDATE shadow_definitions SET operations_hash = NULL`,
+      );
+      assert.deepEqual(
+        await trust(`${clinic}address.gts`, 'Address'),
+        { trusted: false, reason: 'never-checked' },
+        'a verdict recorded before verdicts had the operations',
+      );
+      await runShadowJob(true, clinic, `${clinic}address.gts`);
+      assert.deepEqual(
+        await trust(`${clinic}address.gts`, 'Address'),
+        { trusted: true, due: false },
+        'the next job checks it again, though nothing changed',
+      );
+
       await runShadowJob(true, clinic, `${clinic}clock.gts`);
       assert.deepEqual(await trust(`${clinic}clock.gts`, 'Clock'), {
         trusted: false,
@@ -2583,6 +2600,81 @@ ${'f(1);'.repeat(150_000)}`,
         await trust(`${clinic}pet.gts`, 'Pet'),
         { trusted: true, due: false },
         'the new chain is checked',
+      );
+    });
+
+    test('an edit that changes the operations takes the trust away until they are checked', async function (assert) {
+      let pet = (flag: string, displayName = 'Pet') => `
+        import { contains, field, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        import { operation, type OperationDeclaration } from "@cardstack/base/operations";
+        export class Pet extends CardDef {
+          static displayName = "${displayName}";
+          @field nickname = contains(StringField);
+          @operation static rename = {
+            base: 'transform',
+            set: { nickname: 'Rex' },
+            ${flag}
+          } satisfies OperationDeclaration;
+        }
+      `;
+      let nonGrantable = 'nonGrantable: true,';
+      await edit('pet.gts', pet(''));
+      await runShadowJob(true, clinic, `${clinic}pet.gts`);
+      assert.deepEqual(await trust(`${clinic}pet.gts`, 'Pet'), {
+        trusted: true,
+        due: false,
+      });
+
+      await edit('pet.gts', pet(nonGrantable));
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: false, reason: 'operations-changed' },
+        'no policy may grant the operation now',
+      );
+
+      await edit(
+        'pet.gts',
+        pet(nonGrantable).replace(
+          'export class Pet extends CardDef',
+          'class Creature extends CardDef {} export class Pet extends Creature',
+        ),
+      );
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: false, reason: 'chain-changed' },
+        'an edit that changes the chain too is named for the chain',
+      );
+
+      await edit('pet.gts', pet('', 'Companion'));
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: true, due: true },
+        'an edit that puts back the operations that were checked brings the trust back',
+      );
+
+      await edit('pet.gts', pet(nonGrantable));
+      let info = sinon.stub(logger(NODE_INDEX_CHANNEL), 'info');
+      // Address was never checked.
+      await runShadowJob(true, clinic, [
+        `${clinic}address.gts`,
+        `${clinic}pet.gts`,
+      ]);
+      assert.deepEqual(
+        info.args
+          .map(([line]) => JSON.parse(line))
+          .filter(({ event }) => event === 'definition-verdict')
+          .map(({ name, verdict }) => [name, verdict]),
+        [
+          ['Pet', 'match'],
+          ['Address', 'match'],
+        ],
+        'the module waiting for the check goes first',
+      );
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: true, due: false },
+        'the new operations are checked',
       );
     });
 
@@ -2816,6 +2908,21 @@ ${'f(1);'.repeat(150_000)}`,
       ),
       hash,
       'key order and an undefined key do not count',
+    );
+    let operationsOf = (rename: object) =>
+      operationsHash({
+        ...definition,
+        operations: { rename },
+      } as unknown as typeof definition);
+    assert.strictEqual(
+      operationsOf({ base: 'transform', set: { a: 1, b: 2 } }),
+      operationsOf({ set: { b: 2, a: 1 }, base: 'transform', on: undefined }),
+      'nor do they in the hash of the operations alone',
+    );
+    assert.notStrictEqual(
+      operationsOf({ base: 'transform' }),
+      operationsOf({ base: 'transform', nonGrantable: true }),
+      'which covers what each operation declares',
     );
     assert.strictEqual(
       changed((d) => {

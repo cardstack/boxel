@@ -230,12 +230,13 @@ module(basename(import.meta.filename), function (hooks) {
       INSERT INTO shadow_definitions
         (realm_url, module_url, name, verdict, reasons, differences,
          indexer_version, node_built_at, checked_at, source_hash,
-         definition_hash, platform_hash, types)
+         definition_hash, platform_hash, types, operations_hash)
       SELECT m.resolved_realm_url, m.file_alias,
              regexp_replace(e.key, '^.*/', ''), 'match', '[]', '[]',
              m.indexer_version, m.created_at, m.created_at,
              e.value->>'sourceHash', e.value->>'definitionHash',
-             e.value->>'platformHash', e.value->'types'
+             e.value->>'platformHash', e.value->'types',
+             e.value->>'operationsHash'
       FROM modules m, jsonb_each(m.definitions) e
       WHERE m.builder = 'node' AND e.value->>'type' = 'definition'
       ON CONFLICT DO NOTHING`);
@@ -390,6 +391,54 @@ module(basename(import.meta.filename), function (hooks) {
     } finally {
       await listener.shutDown();
     }
+  });
+
+  test('an edit that changes a definition’s operations is answered with the tab’s until they are checked, or put back', async function (assert) {
+    let edit = async (source: string) => {
+      files['target.gts'] = source;
+      await lookup.invalidate(`${REALM}target.gts`);
+    };
+    let withOperation = `
+      import { operation } from "@cardstack/base/operations";
+      ${TARGET.replace(
+        '@field name = contains(StringField);',
+        `@field name = contains(StringField);
+         @operation static rename = {
+           base: 'transform',
+           set: { name: 'Renamed' },
+           nonGrantable: true,
+         };`,
+      )}`;
+    await matchAll();
+    let lookup = makeLookup();
+    assert.deepEqual(await answeredBy(lookup), { card: 'node', field: 'node' });
+
+    await edit(withOperation);
+    assert.deepEqual(
+      await answeredBy(lookup),
+      { card: 'tab', field: 'node' },
+      'only the definition whose operations changed waits',
+    );
+
+    await edit(TARGET);
+    assert.deepEqual(
+      await answeredBy(lookup),
+      { card: 'node', field: 'node' },
+      'the operations that were checked are back',
+    );
+
+    await edit(withOperation);
+    assert.deepEqual(await answeredBy(lookup), { card: 'tab', field: 'node' });
+    await dbAdapter.execute(`DELETE FROM shadow_definitions`);
+    await matchAll();
+    lookup.trustChanged();
+    assert.deepEqual(
+      await answeredBy(lookup),
+      { card: 'node', field: 'node' },
+      'the new operations are checked',
+    );
+    let { operations } = await lookup.lookupDefinition(targetCard);
+    assert.true(operations?.rename.nonGrantable);
   });
 
   test('an edit that makes the definition rejected is answered with the tab’s', async function (assert) {

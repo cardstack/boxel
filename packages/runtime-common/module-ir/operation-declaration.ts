@@ -11,7 +11,7 @@ import type { JsonLike, Ref } from './types.ts';
 // built here the way they build themselves. A reference that may name a class
 // becomes `{ $def: Ref }`, a thunk the same, for the resolver to turn into a
 // code ref. A module-level `const` declared before the member is read through
-// when its value can be.
+// when its value can be, and nothing in the module changes the object it holds.
 //
 // Returns the declaration, or the node that can't be read statically.
 export function readOperationDeclaration(
@@ -33,6 +33,9 @@ class OperationEvaluator {
   #ctx: ReaderContext;
   // Consts being read, so a cycle of them stops.
   #reading = new Set<string>();
+
+  // The code that changes a const the declaration uses, once one is found.
+  #change: t.Node | undefined;
 
   // Nodes evaluated so far, against MAX_NODES.
   #evaluated = 0;
@@ -147,6 +150,19 @@ class OperationEvaluator {
           this.#reading.add(node.name);
           let value = this.evaluate(binding.init);
           this.#reading.delete(node.name);
+          if (
+            'value' in value &&
+            value.value !== null &&
+            typeof value.value === 'object' &&
+            // One that only renames another const holds the same object, which
+            // is checked under the other's name.
+            unwrap(binding.init).type !== 'Identifier'
+          ) {
+            this.#change ??= this.#ctx.changeTo(node.name, value.value);
+          }
+          if (this.#change) {
+            return { unreadable: this.#change };
+          }
           if ('value' in value) {
             return value;
           }
