@@ -103,6 +103,11 @@ enableShadowIndex(process.env.SHADOW_INDEX === 'true');
 // it computes with the committed ones. Off unless the environment sets
 // `SHADOW_DEFINITIONS=true`.
 const SHADOW_DEFINITIONS = process.env.SHADOW_DEFINITIONS === 'true';
+// Whether definition lookups answer with the Node builder's definitions where
+// they are trusted (ADR 075). Off unless the environment sets
+// `PROMOTE_NODE_DEFINITIONS=true`. The shadow's own lookups never do.
+const PROMOTE_NODE_DEFINITIONS =
+  process.env.PROMOTE_NODE_DEFINITIONS === 'true';
 // Where the environment's host loads its icon modules from, which is how a
 // row's `deps` name them.
 const ICONS_URL = process.env.ICONS_URL;
@@ -386,17 +391,18 @@ let autoMigrate = migrateDB || undefined;
       runsNodeIndexer && realmsRootPath
         ? readFromDisk({ dbAdapter, realmsRootPath })
         : undefined,
-    createNodeDefinitions: runsNodeIndexer
-      ? ({ getAuthedFetch }) =>
-          new NodeDefinitions({
-            dbAdapter,
-            virtualNetwork,
-            matrixServerName: matrixServerNameFromEnv(),
-            getAuthedFetch,
-            indexerVersion: indexerVersion(),
-            lookupIconModuleIR: lookupPlatformIconModuleIR,
-          })
-      : undefined,
+    createNodeDefinitions:
+      runsNodeIndexer || (PROMOTE_NODE_DEFINITIONS && !shadowIndexOnly)
+        ? ({ getAuthedFetch }) =>
+            new NodeDefinitions({
+              dbAdapter,
+              virtualNetwork,
+              matrixServerName: matrixServerNameFromEnv(),
+              getAuthedFetch,
+              indexerVersion: indexerVersion(),
+              lookupIconModuleIR: lookupPlatformIconModuleIR,
+            })
+        : undefined,
   });
 
   // An index pass in another process invalidates a module while this one may

@@ -385,6 +385,12 @@ export async function checkRows(
             virtualNetwork,
             readDefinitionCacheEntries: (moduleURLs) =>
               context.nodeDefinitions.cachedEntries(moduleURLs, realmURL),
+            readNodeEntries: (moduleURLs, deadline) =>
+              context.nodeDefinitions.entriesFor(
+                moduleURLs,
+                realmUserId,
+                deadline,
+              ),
           }),
           (modules) => readIndexedModules(query, modules),
           context.nodeDefinitions.definitionsFor(realmUserId).lookupModule,

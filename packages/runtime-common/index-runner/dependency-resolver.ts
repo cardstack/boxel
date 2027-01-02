@@ -3,7 +3,10 @@ import type {
   SearchIndexErrorEntry,
   SingleCardDocument,
 } from '../index.ts';
-import type { DefinitionCacheEntries } from '../definition-lookup.ts';
+import type {
+  DefinitionCacheEntries,
+  DefinitionCacheEntry,
+} from '../definition-lookup.ts';
 import type { SerializedError } from '../error.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import { canonicalURL, type CanonicalURLMemo } from './dependency-url.ts';
@@ -21,6 +24,11 @@ interface DependencyResolverOptions {
   readDefinitionCacheEntries(
     moduleIds: string[],
   ): Promise<DefinitionCacheEntries>;
+  // See `DefinitionLookup.nodeEntriesFor`.
+  readNodeEntries?(
+    moduleIds: string[],
+    deadline: number,
+  ): Promise<DefinitionCacheEntry[]>;
   getDependencyRows(urls: string[]): Promise<DependencyIndexRow[]>;
   // Slim projection (url, type, deps only) used by invalidation ordering.
   // Selection priority is applied server-side; see IndexWriter.
@@ -54,6 +62,7 @@ export class IndexRunnerDependencyManager {
     realmURL,
     virtualNetwork,
     readDefinitionCacheEntries,
+    readNodeEntries,
     getDependencyRows,
     getOrderingDependencyRows,
     getInvalidations,
@@ -64,6 +73,7 @@ export class IndexRunnerDependencyManager {
       realmURL,
       virtualNetwork,
       readDefinitionCacheEntries,
+      readNodeEntries,
       getDependencyRows,
       getInvalidations,
       canonicalURLMemo: this.#canonicalURLMemo,

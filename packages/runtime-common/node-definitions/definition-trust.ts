@@ -1,6 +1,12 @@
 import type { DBAdapter } from '../db.ts';
 import type { ModuleDefinitionResult } from '../index.ts';
-import { param, query, type Expression } from '../expression.ts';
+import {
+  addExplicitParens,
+  param,
+  query,
+  separatedByCommas,
+  type Expression,
+} from '../expression.ts';
 import type { ResolvedDefinition } from '../definition-resolver/types.ts';
 import type { DefinitionVerdict } from './compare-definitions.ts';
 import type { ModuleEntry } from './node-definitions.ts';
@@ -83,17 +89,35 @@ export interface StoredVerdict {
 // The latest verdict on each definition of a module, by export.
 export async function readVerdicts(
   dbAdapter: DBAdapter,
-  { realmURL, moduleURL }: Pick<ModuleEntry, 'realmURL' | 'moduleURL'>,
+  module: Pick<ModuleEntry, 'realmURL' | 'moduleURL'>,
 ): Promise<Map<string, StoredVerdict>> {
+  let [verdicts] = await readVerdictsOfEach(dbAdapter, [module]);
+  return verdicts;
+}
+
+// The same for each of several modules, in one query.
+async function readVerdictsOfEach(
+  dbAdapter: DBAdapter,
+  modules: Pick<ModuleEntry, 'realmURL' | 'moduleURL'>[],
+): Promise<Map<string, StoredVerdict>[]> {
+  if (modules.length === 0) {
+    return [];
+  }
+  let oneOf = (values: string[]) =>
+    addExplicitParens(
+      separatedByCommas([...new Set(values)].map((value) => [param(value)])),
+    ) as Expression;
   let rows = (await query(dbAdapter, [
-    `SELECT name, verdict, reasons, indexer_version, confirmed_versions,
+    `SELECT realm_url, module_url, name, verdict, reasons, indexer_version, confirmed_versions,
             node_built_at, checked_at, source_hash, definition_hash,
             platform_hash, types, builder_changed_version, sources_changed_at
-     FROM shadow_definitions WHERE realm_url =`,
-    param(realmURL),
-    'AND module_url =',
-    param(moduleURL),
+     FROM shadow_definitions WHERE realm_url IN`,
+    ...oneOf(modules.map(({ realmURL }) => realmURL)),
+    'AND module_url IN',
+    ...oneOf(modules.map(({ moduleURL }) => moduleURL)),
   ])) as {
+    realm_url: string;
+    module_url: string;
     name: string;
     verdict: DefinitionVerdict;
     reasons: string[];
@@ -108,28 +132,34 @@ export async function readVerdicts(
     builder_changed_version: string | null;
     sources_changed_at: string | null;
   }[];
-  return new Map(
-    rows.map((row) => [
-      row.name,
-      {
-        name: row.name,
-        verdict: row.verdict,
-        reasons: row.reasons,
-        indexerVersion: row.indexer_version,
-        confirmedVersions: row.confirmed_versions ?? [],
-        nodeBuiltAt: Number(row.node_built_at),
-        checkedAt: Number(row.checked_at),
-        sourceHash: row.source_hash,
-        definitionHash: row.definition_hash,
-        platformHash: row.platform_hash,
-        types: row.types,
-        builderChangedVersion: row.builder_changed_version,
-        sourcesChangedAt:
-          row.sources_changed_at === null
-            ? null
-            : Number(row.sources_changed_at),
-      },
+  let keyOf = (realmURL: string, moduleURL: string) =>
+    `${realmURL} ${moduleURL}`;
+  let byModule = new Map(
+    modules.map(({ realmURL, moduleURL }) => [
+      keyOf(realmURL, moduleURL),
+      new Map<string, StoredVerdict>(),
     ]),
+  );
+  for (let row of rows) {
+    byModule.get(keyOf(row.realm_url, row.module_url))?.set(row.name, {
+      name: row.name,
+      verdict: row.verdict,
+      reasons: row.reasons,
+      indexerVersion: row.indexer_version,
+      confirmedVersions: row.confirmed_versions ?? [],
+      nodeBuiltAt: Number(row.node_built_at),
+      checkedAt: Number(row.checked_at),
+      sourceHash: row.source_hash,
+      definitionHash: row.definition_hash,
+      platformHash: row.platform_hash,
+      types: row.types,
+      builderChangedVersion: row.builder_changed_version,
+      sourcesChangedAt:
+        row.sources_changed_at === null ? null : Number(row.sources_changed_at),
+    });
+  }
+  return modules.map(
+    ({ realmURL, moduleURL }) => byModule.get(keyOf(realmURL, moduleURL))!,
   );
 }
 
@@ -150,7 +180,63 @@ export async function definitionTrust(
   node: ModuleEntry,
   indexerVersion: string,
 ): Promise<Map<string, DefinitionTrust>> {
-  let verdicts = await readVerdicts(dbAdapter, node);
+  return await trustGiven(
+    await readVerdicts(dbAdapter, node),
+    dbAdapter,
+    node,
+    indexerVersion,
+  );
+}
+
+// The same for each of several Node entries, with an export that the last check
+// found only in the tab's entry too, as one that isn't trusted. `isPromoted`
+// needs to know of it: a Node entry says nothing of an export the builder
+// doesn't take for a definition.
+export async function moduleTrust(
+  dbAdapter: DBAdapter,
+  nodes: ModuleEntry[],
+  indexerVersion: string,
+): Promise<Map<string, DefinitionTrust>[]> {
+  let verdicts = await readVerdictsOfEach(dbAdapter, nodes);
+  return await Promise.all(
+    nodes.map((node, i) =>
+      withMissing(verdicts[i], dbAdapter, node, indexerVersion),
+    ),
+  );
+}
+
+async function withMissing(
+  verdicts: Map<string, StoredVerdict>,
+  dbAdapter: DBAdapter,
+  node: ModuleEntry,
+  indexerVersion: string,
+): Promise<Map<string, DefinitionTrust>> {
+  let trust = await trustGiven(verdicts, dbAdapter, node, indexerVersion);
+  for (let { name, verdict, reasons } of verdicts.values()) {
+    if (
+      !trust.has(name) &&
+      verdict === 'mismatch' &&
+      reasons.includes('missing-in-node')
+    ) {
+      trust.set(name, { trusted: false, reason: verdict });
+    }
+  }
+  return trust;
+}
+
+// Whether a module is promoted, given its `moduleTrust`: it exports at least
+// one definition, and each one it exports is trusted. Readers of a whole
+// module use its Node entry then, and the tab's otherwise.
+export function isPromoted(trust: Map<string, DefinitionTrust>): boolean {
+  return trust.size > 0 && [...trust.values()].every(({ trusted }) => trusted);
+}
+
+async function trustGiven(
+  verdicts: Map<string, StoredVerdict>,
+  dbAdapter: DBAdapter,
+  node: ModuleEntry,
+  indexerVersion: string,
+): Promise<Map<string, DefinitionTrust>> {
   let trust = new Map<string, DefinitionTrust>();
   for (let [name, definition] of nodeDefinitionsOf(node)) {
     let verdict = verdicts.get(name);

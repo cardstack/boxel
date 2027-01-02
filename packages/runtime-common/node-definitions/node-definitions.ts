@@ -1,4 +1,5 @@
 import {
+  addExplicitParens,
   baseRealm,
   CachingDefinitionLookup,
   fetchAllRealmsWithOwners,
@@ -12,6 +13,7 @@ import {
   query,
   RealmPaths,
   rri,
+  separatedByCommas,
   trimExecutableExtension,
   visibilityOf,
   type CacheScope,
@@ -20,6 +22,7 @@ import {
   type DefinitionBuildResult,
   type DefinitionCacheEntry,
   type DefinitionLookup,
+  type Expression,
   type PopulateDefinitionCacheEntryArgs,
   type Reader,
   type RealmIdentifier,
@@ -64,7 +67,7 @@ import {
 } from '../node-indexer/index-deps.ts';
 import type { TaskArgs } from '../tasks/index.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
-import { definitionTrust } from './definition-trust.ts';
+import { moduleTrust } from './definition-trust.ts';
 import {
   buildDefinitionEntry,
   failureStatus,
@@ -80,6 +83,10 @@ const log = logger('node-definitions');
 // How long what the database says about realms (which exist, who owns them,
 // who may read them) is reused. A build asks about every module it reaches.
 const REALMS_TTL_MS = 30_000;
+// How long `entriesFor` leaves out a module it could not read, was too slow to
+// build, or did not find, and how many of those it remembers.
+const UNREAD_TTL_MS = 30_000;
+const MAX_UNREAD = 1_000;
 // How many of the modules its visits are expected to need are read at once.
 const MODULES_READ_AHEAD = 6;
 // How many module IRs a build's `RealmModules` keeps.
@@ -403,6 +410,27 @@ export class RealmModules {
   ): Promise<OwningRealm | undefined> {
     let realm = await this.owningRealm(moduleURL);
     return realm && (await this.#mayRead(userId, realm)) ? realm : undefined;
+  }
+
+  // Modules by the realm that holds them, those `userId` may read.
+  async byReadableRealm(
+    moduleURLs: Iterable<string>,
+    userId: string,
+  ): Promise<{ realm: OwningRealm; modules: string[] }[]> {
+    let byRealm = new Map<string, { realm: OwningRealm; modules: string[] }>();
+    let modules = [...moduleURLs];
+    let realms = await Promise.all(
+      modules.map((moduleURL) => this.readableRealm(moduleURL, userId)),
+    );
+    for (let [i, moduleURL] of modules.entries()) {
+      let realm = realms[i];
+      if (realm) {
+        let group = byRealm.get(realm.realmURL) ?? { realm, modules: [] };
+        group.modules.push(moduleURL);
+        byRealm.set(realm.realmURL, group);
+      }
+    }
+    return [...byRealm.values()];
   }
 
   async #isArchived({ realmURL }: OwningRealm): Promise<boolean> {
@@ -775,35 +803,33 @@ class ExpectedModules {
   }
 
   async #readEntries(): Promise<Map<string, DefinitionCacheEntry>> {
-    let byRealm = new Map<string, { realm: OwningRealm; modules: string[] }>();
-    let realms = await Promise.all(
-      this.#expected.map((moduleURL) =>
-        this.#modules.readableRealm(moduleURL, this.#userId),
-      ),
+    let byRealm = await this.#modules.byReadableRealm(
+      this.#expected,
+      this.#userId,
     );
-    for (let [i, moduleURL] of this.#expected.entries()) {
-      let realm = realms[i];
-      if (realm) {
-        let group = byRealm.get(realm.realmURL) ?? { realm, modules: [] };
-        group.modules.push(moduleURL);
-        byRealm.set(realm.realmURL, group);
-      }
-    }
     let found = await Promise.all(
-      [...byRealm.values()].map(
-        ({ realm: { realmURL, cacheScope, cacheUserId }, modules }) =>
-          this.#lookup.getCachedDefinitionsBatch({
-            moduleUrls: modules,
-            cacheScope,
-            authUserId: cacheUserId,
-            resolvedRealmURL: realmURL,
-          }),
+      byRealm.map(({ realm, modules }) =>
+        cachedIn(this.#lookup, realm, modules),
       ),
     );
     return new Map(
       found.flatMap(Object.entries).filter(([, entry]) => !entry.error),
     );
   }
+}
+
+// The cached entries of modules a realm holds.
+async function cachedIn(
+  lookup: DefinitionLookup,
+  { realmURL, cacheScope, cacheUserId }: OwningRealm,
+  modules: string[],
+): Promise<DefinitionCacheEntries> {
+  return await lookup.getCachedDefinitionsBatch({
+    moduleUrls: modules,
+    cacheScope,
+    authUserId: cacheUserId,
+    resolvedRealmURL: realmURL,
+  });
 }
 
 // Whether each module reads as it did: as the same parse, or as missing.
@@ -976,6 +1002,8 @@ export class NodeDefinitions {
   #args: NodeDefinitionsArgs;
   #modules: RealmModules;
   #knownSchemas: KnownSchemas = new Map();
+  // The modules `entriesFor` leaves out, with the time until which it does.
+  #unreadUntil = new Map<string, number>();
   // The definitions of classes no module exports, by key, each with what stands
   // for every module it was resolved from (`markOf`). One is used again only
   // while they are all the same, so it is never stale.
@@ -1004,18 +1032,29 @@ export class NodeDefinitions {
     );
     this.promotion = {
       builder,
-      trust: async (moduleURL, entry) => {
-        let realm = await this.#modules.owningRealm(moduleURL);
-        let dep = this.#modules.depFor(moduleURL);
-        return realm && dep
-          ? await definitionTrust(
-              args.dbAdapter,
-              { realmURL: realm.realmURL, moduleURL: dep, entry },
-              args.indexerVersion,
-            )
-          : new Map();
+      trust: async (modules) => {
+        let nodes = await Promise.all(
+          modules.map(async ({ moduleURL, entry }) => {
+            let realm = await this.#modules.owningRealm(moduleURL);
+            let dep = this.#modules.depFor(moduleURL);
+            return realm && dep
+              ? { realmURL: realm.realmURL, moduleURL: dep, entry }
+              : undefined;
+          }),
+        );
+        let served = nodes.filter((node) => node !== undefined);
+        let trust = await moduleTrust(
+          args.dbAdapter,
+          served,
+          args.indexerVersion,
+        );
+        return nodes.map((node) =>
+          node ? trust[served.indexOf(node)] : new Map(),
+        );
       },
       serves: (moduleURL) => this.isServed(moduleURL),
+      entriesFor: (moduleURLs, userId, deadline) =>
+        this.entriesFor(moduleURLs, userId, deadline),
     };
   }
 
@@ -1114,6 +1153,188 @@ export class NodeDefinitions {
       : undefined;
   }
 
+  // The entries of modules of any realm here that `userId` may read, each read
+  // or built under the key of the realm that holds it. Leaves out the base
+  // realm's, which aren't broken by an edit, and one that can't be built by
+  // `deadline`.
+  //
+  // An entry comes without its error when a tab built the module, since then
+  // only Node fails on it. Its `deps` still say what to look at behind it.
+  async entriesFor(
+    moduleURLs: string[],
+    userId: string,
+    deadline: number,
+  ): Promise<DefinitionCacheEntry[]> {
+    let byRealm = await this.#modules.byReadableRealm(
+      moduleURLs
+        .map((moduleURL) => this.#modules.depFor(moduleURL))
+        .filter(
+          (dep) => dep !== undefined && !isPlatformModule(dep),
+        ) as string[],
+      userId,
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let expired = new Promise<'expired'>((resolve) => {
+      timer = setTimeout(
+        () => resolve('expired'),
+        Math.max(0, deadline - Date.now()),
+      );
+    });
+    try {
+      let found = await Promise.all(
+        byRealm.map(async ({ realm, modules }) => {
+          let cached = await cachedIn(this.lookup, realm, modules);
+          let entries = (
+            await Promise.all(
+              modules.map(async (moduleURL) => {
+                let entry = cached[moduleURL];
+                // An edit in another realm leaves an error entry in place, so
+                // a populate decides whether it is still fresh.
+                return entry && !entry.error
+                  ? { moduleURL, entry }
+                  : {
+                      moduleURL,
+                      entry: await this.#populateBy(expired, moduleURL, realm),
+                    };
+              }),
+            )
+          ).filter(
+            (
+              read,
+            ): read is { moduleURL: string; entry: DefinitionCacheEntry } =>
+              read.entry !== undefined,
+          );
+          let builtInTab = await this.#builtInTab(
+            realm,
+            entries
+              // One that needs a module that isn't there fails in a tab too,
+              // whose entry then dates from before that module was deleted.
+              .filter(
+                ({ entry }) => entry.error && entry.error.error.status !== 404,
+              )
+              .map(({ moduleURL }) => moduleURL),
+          );
+          return await Promise.all(
+            entries.map(async ({ moduleURL, entry }) => ({
+              ...entry,
+              error: builtInTab.has(moduleURL)
+                ? undefined
+                : await this.#errorFor(userId, moduleURL, entry),
+              builder: this.promotion.builder.name,
+            })),
+          );
+        }),
+      );
+      return found.flat();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // A module's entry, unless `expired` settles first. One it can't give is not
+  // tried again for a while, since every card that fails in a pass can reach
+  // the same module. One that wasn't there is tried again after an
+  // invalidation too, which may be of the write that added it.
+  async #populateBy(
+    expired: Promise<'expired'>,
+    moduleURL: string,
+    realm: OwningRealm,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    let key = `${realm.realmURL}|${moduleURL}`;
+    let missingKey = `${key}|${this.lookup.definitionGeneration()}`;
+    for (let each of [key, missingKey]) {
+      if ((this.#unreadUntil.get(each) ?? 0) > Date.now()) {
+        return undefined;
+      }
+      this.#unreadUntil.delete(each);
+    }
+    let populating = this.#populate(moduleURL, realm, {});
+    let entry: DefinitionCacheEntry | 'expired' | undefined;
+    let isMissing = true;
+    try {
+      entry = await Promise.race([populating, expired]);
+    } catch (error) {
+      isMissing = false;
+      log.warn(`could not build the definitions of ${moduleURL}`, error);
+    }
+    if (entry !== undefined && entry !== 'expired') {
+      return entry;
+    }
+    keepNewest(
+      this.#unreadUntil,
+      isMissing && entry !== 'expired' ? missingKey : key,
+      Date.now() + UNREAD_TTL_MS,
+      MAX_UNREAD,
+    );
+    if (entry === 'expired') {
+      log.warn(`building the definitions of ${moduleURL} took too long`);
+      // The build runs on, and a later read can use what it stores.
+      populating.then(
+        (late) => late && this.#unreadUntil.delete(key),
+        () => {},
+      );
+    }
+    return undefined;
+  }
+
+  // Which of a realm's modules have a tab entry without an error.
+  async #builtInTab(
+    { realmURL, cacheScope, cacheUserId }: OwningRealm,
+    modules: string[],
+  ): Promise<Set<string>> {
+    if (modules.length === 0) {
+      return new Set();
+    }
+    let rows = (await query(this.#args.dbAdapter, [
+      `SELECT file_alias FROM modules
+       WHERE builder = 'tab' AND error_doc IS NULL AND resolved_realm_url =`,
+      param(realmURL),
+      'AND cache_scope =',
+      param(cacheScope),
+      'AND auth_user_id =',
+      param(cacheUserId),
+      'AND file_alias IN',
+      ...(addExplicitParens(
+        separatedByCommas(modules.map((module) => [param(module)])),
+      ) as Expression),
+    ])) as { file_alias: string }[];
+    return new Set(rows.map(({ file_alias }) => file_alias));
+  }
+
+  // An entry's error as `userId` may see it. The entry was built as the owner
+  // of the module's realm, so its message can quote a module `userId` may not
+  // read.
+  async #errorFor(
+    userId: string,
+    moduleURL: string,
+    { error }: DefinitionCacheEntry,
+  ): Promise<DefinitionCacheEntry['error']> {
+    if (!error) {
+      return undefined;
+    }
+    let deps: string[] = [];
+    let hidden = false;
+    for (let dep of error.error.deps ?? []) {
+      let owner = await this.#modules.owningRealm(dep);
+      if (owner && !(await this.#modules.readableRealm(dep, userId))) {
+        hidden = true;
+      } else {
+        deps.push(dep);
+      }
+    }
+    return hidden
+      ? {
+          ...error,
+          error: {
+            ...error.error,
+            message: `encountered error building definitions of module "${moduleURL}": it needs a module of a realm that can't be read from here, and it or that module is broken`,
+            deps,
+            additionalErrors: null,
+          },
+        }
+      : error;
+  }
+
   // Whether a realm on this server holds a module.
   async isServed(moduleURL: string): Promise<boolean> {
     return (await this.#modules.owningRealm(moduleURL)) !== undefined;
@@ -1146,12 +1367,7 @@ export class NodeDefinitions {
   ): Promise<DefinitionCacheEntries> {
     let realm = await this.#modules.owningRealm(realmURL);
     return realm
-      ? await this.lookup.getCachedDefinitionsBatch({
-          moduleUrls: moduleURLs,
-          cacheScope: realm.cacheScope,
-          authUserId: realm.cacheUserId,
-          resolvedRealmURL: realmURL,
-        })
+      ? await cachedIn(this.lookup, { ...realm, realmURL }, moduleURLs)
       : {};
   }
 

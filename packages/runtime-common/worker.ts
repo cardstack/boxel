@@ -366,7 +366,8 @@ export class Worker {
     // See `TaskArgs.createIndexVisitProducer`.
     createIndexVisitProducer?: CreateIndexVisitProducer;
     // Makes the worker's `TaskArgs.nodeDefinitions`, which reads realms with
-    // the worker's own sessions.
+    // the worker's own sessions. Unless the worker is `shadowIndexOnly`, its
+    // definition lookup answers with them where they are trusted.
     createNodeDefinitions?: (
       args: Pick<TaskArgs, 'getAuthedFetch'>,
     ) => NodeDefinitions;
@@ -439,6 +440,13 @@ export class Worker {
       prerenderer,
       virtualNetwork,
       createPrerenderAuth,
+      undefined,
+      // The shadow's worker compares Node's definitions with the tab's, so its
+      // lookup answers only with the tab's. Any other worker has them only to
+      // answer with.
+      this.nodeDefinitions && !shadowIndexOnly
+        ? { node: this.nodeDefinitions.promotion }
+        : undefined,
     );
   }
 

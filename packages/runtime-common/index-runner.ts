@@ -529,6 +529,12 @@ export class IndexRunner {
           resolvedRealmURL,
         });
       },
+      readNodeEntries: async (moduleIds, deadline) =>
+        (await this.#definitionLookup.nodeEntriesFor?.(
+          moduleIds,
+          this.#realmOwnerUserId,
+          deadline,
+        )) ?? [],
       getDependencyRows: async (urls) =>
         await this.batch.getDependencyRows(urls),
       getOrderingDependencyRows: async (urls) =>
@@ -2148,6 +2154,7 @@ export class IndexRunner {
         moduleURL,
         ...context,
         priority: this.#jobPriority,
+        followPromotion: true,
       });
     } catch (e) {
       // A request that failed or got no answer: a prerender server, another

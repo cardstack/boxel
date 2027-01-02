@@ -4,6 +4,7 @@ date: 2026-12-28
 scope:
   - packages/runtime-common/node-definitions/**
   - packages/runtime-common/definition-lookup.ts
+  - packages/runtime-common/index-runner/index-backed-dependency-errors.ts
 ---
 
 # 075. Trust a Node definition on its last match, and keep that trust through edits
@@ -24,7 +25,8 @@ cache clear, a restart and a deploy that leave definitions as they were.
 Code that chooses between a Node definition and the browser's MUST ask
 `definitionTrust` (`node-definitions/definition-trust.ts`), and MUST NOT read
 `shadow_definitions` to decide on its own. It MUST use Node's definition only
-where the answer is trusted.
+where the answer is trusted. Code that chooses between a module's two entries
+MUST ask `moduleTrust` and `isPromoted`, in the same file (§1.7).
 
 ### 1.2. What is trusted
 
@@ -86,6 +88,30 @@ reaches it after that. It MUST keep a module's verdicts while neither side can
 build the module. Before a `match` counts for a module that reaches another
 realm, a tab MUST build the module from the current modules of every realm.
 
+### 1.7. A whole module follows its definitions
+
+A module is promoted when it exports at least one definition and every one it
+exports is trusted. An export that the last check found only in the tab's entry
+counts as one that isn't trusted. A reader of a module's whole entry MUST get
+the Node entry of a promoted module, and the tab's otherwise.
+
+A reader that takes only what is cached, to forward a broken module's error,
+MUST get one entry per module, and the other builder's when that is the only
+one. A Node entry it gets for a module that isn't promoted MUST come without
+its definitions. It MUST also look behind a Node entry, at the modules in its
+`deps`: the Node builder reads no further than the module's own definitions
+need, so a type it links to can be broken while the entry is good. A module
+found that way may have no entry yet, or be another realm's, and a Node entry
+with an error can predate the fix of a module in another realm. The Node entry
+of such a module MUST be read, or built again once its error is past its
+lifetime, in the realm that holds it, if the reader may read that realm. Its
+error MUST NOT be forwarded when that realm has a tab entry of the module
+without one, unless the error says that a module isn't there, and MUST NOT
+quote a module of a realm the reader may not read. No error that only says a
+module is past a limit of Node's parser may be forwarded. The time one card's
+search waits for these entries MUST be bounded, and a module that can't be had
+MUST NOT be tried again for each card.
+
 ## 2. Rationale
 
 Promotion replaces the tab's definition with Node's wherever Node's has
@@ -123,6 +149,23 @@ wouldn't otherwise give, and a grant can't be taken back once made, while
 waiting only sends that type's cards back to the browser's definition until
 the check. Edits that change the chain are rare, so authors keep fast edits
 nearly always.
+
+A whole-module read has one answer for all of a module's exports, so one export
+that isn't trusted keeps the module on the tab's entry. Mixing the two builders'
+definitions in one entry would leave its `deps` and its error describing
+neither. An edit that adds an export the Node builder doesn't take for a
+definition goes unseen until the check, as a builder bug in any other edit does
+(§1.4).
+
+A Node entry's `deps` leave out the modules its definitions don't need, such as
+those that only a template or a method uses, so the error of such a module no
+longer reaches the index row of a card through a promoted module. The card's
+index row doesn't depend on it. The same goes for a module that parses but
+throws when it runs, wherever it is used: Node never runs one, so a definition
+that reaches it stays trusted until the shadow checks the edit. The card's HTML
+render loads the module in both cases, and records the error on its own row. A
+realm whose workers are told to skip its HTML (`--skipPrerenderHtmlRealm`) may
+have no such row, and then nothing reports it.
 
 ## 3. Considered options
 
