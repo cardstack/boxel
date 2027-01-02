@@ -1637,8 +1637,16 @@ export class RealmIndexQueryEngine {
     // Query every targeted realm at once, then merge in the realms' own order,
     // so the page, the dedup and the error list come out as if each realm had
     // been asked in turn. A realm that errors — most often because the caller
-    // lacks permission on it — contributes its error and no results, leaving
+    // lacks permission on it — contributes its error and whatever rows it did
+    // return (none, unless a peer answered only part of the query), leaving
     // the realms that did answer intact rather than failing the whole field.
+    //
+    // `loadLinks` resolves every root row's query fields at once, so a page of
+    // R rows whose field targets N realms puts R × N of these searches in
+    // flight. In-process peers are reached without the search admission
+    // gate; what bounds the fan-out is the pool's connection scheduler
+    // (packages/postgres/connection-scheduler.ts), which queues it fairly
+    // between tenants rather than rejecting it.
     let realmOutcomes = await Promise.all(
       realms.map((realm) =>
         realm === this.realmURL.href
