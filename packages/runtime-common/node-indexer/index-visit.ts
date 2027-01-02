@@ -108,6 +108,10 @@ export interface NodeIndexVisitOutput
   failedFields?: FailedField[];
   // The exported definitions the visit used, those of the linked cards it
   // read and of the file's own type included. A card's own type is the first.
+  // One whose module doesn't export it is given as the definition that names it
+  // and those it extends. The type of a primitive value is left out unless its
+  // definition was read: the one that has the field holds all a row takes from
+  // it.
   definitions: ResolvedCodeRef[];
   // Set when the file's extract lacks something that takes running realm code
   // or a browser to make, with what: `skill-tool-definitions` for a skill that
@@ -509,8 +513,17 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   async #definitionOf(codeRef: CodeRef): Promise<ResolvedDefinition> {
     let read = await this.#readDefinition(codeRef);
     let usedRef = 'definition' in read ? read.definition.codeRef : codeRef;
-    if (!('type' in usedRef)) {
-      this.#used.set(internalKeyOf(usedRef), usedRef as ResolvedCodeRef);
+    // A type its module doesn't export has no verdict of its own. The one on
+    // the definition that names it vouches for it, but not for what it extends.
+    let vouching =
+      'type' in usedRef && 'definition' in read
+        ? [usedRef, ...read.definition.extends]
+        : [usedRef];
+    for (let ref of vouching) {
+      while ('type' in ref) {
+        ref = ref.card;
+      }
+      this.#used.set(internalKeyOf(ref), ref as ResolvedCodeRef);
     }
     if ('error' in read) {
       throw new DefinitionUnavailableError(read.error);

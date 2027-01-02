@@ -19,6 +19,8 @@ import type {
 } from '../resource-types.ts';
 import { getSerializer, type SerializerName } from '../serializers/index.ts';
 
+import { DefinitionUnsupportedError } from './definition-errors.ts';
+
 // Reads a card's stored fields from its file, by the rules card-api hydrates
 // an instance with (`_updateFromSerialized` and each field class's
 // `deserialize` in `packages/base/card-api.gts`), without loading the card's
@@ -473,9 +475,11 @@ function isSubtypeOf(
   }
   if ('type' in fieldOrCard) {
     // A class its module doesn't export has a different name from each place
-    // that reaches it, so a subtype can't be told from an unrelated type.
-    throw new Error(
+    // that reaches it, so a subtype can't be told from an unrelated type. The
+    // browser, which has the classes, can tell.
+    throw new DefinitionUnsupportedError(
       `cannot tell whether ${internalKeyOf(definition.codeRef)} is a ${internalKeyOf(fieldOrCard)}, which its module does not export`,
+      ['unexported-field-type'],
     );
   }
   return false;

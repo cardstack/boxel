@@ -24,10 +24,13 @@ import type { NodeDefinitions } from './node-definitions.ts';
 // definition its cards reach: ancestors, field types, and the types of the
 // linked cards that a formula or a searchable route reads. A link that nothing
 // reads counts only when Node can't tell whether its type is a card's or a
-// file's, which it needs to store the link. Only trust is asked of a definition reached, not its own
-// route, so definitions that reach each other route to Node together, and a
-// linked card that the browser indexes for a reason of its own holds nothing
-// back. ADR 076 records the rule.
+// file's, which it needs to store the link. Only trust is asked of a definition
+// reached, not its own route, so definitions that reach each other route to
+// Node together, and a linked card that the browser indexes for a reason of its
+// own holds nothing back.
+//
+// A route counts declared types. A card can hold a value of a subtype, which
+// `blockerOfCard` checks for that card alone. ADR 076 records both rules.
 
 export type RouteCause =
   | UntrustedReason
@@ -78,6 +81,12 @@ export interface RouteBlocker {
   sourcesChangedAt?: number;
   // The shortest way from the definition asked about.
   path: RouteStep[];
+}
+
+// What keeps one card on the browser. `path` leads from `used` to `definition`.
+export interface CardBlocker extends RouteBlocker {
+  // The definition the card used.
+  used: CodeRef;
 }
 
 export interface DefinitionRoute {
@@ -153,6 +162,40 @@ export class DefinitionRoutes {
     return await memoized(this.#routes, internalKeyOf(codeRef), () =>
       this.#routeOf(codeRef),
     );
+  }
+
+  // What keeps one card on the browser though its definition routes to Node.
+  //
+  // A field or link can hold a value of a subtype, which only the card that
+  // holds it says, and a card saved a moment ago can be the first to hold one.
+  // `used` is every definition the card's Node visit used, as its result names
+  // them, so it has the types of the values and of the linked cards that were
+  // read, and none behind a link that wasn't. It has the type of the card's
+  // file too, whose row the visit also gives. The visit's result can't be used
+  // when this gives a blocker, or when the visit is `rejected`.
+  async blockerOfCard(
+    used: readonly CodeRef[],
+  ): Promise<CardBlocker | undefined> {
+    let inherited: CardBlocker | undefined;
+    for (let ref of used) {
+      let { definition } = await this.#find(ref);
+      let path: RouteStep[] = [];
+      for (let reached of [ref, ...(definition?.extends ?? [])]) {
+        if (reached !== ref) {
+          path = [{ by: 'ancestor', definition: reached }];
+        }
+        let { notReady } = await this.#find(reached);
+        if (notReady) {
+          let { isInherited, ...why } = notReady;
+          let blocker = { used: ref, definition: reached, ...why, path };
+          if (!isInherited) {
+            return blocker;
+          }
+          inherited ??= blocker;
+        }
+      }
+    }
+    return inherited;
   }
 
   async #routeOf(codeRef: CodeRef): Promise<DefinitionRoute> {
@@ -388,8 +431,8 @@ function ownRoutes({ fields, fieldDefs }: ResolvedDefinition): string[] {
 // read. This follows `buildSearchDoc` and `ComputedFieldsPass`, which read a
 // card by the same rules.
 //
-// Types are the declared ones: a field or link can hold a value of a subtype,
-// which only the card that holds it says.
+// Types are the declared ones. `blockerOfCard` checks the subtypes a card holds
+// in their place.
 function edgesFrom(definition: ResolvedDefinition, reads: Reads): Edge[] {
   if (reads.kind === 'nothing' || reads.kind === 'kind') {
     return [];
