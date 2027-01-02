@@ -52,6 +52,7 @@ import {
   type Prerenderer,
   type CreatePrerenderAuth,
   type Realm,
+  type RealmPermissions,
   type ResolvedCodeRef,
   type Diagnostics,
   executableExtensions,
@@ -603,8 +604,16 @@ export interface CachingDefinitionLookupOptions {
 // starts after it reads the module again. A read that fails, finds no module,
 // or finds a module whose render did not finish is not kept, so a later
 // lookup in the scope tries again.
+//
+// The lookup contexts are built from each realm's permission rows, which the
+// scope also keeps, in `realmPermissions`. A caller in this process that hands
+// the scope to `Realm.handle` for each call it makes on one request's behalf
+// (the host route lookups of one page) shares that read with those calls too.
+// The rows are the realm's, not any caller's: each call still judges its own
+// credentials against them, and still checks its own session for revocation.
 export class DefinitionReadScope {
   readonly contexts = new Map<string, Promise<ResolvedLookupContext | null>>();
+  readonly realmPermissions = new Map<string, Promise<RealmPermissions>>();
   readonly entries = new Map<
     string,
     Promise<DefinitionCacheEntry | undefined>
@@ -2258,9 +2267,11 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (localRealm) {
       let { ownerUserId: prerenderUserId, visibility } =
         localRealm.ownerAndVisibility
-          ? await localRealm.ownerAndVisibility()
+          ? await localRealm.ownerAndVisibility(contextOpts?.readScope)
           : {
-              ownerUserId: await localRealm.getRealmOwnerUserId(),
+              ownerUserId: await localRealm.getRealmOwnerUserId(
+                contextOpts?.readScope,
+              ),
               visibility: await localRealm.visibility(),
             };
       let isPublic = visibility === 'public';
@@ -2279,7 +2290,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         return null;
       }
       let requestingOwnerId =
-        (await contextOpts.requestingRealm.getRealmOwnerUserId()) ?? '';
+        (await contextOpts.requestingRealm.getRealmOwnerUserId(
+          contextOpts.readScope,
+        )) ?? '';
       let authHeaders = { 'X-Boxel-Assume-User': requestingOwnerId };
       let probeResult = await this.probeRemoteRealm(moduleURL, authHeaders);
       let isPublic = probeResult?.isPublic ?? false;

@@ -1142,6 +1142,7 @@ import {
   isTransientDefinitionLookupError,
   type DefinitionDropOptions,
   type DefinitionLookup,
+  type DefinitionReadScope,
   type FilterRefersToNonexistentTypeError,
   type PopulateCoordinator,
 } from './definition-lookup.ts';
@@ -12933,21 +12934,18 @@ export class Realm {
     return await this.internalHandle(request, false, { automation: true });
   };
 
-  async getRealmOwnerUserId(): Promise<string> {
-    return this.#ownerUserId(
-      await fetchRealmPermissions(this.#dbAdapter, new URL(this.url)),
-    );
+  // A caller with a read scope shares the scope's read of the permissions
+  // (see `createRequestContext`).
+  async getRealmOwnerUserId(readScope?: DefinitionReadScope): Promise<string> {
+    return this.#ownerUserId(await this.#permissionRows(readScope));
   }
 
   // The realm's owner and its visibility, from one read of its permissions.
-  async ownerAndVisibility(): Promise<{
+  async ownerAndVisibility(readScope?: DefinitionReadScope): Promise<{
     ownerUserId: string;
     visibility: RealmVisibility;
   }> {
-    let permissions = await fetchRealmPermissions(
-      this.#dbAdapter,
-      new URL(this.url),
-    );
+    let permissions = await this.#permissionRows(readScope);
     return {
       ownerUserId: this.#ownerUserId(permissions),
       visibility: visibilityOf(permissions),
@@ -13269,7 +13267,9 @@ export class Realm {
       localPath: (url) => this.paths.local(new URL(url)),
       open: async (requester) => {
         this.#clearanceObserver?.cleared?.();
-        let requestContext = await this.createRequestContext();
+        let requestContext = await this.createRequestContext(
+          via.search?.definitionReadScope,
+        );
         if (requester.kind === 'realm-internal') {
           requestContext.realmInternal = true;
           requestContext.disclosure = disclosureOf(requestContext);
@@ -30128,9 +30128,10 @@ export class Realm {
     })(automation);
   }
 
-  // No memoization. `realm_user_permissions` is indexed by realm_url and a
-  // permissions PATCH from a peer replica must take effect here without a
-  // restart, so every request fetches the rows fresh: one indexed SELECT.
+  // No memoization across requests. `realm_user_permissions` is indexed by
+  // realm_url and a permissions PATCH from a peer replica must take effect
+  // here without a restart, so every request fetches the rows fresh: one
+  // indexed SELECT.
   //
   // Every request carries the realm's full rows, whatever it is judged by. A
   // read of a realm anyone may read needs only the `*` row to be answered,
@@ -30142,14 +30143,40 @@ export class Realm {
   // nothing more; a run, OAuth or capture-URL token's read resolves its
   // user's rows, and on a realm that also has a `users` row that is one
   // account lookup, for the same answer.
-  private async createRequestContext(): Promise<RequestContext> {
-    this.#clearanceObserver?.rowsRead?.();
+  //
+  // The exception is a call made with a read scope (`DefinitionReadScope`),
+  // which lives no longer than the one request whose calls share it: those
+  // calls read the rows once between them. A read that fails is not kept.
+  private async createRequestContext(
+    readScope?: DefinitionReadScope,
+  ): Promise<RequestContext> {
+    if (!readScope?.realmPermissions.has(this.url)) {
+      this.#clearanceObserver?.rowsRead?.();
+    }
     let permissions: RealmPermissions = {
       [this.#matrixClientUserId]: ['assume-user'],
-      ...(await fetchRealmPermissions(this.#dbAdapter, new URL(this.url))),
+      ...(await this.#permissionRows(readScope)),
     };
 
     return withDisclosure({ realm: this, permissions });
+  }
+
+  #permissionRows(readScope?: DefinitionReadScope): Promise<RealmPermissions> {
+    let read = () => fetchRealmPermissions(this.#dbAdapter, new URL(this.url));
+    if (!readScope) {
+      return read();
+    }
+    let pending = readScope.realmPermissions.get(this.url);
+    if (!pending) {
+      pending = read();
+      readScope.realmPermissions.set(this.url, pending);
+      pending.catch(() => {
+        if (readScope.realmPermissions.get(this.url) === pending) {
+          readScope.realmPermissions.delete(this.url);
+        }
+      });
+    }
+    return pending;
   }
 
   public async visibility(): Promise<RealmVisibility> {
