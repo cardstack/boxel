@@ -17,6 +17,7 @@ import {
   fetchUserPermissions,
   param,
   query,
+  realmsThatOptOut,
   separatedByCommas,
   SESSION_TOKEN_TTL,
   upsertSessionRoom,
@@ -38,7 +39,8 @@ import { unprocessable } from '../work-refusals.ts';
 
 export interface MintRealmSessionsInput {
   // Whether the realms anyone may read are included beside the realms the
-  // user has a permission row of their own for.
+  // user has a permission row of their own for. Left out, so are the user's
+  // realms that hide from workspace lists.
   includePublicRealms: boolean;
 }
 
@@ -103,6 +105,16 @@ async function mintRealmSessionsRun(
     includePublicRealms,
   });
   let accessibleRealmUrls = Object.keys(permissionsForAllRealms);
+  if (!includePublicRealms) {
+    // What the host lists as the user's workspaces leaves out a realm that
+    // says it isn't one. The full answer still carries its session.
+    let hidden = await realmsThatOptOut(
+      dbAdapter,
+      accessibleRealmUrls,
+      'hiddenFromWorkspaceLists',
+    );
+    accessibleRealmUrls = accessibleRealmUrls.filter((url) => !hidden.has(url));
+  }
 
   // Each accessible realm is checked against the registry without mounting
   // it: the permissions include every realm anyone may read unless the

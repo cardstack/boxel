@@ -1,0 +1,19 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "Setup and current limits",
+      "summary": "The settings that turn notifications on, what isn’t built yet, and how long they are kept.",
+      "group": "Set up and try",
+      "body": "Notifications are off by default, on the server and in the app.\n\n| Setting                        | Where          | What it turns on                                         |\n| ------------------------------ | -------------- | -------------------------------------------------------- |\n| `NOTIFICATIONS_ENABLED=true`   | Realm server   | Keeping notifications, their endpoints and the stream    |\n| `NOTIFICATION_BELL=true`       | App build      | The bell and its panel                                   |\n| `ONE_TOAST_AREA=true`          | App build      | The one place for toasts, desktop banners, and the assistant's dot |\n| `NOTIFICATION_DEMO=true`       | Realm server   | The buttons on these pages. Local servers only           |\n\nAgainst a realm server that keeps no notifications, the app shows no bell.\n\n`NOTIFICATION_DEMO` does nothing unless the server is served on this machine, so a deployed server never sends made-up notifications.\n\n## Not built yet\n\n- Nothing sends mentions.\n- Cards and external scripts cannot create notifications.\n- A run can't be held for a decision in the panel.\n- **Open** goes to the target card, not to a place inside it.\n- Desktop banners need at least one open Boxel tab.\n\n## How long they are kept\n\nA thread that never needed you is deleted 30 days after it is resolved, with its card and logs. A thread that did need you is kept, as a record of what was asked and how it ended.\n\n## Further reading\n\n- `docs/adr/draft-keep-notifications-as-cards.md`: the decisions, and what was considered instead.\n- `packages/runtime-common/notifications.ts`: the thread, its log, and how one is replayed.\n- `packages/realm-server/tests/notifications-test.ts`: the store, two servers at once, and the rebuild.\n- `packages/host/tests/integration/components/notification-panel-test.gts`: the bell, panel, toasts and banners.\n",
+      "samples": [],
+      "pictures": []
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}

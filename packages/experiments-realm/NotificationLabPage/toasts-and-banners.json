@@ -1,0 +1,40 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "Toasts and desktop banners",
+      "summary": "When a notification interrupts you, and where it shows.",
+      "group": "Start here",
+      "body": "Receiving a new entry does not automatically interrupt the user. Each browser tab evaluates three conditions before showing a toast or desktop banner:\n\n1. **Alertable entry kind:** The entry must have its kind set to `error`, `approval`, or `mention`, or `alert` with `alertReason` set to `budget-warning`.\n2. **Active need for attention:** The thread must be unread, not snoozed, and not settled.\n3. **Live delivery:** Only entries that arrive over the stream count. What a tab finds in the list when it opens or reconnects never triggers an alert.\n\nWhen all three conditions hold, the user's current focus determines how the alert is delivered:\n\n| User location                        | Delivery behavior                                               |\n| ------------------------------------ | --------------------------------------------------------------- |\n| Active Boxel tab, panel open         | No extra alert, because the row is already visible in the panel |\n| Active Boxel tab, panel closed       | A toast appears at the top right                                 |\n| Another open Boxel tab               | A toast appears in that active tab                              |\n| Away from Boxel, desktop banners on  | One operating system desktop banner                             |\n| Away from Boxel, desktop banners off | A toast waits in the tab if the thread is urgent or an approval |\n\n## Toast behavior\n\nUp to two toasts appear at once on desktop (one on a phone), ordered with urgent threads first. The rest wait behind a button that says how many there are and opens the panel. Each toast dismisses automatically after 10 seconds, pausing its timer while hovered, focused by keyboard, or while the tab is hidden. Opening the notification panel clears all visible toasts immediately.\n\nThreads that share the same approval question collapse into a single toast, matching how they collapse into one row in the panel.\n\n## One place for every toast\n\nNotifications share the place with what your own actions came to, such as a save that failed. That feedback isn't a notification: it never enters the panel, its number or a banner, and it still shows while the panel is open.\n\nWhen several want the place, toasts about unsaved edits come first, since they can hold the only copy. They never wait behind the others. Then come urgent notifications, failed actions, and the rest.\n\nThe assistant has no toast. A dot on its button says a reply is waiting, and the button opens that conversation.\n\n## One banner from many tabs\n\nBecause every open Boxel tab receives the same event stream, hidden tabs coordinate before displaying a desktop banner so the user does not receive duplicates:\n\n1. A hidden tab broadcasts a visibility check over `BroadcastChannel` and waits 200 ms to see if another Boxel tab is visible on screen.\n2. If no tab responds as visible, it acquires a lock via `navigator.locks` and checks whether this update has already been displayed.\n3. The first tab to acquire the lock displays the desktop banner; any other tab sees the update recorded as shown and skips it.\n\nA later update to the same thread replaces its existing desktop banner. It plays a notification sound again only if the thread was previously settled or escalated to a higher level. Reading or settling the thread in any tab closes the banner.\n\nBoxel requests browser notification permission only when you explicitly turn desktop banners on.\n",
+      "samples": ["urgent", "needs-you"],
+      "pictures": [
+        {
+          "alt": "Two toasts at the top right: a key over budget, and a failed Delete with a Copy details button.",
+          "caption": "A notification and what one of your own actions came to, in the same place."
+        },
+        {
+          "alt": "The assistant button at the bottom right with a lime dot on its corner.",
+          "caption": "The dot on the assistant’s button: a reply is waiting."
+        }
+      ]
+    },
+    "relationships": {
+      "pictures.0.image": {
+        "links": {
+          "self": "../notification-lab/pictures/toasts.png"
+        }
+      },
+      "pictures.1.image": {
+        "links": {
+          "self": "../notification-lab/pictures/dot.png"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}

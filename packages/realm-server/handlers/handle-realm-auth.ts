@@ -3,7 +3,8 @@
 //
 // `?include-public=false` limits the answer to the realms the user has a
 // permission row of their own for, the set the host lists as the user's
-// workspaces. `?include-public=true` adds every realm anyone may read, for a
+// workspaces, less those that hide from it
+// (`RealmConfig.hiddenFromWorkspaceLists`). `?include-public=true` adds every realm anyone may read, for a
 // client that wants a session for any realm it may read. Without the
 // parameter, those realms are included, which clients that predate it rely
 // on for their sessions in public realms.

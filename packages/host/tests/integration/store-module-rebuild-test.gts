@@ -19,7 +19,12 @@ import StringField from '@cardstack/base/string';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import { isCardInstance, rri, type Loader } from '@cardstack/runtime-common';
+import {
+  Deferred,
+  isCardInstance,
+  rri,
+  type Loader,
+} from '@cardstack/runtime-common';
 
 import { getCard } from '@cardstack/host/resources/card-resource';
 import type {
@@ -199,6 +204,79 @@ module('Integration | Store | module rebuild', function (hooks) {
       1,
       'reference count stays balanced across the burst',
     );
+  });
+
+  // Someone else saving code while a card opens here. Each reset empties the
+  // store, so a read that went out before it can't be what fills it again.
+  test('a card whose first read is still out when its code changes twice is shown', async function (assert) {
+    let hassan = `${testRealmURL}Person/hassan`;
+    let personModule = `${testRealmURL}person.gts`;
+    await loaderService.loader.import(personModule);
+
+    let cardService = getService('card-service');
+    let fetchJSON = cardService.fetchJSON;
+    let asked = new Deferred<void>();
+    let answer = new Deferred<void>();
+    let reads = 0;
+    cardService.fetchJSON = (async (
+      ...args: Parameters<typeof cardService.fetchJSON>
+    ) => {
+      if (String(args[0]) !== hassan) {
+        return await fetchJSON.apply(cardService, args);
+      }
+      if (++reads === 1) {
+        asked.fulfill();
+        await answer.promise;
+      }
+      return {
+        data: {
+          type: 'card',
+          id: hassan,
+          attributes: { name: 'Hassan' },
+          meta: {
+            adoptsFrom: { module: personModule, name: 'Person' },
+            realmURL: testRealmURL,
+          },
+        },
+      };
+    }) as typeof cardService.fetchJSON;
+
+    try {
+      // The page joins a read that something else began, so nothing but the
+      // reset is left to put the card back.
+      let first = storeService.get(hassan);
+      await asked.promise;
+      let shown = renderCard(hassan);
+      await waitUntil(() => storeService.getReferenceCount(hassan) > 0);
+      let event: RealmEventContent = {
+        eventName: 'index',
+        indexType: 'incremental',
+        realmURL: testRealmURL,
+        invalidations: [personModule],
+      };
+      (storeService as any).handleInvalidations(event);
+      (storeService as any).handleInvalidations(event);
+      answer.fulfill();
+      await shown;
+      await first;
+      await settled();
+    } finally {
+      answer.fulfill();
+      cardService.fetchJSON = fetchJSON;
+    }
+
+    assert.dom(`[data-test-rendered-card="${hassan}"]`).exists();
+    let instance = storeService.peek(hassan);
+    assert.true(isCardInstance(instance), 'the store holds the card');
+    let { Person } = await loaderService.loader.import<{
+      Person: typeof CardDef;
+    }>(personModule);
+    assert.strictEqual(
+      instance?.constructor,
+      Person,
+      'the card runs the code as it is now',
+    );
+    assert.true(reads > 1, 'the card was read again');
   });
 
   test('an isolated executable invalidation still triggers exactly one rebuild', async function (assert) {

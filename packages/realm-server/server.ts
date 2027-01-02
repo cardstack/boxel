@@ -1,3 +1,4 @@
+import type { Notifications } from './lib/notifications/index.ts';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
 import Koa from 'koa';
 import cors from '@koa/cors';
@@ -774,6 +775,7 @@ export class RealmServer {
   private accountSwitcherEnabled: boolean;
   private googleSignIn: GoogleSignInConfig | undefined;
   private connectEnabled: boolean;
+  private notifications: Notifications | undefined;
   private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
   // Built with the app, by `buildApp`.
@@ -818,6 +820,7 @@ export class RealmServer {
     accountSwitcherEnabled = false,
     googleSignIn,
     connectEnabled = false,
+    notifications,
     hostURLCacheTTLMs,
     oauthProvider,
     oauthNewClientLimit,
@@ -912,6 +915,8 @@ export class RealmServer {
     googleSignIn?: GoogleSignInConfig;
     // Turns Boxel Connect on (see `lib/boxel-connect.ts`). Off unless set.
     connectEnabled?: boolean;
+    // Users' notifications. Absent, this server has none.
+    notifications?: Notifications;
     // How long a process trusts a host's cached host URLs without hearing of
     // a change (`HostURLResolver`). Unset, the resolver's default. A test sets
     // it short, since taking over a legacy address waits this long before it
@@ -1028,6 +1033,7 @@ export class RealmServer {
     this.googleSignIn = googleSignIn;
     this.accountSwitcherEnabled = accountSwitcherEnabled;
     this.connectEnabled = connectEnabled;
+    this.notifications = notifications;
     this.secureOrigin = secureOriginURL
       ? createSecureOrigin(
           secureOriginURL,
@@ -1277,6 +1283,7 @@ export class RealmServer {
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
           connectEnabled: this.connectEnabled,
+          ...(this.notifications ? { notifications: this.notifications } : {}),
           oauthProvider: this.oauthProvider,
         })).routes(),
       )

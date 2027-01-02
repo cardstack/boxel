@@ -1,0 +1,31 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "HTTP API and event stream",
+      "summary": "The endpoints, the error codes, the stream, and searching the cards.",
+      "group": "Build with it",
+      "body": "All notification endpoints require a realm server token and operate only on the signed-in user's own threads. Every path in the table below is prefixed with `/_live/notifications`.\n\n| Request             | Body                                | Response                    |\n| ------------------- | ----------------------------------- | --------------------------- |\n| `GET`               | none                                | `{ threads }`, newest first |\n| `GET /:id`          | none                                | `{ thread, entries }`       |\n| `POST /:id/read`    | `{ seq }` (optional)                | `{ thread }`                |\n| `POST /:id/unread`  | none                                | `{ thread }`                |\n| `POST /:id/snooze`  | `{ until }` (Unix ms)               | `{ thread }`                |\n| `POST /:id/wake`    | none                                | `{ thread }`                |\n| `POST /:id/resolve` | none                                | `{ thread }`                |\n| `POST /:id/dismiss` | none                                | `{ thread }`                |\n| `POST /_clear`      | `{ threads: [{ id, seq }], until }` | `{ threads }` modified      |\n| `POST /_restore`    | `{ ids }`                           | `{ threads }` modified      |\n| `GET /_events`      | none                                | the event stream            |\n\n`POST /_clear` settles each thread whose latest entry still matches `seq`, and snoozes any open approvals in the batch until `until`. `POST /_restore` reverts a clear operation for the given thread IDs.\n\n## Thread object\n\n```json\n{\n  \"id\": \"268a3d0a-be65-4f64-b16e-a685855d827b\",\n  \"threadKey\": \"backup:https://realms.example.com/maya/newsletter/\",\n  \"source\": \"Neighborhood Newsletter\",\n  \"title\": \"Neighborhood Newsletter wasn't backed up\",\n  \"detail\": \"The disk is full. The last good copy is still there.\",\n  \"kind\": \"system\",\n  \"status\": \"needs-attention\",\n  \"priority\": \"normal\",\n  \"level\": \"needs-you\",\n  \"targetCard\": null,\n  \"action\": null,\n  \"expiresAt\": null,\n  \"data\": { \"realm\": \"https://realms.example.com/maya/newsletter/\" },\n  \"lastSeq\": 1,\n  \"readSeq\": 0,\n  \"unread\": true,\n  \"snoozedUntil\": null,\n  \"createdAt\": 1798160460409,\n  \"lastEventAt\": 1798160460409,\n  \"resolvedAt\": null,\n  \"resolution\": null,\n  \"canUndo\": false,\n  \"rev\": 1\n}\n```\n\nAll timestamp fields are in milliseconds since the Unix epoch (1970-01-01T00:00:00Z).\n\n## Error responses\n\n| Status | Cause                                                                                                                                                             |\n| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |\n| 400    | Setting a snooze timestamp outside the next year, or passing more than 1,000 threads to `_clear` or `_restore` |\n| 401    | Missing or invalid realm server token                                                                                                                             |\n| 409    | Resolving or dismissing an approval that still waits for its decision |\n| 404    | The thread does not exist or belongs to another user (both cases return 404 intentionally)                                                                        |\n\n## Event stream\n\n`GET /_events` opens a stream of what changes in your notifications. It has three kinds of event:\n\n| Event     | Data                 | What to do                                                       |\n| --------- | -------------------- | ---------------------------------------------------------------- |\n| `ready`   | `{}`                 | The server is telling you from now on. Read the list             |\n| `changed` | `{ thread, entry? }` | Replace your copy with `thread`, unless yours has a higher `rev` |\n| `missed`  | `{}`                 | Changes may have been lost. Read the list again                  |\n\n```text\nevent: changed\ndata: {\"thread\":{\"id\":\"268a3d0a-...\",\"rev\":3,\"status\":\"resolved\"},\"entry\":{\"seq\":2,\"kind\":\"done\"}}\n```\n\nThe stream keeps no history, so listen first and read the list after. That way nothing falls between the two. The server ends each stream after 30 minutes. Connect again, and `ready` tells you to read the list.\n\nOnly consider a toast or a banner when `entry` is present and its `seq` is one you haven't heard of. A change you made yourself, such as marking something read, has no `entry`.\n\n## Searching the cards\n\nEach thread is a read-only `Notification` card in your private `/<username>/notifications/` realm. That realm keeps out of your list of workspaces and out of searches across several realms, so search it by itself:\n\n```ts\n{\n  filter: {\n    on: { module: '@cardstack/base/notification', name: 'Notification' },\n    eq: { status: 'needs-attention' },\n  },\n}\n```\n\nA card follows its thread by about a second, and is found by a search once it is indexed. Use the endpoints when you need how things stand now.\n",
+      "samples": [],
+      "pictures": [
+        {
+          "alt": "A Notification card open in the app: its title, status, detail and the list of what happened.",
+          "caption": "The same thread as a card in the notifications realm."
+        }
+      ]
+    },
+    "relationships": {
+      "pictures.0.image": {
+        "links": {
+          "self": "../notification-lab/pictures/card.png"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}

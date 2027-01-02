@@ -1,0 +1,44 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "Try the panel",
+      "summary": "Send samples of every kind, one or forty at a time.",
+      "group": "Set up and try",
+      "body": "These buttons send made-up notifications to your own panel, through the real store, stream and cards. Nobody else gets them. The keys and automations they name don't exist, so **Review** and **Change the limit** open your key settings rather than an approval.\n\n- **Make it worse** and **Settle one** change threads that are there already, so send one first.\n- **The same event twice** tells of one failure two times. You get one entry.\n- **Ends in a minute** resolves by itself.\n- **Clear the samples** resolves what these pages sent and leaves everything else.\n",
+      "samples": [
+        "urgent",
+        "needs-you",
+        "approval",
+        "update",
+        "long",
+        "several",
+        "flood",
+        "worse",
+        "settle",
+        "twice",
+        "expires",
+        "clear"
+      ],
+      "pictures": [
+        {
+          "alt": "The notifications panel open beside a workspace, with a stopped key, an approval, a key near its limit and one folded update.",
+          "caption": "The panel beside a workspace, with a row in each group."
+        }
+      ]
+    },
+    "relationships": {
+      "pictures.0.image": {
+        "links": {
+          "self": "../notification-lab/pictures/panel.png"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}

@@ -155,6 +155,15 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
   },
   [`${realm}markdown-file-def/MarkdownDef`]: markdownReferences(),
   [`${realm}rich-markdown/RichMarkdownField`]: markdownReferences(),
+  [`${realm}notification/Notification`]: {
+    level: ({ status, priority }) => {
+      if (status !== 'needs-attention') {
+        return 'info';
+      }
+      return priority === 'urgent' ? 'urgent' : 'needs-you';
+    },
+    cardTitle: ({ title }) => title,
+  },
   [`${realm}process-card/ProcessCard`]: {
     cardTitle: ({ listingName }) => listingName ?? 'Setup process',
   },
@@ -372,6 +381,10 @@ const computedReads: Record<string, Record<string, string[]>> = {
   [`${realm}rich-markdown/RichMarkdownField`]: {
     cardReferenceUrls: ['content'],
     fileReferenceUrls: ['content'],
+  },
+  [`${realm}notification/Notification`]: {
+    level: ['status', 'priority'],
+    cardTitle: ['title'],
   },
   [`${realm}process-card/ProcessCard`]: { cardTitle: ['listingName'] },
   [`${realm}realm-config/RealmConfig`]: { cardTitle: ['cardInfo.name'] },

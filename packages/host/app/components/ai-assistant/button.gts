@@ -6,6 +6,7 @@ interface Signature {
   Element: HTMLButtonElement;
   Args: {
     isActive: boolean;
+    hasUnseenReply?: boolean;
   };
 }
 
@@ -14,7 +15,16 @@ const AiAssistantButton: TemplateOnlyComponent<Signature> = <template>
     class={{cn 'ai-assistant-button' is-active=@isActive}}
     data-test-open-ai-assistant
     ...attributes
-  />
+  >
+    {{#if @hasUnseenReply}}
+      <span
+        class='dot'
+        data-assistant-unseen-reply
+        data-test-ai-assistant-unseen-reply
+      ></span>
+      <span class='boxel-sr-only'>A reply is waiting</span>
+    {{/if}}
+  </button>
   <style scoped>
     .ai-assistant-button {
       width: var(--container-button-size);
@@ -30,6 +40,16 @@ const AiAssistantButton: TemplateOnlyComponent<Signature> = <template>
       background-size: 26px 26px;
       background-position: center;
       background-repeat: no-repeat;
+    }
+    .dot {
+      position: absolute;
+      top: -0.1875rem;
+      right: -0.1875rem;
+      width: 0.625rem;
+      height: 0.625rem;
+      border: 2px solid var(--boxel-dark);
+      border-radius: 50%;
+      background-color: var(--host-waiting);
     }
     .ai-assistant-button:hover {
       cursor: pointer;

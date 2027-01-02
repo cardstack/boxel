@@ -1,0 +1,49 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "What you can do with one",
+      "summary": "What Open, X, Snooze, Resolve, Undo and Clear do.",
+      "group": "Start here",
+      "body": "Every button in a notification row records a specific action on the underlying thread rather than just hiding it from the panel.\n\n| Action      | Recorded meaning   | Behavior                                                                                                                                                                             |\n| ----------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |\n| **Open**    | Navigate to source | Marks the thread as read and opens its target card. If there is no card, it opens the workspace; if there is neither, it opens your key settings                                     |\n| **X**       | Dismissed          | Settles the thread as \"Dismissed\" without stating whether the underlying issue mattered. Because an approval still needs an answer, clicking **X** on an approval snoozes it instead |\n| **Snooze**  | Defer until later  | Hides the thread until 9:00 tomorrow morning in your local time zone                                                                                                                 |\n| **Resolve** | Handled            | Settles the thread as \"You resolved this\". Approvals cannot be resolved and do not show this button                                                                                  |\n| **Undo**    | Revert settlement  | Available in the Resolved view for threads you settled yourself                                                                                                                      |\n| **Clear**   | Batch settle       | Settles multiple threads at once up to a chosen level. Open approvals in the batch are snoozed instead                                                                               |\n\n## Panel behavior\n\n- **The next row expands automatically.** When you dismiss, snooze, or resolve an open row, the following row opens in its place so you can work through the list without repositioning the pointer.\n- **Accidental double-clicks are ignored.** After a row is removed, clicks on the row that slides into its spot are ignored for 400 ms.\n- **Clear only settles what you saw.** Each thread in a **Clear** request includes the sequence number of the latest entry displayed in your panel. If a newer entry arrived on the server in the meantime, that thread stays open.\n- **Undo restores the prior state.** Undoing a settlement restores the thread's previous timestamp and read mark. Once any new entry is appended to the thread, **Undo** is no longer available.\n- **Escalation ends a snooze.** If a snoozed thread increases in level (for example, moving from `needs-you` to `urgent`), the snooze ends immediately and the row returns to the panel.\n- **Updates appear immediately.** Actions take effect optimistically in the UI. If the server rejects a request or cannot be reached, the row returns to its previous state and the panel displays an offline notice.\n\n- **A click elsewhere closes the panel.** The click still does what it was for. Escape closes the panel too, and returns the keyboard to the bell.\n",
+      "samples": ["needs-you", "long"],
+      "pictures": [
+        {
+          "alt": "One open row: Newsletter key is over budget, what happened, and the buttons Change the limit, Open, Snooze and Resolve.",
+          "caption": "An open row says what happened and offers the next step."
+        },
+        {
+          "alt": "The Resolved list with one dismissed row open and its Undo button.",
+          "caption": "Under Resolved, Undo puts back what you settled yourself."
+        },
+        {
+          "alt": "The panel on a phone, covering the workspace below the top bar, with taller rows.",
+          "caption": "On a phone the panel lies over the page, and its rows are taller."
+        }
+      ]
+    },
+    "relationships": {
+      "pictures.0.image": {
+        "links": {
+          "self": "../notification-lab/pictures/row.png"
+        }
+      },
+      "pictures.1.image": {
+        "links": {
+          "self": "../notification-lab/pictures/resolved.png"
+        }
+      },
+      "pictures.2.image": {
+        "links": {
+          "self": "../notification-lab/pictures/phone.png"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}

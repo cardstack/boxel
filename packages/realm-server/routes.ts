@@ -212,6 +212,8 @@ import { editablePublishedRealmsCodec } from './handlers/handle-editable-publish
 import { openEditablePublishedRealms } from './realm-procedures/procedures/editable-published-realms.ts';
 import { realmEventRoomsCodec } from './handlers/handle-realm-event-rooms.ts';
 import { findRealmEventRooms } from './realm-procedures/procedures/realm-event-rooms.ts';
+import { addNotificationRoutes } from './handlers/handle-notifications.ts';
+import type { Notifications } from './lib/notifications/index.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import { delegateSessionCodec } from './handlers/handle-delegate-session.ts';
 import { mintDelegatedSession } from './realm-procedures/procedures/mint-delegated-session.ts';
@@ -464,6 +466,9 @@ import type { GrafanaIdentityVerifier } from './lib/grafana-identity.ts';
 import { realmServerRunChangeReporter } from './lib/run-change-reporter.ts';
 
 export type CreateRoutesArgs = {
+  // Users' notifications. Absent where the server has them off, and then so
+  // are their routes.
+  notifications?: Notifications;
   serverURL: string;
   dbAdapter: DBAdapter;
   definitionLookup: DefinitionLookup;
@@ -1524,6 +1529,9 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     serve(findRealmEventRooms, server, realmEventRoomsCodec),
   );
+  if (args.notifications) {
+    addNotificationRoutes(router, server);
+  }
   // ai-bot signs the body and a timestamp; its Identify verifies the
   // signature, and Clear admits only ai-bot here.
   router.post(
