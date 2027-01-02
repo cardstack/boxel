@@ -74,6 +74,7 @@ import type {
   HtmlQuery,
   IconResource,
   QueryFieldMeta,
+  Relationship,
   Saved,
   EntryResource,
 } from './resource-types.ts';
@@ -402,6 +403,58 @@ function absolutizeInstanceURL(
     return;
   }
   setURL(virtualNetwork.resolveURL(url, resourceId).href);
+}
+
+// The snapshot of a linked resource that `loadLinks` pushes onto `included[]`.
+// It owns every part that is rewritten in place, either by the absolutizing
+// visitors `loadLinks` runs on it or by the reference rewriters later readers
+// run on a served document: `links`, each relationship with its `links` and
+// `data`, and the code refs under `meta.adoptsFrom` and `meta.fields`. Those
+// rewrites must not reach the walk's own copy of the resource, which a later
+// layer may still read and rewrite when it follows the same resource again.
+// Everything else (`attributes`, the rest of `meta` such as `realmInfo`, a
+// relationship's `meta`) is never written, so the snapshot shares it with a
+// resource that was parsed for this walk alone. Those parts carry most of a
+// resource's bytes, so a full deep copy of every included resource cost a
+// large search far more than these parts do.
+function snapshotForIncluded<T extends CardResource<Saved> | FileMetaResource>(
+  resource: T,
+): T {
+  let snapshot = { ...resource, links: { self: resource.id } };
+  if (resource.relationships) {
+    let relationships: NonNullable<T['relationships']> = {};
+    for (let [fieldName, value] of Object.entries(resource.relationships)) {
+      relationships[fieldName] = Array.isArray(value)
+        ? value.map(copyRelationship)
+        : copyRelationship(value);
+    }
+    snapshot.relationships = relationships;
+  }
+  if (resource.meta) {
+    snapshot.meta = {
+      ...resource.meta,
+      ...(resource.meta.adoptsFrom
+        ? { adoptsFrom: cloneDeep(resource.meta.adoptsFrom) }
+        : {}),
+      ...('fields' in resource.meta && resource.meta.fields
+        ? { fields: cloneDeep(resource.meta.fields) }
+        : {}),
+    };
+  }
+  return snapshot;
+}
+
+function copyRelationship(relationship: Relationship): Relationship {
+  let copy: Relationship = { ...relationship };
+  if (relationship.links) {
+    copy.links = { ...relationship.links };
+  }
+  if (Array.isArray(relationship.data)) {
+    copy.data = relationship.data.map((item) => ({ ...item }));
+  } else if (relationship.data) {
+    copy.data = { ...relationship.data };
+  }
+  return copy;
 }
 
 export class RealmIndexQueryEngine {
@@ -2891,10 +2944,7 @@ export class RealmIndexQueryEngine {
         } else if (includedIds.has(resource.id)) {
           continue;
         }
-        let rewritten = cloneDeep({
-          ...resource,
-          ...{ links: { self: resource.id } },
-        });
+        let rewritten = snapshotForIncluded(resource);
         visitInstanceURLs(rewritten, (url, setURL) =>
           absolutizeInstanceURL(
             url,
