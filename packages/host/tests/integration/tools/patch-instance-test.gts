@@ -533,6 +533,38 @@ module('Integration | tools | patch-instance', function (hooks) {
     );
   });
 
+  test<TestContextWithSave>('patching a linksTo field to a card that cannot be loaded fails', async function (assert) {
+    let cardId = `${testRealmURL}Person/hassan`;
+    let missing = `${testRealmURL}Person/missing`;
+    let saves = 0;
+    this.onSave((saveURL) => {
+      if (saveURL.href === cardId) {
+        saves++;
+      }
+    });
+    let patchInstanceCommand = new PatchCardInstanceTool(
+      toolService.toolContext,
+      {
+        cardType: PersonDef,
+      },
+    );
+
+    await assert.rejects(
+      patchInstanceCommand.execute({
+        cardId,
+        patch: {
+          attributes: { name: 'Hassan Updated' },
+          relationships: { bestFriend: { links: { self: missing } } },
+        },
+      }),
+      new RegExp(`could not load the linked card for bestFriend -> ${missing}`),
+      'the tool reports the link it could not load',
+    );
+    let instance = getService('store').peek(cardId) as any;
+    assert.strictEqual(instance.name, 'Hassan', 'the card is not changed');
+    assert.strictEqual(saves, 0, 'the card is not saved');
+  });
+
   test('can patch an unsaved instance', async function (assert) {
     let store = getService('store');
     let andrea = new PersonDef({ name: 'Andrea' });

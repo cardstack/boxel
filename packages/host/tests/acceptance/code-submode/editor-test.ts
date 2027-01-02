@@ -745,6 +745,45 @@ module('Acceptance | code submode | editor tests', function (hooks) {
     });
   });
 
+  test('card instance JSON that links to a missing card is saved as typed', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }]],
+      submode: 'code',
+      codePath: `${testRealmURL}Person/fadhlan.json`,
+    });
+    let missing = `${testRealmURL}Pet/missing`;
+    setMonacoContent(
+      JSON.stringify({
+        data: {
+          attributes: { firstName: 'FadhlanXXX' },
+          relationships: { pet: { links: { self: missing } } },
+          meta: {
+            adoptsFrom: { module: `${testRealmURL}person`, name: 'Person' },
+          },
+        },
+      }),
+    );
+
+    await settled();
+    assert
+      .dom('[data-test-code-mode-card-renderer-body] [data-test-person]')
+      .hasAttribute(
+        'data-test-person',
+        'FadhlanXXX',
+        'the card shows the edit',
+      );
+    let response = await getService('network').virtualNetwork.fetch(
+      `${testRealmURL}Person/fadhlan.json`,
+      { headers: { Accept: 'application/vnd.card+source' } },
+    );
+    let saved = await response.json();
+    assert.deepEqual(
+      saved.data.relationships.pet,
+      { links: { self: missing } },
+      'the file keeps the link as typed',
+    );
+  });
+
   test<TestContextWithSave>('card instance change made in card editor is auto-saved', async function (assert) {
     assert.expect(2);
 
