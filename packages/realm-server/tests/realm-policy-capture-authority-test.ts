@@ -9,6 +9,7 @@ import {
   SupportedMimeType,
   archiveRealm,
   fetchRealmsNamingPolicy,
+  fetchRenderPermissions,
   rri,
   unarchiveRealm,
 } from '@cardstack/runtime-common';
@@ -932,6 +933,89 @@ module(basename(import.meta.filename), function (hooks) {
           bind: [realm],
         });
       }
+    }
+  });
+
+  test("a render's policy-realm sessions admit a users row only to a user of the paired homeserver with an account", async function (assert) {
+    let base = 'http://127.0.0.1:4444/capture-users-row-';
+    let readers = `${base}readers/`;
+    let writers = `${base}writers/`;
+    let realmsHere = [readers, writers];
+    let withAccount = '@capture-with-account:localhost';
+    let withoutAccount = '@capture-without-account:localhost';
+    let elsewhere = '@capture-with-account:elsewhere.example';
+    let rows: [string, string, boolean, boolean][] = [
+      [readers, 'users', true, false],
+      [writers, 'users', true, true],
+    ];
+    try {
+      for (let realm of realmsHere) {
+        await db.execute(
+          `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner) VALUES ($1, $2, true, true, true)`,
+          { bind: [realm, OWNER] },
+        );
+        await db.execute(
+          `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, search_doc, is_deleted) VALUES ($1, $2, 'instance', 1, $3, $4::jsonb, false)`,
+          {
+            bind: [
+              `${realm}realm.json`,
+              `${realm}realm`,
+              realm,
+              JSON.stringify({ policy: `${realm}policies/policy` }),
+            ],
+          },
+        );
+      }
+      for (let [realm, username, read, write] of rows) {
+        await db.execute(
+          `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner) VALUES ($1, $2, $3, $4, false)`,
+          { bind: [realm, username, read, write] },
+        );
+      }
+      for (let user of [withAccount, elsewhere]) {
+        await db.execute(`INSERT INTO users (matrix_user_id) VALUES ($1)`, {
+          bind: [user],
+        });
+      }
+      let target = { realm: `${base}target/`, permissions: ['read' as const] };
+      let sessionsFor = async (user: string) => {
+        let permissions = await fetchRenderPermissions(
+          db,
+          user,
+          'localhost',
+          target,
+        );
+        return realmsHere.map((realm) => permissions[realm]);
+      };
+      assert.deepEqual(
+        await sessionsFor(withAccount),
+        [['read'], ['read', 'write']],
+        'a user of the paired homeserver with an account gets each realm’s users grant',
+      );
+      assert.deepEqual(
+        await sessionsFor(withoutAccount),
+        [[], []],
+        'a user without an account gets nothing from the users rows',
+      );
+      assert.deepEqual(
+        await sessionsFor(elsewhere),
+        [[], []],
+        'a user of another homeserver gets nothing from the users rows, account or not',
+      );
+    } finally {
+      for (let realm of realmsHere) {
+        await db.execute(`DELETE FROM boxel_index WHERE realm_url = $1`, {
+          bind: [realm],
+        });
+        await db.execute(
+          `DELETE FROM realm_user_permissions WHERE realm_url = $1`,
+          { bind: [realm] },
+        );
+      }
+      await db.execute(
+        `DELETE FROM users WHERE matrix_user_id = $1 OR matrix_user_id = $2`,
+        { bind: [withAccount, elsewhere] },
+      );
     }
   });
 });

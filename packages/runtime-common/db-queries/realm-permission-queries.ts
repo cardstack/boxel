@@ -943,14 +943,14 @@ export async function fetchRenderPermissions(
     userId,
     includePublicRealms: true,
   });
-  for (let realm of await fetchRealmsNamingPolicy(dbAdapter)) {
-    permissions[realm] = await fetchEffectiveRealmPermissions(
-      dbAdapter,
-      new URL(realm),
+  Object.assign(
+    permissions,
+    await fetchEffectivePermissionsByRealm(dbAdapter, {
       userId,
+      realmURLs: await fetchRealmsNamingPolicy(dbAdapter),
       matrixServerName,
-    );
-  }
+    }),
+  );
   permissions[target.realm] = target.permissions;
   return permissions;
 }
