@@ -330,6 +330,7 @@ Notes:
 
 - The SSM port-forward target syntax is `ecs:<cluster>_<taskId>_<runtimeId>` — underscores, not colons.
 - The RDS endpoint is reached via the container as a network hop — the container itself doesn't participate beyond providing a route to the VPC.
+- **A realm-server deployment kills the tunnel silently.** The forward runs through one realm-server task, so when a deploy (a release, or a forced deployment) replaces that task, the session dies but the local port stays bound, and queries hang instead of failing. After any realm-server deployment, tear the tunnel down (below) and open a new one against the new task.
 - Origin of this approach: Buck's `awsx rds-tunnel production` script (not currently in git).
 
 #### Tearing the tunnel down actually requires two kills

@@ -111,6 +111,17 @@ hx() {
 }
 ```
 
+`--interactive` needs stdin open. From a shell with no terminal, such as a
+script or an agent whose stdin is `/dev/null`, the client exits at once with
+`Cannot perform start session: EOF`, but the command still runs in the
+container to the end, and its output is lost. So an `hx` that failed that way
+may have made its change anyway: check the state before running it again. To
+run `hx` from such a shell, keep stdin open for longer than the command takes:
+
+```sh
+hx '<command>' < <(sleep 900)
+```
+
 In the container the package is `/realm-server/packages/realm-historian`,
 the history root `/persistent/realm-history`, and the `PG*` variables reach
 the database.
