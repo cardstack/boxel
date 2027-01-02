@@ -26,6 +26,7 @@ import { logger } from './log.ts';
 import {
   emitNodeIndex,
   type DefinitionAnswerReason,
+  type DefinitionLookupsEvent,
 } from './node-index-log.ts';
 import type { DefinitionTrust } from './node-definitions/definition-trust.ts';
 
@@ -277,6 +278,15 @@ function parseJsonValue<T>(value: T | string | null): T | null {
   }
   return value as T;
 }
+
+// How often a lookup with the Node option logs how many answers it gave.
+const LOOKUP_COUNT_INTERVAL_MS = 60 * 1000;
+
+// The Node builder's entry for a definition, and whether a check of it is due,
+// or why the lookup's own builder answers instead.
+type NodeAnswer =
+  | { entry: ModuleDefinitionResult; due: boolean; reason?: undefined }
+  | { entry?: undefined; reason: DefinitionAnswerReason };
 
 // Sets a key, keeping at most MAX_REMEMBERED_ANSWERS keys: the oldest set
 // goes first.
@@ -877,6 +887,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // The answer last logged for each definition, so that a line is written
   // only when it changes.
   #answered = new Map<string, string>();
+  // The answers given since the counts were last logged, by realm and answer.
+  #lookupCounts = new Map<string, DefinitionLookupsEvent>();
   // Modules whose Node build threw, with when later lookups may try again.
   #nodeFailedUntil = new Map<string, number>();
 
@@ -974,15 +986,17 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (!context) {
       return { status: 'not-cached' };
     }
+    let nodeAnswer: NodeAnswer | undefined;
     if (this.#node) {
-      let node = await this.nodeDefinitionEntry(
+      nodeAnswer = await this.nodeDefinitionEntry(
         codeRef,
         canonicalModuleURL,
         context,
         () => this.readCachedEntry(canonicalModuleURL, context, this.#node),
       );
-      if (node) {
-        return { status: 'found', entry: node };
+      if (nodeAnswer.entry) {
+        this.countAnswer(context, nodeAnswer);
+        return { status: 'found', entry: nodeAnswer.entry };
       }
     }
     let cached = await this.readCachedEntry(canonicalModuleURL, context);
@@ -998,6 +1012,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       canonicalModuleURL,
     );
     if (entry && 'definition' in entry) {
+      if (nodeAnswer) {
+        this.countAnswer(context, nodeAnswer);
+      }
       return { status: 'found', entry };
     }
     if (entry || cached.error) {
@@ -1049,18 +1066,17 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   }
 
   // The Node builder's entry for a definition, when the definition is trusted.
-  // Otherwise undefined, and the caller answers with its own builder's entry
+  // Otherwise why not, and the caller answers with its own builder's entry
   // exactly as without the Node option. `readNodeEntry` reads, or builds, the
-  // module's Node entry. Which builder answered, and why not Node, is logged
-  // when it changes.
+  // module's Node entry. Which builder answers, and why not Node, is logged
+  // when it changes. The caller counts the answer, once it has an entry.
   private async nodeDefinitionEntry(
     codeRef: ResolvedCodeRef,
     canonicalModuleURL: string,
     context: ResolvedLookupContext,
     readNodeEntry: () => Promise<DefinitionCacheEntry | undefined>,
-  ): Promise<ModuleDefinitionResult | undefined> {
-    let answer: { entry: ModuleDefinitionResult; due: boolean } | undefined;
-    let reason: DefinitionAnswerReason | undefined;
+  ): Promise<NodeAnswer> {
+    let answer: NodeAnswer;
     let error: unknown;
     let failureKey = `${context.resolvedRealmURL}|${canonicalModuleURL}|${context.cacheScope}|${context.cacheUserId}`;
     let failedUntil = this.#nodeFailedUntil.get(failureKey);
@@ -1069,14 +1085,14 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       failedUntil = undefined;
     }
     if (failedUntil !== undefined) {
-      reason = 'node-failed';
+      answer = { reason: 'node-failed' };
     } else if (
       !context.isLocal ||
       !(await this.#node!.serves(canonicalModuleURL))
     ) {
       // The Node builder reads only the modules of realms on this server
       // whose owners are on its homeserver.
-      reason = 'unserved-realm';
+      answer = { reason: 'unserved-realm' };
     } else {
       try {
         let moduleEntry = await withinNodeWait(readNodeEntry());
@@ -1089,20 +1105,18 @@ export class CachingDefinitionLookup implements DefinitionLookup {
             canonicalModuleURL,
           );
         if (!moduleEntry || !found || found.type !== 'definition') {
-          reason = 'not-built';
+          answer = { reason: 'not-built' };
         } else {
           let trust = (
             await this.trustOf(canonicalModuleURL, context, moduleEntry)
           ).get(codeRef.name) ?? { trusted: false, reason: 'never-checked' };
-          if (trust.trusted) {
-            answer = { entry: found, due: trust.due };
-          } else {
-            reason = trust.reason;
-          }
+          answer = trust.trusted
+            ? { entry: found, due: trust.due }
+            : { reason: trust.reason };
         }
       } catch (e) {
         error = e;
-        reason = 'node-failed';
+        answer = { reason: 'node-failed' };
         if (!(e instanceof NodeWaitExceeded)) {
           remember(
             this.#nodeFailedUntil,
@@ -1113,7 +1127,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       }
     }
     if (
-      this.logAnswer(codeRef, canonicalModuleURL, context, answer, reason) &&
+      this.logAnswer(codeRef, canonicalModuleURL, context, answer) &&
       error !== undefined
     ) {
       // Once per change, as the line is, rather than on every lookup while
@@ -1122,7 +1136,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         `could not read the Node definition of ${codeRef.name} in ${canonicalModuleURL}; answering with the ${this.#builder.name}'s: ${describeErrorChain(error)}`,
       );
     }
-    return answer?.entry;
+    return answer;
   }
 
   // The trust of the definitions of a module's Node entry, read once for each
@@ -1184,13 +1198,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     codeRef: ResolvedCodeRef,
     canonicalModuleURL: string,
     { resolvedRealmURL, cacheScope, cacheUserId }: ResolvedLookupContext,
-    answer: { due: boolean } | undefined,
-    reason: DefinitionAnswerReason | undefined,
+    answer: NodeAnswer,
   ): boolean {
     let key = `${resolvedRealmURL}|${canonicalModuleURL}|${codeRef.name}|${cacheScope}|${cacheUserId}`;
-    let logged = answer
+    let logged = answer.entry
       ? `node ${answer.due}`
-      : `${this.#builder.name} ${reason}`;
+      : `${this.#builder.name} ${answer.reason}`;
     if (this.#answered.get(key) === logged) {
       return false;
     }
@@ -1201,12 +1214,44 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       module: trimExecutableExtension(canonicalModuleURL),
       name: codeRef.name,
       cacheScope,
-      ...(answer
+      ...(answer.entry
         ? { builder: 'node', due: answer.due }
-        : { builder: this.#builder.name, reason: reason! }),
+        : { builder: this.#builder.name, reason: answer.reason }),
       indexerVersion: this.#node!.builder.version,
     });
     return true;
+  }
+
+  // Counts a lookup that found an entry towards the realm's next
+  // `definition-lookups` lines, one for each way of answering.
+  private countAnswer(
+    { resolvedRealmURL }: ResolvedLookupContext,
+    answer: NodeAnswer,
+  ): void {
+    let key = `${resolvedRealmURL}|${answer.entry ? answer.due : answer.reason}`;
+    let counted = this.#lookupCounts.get(key);
+    if (counted) {
+      counted.lookups++;
+      return;
+    }
+    if (this.#lookupCounts.size === 0) {
+      let timer = setTimeout(() => {
+        let counts = [...this.#lookupCounts.values()];
+        this.#lookupCounts.clear();
+        counts.forEach(emitNodeIndex);
+      }, LOOKUP_COUNT_INTERVAL_MS);
+      // The counts keep no process alive. A browser's timer is a number.
+      (timer as { unref?(): void }).unref?.();
+    }
+    this.#lookupCounts.set(key, {
+      event: 'definition-lookups',
+      realmURL: resolvedRealmURL,
+      ...(answer.entry
+        ? { builder: 'node', due: answer.due }
+        : { builder: this.#builder.name, reason: answer.reason }),
+      lookups: 1,
+      indexerVersion: this.#node!.builder.version,
+    });
   }
 
   // Called when the verdicts on a module's definitions change, here or in a
@@ -1788,11 +1833,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       priority: contextOpts?.priority,
     };
 
+    let nodeAnswer: NodeAnswer | undefined;
     if (this.#node) {
       let builder = this.#node.builder;
       // A Node build reads the module's source and runs none of its code, so
       // a definition that is trusted renders nothing in a tab.
-      let nodeEntry = await this.nodeDefinitionEntry(
+      nodeAnswer = await this.nodeDefinitionEntry(
         codeRef,
         canonicalModuleURL,
         context,
@@ -1804,8 +1850,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
             })
           ).moduleEntry,
       );
-      if (nodeEntry) {
-        return nodeEntry;
+      if (nodeAnswer.entry) {
+        this.countAnswer(context, nodeAnswer);
+        return nodeAnswer.entry;
       }
     }
 
@@ -1840,6 +1887,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
 
     if (defOrError.type === 'definition') {
+      if (nodeAnswer) {
+        this.countAnswer(context, nodeAnswer);
+      }
       return defOrError;
     }
 

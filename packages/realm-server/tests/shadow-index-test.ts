@@ -684,6 +684,14 @@ module(basename(import.meta.filename), function (hooks) {
       return () => info.args.map(([line]) => JSON.parse(line));
     }
 
+    function routesIn(events: Record<string, unknown>[]) {
+      return events.filter(({ event }) => event === 'definition-route');
+    }
+
+    function jobIdIn(events: Record<string, unknown>[]) {
+      return events.find(({ event }) => event === 'shadow-job')!.jobId;
+    }
+
     test('a row both indexers agree on is a match, with what each cost, and boxel_index is unchanged', async function (assert) {
       let before = await boxelIndexFingerprint();
       let events = listen();
@@ -722,6 +730,19 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(
         [job.matches, job.mismatches, job.rejected, job.failedChecks],
         [3, 0, 0, 0],
+      );
+      assert.deepEqual(
+        routesIn(events()).map(({ definition, route, blocker }) => [
+          definition,
+          route,
+          blocker,
+        ]),
+        [
+          [Person, 'node', undefined],
+          [`${testRealm}formulas/Pair`, 'node', undefined],
+          ['@cardstack/base/gts-file-def/GtsFileDef', 'node', undefined],
+        ],
+        'the type of each card, and of a file that is no card, is reported once with its route',
       );
       assert.notOk(
         events().some(({ event }) => event === 'row-verdict'),
@@ -1397,6 +1418,38 @@ module(basename(import.meta.filename), function (hooks) {
         (await readRowHistory(dbAdapter, [Person])).size,
         0,
         'and is no part of how its rows compared',
+      );
+    });
+
+    test('a definition that isn’t trusted is reported as what holds back each type that reaches it', async function (assert) {
+      await checkRowsOf(mango, pair);
+      await dbAdapter.execute(
+        `update shadow_definitions set verdict = 'mismatch' where name = 'Person'`,
+      );
+      let events = listen();
+      await checkRowsOf(mango, pair);
+      let held = {
+        channel: NODE_INDEX_CHANNEL,
+        event: 'definition-route',
+        realmURL: realm.url,
+        jobId: jobIdIn(events()),
+        route: 'browser',
+        blocker: Person,
+        cause: 'mismatch',
+        reasons: [],
+        indexerVersion: VERSION,
+      };
+      assert.deepEqual(
+        routesIn(events()),
+        [
+          { ...held, definition: Person, path: [] },
+          {
+            ...held,
+            definition: `${testRealm}formulas/Pair`,
+            path: ['formula friendName', 'link friend'],
+          },
+        ],
+        'with what leads to it',
       );
     });
 

@@ -7,10 +7,12 @@
 // Stage 1 emits one event per `shadow_index` job that succeeds
 // (`shadow-job`), one per file it checks whose rows don't match or whose
 // formulas failed (`row-verdict`), and one per definition it checks
-// (`definition-verdict`).
+// (`definition-verdict`). It also emits one per type of the cards and files
+// it checked, with the type's route (`definition-route`).
 // From stage 2, a definition lookup with the Node option emits one when the
 // builder that answers for a definition, or why not Node, changes
-// (`definition-answer`).
+// (`definition-answer`), and counts its answers in one per minute for each
+// realm and answer (`definition-lookups`).
 // Each codemod dry run that stores its outcome emits one too
 // (`codemod-dry-run`), and each realm a codemod batch converts or leaves
 // (`codemod-apply`).
@@ -18,6 +20,10 @@
 import { logger } from './log.ts';
 import type { IndexResultVerdict } from './index-runner/compare-index-results.ts';
 import type { DefinitionCheck } from './node-definitions/compare-definitions.ts';
+import type {
+  DefinitionRoute,
+  RouteCause,
+} from './node-definitions/definition-route.ts';
 import type { UntrustedReason } from './node-definitions/definition-trust.ts';
 import type { Translation } from './definition-resolver/types.ts';
 import type { CodemodRefusal } from './codemod-batch-realms.ts';
@@ -79,6 +85,9 @@ export interface ShadowJobEvent {
   definitionRejections?: number;
   definitionsUnchecked?: number;
   parityMs?: number;
+  // How long finding the routes of its cards' types took. Absent when it
+  // checked no rows.
+  routesMs?: number;
 }
 
 export interface RowVerdictEvent {
@@ -117,6 +126,33 @@ export interface DefinitionVerdictEvent {
   // are in all.
   differences: string[];
   differenceCount: number;
+  // For the first check since a definition that matched changed, when it was
+  // still trusted until this check: how long Node's definition could be read
+  // unchecked, from the first Node entry with a change to this verdict, and
+  // whether an edit, a deploy of the base realm's modules, or both made the
+  // changes. With both, the time can have started at either.
+  uncheckedMs?: number;
+  uncheckedChange?: 'edit' | 'deploy' | 'both';
+  indexerVersion: string;
+}
+
+// The route of one type whose cards or files a shadow job checked, as the
+// verdicts had it when the job ended. A report only: whatever chooses an indexer works the
+// route out again (ADR 076 §1.4).
+export interface DefinitionRouteEvent {
+  event: 'definition-route';
+  // The realm that holds the cards or files, which can differ from the
+  // definition's.
+  realmURL: string;
+  jobId: number;
+  definition: string;
+  route: DefinitionRoute['route'];
+  // For the browser's: the definition that holds this one back, which can be
+  // this one, why, and the steps that lead to it, each a kind and a field.
+  blocker?: string;
+  cause?: RouteCause;
+  reasons?: string[];
+  path?: string[];
   indexerVersion: string;
 }
 
@@ -125,7 +161,8 @@ export interface DefinitionVerdictEvent {
 // `unserved-realm`  no realm on this server holds the module, or its owner is
 //                   on another homeserver, and the Node builder reads neither;
 // `not-built`       the Node entry holds an error or lacks the export, as when
-//                   the Node build failed;
+//                   the Node build failed, or a lookup that only reads the
+//                   cache found no Node entry there;
 // `node-failed`     reading or building the Node entry, or its trust, threw or
 //                   took longer than the lookup waits; a build that threw
 //                   isn't tried again for 30 s.
@@ -153,6 +190,17 @@ export interface DefinitionAnswerEvent {
   reason?: DefinitionAnswerReason;
   // The Node builder's version.
   indexerVersion: string;
+}
+
+// How many lookups one process answered in the same way for the definitions of
+// one realm, over about a minute. A lookup that found no definition isn't
+// counted.
+export interface DefinitionLookupsEvent extends Pick<
+  DefinitionAnswerEvent,
+  'realmURL' | 'builder' | 'due' | 'reason' | 'indexerVersion'
+> {
+  event: 'definition-lookups';
+  lookups: number;
 }
 
 export interface CodemodDryRunEvent {
@@ -197,7 +245,9 @@ export type NodeIndexEvent =
   | ShadowJobEvent
   | RowVerdictEvent
   | DefinitionVerdictEvent
+  | DefinitionRouteEvent
   | DefinitionAnswerEvent
+  | DefinitionLookupsEvent
   | CodemodDryRunEvent
   | CodemodApplyEvent;
 

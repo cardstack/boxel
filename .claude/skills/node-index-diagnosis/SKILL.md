@@ -390,7 +390,7 @@ SELECT definition, f->>'field' AS field, f->>'limit' AS "limit", count(DISTINCT 
 
 ## The dashboard's shadow panels
 
-The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) opens with five rows on the shadow, above the browser indexer's own (`indexing-diagnostics`, Mode S). The Realm picker limits them all. A panel's query is under its menu, Inspect, Query.
+The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) opens with six rows on the shadow, above the browser indexer's own (`indexing-diagnostics`, Mode S). The Realm picker limits them all. A panel's query is under its menu, Inspect, Query.
 
 | Row                                     | Panel                                            | What it answers, and from what                                                                                                                                                                                                                                                           |
 | --------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -419,6 +419,43 @@ What to know before reading them:
 - **`current` counts the definition verdicts that hold for a Node entry now in `modules`**: one with the hashes the verdict was checked against ("Which verdicts are current", below). It compares hashes only, so it also counts a `mismatch` old enough for the next job to check again. A restart or a deploy drops it until the entries are built again, which changes no verdict. A definition the new version can build stays `rejected`, and its cards stay in the backlog, until a shadow job reaches its module again.
 - **A pass counts as run with the shadow on** when any part of it, from its enqueue to its end, overlaps a `shadow_index` job in the environment, from a minute before that job's enqueue until its worker finished. No table records the flag. A job no worker ever claimed counts only at its enqueue, so with the flag on and no shadow-index worker, passes read as off once jobs only join the waiting one: nothing is running to slow them.
 - **To judge a switch**, pick a range that spans it with like traffic on both sides; a busier day moves the overhead numbers too. `per_file` is `visitLoopMs / filesIndexed`, which leaves the queue out.
+
+## The dashboard's promotion panels
+
+The row "Promotion: Node definitions, and what holds the rest back" follows the definition verdicts. It says how far Node's definitions have replaced the tab's, and what to mend next.
+
+| Panel                                      | What it answers, and from what                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Definitions that hold back the most others | What to mend first. It takes each live card's latest `shadow_index` row, keeps those `rejected` with a `definition-<why>` reason, and counts the cards (`cards`) and the other card types (`holds_back`) under the definition the row names. When all of that definition's reasons in `shadow_definitions.translation` have an `at`, it is rejected only for others, and they are listed in its place. One that its module doesn't export goes by what uses it, as `at` names it: `<card>/ancestor` or `<card>/fields/<field>` |
+| Definitions by route                       | Which indexer the types of the checked cards and files would go to, and why the browser: the `definition-route` lines, by `route` and `cause`. "Why does this definition route to the browser?" explains the causes                                                                                                                                                                                                                                                                                                            |
+| Definition lookups by builder              | How many of the realm server's lookups Node's definitions answered, those due a check apart, and how many the tab's did: the sum of `lookups` on the `definition-lookups` lines                                                                                                                                                                                                                                                                                                                                                |
+| Why the tab answered                       | The tab's part of the same lines, by `reason`. "Which builder served this definition, and why not Node?" explains the reasons                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Modules pre-warm built                     | Modules the pre-warm sweep of a full reindex built, from `preWarmTabModules` and `preWarmNodeModules` in `jobs.result.phaseTimings` on `prerender_html` jobs                                                                                                                                                                                                                                                                                                                                                                   |
+| Edited definitions used before their check | Definitions that stayed trusted through an edit and were then checked: how many, the median and p95 of `uncheckedMs`, and how many of the checks didn't match. From the `definition-verdict` lines whose `uncheckedChange` is `edit`, so without those a deploy of the base realm changed too (`both`)                                                                                                                                                                                                                         |
+| Edited definitions waiting for a check     | Those still waiting, and for how long the first has: `shadow_definitions` rows that are a `match` and have a `sources_changed_at`. It includes those a deploy of the base realm made due                                                                                                                                                                                                                                                                                                                                       |
+
+What to know before reading them:
+
+- **The two lookup panels count the realm server's lookups only**, and are empty while it doesn't pass its lookup the Node option. A worker that passes it writes the same lines under `service="worker"`. Whole-module reads aren't counted.
+- **Pre-warm builds every module in a tab** until it writes `preWarmNodeModules`. A sweep from before `preWarmTabModules` was recorded isn't shown.
+- **"Definitions by route" counts a type once for each job that checked a card or file of it**, so read it as a share, not as how many definitions there are. Loki returns at most 500 series, which is too few to count definitions apart. A route isn't stored, so a line says what the verdicts gave when its job ended.
+- **"Hold back" is by what cards used, and a route by what a definition declares.** A type can route to the browser over a link that none of its cards fill. A card can also be held back by a subtype its own type doesn't declare.
+- **A row names one definition, though its card can use several that aren't trusted.** Mending the first can show the next. A definition rejected only for several others counts its cards under each, so `cards` doesn't add up over the rows.
+- **The Realm picker** limits the cards in the first panel and the routes, the realm that holds the definition in the lookup and edit panels, and the reindexed realm in the pre-warm one.
+- **A lookup that finds no definition isn't counted** in the two lookup panels. `not-built` includes the cached lookups that found the tab's entry but no Node one, since those build nothing.
+- **A 0 in "Edited definitions waiting for a check" doesn't show that nothing waits.** `sources_changed_at` isn't set by the edit but by whoever first asks whether the new definition is trusted: a shadow job, or a lookup with the Node option. While no lookup has the option and shadow jobs have stopped, new edits are never marked. "Shadow jobs waiting" shows that the jobs have stopped.
+- **An edit's wait starts at the first Node entry built from the new sources**, not at the save. Until the realm server reads Node definitions, the shadow job itself mostly builds that entry, so the wait is short and nobody could have read the definition.
+
+To see which types a definition holds back by route, and through what:
+
+```logql
+{service="worker", env="$env"} |= "boxel:node-index" |= "definition-route"
+  | json log="log" | drop __error__, __error_details__
+  | line_format "{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}"
+  | regexp "(?P<event_json>\\{.*)" | line_format "{{ .event_json }}" | json path="path", definition="definition", blocker="blocker", event="event"
+  | event="definition-route" | blocker="<module URL without extension>/<export>"
+  | line_format "{{ .definition }} {{ .path }}"
+```
 
 ## What a visit reads for a linked card
 
@@ -657,7 +694,7 @@ A definition stays due until a shadow job reaches its module, which happens when
 
 ### Why does this definition route to the browser?
 
-A definition's route says which indexer handles its cards. ADR 076 has the rule: it is `node` when the definition is trusted and so is every definition its cards reach, which are its ancestors, the types of its fields and of their fields, and the types of linked cards that a formula or a searchable route reads. A link that nothing reads doesn't count, unless its type's parents can't be followed far enough to tell a card from a file. A read past a computed field counts what the field's formula returned. No table holds a route: `DefinitionRoutes.routeOf` in `runtime-common/node-definitions/definition-route.ts` works it out from the verdicts when it is asked, and the `route` in a `modules` entry always says `browser`.
+Each shadow job logs the route of every type whose cards or files it checked, with its blocker and path (`definition-route`, on `boxel:node-index`), so the latest line for a definition usually answers this. A definition's route says which indexer handles its cards. ADR 076 has the rule: it is `node` when the definition is trusted and so is every definition its cards reach, which are its ancestors, the types of its fields and of their fields, and the types of linked cards that a formula or a searchable route reads. A link that nothing reads doesn't count, unless its type's parents can't be followed far enough to tell a card from a file. A read past a computed field counts what the field's formula returned. No table holds a route: `DefinitionRoutes.routeOf` in `runtime-common/node-definitions/definition-route.ts` works it out from the verdicts when it is asked, and the `route` in a `modules` entry always says `browser`.
 
 For a `browser` route it answers a `blocker`: the nearest `definition` that isn't ready, the `path` of steps to it, and the `cause`:
 
@@ -720,7 +757,7 @@ A definition lookup (`CachingDefinitionLookup` in `runtime-common/definition-loo
 
 It decides per definition, by `definitionTrust` ("When is a definition trusted?"), so one module can have one export served from Node and another from the tab. It builds a missing Node entry from source, rendering nothing in a tab; the cached forms build nothing. After an edit it serves Node's definition of the new source at once (trusted, due a check) until the shadow checks it. When a shadow job records verdicts on a module, it sends `definition_trust_changed`, and every process whose lookup has the option moves its `definitionGeneration`, so caches built from definitions are dropped and the next lookup reads the new trust.
 
-Each process writes a `definition-answer` line on `boxel:node-index` when its answer for a definition changes, not on every lookup, so the latest line for a definition is what that process served at its last lookup of it. A process keeps the trust it read for up to 30 s, or until the shadow's notification or an edit tells it otherwise, and forgets the oldest of what it logged past 10,000 definitions, so a line can repeat. `builder` is `node` or `tab`; for `node`, `due` says a check is due; for `tab`, `reason` says why not Node:
+Each process writes a `definition-answer` line on `boxel:node-index` when its answer for a definition changes, not on every lookup, so the latest line for a definition is what that process served at its last lookup of it. A process keeps the trust it read for up to 30 s, or until the shadow's notification or an edit tells it otherwise, and forgets the oldest of what it logged past 10,000 definitions, so a line can repeat. How many lookups got each answer is on the `definition-lookups` lines, by realm. `builder` is `node` or `tab`; for `node`, `due` says a check is due; for `tab`, `reason` says why not Node:
 
 | `reason`                                                                                   | Meaning                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1133,7 +1170,7 @@ A module of more than 250,000 syntax nodes gets the parse error `the module has 
 
 ## The `boxel:node-index` log channel
 
-Each shadow job that succeeds emits one `shadow-job` JSON line, on the worker (`service="worker"`). A failed job emits none; find it in `jobs` with `status = 'rejected'`. With the Node indexer on, each definition verdict a job records also emits a `definition-verdict` line, and each row verdict that isn't a `match`, or is one with a failed formula, a `row-verdict` line. No line holds a field value.
+Each shadow job that succeeds emits one `shadow-job` JSON line, on the worker (`service="worker"`). A failed job emits none; find it in `jobs` with `status = 'rejected'`. With the Node indexer on, each definition verdict a job records also emits a `definition-verdict` line, and each row verdict that isn't a `match`, or is one with a failed formula, a `row-verdict` line. When it has checked its rows, the job emits a `definition-route` line for each of their types. No line holds a field value.
 
 The `shadow-job` line:
 
@@ -1155,12 +1192,17 @@ The `shadow-job` line:
 | `definitionsCurrent`                                                | Modules passed over without a tab build because their verdicts are current                                                            |
 | `definitionsUnchecked`                                              | Modules whose definitions couldn't be compared, those neither side can build included                                                 |
 | `parityMs`                                                          | Time spent comparing definitions, waiting on tab builds included                                                                      |
+| `routesMs`                                                          | Time spent finding the routes of the types it checked; absent when the worker runs no Node indexer                                    |
 
 The `row-verdict` line has `realmURL`, `url`, `jobId`, `verdict`, `reason`, `definition`, `differences` (the first 20, each as `<column> <path> [<code>]`), `differenceCount`, `failedFields` (the first 20, each with its limit in parentheses), `browserCostMs` and `nodeCostMs`.
 
-The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's.
+The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's. The first check since a trusted definition's sources changed also has `uncheckedMs`, how long Node's definition could be used unchecked, and `uncheckedChange`: `edit`, `deploy` when only the base realm's modules changed, or `both`, when the time can have started at either. Neither is there when the definition stopped being trusted before the check, as after an edit that changed its chain.
+
+The `definition-route` line has `realmURL` (the realm that holds the cards), `jobId`, `definition`, `route` and `indexerVersion`. When `route` is `browser` it also has the `blocker`, which can be the definition itself, the `cause`, the rejection's `reasons`, and the `path` to the blocker, each step as `<kind> <field>`.
 
 A definition lookup with the Node option emits a `definition-answer` line, on the process that serves the lookup, when the builder it answers a definition with, or why not Node, changes: `realmURL` (the realm that holds the module), `module`, `name`, `cacheScope`, `builder` (`node` or `tab`), `due` for Node's, `reason` for the tab's, and `indexerVersion`. "Which builder served this definition, and why not Node?" reads it.
+
+The same lookups are counted in `definition-lookups` lines: about a minute after its first lookup, a process writes one for each `realmURL`, `builder`, and `due` or `reason`, with how many `lookups` got that answer. A lookup that found no definition isn't counted. A process that stops loses its last minute.
 
 Each codemod dry run that stores its outcome emits one `codemod-dry-run` line: `realmURL`, `jobId`, `state`, `skipReason` when skipped, otherwise the report's counts (`definitionsConverted`, `definitionsPartlyConverted`, `definitionsCommented`, `definitionsNotConverted`, `fieldsConverted`, `fieldsLeft`, `reasons` by code, `filesToChange`, `filesUnread`), `translatorVersion` and `dryRunMs`.
 
@@ -1171,11 +1213,13 @@ packages/observability/scripts/tail-logs.sh --env staging --service worker \
   --filter 'boxel:node-index' --since 1h --no-follow
 ```
 
-In Grafana Explore, keep the line filter ahead of the JSON parse, and unwrap the firelens wrapper in deployed environments:
+In Grafana Explore, keep the line filter ahead of the JSON parse, and unwrap the firelens wrapper in deployed environments. A worker's line can also start with the worker's name in brackets, as in `[worker <id> priority -1]: {…}`. The `regexp` below cuts that off; a query without it silently drops those lines:
 
 ```logql
-{service="worker", env="$env"} |= "boxel:node-index" | json
-  | line_format "{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}" | json
+{service="worker", env="$env"} |= "boxel:node-index"
+  | json log="log" | drop __error__, __error_details__
+  | line_format "{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}"
+  | regexp "(?P<event_json>\\{.*)" | line_format "{{ .event_json }}" | json
   | channel="boxel:node-index" | event="shadow-job"
 ```
 

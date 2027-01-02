@@ -4,8 +4,12 @@ import {
   type DefinitionLookup,
 } from '../definition-lookup.ts';
 import { param, query } from '../expression.ts';
+import type { ModuleDefinitionResult } from '../index.ts';
 import { logger } from '../log.ts';
-import { emitNodeIndex } from '../node-index-log.ts';
+import {
+  emitNodeIndex,
+  type DefinitionVerdictEvent,
+} from '../node-index-log.ts';
 import { shadowIndexPriority } from '../queue.ts';
 import {
   compareDefinitions,
@@ -16,6 +20,7 @@ import {
   definitionTrust,
   nodeDefinitionsOf,
   readVerdicts,
+  trustOf,
   verdictsAreCurrent,
   type StoredVerdict,
 } from './definition-trust.ts';
@@ -137,9 +142,19 @@ export async function checkDefinitionParity(
         identity.realmURL,
         identity.moduleURL,
       );
+      let definitions = nodeDefinitionsOf(node);
       for (let check of checks) {
         checked.verdicts[check.verdict]++;
-        emitVerdict(identity, check, jobId);
+        emitVerdict(
+          identity,
+          check,
+          uncheckedSince(
+            recorded.get(check.name),
+            definitions.get(check.name),
+            indexerVersion,
+          ),
+          jobId,
+        );
       }
     } catch (error) {
       log.warn(`could not check the definitions of ${moduleURL}`, error);
@@ -414,9 +429,34 @@ async function recordVerdicts(
   ]);
 }
 
+// How long a trusted definition went unchecked after it changed, given its
+// verdict until now and the definition just checked. Nothing when it wasn't
+// trusted any more by the time of the check, as after an edit that changed its
+// chain, since that ended the time it could be used at a moment not on record.
+function uncheckedSince(
+  previous: StoredVerdict | undefined,
+  current: ModuleDefinitionResult | undefined,
+  indexerVersion: string,
+): Pick<DefinitionVerdictEvent, 'uncheckedMs' | 'uncheckedChange'> {
+  if (!previous || previous.sourcesChangedAt === null || !current) {
+    return {};
+  }
+  let trust = trustOf(previous, current, indexerVersion);
+  if (!trust.trusted || !trust.due) {
+    return {};
+  }
+  let edited = previous.sourceHash !== current.sourceHash;
+  let deployed = previous.platformHash !== current.platformHash;
+  return {
+    uncheckedMs: Math.max(0, Date.now() - previous.sourcesChangedAt),
+    uncheckedChange: edited && deployed ? 'both' : edited ? 'edit' : 'deploy',
+  };
+}
+
 function emitVerdict(
   { realmURL, moduleURL, indexerVersion }: EntryIdentity,
   { name, verdict, reasons, differences, translation }: DefinitionCheck,
+  unchecked: ReturnType<typeof uncheckedSince>,
   jobId: number | null,
 ) {
   emitNodeIndex({
@@ -432,6 +472,7 @@ function emitVerdict(
     differences: differences
       .slice(0, MAX_LOGGED_DIFFERENCES)
       .map(({ path, code }) => `${code} ${path}`.trim()),
+    ...unchecked,
     indexerVersion,
   });
 }

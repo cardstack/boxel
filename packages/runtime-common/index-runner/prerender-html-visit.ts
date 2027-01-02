@@ -175,6 +175,9 @@ export interface PrerenderHtmlPassResult {
   // spawned pass outside the browser). Surfaces on the job result so
   // dashboards attribute the sweep to the job that pays it.
   preWarmMs?: number;
+  // How many modules a tab built an entry for during the sweep. The rest were
+  // cached, or gave no entry, as when their render ends in an error.
+  preWarmTabModules?: number;
   // The swap's wall-clock, its transaction's attempt counts, and the
   // post-commit cleanup of the pending tables (see `BatchDoneResult`),
   // present once the pass reached its swap.
@@ -304,6 +307,7 @@ export async function runPrerenderHtmlPass({
   // visit loop's resume-skip has no pre-warm analog), which is cheap — the
   // second attempt's populate calls hit the cache as O(1) reads, no re-renders.
   let preWarmMs: number | undefined;
+  let preWarmTabModules: number | undefined;
   let swapMs: number | undefined;
   let swapCommit: Omit<BatchDoneResult, 'totalIndexEntries'> | undefined;
   if (preWarm && !isBrowserTestEnv()) {
@@ -320,7 +324,7 @@ export async function runPrerenderHtmlPass({
       let updateURLs = [...operations]
         .filter(([, operation]) => operation === 'update')
         .map(([url]) => new URL(url));
-      let preWarmedCount = await preWarmModulesTable({
+      let { warmed: preWarmedCount, tabBuilt } = await preWarmModulesTable({
         realmURL,
         invalidations: updateURLs,
         allRealmCardModules,
@@ -349,9 +353,10 @@ export async function runPrerenderHtmlPass({
           });
         },
       });
+      preWarmTabModules = tabBuilt;
       totalFiles = preWarmedCount + operations.size;
       log.info(
-        `${jobTag} module pre-warm sweep completed (${preWarmedCount} modules warmed) in ${Date.now() - preWarmStart} ms`,
+        `${jobTag} module pre-warm sweep completed (${preWarmedCount} modules warmed, ${tabBuilt} built in a tab) in ${Date.now() - preWarmStart} ms`,
       );
     } catch (e) {
       log.warn(
@@ -585,6 +590,7 @@ export async function runPrerenderHtmlPass({
         }
       : {}),
     ...(preWarmMs !== undefined ? { preWarmMs } : {}),
+    ...(preWarmTabModules !== undefined ? { preWarmTabModules } : {}),
     ...(swapMs !== undefined ? { swapMs } : {}),
     ...(swapCommit ?? {}),
   };

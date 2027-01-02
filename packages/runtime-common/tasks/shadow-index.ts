@@ -49,6 +49,7 @@ import {
   readVerdicts,
   type UntrustedReason,
 } from '../node-definitions/definition-trust.ts';
+import { DefinitionRoutes } from '../node-definitions/definition-route.ts';
 import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
 import { deleteFailuresOfMissingCards } from '../node-definitions/row-history.ts';
 import type {
@@ -324,6 +325,7 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = (taskArgs) =>
             parityMs: parity.elapsedMs,
           }
         : {}),
+      ...(rows ? { routesMs: rows.routesMs } : {}),
     });
 
     return {
@@ -435,6 +437,8 @@ interface RowsRecorded {
   overBudget: number;
   // Without the definition checks made on the way.
   checkMs: number;
+  // Finding the routes of the cards' types.
+  routesMs: number;
 }
 
 // Checks the rows of each file against the Node producer's, and records a
@@ -465,7 +469,9 @@ async function checkAndRecordRows(
     failed: 0,
     overBudget: 0,
     checkMs: 0,
+    routesMs: 0,
   };
+  let types = new Map<string, ResolvedCodeRef>();
   let owner = await fetchRealmOwnerUserId(
     dbAdapter,
     realmURL,
@@ -574,9 +580,71 @@ async function checkAndRecordRows(
       done.verdicts[check.verdict]++;
       done.overBudget += check.failedFields.filter(({ limit }) => limit).length;
       emitRowVerdict(realmURL, jobInfo.jobId, check);
+      let type = check.definitions.find(
+        (ref) => internalKeyOf(ref) === check.type,
+      );
+      if (type) {
+        types.set(check.type!, type);
+      }
     }
   }
+  let startedAt = Date.now();
+  await emitRoutes(types, {
+    dbAdapter,
+    nodeDefinitions,
+    realmURL,
+    jobId: jobInfo.jobId,
+    beforeEach,
+    logWarn: context.logWarn,
+  });
+  done.routesMs = Date.now() - startedAt;
   return done;
+}
+
+// Logs the route each type has now that the job has checked its definitions.
+async function emitRoutes(
+  types: ReadonlyMap<string, ResolvedCodeRef>,
+  {
+    dbAdapter,
+    nodeDefinitions,
+    realmURL,
+    jobId,
+    beforeEach,
+    logWarn,
+  }: Pick<
+    RowCheckContext,
+    'dbAdapter' | 'nodeDefinitions' | 'realmURL' | 'beforeEach' | 'logWarn'
+  > & { jobId: number },
+): Promise<void> {
+  let routes = new DefinitionRoutes(dbAdapter, nodeDefinitions);
+  for (let [definition, ref] of types) {
+    if (!beforeEach()) {
+      break;
+    }
+    try {
+      let { route, blocker } = await routes.routeOf(ref);
+      emitNodeIndex({
+        event: 'definition-route',
+        realmURL,
+        jobId,
+        definition,
+        route,
+        ...(blocker
+          ? {
+              blocker: internalKeyOf(blocker.definition),
+              cause: blocker.cause,
+              reasons: blocker.reasons,
+              path: blocker.path.map(({ by, field }) =>
+                field ? `${by} ${field}` : by,
+              ),
+            }
+          : {}),
+        indexerVersion: nodeDefinitions.indexerVersion,
+      });
+    } catch (error) {
+      logWarn(`could not find the route of ${definition}`, error);
+    }
+  }
 }
 
 type RecordedCheck = RowCheck & {
