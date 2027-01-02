@@ -6,6 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   AiAssistantMessageDrafts,
   AiAssistantPendingSends,
+  AiAssistantUndeliveredRuns,
   CurrentRoomIdPersistenceKey,
 } from '../utils/local-storage-keys';
 
@@ -87,6 +88,51 @@ export default class LocalPersistenceService extends Service {
     }
     window.sessionStorage.setItem('currentRoomId', roomId);
     window.localStorage.setItem(CurrentRoomIdPersistenceKey, roomId);
+  }
+
+  // The calls that started a background run whose result has not reached its
+  // room, by tool request id, with when each started. In localStorage: a run
+  // can finish after the page that started it is gone.
+  getUndeliveredRuns(): string[] {
+    return Object.keys(this.readUndeliveredRuns());
+  }
+
+  addUndeliveredRun(toolRequestId: string) {
+    this.writeUndeliveredRuns({
+      ...this.readUndeliveredRuns(),
+      [toolRequestId]: Date.now(),
+    });
+  }
+
+  removeUndeliveredRun(toolRequestId: string) {
+    let { [toolRequestId]: _removed, ...rest } = this.readUndeliveredRuns();
+    this.writeUndeliveredRuns(rest);
+  }
+
+  private readUndeliveredRuns(): Record<string, number> {
+    try {
+      let runs = JSON.parse(
+        window.localStorage.getItem(AiAssistantUndeliveredRuns) ?? '{}',
+      ) as Record<string, number>;
+      return Object.fromEntries(
+        Object.entries(runs).filter(
+          ([, startedAt]) => Date.now() - startedAt < ONE_WEEK_MS,
+        ),
+      );
+    } catch {
+      return {};
+    }
+  }
+
+  private writeUndeliveredRuns(runs: Record<string, number>) {
+    if (Object.keys(runs).length === 0) {
+      window.localStorage.removeItem(AiAssistantUndeliveredRuns);
+    } else {
+      window.localStorage.setItem(
+        AiAssistantUndeliveredRuns,
+        JSON.stringify(runs),
+      );
+    }
   }
 
   getDraft(roomId: string) {

@@ -17,6 +17,7 @@ export const ConnectNonceSessionStorageKey = 'boxel-connect-nonce';
 export const ConnectFailedSessionStorageKey = 'boxel-connect-failed';
 export const AiAssistantMessageDrafts = 'ai-assistant-message-drafts';
 export const AiAssistantPendingSends = 'ai-assistant-pending-sends';
+export const AiAssistantUndeliveredRuns = 'ai-assistant-undelivered-runs';
 export const PlaygroundSelections = 'playground-selections';
 export const SpecSelection = 'spec-selection';
 export const RecentCards = 'recent-cards';
@@ -39,6 +40,7 @@ export function clearLocalStorage(storage: Storage | undefined) {
   storage?.removeItem(ScrollPositions);
   storage?.removeItem(AiAssistantMessageDrafts);
   storage?.removeItem(AiAssistantPendingSends);
+  storage?.removeItem(AiAssistantUndeliveredRuns);
   storage?.removeItem(AiAssistantOpen);
   storage?.removeItem(FileChooserLastRealm);
 }

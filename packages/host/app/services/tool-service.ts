@@ -53,7 +53,7 @@ import {
   isAutomationStartCall,
   type AutomationConfirmation,
 } from '../lib/realm-runner/automations';
-import { runDeliveryId } from '../lib/run-delivery';
+import { isRunCard, runDeliveryId } from '../lib/run-delivery';
 import {
   CHECK_CORRECTNESS_COMMAND_NAME,
   isAutoExecutableTool,
@@ -70,6 +70,7 @@ import type { EntrySummary } from '../tools/search-entries';
 import type ClientTelemetryService from './client-telemetry';
 import type { ToolCallSkipReason } from './client-telemetry';
 import type LoaderService from './loader-service';
+import type LocalPersistenceService from './local-persistence-service';
 import type MessageService from './message-service';
 import type NetworkService from './network';
 import type OperatorModeStateService from './operator-mode-state-service';
@@ -411,6 +412,7 @@ interface RenderedHTMLWatch {
 export default class ToolService extends Service {
   @service declare private clientTelemetry: ClientTelemetryService;
   @service declare private loaderService: LoaderService;
+  @service declare private localPersistenceService: LocalPersistenceService;
   @service declare private matrixService: MatrixService;
   @service declare private messageService: MessageService;
   @service declare private network: NetworkService;
@@ -592,6 +594,10 @@ export default class ToolService extends Service {
   // Background runs whose result this tab has posted to their room, by run
   // card id: a run is delivered once.
   private deliveredRuns = new Set<string>();
+  // Calls made in this browser that started a background run whose result has
+  // not reached its room. The room keeps their rows mounted, shown or not: the
+  // row is what follows the run and posts its result. Outlives a reload.
+  undeliveredRunToolIds = new TrackedSet<string>();
   executedToolRequestIds = new TrackedSet<string>();
   // Requests the auto-execution flow has claimed for resolution. Drain
   // passes can overlap, and the records above are written only after
@@ -632,12 +638,16 @@ export default class ToolService extends Service {
   constructor(owner: Owner) {
     super(owner);
     this.session.register(this);
+    for (let id of this.localPersistenceService.getUndeliveredRuns()) {
+      this.undeliveredRunToolIds.add(id);
+    }
   }
 
   resetState() {
     this.currentlyExecutingToolRequestIds.clear();
     this.executingToolRooms.clear();
     this.executedToolRequestIds.clear();
+    this.undeliveredRunToolIds.clear();
     this.claimedToolRequestIds.clear();
     this.acceptingAllRoomIds.clear();
     this.aiAssistantClientRequestIdsByRoom.clear();
@@ -1576,6 +1586,12 @@ export default class ToolService extends Service {
     }
   }
 
+  // The run's result is in its room, or there will be none.
+  settleRun(toolRequestId: string) {
+    this.undeliveredRunToolIds.delete(toolRequestId);
+    this.localPersistenceService.removeUndeliveredRun(toolRequestId);
+  }
+
   private getCurrentEventIdForCommandRequest(
     roomId: string | undefined,
     commandRequestId: string | undefined,
@@ -1921,6 +1937,10 @@ export default class ToolService extends Service {
         ]);
         didExecute = true;
         this.executedToolRequestIds.add(commandRequestId!);
+        if (resultCard && isRunCard(resultCard)) {
+          this.undeliveredRunToolIds.add(commandRequestId!);
+          this.localPersistenceService.addUndeliveredRun(commandRequestId!);
+        }
         await this.matrixService.updateSkillsAndToolsIfNeeded(
           command.message.roomId,
         );

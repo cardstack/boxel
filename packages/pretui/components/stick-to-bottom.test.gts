@@ -980,6 +980,37 @@ module('Pretui | components/stick-to-bottom', function (hooks) {
     );
   });
 
+  test('something appearing above the transcript leaves the row the reader is on in place', async function (assert) {
+    let state = new State();
+    await render(
+      <template>
+        <div data-test-above></div>
+        <div style={{FRAME}} data-test-frame>
+          <StickToBottom style={{ROOT}}>
+            {{#each state.rows as |id|}}
+              <p data-transcript-id={{id}} style={{ROW}}>{{id}}</p>
+            {{/each}}
+          </StickToBottom>
+        </div>
+      </template>,
+    );
+    let el = viewport();
+    await waitUntil(() => distance(el) < 1, { timeout: 2000 });
+    await userScroll(el, 200);
+    // past the time a scroll still counts as the reader's
+    await pause(700);
+    let top = el.scrollTop;
+
+    // it pushes the transcript down and takes its height from it
+    (document.querySelector('[data-test-above]') as HTMLElement).style.height =
+      '60px';
+    (document.querySelector('[data-test-frame]') as HTMLElement).style.height =
+      '140px';
+    await pause(100);
+    await settled();
+    assert.strictEqual(el.scrollTop, top, 'the transcript did not scroll');
+  });
+
   test('reveal brings a row to the top and stops following', async function (assert) {
     let state = new State();
     await render(
