@@ -50,6 +50,21 @@ declare module '@cardstack/boxel-host/lib/three-loader' {
   }>;
 }
 
+declare module '@cardstack/boxel-host/lib/motion-tokens' {
+  // Matches `packages/host/app/components/ai-assistant/motion/tokens.ts`.
+  export const EASE: readonly [0.2, 0.8, 0.2, 1];
+  export const DURATION: {
+    readonly feedback: 0.14;
+    readonly enter: 0.24;
+    readonly move: 0.28;
+    readonly exit: 0.18;
+    readonly space: 0.32;
+  };
+  export const MAX_FRAME_STEP: 20;
+  export const RISE: 6;
+  export function motionEnabled(regionKey?: string): boolean;
+}
+
 declare module '@cardstack/boxel-host/lib/signed-capture' {
   // Matches `packages/host/app/lib/signed-capture.gts`. `SignedCapture`
   // yields [signedUrl, errorMessage]; `SignedCaptureLink` renders an anchor

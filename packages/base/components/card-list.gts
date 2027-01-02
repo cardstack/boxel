@@ -78,10 +78,6 @@ interface Signature {
   Element: HTMLElement;
 }
 
-// Seconds a list loads before its indicator shows, so a quick answer goes
-// straight to the cards with no flash of it.
-const LOADING_DELAY = 0.2;
-
 const VIEW_CLASSES = new Set(['grid', 'strip', 'card']);
 
 // A list sorted by one of these dates captions each result with it, read from
@@ -478,11 +474,7 @@ export default class CardList extends Component<Signature> {
                 </li>
               {{else}}
                 {{#if results.isLoading}}
-                  <div
-                    class='loading-container'
-                    {{motion role='loading'}}
-                    data-test-card-list-loading
-                  >
+                  <div class='loading-container' data-test-card-list-loading>
                     <LoadingIndicator />
                   </div>
                 {{else}}
@@ -537,13 +529,6 @@ export default class CardList extends Component<Signature> {
           @of={{c.moved 'card'}}
           @size={{false}}
           @duration={{DURATION.move}}
-          @ease={{EASE}}
-        />
-        <c.Tween
-          @of={{c.inserted 'loading'}}
-          @opacity={{array 0 1}}
-          @delay={{LOADING_DELAY}}
-          @duration={{DURATION.feedback}}
           @ease={{EASE}}
         />
       </c.Parallel>
@@ -743,6 +728,15 @@ export default class CardList extends Component<Signature> {
         justify-content: center;
         align-items: center;
         min-height: 50vh;
+        /* Hidden for its first 0.2 seconds, so a quick answer goes straight to
+           the cards with no flash of it. In CSS, as Choreo plays nothing on a
+           list's first render. */
+        animation: card-list-loading-in 140ms ease-out 200ms backwards;
+      }
+      @keyframes card-list-loading-in {
+        from {
+          opacity: 0;
+        }
       }
     </style>
   </template>
