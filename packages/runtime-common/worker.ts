@@ -643,6 +643,27 @@ export class Worker {
         async (req, next) => {
           return (await maybeHandleScopedCSSRequest(req)) || next(req);
         },
+        // A request to a realm is unsigned until the realm answers one with a
+        // 401. A realm whose policy admits callers who aren't signed in never
+        // answers `_info` that way: it answers with what such a caller may see
+        // of its info. The worker needs the info in full, so it signs in and
+        // asks again. A realm anyone may read answers in full either way.
+        async (req, next) => {
+          let response = await next(req);
+          let answeringRealmURL = response.headers.get('x-boxel-realm-url');
+          if (
+            response.ok &&
+            answeringRealmURL &&
+            req.url === `${answeringRealmURL}_info` &&
+            !req.headers.has('Authorization') &&
+            !response.headers.has('x-boxel-realm-public-readable')
+          ) {
+            await response.body?.cancel().catch(() => {});
+            await realmAuthDataSource.reauthenticate(answeringRealmURL);
+            return next(req);
+          }
+          return response;
+        },
         authorizationMiddleware(realmAuthDataSource),
       ],
       this.#virtualNetwork,

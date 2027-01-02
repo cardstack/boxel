@@ -338,6 +338,7 @@ module(basename(import.meta.filename), function () {
             source: '{"data":{"attributes":{"name":"Sequoia"}}}',
             realmURL: realmURL.href,
             lastModified: 1767322445000,
+            realmInfo: { info: { name: 'Grove' }, isPublic: false },
           };
           let res = await postVisit({ cardSource });
           assert.strictEqual(res.status, 201, 'HTTP 201');
@@ -348,6 +349,38 @@ module(basename(import.meta.filename), function () {
           );
         } finally {
           prerenderer.prerenderVisit = original;
+        }
+      });
+
+      test('an unusable realmInfo is left out of the cardSource it came with', async function (assert) {
+        let original = prerenderer.prerenderVisit;
+        let cardSource = {
+          source: '{"data":{"attributes":{"name":"Sequoia"}}}',
+          realmURL: realmURL.href,
+          lastModified: 1767322445000,
+        };
+        let cases: [string, unknown][] = [
+          ['not an object', 'Grove'],
+          ['missing info', { isPublic: true }],
+          ['info with no name', { info: {}, isPublic: true }],
+          ['missing isPublic', { info: { name: 'Grove' } }],
+        ];
+        for (let [label, realmInfo] of cases) {
+          let captured: { attrs: any[] } = { attrs: [] };
+          prerenderer.prerenderVisit = stubVisit(captured) as any;
+          try {
+            let res = await postVisit({
+              cardSource: { ...cardSource, realmInfo },
+            });
+            assert.strictEqual(res.status, 201, `HTTP 201 for ${label}`);
+            assert.deepEqual(
+              captured.attrs[0]?.cardSource,
+              cardSource,
+              `${label}: the source is forwarded without it`,
+            );
+          } finally {
+            prerenderer.prerenderVisit = original;
+          }
         }
       });
 

@@ -440,7 +440,13 @@ module(basename(import.meta.filename), function (hooks) {
       db = dbAdapter;
       await start({ dbAdapter, publisher, runner });
       records = [];
-      setAnonymousRequestSink((record) => records.push(record));
+      // The index pass a write starts can ask for the realm's info before its
+      // worker has signed in. That request isn't one of a test's callers'.
+      setAnonymousRequestSink((record) => {
+        if (!record.route.endsWith('/_info')) {
+          records.push(record);
+        }
+      });
     },
     afterEach: async () => {
       setAnonymousRequestSink(undefined);

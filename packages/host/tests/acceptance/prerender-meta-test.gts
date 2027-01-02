@@ -1058,6 +1058,36 @@ module('Acceptance | prerender | meta', function (hooks) {
     );
   });
 
+  test('a card render takes the realm info its stash carries rather than requesting it', async function (assert) {
+    let url = `${testRealmURL}Person/hassan.json`;
+    let infoRequests: string[] = [];
+    getService('network').mount(
+      async (request: Request) => {
+        if (request.url === `${testRealmURL}_info`) {
+          infoRequests.push(request.url);
+        }
+        return null;
+      },
+      { prepend: true },
+    );
+    (globalThis as any).__boxelCardRenderData = {
+      url,
+      source: STASHED_HASSAN,
+      realmURL: testRealmURL,
+      lastModified: Date.parse('2026-01-02T03:04:05Z'),
+      realmInfo: { info: { name: 'Stashed Realm' }, isPublic: true },
+    };
+
+    await visit(renderPath(url, '/meta'));
+    await capturePrerenderResult('textContent');
+
+    assert.strictEqual(
+      getService('realm').info(testRealmURL).name,
+      'Stashed Realm',
+    );
+    assert.deepEqual(infoRequests, []);
+  });
+
   // A card that another one links to is loaded from its index row, which can
   // hold values that its file no longer has.
   test('a card an earlier render loaded is indexed as its file has it', async function (assert) {

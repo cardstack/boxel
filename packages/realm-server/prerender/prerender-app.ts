@@ -12,6 +12,7 @@ import {
   ON_DEMAND_CAPTURE_FORMATS,
   MAX_STASHED_CARD_SOURCE_LENGTH,
   type CardSourceVisitArgs,
+  type VisitRealmInfo,
   type DeclaredCaptureVisitArgs,
   type PrerenderVisitType,
   type RenderRouteOptions,
@@ -1487,6 +1488,7 @@ export function buildPrerenderApp(options: {
               realmURL: rawCardSource.realmURL,
               lastModified: rawCardSource.lastModified,
               ...linkedSourcesOf(rawCardSource.linked),
+              ...realmInfoOf(rawCardSource.realmInfo),
             }
           : undefined;
       if (rawCardSource && !cardSource) {
@@ -2274,6 +2276,15 @@ export function createPrerenderHttpServer(options?: {
     }
   });
   return server;
+}
+
+// The realm info a visit carries. One without the fields the render reads is
+// left out, and the render reads the info for itself.
+function realmInfoOf(raw: any): { realmInfo?: VisitRealmInfo } {
+  return typeof raw?.info?.name === 'string' &&
+    typeof raw.isPublic === 'boolean'
+    ? { realmInfo: { info: raw.info, isPublic: raw.isPublic } }
+    : {};
 }
 
 // The linked cards' sources a visit carries, each held to the same ceiling as

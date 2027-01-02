@@ -29,6 +29,7 @@ import {
   unixTime,
   type CardErrorsJSONAPI,
   type CardSourceVisitArgs,
+  type VisitRealmInfo,
   type DeclaredCaptureRoster,
   type LooseSingleCardDocument,
   type RealmIdentifier,
@@ -145,6 +146,7 @@ interface StashedCardSource {
   lastModified: Date;
   doc: LooseSingleCardDocument;
   sourceContentHash: string;
+  realmInfo?: VisitRealmInfo;
 }
 
 export default class RenderRoute extends Route<Model> {
@@ -898,7 +900,7 @@ export default class RenderRoute extends Route<Model> {
             this.loaderService.loader,
           );
 
-          await this.#ensureVisitRealmMeta(realmURL);
+          await this.#ensureVisitRealmMeta(realmURL, stashedSource?.realmInfo);
           let capturesMeta = await this.declarationCapturesMeta(
             doc,
             canonicalId,
@@ -1037,9 +1039,12 @@ export default class RenderRoute extends Route<Model> {
   // for the answering realm is that realm's own, carried by this visit or left
   // by an earlier one; no session means the tab identified the answering realm
   // without one. The error doc then reads as a resolution fault on its own.
-  async #ensureVisitRealmMeta(realmURL: string): Promise<void> {
+  async #ensureVisitRealmMeta(
+    realmURL: string,
+    visitInfo: VisitRealmInfo | undefined,
+  ): Promise<void> {
     try {
-      await this.realm.ensureRealmMetaForRender(realmURL);
+      await this.realm.ensureRealmMetaForRender(realmURL, visitInfo);
     } catch (err) {
       let resolved = this.realm.url(realmURL);
       let vn = this.network.virtualNetwork;
@@ -1146,6 +1151,7 @@ export default class RenderRoute extends Route<Model> {
       // version its base never matches: it reloads rather than confirming,
       // which is the safe direction.
       sourceContentHash: computeContentHash(stashed.source),
+      ...(stashed.realmInfo ? { realmInfo: stashed.realmInfo } : {}),
     };
   }
 

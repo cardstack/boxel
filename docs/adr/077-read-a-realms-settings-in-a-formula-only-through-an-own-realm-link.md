@@ -12,6 +12,7 @@ scope:
   - packages/runtime-common/card-operations/read.ts
   - packages/runtime-common/definitions.ts
   - packages/runtime-common/definition-resolver/resolve.ts
+  - packages/runtime-common/index-runner.ts
   - packages/runtime-common/module-ir/members.ts
   - packages/runtime-common/realm-index-query-engine.ts
   - packages/runtime-common/realm.ts
@@ -52,8 +53,9 @@ MUST NOT.
 A pass that a write to `realm.json` starts MUST compute from the new file, and
 not from its index row. `[realmInfo]` MUST take the realm's name from the file
 when it can be read. A JavaScript computed field of a linked card MUST get the
-name from it whether or not the pass indexes that card too. A prerender tab MUST NOT compute from realm info it read in
-an earlier render scope.
+name from it whether or not the pass indexes that card too. A prerender tab MUST
+NOT compute from realm info read before the render scope it renders in, whether
+the tab read it or the index pass handed it over with the visit.
 
 ### 1.4. The realm decides the target
 

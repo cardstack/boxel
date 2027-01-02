@@ -24,6 +24,7 @@ import {
   type RenderResponse,
   type RenderRouteOptions,
   type RenderVisitResponse,
+  type VisitRealmInfo,
 } from '../index.ts';
 import { CardError, mergeErrorsByGeneration } from '../error.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
@@ -99,6 +100,8 @@ interface RenderFileForIndexingOptions {
   // loop, and the round's number for a commit-time validation round, which
   // re-reads after peer commits moved the realm (see `renderScopeFor`).
   renderScopeRound: number;
+  // See `IndexVisitPass.realmInfo`. Never rejects.
+  realmInfo: Promise<VisitRealmInfo | undefined>;
   prerenderer: Prerenderer;
   consumeClearCacheForRender(): boolean;
   consumeResetStoreForRender(): boolean;
@@ -400,6 +403,7 @@ export async function renderFileForIndexing({
   auth,
   batchId,
   renderScopeRound,
+  realmInfo,
   prerenderer,
   consumeClearCacheForRender,
   consumeResetStoreForRender,
@@ -456,6 +460,16 @@ export async function renderFileForIndexing({
     lastModified,
     isCardInstance: Boolean(parsedCardResource),
   });
+  // The realm's info travels with the source, so a visit that carries none
+  // doesn't wait for it.
+  if (cardSource) {
+    let waitStart = Date.now();
+    let info = await realmInfo;
+    readSteps.realmInfoWait = Date.now() - waitStart;
+    if (info) {
+      cardSource.realmInfo = info;
+    }
+  }
 
   let visitArgs = {
     affinityType: 'realm' as const,
@@ -504,13 +518,14 @@ export async function renderFileForIndexing({
   };
 
   // Everything from the claim to here — waiting on the read, when it had not
-  // finished ahead of the visit, and building the render options — is the
-  // visit's pre-render client overhead on the pass's critical path. The
-  // render round-trip and the post-render bookkeeping are measured separately
-  // and persisted on the row's diagnostics so the index job's between-render
-  // wall is attributable per row (see IndexVisitClientTimings).
+  // finished ahead of the visit, building the render options and waiting for
+  // the realm's info — is the visit's pre-render client overhead on the
+  // pass's critical path. The render round-trip and the post-render
+  // bookkeeping are measured separately and persisted on the row's diagnostics
+  // so the index job's between-render wall is attributable per row (see
+  // IndexVisitClientTimings).
   let readEnd = Date.now();
-  readSteps.prep = readEnd - prepStart;
+  readSteps.prep = readEnd - prepStart - (readSteps.realmInfoWait ?? 0);
   let readMs = readEnd - claimedAt;
   let renderStart = Date.now();
   let indexResponse: RenderVisitResponse;

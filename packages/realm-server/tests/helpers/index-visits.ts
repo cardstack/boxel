@@ -134,6 +134,7 @@ export class IndexVisits {
       auth: () => this.#auth,
       batchId: `index-visits-${loaderEpoch}`,
       renderScopeRound: () => 0,
+      realmInfo: async () => undefined,
       consumeClearCacheForRender: () => false,
       consumeResetStoreForRender: () => true,
       logDebug() {},

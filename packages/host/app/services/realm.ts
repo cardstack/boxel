@@ -50,6 +50,7 @@ import {
   SupportedMimeType,
   type RealmIndexCounts,
   type RealmInfo,
+  type VisitRealmInfo,
   RealmPaths,
 } from '@cardstack/runtime-common';
 import {
@@ -548,6 +549,9 @@ class RealmResource {
         return;
       }
       let { info, isPublic } = await this.fetchInfoFromServer();
+      if (this.info) {
+        return;
+      }
       this.info = new TrackedObject({ ...info, isIndexing: false, isPublic });
     } finally {
       this.fetchingInfo = undefined;
@@ -630,14 +634,24 @@ class RealmResource {
     this.updateInfo(await this.fetchInfoFromServer());
   });
 
-  // Reads the realm's info again for a caller that waits for it. Unlike
-  // `refreshInfo`, a later call doesn't cancel an earlier one.
-  async reloadInfo(): Promise<void> {
+  // Brings the realm's info up to date for a caller that waits for it, from
+  // `current` when the caller already has it and from the server otherwise.
+  // Unlike `refreshInfo`, a later call doesn't cancel an earlier one.
+  async reloadInfo(current?: VisitRealmInfo): Promise<void> {
     if (!this.info) {
-      await this.fetchInfo();
+      if (!current) {
+        await this.fetchInfo();
+        return;
+      }
+      this.info = new TrackedObject({
+        url: this.realmURL,
+        ...current.info,
+        isIndexing: false,
+        isPublic: current.isPublic,
+      });
       return;
     }
-    this.updateInfo(await this.fetchInfoFromServer());
+    this.updateInfo(current ?? (await this.fetchInfoFromServer()));
   }
 
   // Mutating in place — rather than replacing the object — keeps the reference
@@ -1054,8 +1068,12 @@ export default class RealmService extends Service {
   // Reads a realm's info once per render scope, even when this tab already
   // holds it. A computed field can read the realm's name, and a rename indexes
   // the cards that do, so info from before the scope would give them the old
-  // name.
-  async ensureRealmMetaForRender(realmURL: string): Promise<void> {
+  // name. An index pass hands its visits the info it read for their scope
+  // (`visitInfo`), which takes the place of this tab's own read.
+  async ensureRealmMetaForRender(
+    realmURL: string,
+    visitInfo?: VisitRealmInfo,
+  ): Promise<void> {
     let scope = currentRenderScope();
     if (scope !== this.#renderInfoScope) {
       this.forgetRenderRealmMeta();
@@ -1063,7 +1081,12 @@ export default class RealmService extends Service {
     }
     let read = this.#renderInfoReads.get(realmURL);
     if (!read) {
-      read = this.getOrCreateRealmResource(realmURL).reloadInfo();
+      let resource = this.getOrCreateRealmResource(realmURL);
+      // The resource can be that of a realm whose URL contains `realmURL`,
+      // which `visitInfo` doesn't describe.
+      read = resource.reloadInfo(
+        this.registeredRealm(realmURL) === resource ? visitInfo : undefined,
+      );
       this.#renderInfoReads.set(realmURL, read);
     }
     try {

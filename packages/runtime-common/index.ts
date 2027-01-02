@@ -1160,6 +1160,11 @@ export interface IndexVisitReadTimings {
   contentMeta?: number;
   // Building the visit's render options and card-source argument.
   prep?: number;
+  // How long the visit waited for the realm's info, which the pass reads once
+  // for a round of visits and each card's visit carries. Part of the pass's
+  // critical path, and not of `prep`. Absent for a visit that carries no card
+  // source.
+  realmInfoWait?: number;
   // The index loop reads a few visits ahead of the one rendering, so the read
   // above (`fileRead` through `contentMeta`) mostly runs while earlier visits
   // render. `readStage` is that read's wall, from its first step to its last.
@@ -1194,7 +1199,8 @@ export interface IndexVisitClientTimings {
   // Wall on the pass's critical path before the render request: from the loop
   // asking for the visit's read (the file bytes and the file-metadata
   // lookups, read ahead of the visit) to the render request, so waiting on a
-  // read still in flight plus building the render options.
+  // read still in flight, building the render options and waiting for the
+  // realm's info.
   // `indexVisitReadMs` says how much of the read itself ran ahead.
   read?: number;
   // The index visit's round trip as the pass waits on it: from sending the
@@ -1706,6 +1712,16 @@ export type CardSourceVisitArgs = {
   // session, and such a visitor may be granted a linked card's `read`
   // without its stored bytes.
   linked?: Record<string, string>;
+  // The info of the card's realm, read by the index pass during the render
+  // scope this visit belongs to, so the render need not read it again.
+  realmInfo?: VisitRealmInfo;
+};
+
+// A realm's info as its `_info` answers it: the document's attributes, and
+// what the response's `x-boxel-realm-public-readable` header says.
+export type VisitRealmInfo = {
+  info: RealmInfo;
+  isPublic: boolean;
 };
 
 // Above this length a visit does not carry the card's source, and its render

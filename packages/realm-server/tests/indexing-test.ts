@@ -1197,6 +1197,7 @@ module(basename(import.meta.filename), function () {
         'parse',
         'contentMeta',
         'prep',
+        'realmInfoWait',
         'readStage',
         'readAhead',
         'readWait',
@@ -1235,8 +1236,8 @@ module(basename(import.meta.filename), function () {
         `the read's serial spans (${JSON.stringify(readSteps)}) fit inside readStage`,
       );
       assert.ok(
-        readSteps.readWait + readSteps.prep <= read,
-        `the wait on the read and the prep (${JSON.stringify(readSteps)}) fit inside indexVisitClientMs.read (${read})`,
+        readSteps.readWait + readSteps.prep + readSteps.realmInfoWait <= read,
+        `the wait on the read, the prep and the wait on the realm info (${JSON.stringify(readSteps)}) fit inside indexVisitClientMs.read (${read})`,
       );
     });
 
