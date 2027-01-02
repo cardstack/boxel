@@ -15,11 +15,9 @@ import { Button } from '@cardstack/pretui/components/button';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
-import { eq } from '@cardstack/pretui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 import { didCancel, dropTask, task } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import { logger } from '@cardstack/runtime-common';
 

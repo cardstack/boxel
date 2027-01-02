@@ -8,7 +8,7 @@ import {
   linksTo,
   linksToMany,
 } from '@cardstack/base/card-api';
-import { gt } from '@cardstack/boxel-ui/helpers';
+import { gt } from '@cardstack/pretui/helpers';
 
 /**
  * Playground card for demonstrating ImageDef capabilities.

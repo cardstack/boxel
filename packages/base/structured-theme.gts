@@ -6,8 +6,8 @@ import {
   GridContainer,
   Swatch,
 } from '@cardstack/boxel-ui/components';
+import { eq } from '@cardstack/pretui/helpers';
 import {
-  eq,
   buildCssGroups,
   generateCssVariables,
   googleFontImportsFor,

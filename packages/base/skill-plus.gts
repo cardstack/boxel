@@ -3,7 +3,7 @@ import { fn } from '@ember/helper';
 import GlimmerComponent from '@glimmer/component';
 
 import { Button } from '@cardstack/boxel-ui/components';
-import { cn, gt } from '@cardstack/boxel-ui/helpers';
+import { cn, gt } from '@cardstack/pretui/helpers';
 
 import FileIcon from '@cardstack/boxel-icons/file';
 import {

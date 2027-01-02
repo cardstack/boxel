@@ -10,7 +10,7 @@ import {
   stat,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import {
   cardPathsFromToolCalls,
@@ -25,6 +25,8 @@ import { runGlintCheck } from '../src/parse-execution.ts';
 
 const CONTROL = 'https://app.boxel.ai/me/proj-ops/';
 const PRODUCT = 'https://app.boxel.ai/me/proj/';
+const PRETUI_URL = 'https://realms.example.test/pretui/';
+const PRETUI_DIR = resolve(import.meta.dirname, '../../pretui');
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -37,6 +39,20 @@ function writeCall(filePath: string) {
     result: undefined,
   };
 }
+
+// Serves Pret UI's realm from its source in this repository.
+const fetchPretui = (async (input: string | URL) => {
+  let url = String(input);
+  if (!url.startsWith(PRETUI_URL)) {
+    return new Response('not found', { status: 404 });
+  }
+  try {
+    let file = join(PRETUI_DIR, url.slice(PRETUI_URL.length));
+    return new Response(await readFile(file, 'utf8'));
+  } catch {
+    return new Response('not found', { status: 404 });
+  }
+}) as typeof globalThis.fetch;
 
 async function makeWorkspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'run-log-test-'));
@@ -808,9 +824,17 @@ module('run-log > seeded module', function () {
     // QUnit's would. Give QUnit slack above 120s so a hung compile surfaces as
     // the gate's own "ember-tsc was killed" rejection, not a bare QUnit timeout.
     assert.timeout(130_000);
-    let { errors } = await runGlintCheck([
-      { path: 'run-log.gts', content: RUN_LOG_GTS },
-    ]);
+    let { errors, warnings } = await runGlintCheck(
+      [{ path: 'run-log.gts', content: RUN_LOG_GTS }],
+      {
+        readPrefixRealmURLs: async () => ({
+          '@cardstack/pretui/': PRETUI_URL,
+        }),
+        fetchFn: fetchPretui,
+      },
+    );
+    // A warning means an import fell back to an untyped shim.
+    assert.deepEqual(warnings, [], 'every import resolves to real types');
     assert.deepEqual(
       errors.map((e) => `${e.line}:${e.column} ${e.message}`),
       [],

@@ -14,7 +14,7 @@ import {
   resolveRRIReference,
   rri,
 } from '@cardstack/runtime-common';
-import { gt } from '@cardstack/boxel-ui/helpers';
+import { gt } from '@cardstack/pretui/helpers';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import BookOpenIcon from '@cardstack/boxel-icons/book-open';

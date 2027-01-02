@@ -13,7 +13,7 @@
 import GlimmerComponent from '@glimmer/component';
 
 import KeyboardMusicIcon from '@cardstack/boxel-icons/keyboard-music';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 
 import { formatClock } from './file-presentation';
 import type { FilePreviewSignature } from './file-preview-stage';

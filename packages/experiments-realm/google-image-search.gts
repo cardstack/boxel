@@ -16,7 +16,7 @@ import { Button, FieldContainer } from '@cardstack/boxel-ui/components';
 import { IconSearchThick } from '@cardstack/boxel-ui/icons';
 import ArrowRight from '@cardstack/boxel-icons/arrow-right';
 import ArrowLeft from '@cardstack/boxel-icons/arrow-left';
-import { or, not } from '@cardstack/boxel-ui/helpers';
+import { or, not } from '@cardstack/pretui/helpers';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { tracked } from '@glimmer/tracking';

@@ -18,7 +18,7 @@ import XIcon from '@cardstack/boxel-icons/brand-x';
 import UserIcon from '@cardstack/boxel-icons/user';
 import UserRoundPen from '@cardstack/boxel-icons/user-round-pen';
 
-import { cn, not } from '@cardstack/boxel-ui/helpers';
+import { cn, not } from '@cardstack/pretui/helpers';
 
 import { setBackgroundImage } from './components/layout';
 import { ContactLinkField } from './fields/contact-link';

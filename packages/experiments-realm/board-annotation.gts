@@ -8,7 +8,7 @@ import { concat } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
 import { Component } from '@cardstack/base/card-api';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 

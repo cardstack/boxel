@@ -3,11 +3,12 @@ import { hash } from '@ember/helper';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
+import { cn } from '@cardstack/pretui/helpers';
 import { formatDistance, isSameDay } from 'date-fns';
 import { didCancel, task } from 'ember-concurrency';
 
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
-import { cn, formatNumber } from '@cardstack/boxel-ui/helpers';
+import { formatNumber } from '@cardstack/boxel-ui/helpers';
 import { IconHexagon } from '@cardstack/boxel-ui/icons';
 
 import { nowDate } from '@cardstack/runtime-common';

@@ -25,7 +25,8 @@ import {
   CardDef,
 } from '@cardstack/base/card-api';
 
-import { not, eq, cssVar, getContrastColor } from '@cardstack/boxel-ui/helpers';
+import { not, eq } from '@cardstack/pretui/helpers';
+import { cssVar, getContrastColor } from '@cardstack/boxel-ui/helpers';
 import { BoxelButton } from '@cardstack/boxel-ui/components';
 import {
   SegmentedControl,

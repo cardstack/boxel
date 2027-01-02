@@ -1,9 +1,7 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import BrandOpenai from '@cardstack/boxel-icons/brand-openai';
-import { eq } from '@cardstack/pretui/helpers';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 
 import assistantIcon from '../../ai-assistant/ai-assist-icon@2x.webp';
 

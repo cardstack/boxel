@@ -1,6 +1,6 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 // AdornSelectChip: small teal rounded-square selection chip shown at
 // the bottom-right corner of an Adorn-treated card. Renders an

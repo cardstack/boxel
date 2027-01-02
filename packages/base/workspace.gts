@@ -18,7 +18,7 @@ import {
   IconButton,
   Tooltip,
 } from '@cardstack/boxel-ui/components';
-import { and, bool, cn, eq } from '@cardstack/boxel-ui/helpers';
+import { and, bool, cn, eq } from '@cardstack/pretui/helpers';
 import BrokenLink from '@cardstack/boxel-host/components/broken-link';
 import { Button as PretButton } from '@cardstack/pretui/components/button';
 import { Reorder } from '@cardstack/pretui/components/reorder';

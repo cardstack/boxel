@@ -1,5 +1,5 @@
 import { fn } from '@ember/helper';
-import { gt, or } from '@cardstack/boxel-ui/helpers';
+import { gt, or } from '@cardstack/pretui/helpers';
 import {
   CardDef,
   FieldDef,

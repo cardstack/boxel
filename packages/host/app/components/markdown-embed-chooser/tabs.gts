@@ -1,8 +1,6 @@
 import Component from '@glimmer/component';
 
-import { eq } from '@cardstack/pretui/helpers';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 
 import type { MarkdownEmbedRefType } from '@cardstack/host/services/markdown-embed-chooser';
 

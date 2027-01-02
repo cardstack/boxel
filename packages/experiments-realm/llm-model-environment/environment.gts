@@ -2,15 +2,7 @@ import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { tracked } from '@glimmer/tracking';
-import {
-  gt,
-  eq,
-  lt,
-  add,
-  subtract,
-  or,
-  and,
-} from '@cardstack/boxel-ui/helpers';
+import { gt, eq, lt, add, subtract, or, and } from '@cardstack/pretui/helpers';
 import {
   CardDef,
   FieldDef,

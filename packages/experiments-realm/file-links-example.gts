@@ -7,7 +7,7 @@ import {
   linksTo,
   linksToMany,
 } from '@cardstack/base/card-api';
-import { gt } from '@cardstack/boxel-ui/helpers';
+import { gt } from '@cardstack/pretui/helpers';
 import { FileDef } from '@cardstack/base/file-api';
 
 /**

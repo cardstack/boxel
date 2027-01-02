@@ -16,7 +16,7 @@ import { CardsGrid } from '@cardstack/base/cards-grid';
 import { RealmConfig } from '@cardstack/base/realm-config';
 import setBackgroundImage from '@cardstack/base/helpers/set-background-image';
 
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import { Tabs, tabIdFor } from '@cardstack/pretui/components/tabs';
 
 import LayoutGridPlus from '@cardstack/boxel-icons/layout-grid-plus';

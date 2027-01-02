@@ -3,9 +3,8 @@ import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
 
 import Plus from '@cardstack/boxel-icons/plus';
+import { cn } from '@cardstack/pretui/helpers';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import { CreateWorkspaceFlow } from '@cardstack/host/lib/create-workspace-flow';
 import focusWhenSelected from '@cardstack/host/modifiers/focus-when-selected';

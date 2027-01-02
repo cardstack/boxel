@@ -21,7 +21,7 @@ import type {
   AutomationReaderListDocument,
   AutomationReaderResource,
 } from '@cardstack/runtime-common/automation-reader-list';
-import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';

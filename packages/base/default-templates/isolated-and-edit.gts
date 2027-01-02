@@ -1,7 +1,7 @@
 import GlimmerComponent from '@glimmer/component';
 import type { BaseDef, CardDef, FieldsTypeFor, Format } from '../card-api';
 import { FieldContainer, Header } from '@cardstack/boxel-ui/components';
-import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 import { startCase } from 'lodash-es';
 import {
   getFieldIcon,

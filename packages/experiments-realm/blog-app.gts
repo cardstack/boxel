@@ -39,7 +39,7 @@ import {
   FieldContainer,
   Pill,
 } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import { IconPlus } from '@cardstack/boxel-ui/icons';
 import {
   SegmentedControl,

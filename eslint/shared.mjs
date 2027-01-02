@@ -226,19 +226,61 @@ const DEPRECATED_BOXEL_UI_COMPONENTS = [
   ['ViewSelector', 'view-selector', 'Pret UI SegmentedControl'],
 ];
 
+// The other boxel-ui exports they have stopped using: helpers, modifiers and
+// types, which the rule matches by name alike. Each entry has the entry point
+// under `@cardstack/boxel-ui/`, the names, and what to do instead. Once a
+// group's callers have all moved, add its names to the entry that says the
+// same, or add an entry.
+const DEPRECATED_BOXEL_UI_EXPORTS = [
+  [
+    'helpers',
+    [
+      'add',
+      'and',
+      'bool',
+      'cn',
+      'coalesce',
+      'divide',
+      'element',
+      'eq',
+      'gt',
+      'gte',
+      'lt',
+      'lte',
+      'multiply',
+      'not',
+      'or',
+      'subtract',
+    ],
+    'import it from @cardstack/pretui/helpers',
+  ],
+  [
+    'helpers',
+    ['themeScope', 'themeScopedCss'],
+    'import it from @cardstack/pretui/theme-scoped-css',
+  ],
+];
+
 function deprecatedComponentMessage(name, replacement) {
   return `boxel-ui's ${name} is deprecated; use ${replacement} (ADR 009 §1.1).`;
 }
 
 // For core `no-restricted-imports`, which also rejects type imports and
 // re-exports. A block that sets the rule for the same files replaces this
-// setting, so such a block spreads these into its own options.
-export const DEPRECATED_BOXEL_UI_IMPORTS = {
-  paths: DEPRECATED_BOXEL_UI_COMPONENTS.map(([name, , replacement]) => ({
-    name: '@cardstack/boxel-ui/components',
-    importNames: [name],
-    message: deprecatedComponentMessage(name, replacement),
-  })),
+// setting.
+const DEPRECATED_BOXEL_UI_IMPORTS = {
+  paths: [
+    ...DEPRECATED_BOXEL_UI_COMPONENTS.map(([name, , replacement]) => ({
+      name: '@cardstack/boxel-ui/components',
+      importNames: [name],
+      message: deprecatedComponentMessage(name, replacement),
+    })),
+    ...DEPRECATED_BOXEL_UI_EXPORTS.map(([entry, names, instead]) => ({
+      name: `@cardstack/boxel-ui/${entry}`,
+      importNames: names,
+      message: `It is deprecated in boxel-ui; ${instead} (ADR 009 §1.3).`,
+    })),
+  ],
   patterns: DEPRECATED_BOXEL_UI_COMPONENTS.map(
     ([name, module, replacement]) => ({
       group: [
@@ -274,7 +316,7 @@ export const NODE_GLOBALS = {
 
 // For a realm whose source ESLint checks for three things. A base-realm module is
 // imported by its `@cardstack/base/` prefix, never the
-// `https://cardstack.com/base/` alias. No deprecated boxel-ui component is
+// `https://cardstack.com/base/` alias. No deprecated boxel-ui export is
 // imported. Card definitions use the supported syntax, with the severity the
 // indexing rollout stage gives. The repository's style rules stay out of a realm
 // that has never been formatted to them. The `@typescript-eslint` and `import`

@@ -12,7 +12,7 @@ import { tracked, cached } from '@glimmer/tracking';
 import DeselectIcon from '@cardstack/boxel-icons/deselect';
 import Maximize from '@cardstack/boxel-icons/maximize';
 import SelectAllIcon from '@cardstack/boxel-icons/select-all';
-import { not } from '@cardstack/pretui/helpers';
+import { cn, not } from '@cardstack/pretui/helpers';
 import { provide, consume } from 'ember-provide-consume-context';
 import { motion } from 'glimmer-motion';
 
@@ -26,7 +26,7 @@ import {
   MenuItem,
   getContrastColor,
 } from '@cardstack/boxel-ui/helpers';
-import { cn, cssVar, optional } from '@cardstack/boxel-ui/helpers';
+import { cssVar, optional } from '@cardstack/boxel-ui/helpers';
 
 import { IconLink, IconTrash } from '@cardstack/boxel-ui/icons';
 

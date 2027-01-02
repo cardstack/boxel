@@ -3,7 +3,7 @@ import type Owner from '@ember/owner';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { debounce } from 'lodash-es';
-import { eq, or, not } from '@cardstack/boxel-ui/helpers';
+import { eq, or, not } from '@cardstack/pretui/helpers';
 import { ColorPicker } from '@cardstack/boxel-ui/components';
 import { ignoredByPasswordManagers } from '../../components/password-managers';
 

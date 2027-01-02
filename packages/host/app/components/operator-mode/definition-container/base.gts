@@ -4,9 +4,10 @@ import { on } from '@ember/modifier';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
+import { cn } from '@cardstack/pretui/helpers';
+
 import { Button, Header, Label } from '@cardstack/boxel-ui/components';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
 import CardContainer from '@cardstack/host/components/card-container';

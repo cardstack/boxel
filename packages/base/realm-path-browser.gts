@@ -26,7 +26,7 @@ import { Tree, type TreeNode } from '@cardstack/pretui/components/tree';
 
 import PlusIcon from '@cardstack/boxel-icons/plus';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 // A browser on one realm's directories and files, for a path specifier
 // (`path-specifier.gts`). It marks the entries the specifier covers, using

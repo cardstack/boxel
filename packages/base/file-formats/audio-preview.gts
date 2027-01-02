@@ -21,7 +21,7 @@ import GlimmerComponent from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
 import MusicIcon from '@cardstack/boxel-icons/music';
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 import { formatClock } from './file-presentation';
 import type { ContentPreviewSignature } from './file-preview-stage';

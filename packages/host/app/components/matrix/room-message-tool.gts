@@ -39,15 +39,13 @@ import {
   ToolRow,
   humanizeToolName,
 } from '@cardstack/pretui/components/tool-row';
-import { and, bool, eq, gt, not, or } from '@cardstack/pretui/helpers';
+import { and, bool, cn, eq, gt, not, or } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 
 import { consume, provide } from 'ember-provide-consume-context';
 import { resource, use } from 'ember-resources';
 import { motion } from 'glimmer-motion';
 import { TrackedObject } from 'tracked-built-ins';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   CardContextName,

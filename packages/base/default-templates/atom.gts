@@ -1,7 +1,7 @@
 import GlimmerComponent from '@glimmer/component';
 import type { CardDef } from '../card-api';
 import { untitledCardTitle } from '../untitled-card-title';
-import { cn, not } from '@cardstack/boxel-ui/helpers';
+import { cn, not } from '@cardstack/pretui/helpers';
 
 export default class DefaultAtomViewTemplate extends GlimmerComponent<{
   Args: {

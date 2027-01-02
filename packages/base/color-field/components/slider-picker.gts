@@ -2,7 +2,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { concat, fn } from '@ember/helper';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
 import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { htmlSafe } from '@ember/template';
 import type Owner from '@ember/owner';

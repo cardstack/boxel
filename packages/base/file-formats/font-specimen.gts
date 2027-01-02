@@ -9,7 +9,7 @@
 // FontFace load.
 import GlimmerComponent from '@glimmer/component';
 
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 
 import { applyFileFont } from './file-resources';
 import { fileContentRevision, urlAtRevision } from './file-revision';

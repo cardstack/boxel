@@ -48,7 +48,7 @@ import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { tracked } from '@glimmer/tracking';
 import type Owner from '@ember/owner';
 import { concat, get } from '@ember/helper';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
 import { BoardAnnotation } from './board-annotation';
 import Route from '@cardstack/boxel-icons/route';
 

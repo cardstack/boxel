@@ -13,11 +13,11 @@ import {
   safeEdgeFor,
   tracksPointer,
 } from '@cardstack/pretui/focus';
-import { eq, not } from '@cardstack/pretui/helpers';
+import { cn, eq, not } from '@cardstack/pretui/helpers';
 import { restartableTask, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
-import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
+import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import type DashboardSections from './sections';
 import type { DashboardSection } from './sections';

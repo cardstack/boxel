@@ -1,9 +1,8 @@
 import { concat } from '@ember/helper';
 import Component from '@glimmer/component';
 
+import { cn } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 export type RealmDisplayInfo = {
   iconURL: string | null;

@@ -7,7 +7,7 @@ import { htmlSafe } from '@ember/template';
 import { modifier } from 'ember-modifier';
 
 import { MarkdownContentShell } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import LinkOffIcon from '@cardstack/boxel-icons/link-off';
 
 import {

@@ -46,6 +46,7 @@
     "@cardstack/local-types": "workspace:*",
     "@cardstack/logger": "^0.2.1",
     "@cardstack/postgres": "workspace:*",
+    "@cardstack/pretui": "workspace:*",
     "@cardstack/realm-test-harness": "workspace:*",
     "@cardstack/runtime-common": "workspace:*",
     "@ember/test-helpers": "catalog:",

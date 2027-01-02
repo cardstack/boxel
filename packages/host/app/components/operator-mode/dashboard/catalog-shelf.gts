@@ -10,10 +10,8 @@ import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
 import { Button } from '@cardstack/pretui/components/button';
-import { add, and, eq } from '@cardstack/pretui/helpers';
+import { add, and, cn, eq } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   resolveRRIReference,

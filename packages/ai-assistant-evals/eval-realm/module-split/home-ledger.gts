@@ -17,7 +17,7 @@ import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { tracked } from '@glimmer/tracking';
 import { htmlSafe } from '@ember/template';
-import { eq, gt, lt, not } from '@cardstack/boxel-ui/helpers';
+import { eq, gt, lt, not } from '@cardstack/pretui/helpers';
 import { formatCurrency, formatDateTime } from '@cardstack/boxel-ui/helpers';
 import WalletIcon from '@cardstack/boxel-icons/wallet';
 import ReceiptIcon from '@cardstack/boxel-icons/receipt';

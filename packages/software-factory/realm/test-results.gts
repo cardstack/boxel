@@ -9,7 +9,7 @@ import StringField from '@cardstack/base/string';
 import NumberField from '@cardstack/base/number';
 import CodeRefField from '@cardstack/base/code-ref';
 import enumField from '@cardstack/base/enum';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 import { ValidationResult } from './validation-result.gts';
 import {
   ResultFittedCard,

@@ -6,8 +6,7 @@ import Component from '@glimmer/component';
 import StringField from '@cardstack/base/string';
 import { contains, field } from '@cardstack/base/card-api';
 import { on } from '@ember/modifier';
-import { cn } from '@cardstack/boxel-ui/helpers';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { cn, not } from '@cardstack/pretui/helpers';
 
 // @ts-ignore
 import {

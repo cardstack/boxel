@@ -18,7 +18,7 @@ import { FilterTrigger } from './filter/filter-trigger';
 import { FilterDisplay } from './filter/filter-display';
 import RectangleEllipsis from '@cardstack/boxel-icons/rectangle-ellipsis';
 import User from '@cardstack/boxel-icons/user';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';

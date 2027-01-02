@@ -8,7 +8,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
-import { gt } from '@cardstack/pretui/helpers';
+import { cn, gt } from '@cardstack/pretui/helpers';
 import { dropTask, restartableTask, task, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
@@ -18,7 +18,7 @@ import { consume } from 'ember-provide-consume-context';
 import window from 'ember-window-mock';
 import { get } from 'lodash-es';
 
-import { cn, MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
+import { MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
 import {
   IconCode,
   IconSearch,

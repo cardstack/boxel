@@ -17,7 +17,7 @@ import MarkdownField from '@cardstack/base/markdown';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 import TextAreaField from '@cardstack/base/text-area';
-import { eq, gt } from '@cardstack/boxel-ui/helpers';
+import { eq, gt } from '@cardstack/pretui/helpers';
 import ClipboardCheck from '@cardstack/boxel-icons/clipboard-check';
 import ChartBar from '@cardstack/boxel-icons/chart-bar';
 import FlaskConical from '@cardstack/boxel-icons/flask-conical';

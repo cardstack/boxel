@@ -16,11 +16,9 @@ import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 import { RadioCard } from '@cardstack/pretui/components/radio-card';
 import { Select } from '@cardstack/pretui/components/select';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
-import { add } from '@cardstack/pretui/helpers';
+import { add, cn } from '@cardstack/pretui/helpers';
 import { restartableTask, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import { logger } from '@cardstack/runtime-common';
 

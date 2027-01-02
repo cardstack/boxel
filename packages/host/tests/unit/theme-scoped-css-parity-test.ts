@@ -4,16 +4,18 @@ import {
 } from '@cardstack/pretui/theme-scoped-css';
 import { module, test } from 'qunit';
 
+/* eslint-disable no-restricted-imports -- boxel-ui's side of the comparison */
 import {
   themeScope as boxelUiThemeScope,
   themeScopedCss as boxelUiThemeScopedCss,
 } from '@cardstack/boxel-ui/helpers';
+/* eslint-enable no-restricted-imports */
 
-// boxel-ui's helpers mint a card's theme scope (base's field-component) and
-// emit its stylesheet (CardContainer). Pret UI's copies do the same for a
-// ThemeFrame previewing that card's theme. Equal inputs give both elements
-// one scope, and each stylesheet matches both elements, so the two copies
-// must agree byte for byte or one restyles the other's element.
+// Base and host mint a card's theme scope and emit its stylesheet with Pret
+// UI's helpers. A user-realm card can still do either with boxel-ui's copies.
+// Equal inputs give both elements one scope, and each stylesheet matches both
+// elements, so the two copies must agree byte for byte or one restyles the
+// other's element.
 
 const THEME_ID = 'https://example.test/themes/parity-theme';
 

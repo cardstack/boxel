@@ -53,7 +53,7 @@ import {
   SkeletonPlaceholder,
   EntityDisplayWithIcon,
 } from '@cardstack/boxel-ui/components';
-import { cn, not } from '@cardstack/boxel-ui/helpers';
+import { cn, not } from '@cardstack/pretui/helpers';
 
 import Calendar from '@cardstack/boxel-icons/calendar';
 import DealIcon from '@cardstack/boxel-icons/handshake';

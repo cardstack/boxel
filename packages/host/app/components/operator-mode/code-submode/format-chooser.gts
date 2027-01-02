@@ -9,12 +9,11 @@ import { tracked } from '@glimmer/tracking';
 import MetadataIcon from '@cardstack/boxel-icons/clipboard-data';
 import MarkdownIcon from '@cardstack/boxel-icons/markdown';
 import EditIcon from '@cardstack/boxel-icons/pencil';
-import { eq } from '@cardstack/pretui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import window from 'ember-window-mock';
 
 import { Button, Tooltip } from '@cardstack/boxel-ui/components';
-import { cn } from '@cardstack/boxel-ui/helpers';
 import {
   Isolated as IsolatedIcon,
   Embedded as EmbeddedIcon,

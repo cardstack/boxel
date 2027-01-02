@@ -15,7 +15,7 @@ import CardContainer from '@cardstack/boxel-host/components/card-container';
 import FileIcon from '@cardstack/boxel-icons/file';
 import TriangleAlert from '@cardstack/boxel-icons/triangle-alert';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
 
 import { Pagination } from '@cardstack/pretui/components/pagination';
 

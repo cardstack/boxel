@@ -1,11 +1,10 @@
 import Component from '@glimmer/component';
 
+import { cn } from '@cardstack/pretui/helpers';
 import AuthContainer from '@cardstack/secure-origin/components/auth-container.gts';
 import BusyMessage from '@cardstack/secure-origin/components/busy-message.gts';
 import RouteTemplate from 'ember-route-template';
 import window from 'ember-window-mock';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import { landsOnWorkspaceChooser } from '@cardstack/host/lib/secure-sign-in';
 

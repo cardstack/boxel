@@ -5,7 +5,6 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import {
   CLOUD_PROVIDER_SDK_RULE,
   DATA_TEST_SELECTORS,
-  DEPRECATED_BOXEL_UI_IMPORTS,
   GTS_LANGUAGE_OPTIONS,
   IMPORT_RECOMMENDED,
   IMPORT_TYPESCRIPT,
@@ -148,46 +147,9 @@ export default defineConfig([
     },
   },
   {
-    // Truth and math helpers come from Pret UI (ADR 009 §1.3), and so do the
-    // replacements for deprecated boxel-ui components. externals.ts keeps
-    // shimming all of boxel-ui for card code.
-    files: ['app/**/*.{js,ts,gts,gjs}'],
+    // externals.ts keeps shimming all of boxel-ui for card code.
+    files: ['{app,tests}/**/*.{js,ts,gts,gjs}'],
     ignores: ['app/lib/externals.ts'],
-    rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          paths: [
-            {
-              name: '@cardstack/boxel-ui/helpers',
-              importNames: [
-                'eq',
-                'not',
-                'and',
-                'or',
-                'bool',
-                'coalesce',
-                'lt',
-                'lte',
-                'gt',
-                'gte',
-                'add',
-                'subtract',
-                'multiply',
-                'divide',
-              ],
-              message:
-                'Import truth and math helpers from @cardstack/pretui/helpers (ADR 009 §1.3).',
-            },
-            ...DEPRECATED_BOXEL_UI_IMPORTS.paths,
-          ],
-          patterns: DEPRECATED_BOXEL_UI_IMPORTS.patterns,
-        },
-      ],
-    },
-  },
-  {
-    files: ['tests/**/*.{js,ts,gts,gjs}'],
     rules: NO_DEPRECATED_BOXEL_UI_IMPORTS,
   },
   {

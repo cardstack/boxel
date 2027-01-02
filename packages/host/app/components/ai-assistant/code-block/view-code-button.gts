@@ -3,8 +3,9 @@ import { on } from '@ember/modifier';
 
 import Info from '@cardstack/boxel-icons/info';
 
+import { cn } from '@cardstack/pretui/helpers';
+
 import { Button, IconButton, Tooltip } from '@cardstack/boxel-ui/components';
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 interface Signature {
   Args: {

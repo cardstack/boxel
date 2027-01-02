@@ -7,7 +7,8 @@ import {
 import { getField } from '@cardstack/runtime-common';
 import { resolveFieldConfiguration } from './field-support';
 import type { FieldDefConstructor } from './card-api';
-import { markdownEscape, not } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 
 // enumField factory moved out of card-api: creates a FieldDef subclass with
 // editor/atom wired to read options via configuration.enum.*

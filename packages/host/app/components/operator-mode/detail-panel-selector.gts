@@ -3,9 +3,9 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import Component from '@glimmer/component';
 
-import { eq } from '@cardstack/pretui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 
-import { cn, compact } from '@cardstack/boxel-ui/helpers';
+import { compact } from '@cardstack/boxel-ui/helpers';
 
 import { DiagonalArrowLeftUp } from '@cardstack/boxel-ui/icons';
 

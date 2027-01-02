@@ -15,13 +15,8 @@ import {
   FieldsTypeFor,
 } from '@cardstack/base/card-api';
 import CardContainer from '@cardstack/boxel-host/components/card-container';
-import {
-  and,
-  bool,
-  cn,
-  cssVar,
-  getContrastColor,
-} from '@cardstack/boxel-ui/helpers';
+import { and, bool, cn } from '@cardstack/pretui/helpers';
+import { cssVar, getContrastColor } from '@cardstack/boxel-ui/helpers';
 import {
   type Query,
   baseRealmRRI,

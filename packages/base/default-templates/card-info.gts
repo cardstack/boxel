@@ -19,7 +19,7 @@ import {
   Button,
   IconButton,
 } from '@cardstack/boxel-ui/components';
-import { and, cn, eq } from '@cardstack/boxel-ui/helpers';
+import { and, cn, eq } from '@cardstack/pretui/helpers';
 import { ChevronRight } from '@cardstack/boxel-ui/icons';
 
 import { startCase } from 'lodash-es';

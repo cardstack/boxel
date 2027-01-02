@@ -9,7 +9,8 @@ import XIcon from '@cardstack/boxel-icons/x';
 
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/pretui/helpers';
+
 import { IconPencil, ThreeDotsHorizontal } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 

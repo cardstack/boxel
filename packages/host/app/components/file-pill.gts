@@ -6,10 +6,10 @@ import Component from '@glimmer/component';
 
 import FileCode from '@cardstack/boxel-icons/file-code';
 import RefreshCw from '@cardstack/boxel-icons/refresh-cw';
-import { eq } from '@cardstack/pretui/helpers';
+import { cn, eq } from '@cardstack/pretui/helpers';
 
 import { IconButton, Pill, Tooltip } from '@cardstack/boxel-ui/components';
-import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
+import { cssVar } from '@cardstack/boxel-ui/helpers';
 import {
   Download,
   IconX,

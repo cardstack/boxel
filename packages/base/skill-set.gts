@@ -5,7 +5,7 @@ import ActivityIcon from '@cardstack/boxel-icons/activity';
 import EditIcon from '@cardstack/boxel-icons/edit';
 import FileTextIcon from '@cardstack/boxel-icons/file-text';
 
-import { gt } from '@cardstack/boxel-ui/helpers';
+import { gt } from '@cardstack/pretui/helpers';
 import {
   computeSkillSetContentToc,
   computeSkillSetInstructions,

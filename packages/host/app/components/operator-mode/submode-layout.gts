@@ -11,7 +11,7 @@ import { tracked } from '@glimmer/tracking';
 
 import { Badge } from '@cardstack/pretui/components/badge';
 import { ResizeHandle } from '@cardstack/pretui/components/resize-handle';
-import { bool, eq, not } from '@cardstack/pretui/helpers';
+import { bool, cn, eq, not } from '@cardstack/pretui/helpers';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 import { restartableTask, timeout } from 'ember-concurrency';
 
@@ -19,7 +19,7 @@ import { modifier } from 'ember-modifier';
 import window from 'ember-window-mock';
 
 import { Avatar, IconButton } from '@cardstack/boxel-ui/components';
-import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
+import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import { BoxelIconWithText } from '@cardstack/boxel-ui/icons';
 
