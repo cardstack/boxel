@@ -74,6 +74,7 @@ import {
 import * as brokenLink from '../components/broken-link';
 import * as cardContainer from '../components/card-container';
 import * as realmIcon from '../components/realm-icon';
+import * as motionTokens from '../lib/motion-tokens';
 import * as pdfjsLoader from '../lib/pdfjs-loader';
 import * as signedCapture from '../lib/signed-capture';
 import * as threeLoader from '../lib/three-loader';
@@ -414,6 +415,10 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
   virtualNetwork.shimModule(
     '@cardstack/boxel-host/lib/signed-capture',
     signedCapture,
+  );
+  virtualNetwork.shimModule(
+    '@cardstack/boxel-host/lib/motion-tokens',
+    motionTokens,
   );
   // The 3D families' capture-only still renders with the host's vendored
   // three.js through the same sync-shim shape as the pdf.js loader: a static

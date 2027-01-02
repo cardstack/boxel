@@ -281,6 +281,7 @@ export default class CardsGridLayout extends Component<Signature> {
             @query={{@query}}
             @realms={{@realms}}
             @isLive={{@isLive}}
+            @listId={{this.listId}}
             @format={{@format}}
             @cards={{@activeFilter.cards}}
             @viewOption={{@activeViewId}}
@@ -473,6 +474,13 @@ export default class CardsGridLayout extends Component<Signature> {
       }
     </style>
   </template>
+
+  // Names the active filter for the list. By value, not by the filter object:
+  // a realm event rebuilds the filter objects while the same one stays chosen.
+  private get listId(): string {
+    let { id, query, displayName } = this.args.activeFilter;
+    return id ?? (query ? JSON.stringify(query.filter) : displayName);
+  }
 
   private get viewSegments(): SegmentOption[] {
     return this.args.viewOptions.map(({ id, label, icon }) => ({
