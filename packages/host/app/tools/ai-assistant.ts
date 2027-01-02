@@ -4,7 +4,9 @@ import { isCardInstance } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
 
-import CreateAiAssistantRoomTool from './create-ai-assistant-room';
+import CreateAiAssistantRoomTool, {
+  PrepareSkillsError,
+} from './create-ai-assistant-room';
 import OpenAiAssistantRoomTool from './open-ai-assistant-room';
 
 import SendAiAssistantMessageTool from './send-ai-assistant-message';
@@ -55,16 +57,38 @@ export default class UseAiAssistantTool extends HostBaseTool<
       this.existingRoomId(input),
       { model: input.llmModel, mode: input.llmMode },
     );
-    let skillIds = this.requestedSkillIds(input);
-    // A new room is created with the requested skills. Only an existing room
-    // needs them added.
-    let existingRoomId = this.existingRoomId(input);
-    let roomId = existingRoomId ?? (await this.createRoom(input, skillIds));
+    let skillIdsToAdd = this.requestedSkillIds(input);
+    let roomId = this.existingRoomId(input);
+    if (!roomId) {
+      try {
+        // A new room is created with the requested skills, so none are left to
+        // add to it.
+        roomId = await this.createRoom(input, skillIdsToAdd);
+        skillIdsToAdd = [];
+      } catch (e) {
+        // Once Matrix has been asked for the room it may exist, so only a
+        // failure before that is safe to try again.
+        if (skillIdsToAdd.length === 0 || !(e instanceof PrepareSkillsError)) {
+          throw e;
+        }
+        // A requested skill with a broken tool, or one that can't be uploaded,
+        // must not leave the user without a room. Create and open one with the
+        // default skills, then reject: the prompt isn't sent without the
+        // skills it was meant for.
+        console.warn(
+          `[UseAiAssistantTool] creating the room without the requested skills: ${e}`,
+        );
+        roomId = await this.createRoom(input, []);
+        await Promise.all([
+          this.maybeOpenRoom(input, roomId),
+          this.maybeSetActiveLLM(llm, roomId),
+        ]);
+        throw e;
+      }
+    }
 
     let openRoomPromise = this.maybeOpenRoom(input, roomId);
-    let loadSkillsPromise = existingRoomId
-      ? this.maybeLoadSkillCards(skillIds, roomId)
-      : undefined;
+    let loadSkillsPromise = this.maybeLoadSkillCards(skillIdsToAdd, roomId);
     let attachedCardsPromise = this.ensureAttachedCardsLoaded(input);
     let openCardsPromise = this.maybeGetOpenCards(input);
     let setActiveLLMPromise = this.maybeSetActiveLLM(llm, roomId);

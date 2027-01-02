@@ -16,6 +16,7 @@ import {
 import RealmService from '@cardstack/host/services/realm';
 import type ToolService from '@cardstack/host/services/tool-service';
 import UseAiAssistantTool from '@cardstack/host/tools/ai-assistant';
+import CreateAiAssistantRoomTool from '@cardstack/host/tools/create-ai-assistant-room';
 import OpenAiAssistantRoomTool from '@cardstack/host/tools/open-ai-assistant-room';
 import SetActiveLLMTool from '@cardstack/host/tools/set-active-llm';
 import UpdateRoomSkillsTool from '@cardstack/host/tools/update-room-skills';
@@ -284,7 +285,8 @@ module('Integration | tools | ai-assistant', function (hooks) {
   });
 
   test('creates a new room with the requested skills already in it', async function (assert) {
-    let skillId = `${testRealmURL}skill1`;
+    let skill1Id = `${testRealmURL}skill1`;
+    let skill2Id = `${testRealmURL}skill2`;
     let defaultSkillURL =
       getService('network').virtualNetwork.toURL(skillsIndexId).href;
     let updates = 0;
@@ -299,8 +301,8 @@ module('Integration | tools | ai-assistant', function (hooks) {
       let aiAssistantCommand = new UseAiAssistantTool(toolService.toolContext);
       let result = await aiAssistantCommand.execute({
         roomId: 'new',
-        // The default skill is named again, by its URL
-        skillCardIds: [skillId, defaultSkillURL],
+        // skill1 is named twice, and so is the default skill, by its URL
+        skillCardIds: [skill2Id, skill1Id, `${skill1Id}.json`, defaultSkillURL],
       });
 
       let skillsState = getRoomState(
@@ -309,11 +311,11 @@ module('Integration | tools | ai-assistant', function (hooks) {
         '',
       );
       assert.deepEqual(
-        skillsState.enabledSkillCards
-          .map((skill: { sourceUrl: string }) => skill.sourceUrl)
-          .sort(),
-        [skillId, skillsIndexId].sort(),
-        'the room has the default skill once and the requested skill',
+        skillsState.enabledSkillCards.map(
+          (skill: { sourceUrl: string }) => skill.sourceUrl,
+        ),
+        [skillsIndexId, skill2Id, skill1Id],
+        'the room has each skill once, the default one first and the others in the order requested',
       );
       assert.strictEqual(
         updates,
@@ -323,6 +325,123 @@ module('Integration | tools | ai-assistant', function (hooks) {
     } finally {
       UpdateRoomSkillsTool.prototype.execute = originalExecute;
     }
+  });
+
+  test('a skill named as both enabled and disabled is only enabled', async function (assert) {
+    let skill1Id = `${testRealmURL}skill1`;
+    let matrixService = getService('matrix-service');
+    let uploadCards = matrixService.uploadCards.bind(matrixService);
+    let uploaded: string[] = [];
+    matrixService.uploadCards = async (cards) => {
+      uploaded.push(...cards.map((card) => card.id));
+      return await uploadCards(cards);
+    };
+
+    let { roomId } = await new CreateAiAssistantRoomTool(
+      toolService.toolContext,
+    ).execute({
+      name: 'Skills',
+      enabledSkillIds: [skill1Id],
+      // the same skill, by an id that only matches once it is loaded
+      disabledSkillIds: [`${skill1Id}.json`],
+    });
+
+    let skillsState = getRoomState(
+      roomId,
+      APP_BOXEL_ROOM_SKILLS_EVENT_TYPE,
+      '',
+    );
+    assert.deepEqual(
+      skillsState.enabledSkillCards.map(
+        (skill: { sourceUrl: string }) => skill.sourceUrl,
+      ),
+      [skill1Id],
+    );
+    assert.deepEqual(skillsState.disabledSkillCards, []);
+    assert.deepEqual(uploaded, [skill1Id], 'the skill is uploaded once');
+  });
+
+  test('opens a new room with the default skills when a requested skill cannot be added', async function (assert) {
+    let roomsBefore = getRoomIds();
+    let matrixService = getService('matrix-service');
+    // Only skill cards go through here. The default skill is a markdown file.
+    // It fails once, so a second try would succeed.
+    let uploadCards = matrixService.uploadCards.bind(matrixService);
+    let uploads = 0;
+    matrixService.uploadCards = async (cards) => {
+      if (uploads++ === 0) {
+        throw new Error('upload failed');
+      }
+      return await uploadCards(cards);
+    };
+    let openedRoomId: string | undefined;
+    let originalOpen = OpenAiAssistantRoomTool.prototype.execute;
+    try {
+      // @ts-expect-error abusing JS to test this
+      OpenAiAssistantRoomTool.prototype.execute = async function (input) {
+        openedRoomId = input.roomId;
+      };
+
+      let aiAssistantCommand = new UseAiAssistantTool(toolService.toolContext);
+      await assert.rejects(
+        aiAssistantCommand.execute({
+          roomId: 'new',
+          openRoom: true,
+          prompt: 'Use the skill',
+          skillCardIds: [`${testRealmURL}skill1`],
+        }),
+        /upload failed/,
+        'the caller hears that the skill was not added',
+      );
+    } finally {
+      OpenAiAssistantRoomTool.prototype.execute = originalOpen;
+    }
+
+    let newRoomIds = getRoomIds().filter((id) => !roomsBefore.includes(id));
+    assert.strictEqual(newRoomIds.length, 1, 'one room is created');
+    assert.strictEqual(openedRoomId, newRoomIds[0], 'the new room opens');
+    let skillsState = getRoomState(
+      newRoomIds[0],
+      APP_BOXEL_ROOM_SKILLS_EVENT_TYPE,
+      '',
+    );
+    assert.deepEqual(
+      skillsState.enabledSkillCards.map(
+        (skill: { sourceUrl: string }) => skill.sourceUrl,
+      ),
+      [skillsIndexId],
+      'the room has the default skill',
+    );
+    assert.deepEqual(
+      getRoomEvents(newRoomIds[0]).filter(
+        (event) => event.type === 'm.room.message',
+      ),
+      [],
+      'the prompt is not sent without the skill',
+    );
+  });
+
+  test('does not create a second room when the first may have been made', async function (assert) {
+    let roomsBefore = getRoomIds();
+    let matrixService = getService('matrix-service');
+    let createRoom = matrixService.createRoom.bind(matrixService);
+    matrixService.createRoom = async (...args) => {
+      await createRoom(...args);
+      throw new Error('response lost');
+    };
+    let aiAssistantCommand = new UseAiAssistantTool(toolService.toolContext);
+    await assert.rejects(
+      aiAssistantCommand.execute({
+        roomId: 'new',
+        skillCardIds: [`${testRealmURL}skill1`],
+      }),
+      /response lost/,
+    );
+    assert.strictEqual(
+      getRoomIds().filter((id) => !roomsBefore.includes(id)).length,
+      1,
+      'the room is asked for once',
+    );
   });
 
   test('handles clientGeneratedId', async function (assert) {
