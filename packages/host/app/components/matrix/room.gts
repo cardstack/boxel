@@ -815,9 +815,9 @@ export default class Room extends Component<Signature> {
   }
   private get shouldShowUnknownMessageSendError() {
     // Since unknownMessageSendError error is coming from the catch-all block in doSendMessage,
-    // we need to check if there already exists an error message in the last message, which is
-    // more specific and would take precedence (we don't want to show the generic unknown error
-    // message if there is a more specific error message in the last message)
+    // we need to check if there already exists a more specific error message, which would take
+    // precedence: on the last message, or on a failed message of the reader's, which keeps its
+    // place and can sit above the last message.
     if (
       !this.unknownMessageSendError ||
       this.unknownMessageSendErrorRoomId !== this.args.roomId
@@ -825,7 +825,14 @@ export default class Room extends Component<Signature> {
       return false;
     }
     let lastMessage = this.messages[this.messages.length - 1];
-    return lastMessage?.errorMessage === undefined;
+    return (
+      lastMessage?.errorMessage === undefined &&
+      !this.messages.some(
+        (m) =>
+          m.author.userId === this.matrixService.userId &&
+          m.status === 'not_sent',
+      )
+    );
   }
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);
@@ -1437,6 +1444,21 @@ export default class Room extends Component<Signature> {
   }
 
   private maybeRetryAction = (messageIndex: number, message: Message) => {
+    // A message of the reader's that failed to send blocks the composer
+    // wherever it sits, so it offers Retry wherever it sits: a reply that
+    // arrived while it was sending can put it above the last message.
+    // While another of them is resending, a click would do nothing, so it
+    // offers none until that send ends.
+    if (
+      message.status === 'not_sent' &&
+      message.author.userId === this.matrixService.userId &&
+      message.isRetryable
+    ) {
+      if (this.sendingRoomIds.has(this.args.roomId)) {
+        return undefined;
+      }
+      return () => this.resendMessage(message);
+    }
     if (this.isLastMessage(messageIndex) && message.isRetryable) {
       return this.resendLastMessage;
     }
@@ -1760,6 +1782,18 @@ export default class Room extends Component<Signature> {
   }
 
   @action private resendLastMessage() {
+    let myMessages = this.messages.filter(
+      (message) => message.author.userId === this.matrixService.userId,
+    );
+    if (myMessages.length === 0) {
+      throw new Error(
+        'Bug: should not be able to resend a message that does not exist.',
+      );
+    }
+    this.resendMessage(myMessages[myMessages.length - 1]!);
+  }
+
+  private resendMessage(message: Message) {
     // A second click must not send twice.
     if (this.sendingRoomIds.has(this.args.roomId)) {
       return;
@@ -1769,27 +1803,18 @@ export default class Room extends Component<Signature> {
         'Bug: should not be able to resend a message without a room.',
       );
     }
-
-    let myMessages = this.messages.filter(
-      (message) => message.author.userId === this.matrixService.userId,
-    );
-    if (myMessages.length === 0) {
-      throw new Error(
-        'Bug: should not be able to resend a message that does not exist.',
-      );
-    }
-    let myLastMessage = myMessages[myMessages.length - 1];
-
     this.sendToOpenRoom.perform(
-      myLastMessage.body,
-      myLastMessage!.attachedCardIds || [],
-      myLastMessage.attachedFiles,
-      myLastMessage.clientGeneratedId,
+      message.body,
+      message.attachedCardIds || [],
+      message.attachedFiles,
+      message.clientGeneratedId,
       true,
       // A retry resends the message as it was: one the app composed stays
       // unmarked.
-      myLastMessage.typedByUser === true,
+      message.typedByUser === true,
     );
+    // A retried message moves to the end while it sends; follow it there.
+    this.followAfterSend();
   }
 
   @action
