@@ -108,6 +108,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       accountLookups: sql.filter((q) =>
         q.includes('SELECT EXISTS (SELECT 1 FROM users WHERE matrix_user_id'),
       ).length,
+      // `isSessionRevoked`, which a session is checked for revocation by.
+      revocationChecks: sql.filter((q) =>
+        q.includes('SELECT sessions_revoked_at FROM users'),
+      ).length,
     };
   }
 
@@ -156,6 +160,37 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       counts.writer.permissionRows,
       counts.anonymous.permissionRows,
       "and so does a writer's",
+    );
+  });
+
+  // A request may be decided more than once, and its principal worked out
+  // more than once, but it checks its session for revocation, and looks its
+  // caller's account up, once.
+  test("a session's request checks it for revocation, and looks its account up, once", async function (assert) {
+    let writer = createJWT(realm, WRITER, ['read', 'write']);
+    assert.strictEqual(await readNote(writer), 200, 'warm-up read');
+    let read = await queriesDuring(async () => {
+      assert.strictEqual(await readNote(writer), 200, 'served to the writer');
+    });
+    assert.strictEqual(
+      read.revocationChecks,
+      1,
+      'the read checks the session once',
+    );
+    let capabilities = await queriesDuring(async () => {
+      let { status, allowed } = await askedAboutAWrite(writer);
+      assert.strictEqual(status, 200, 'the capability check answers');
+      assert.true(allowed, 'the writer may write');
+    });
+    assert.strictEqual(
+      capabilities.revocationChecks,
+      1,
+      'the capability check checks the session once',
+    );
+    assert.strictEqual(
+      capabilities.accountLookups,
+      1,
+      "the capability check looks the writer's account up once",
     );
   });
 

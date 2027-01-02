@@ -12375,7 +12375,11 @@ export class Realm {
     if (!session || session.delegated) {
       return undefined;
     }
-    return (await isSessionRevoked(this.#dbAdapter, session.user, session.iat))
+    return (await this.#sessionRevoked(
+      requestContext,
+      session.user,
+      session.iat,
+    ))
       ? undefined
       : session.user;
   }
@@ -12410,7 +12414,11 @@ export class Realm {
         (!session.delegated ||
           ensureTrailingSlash(session.realm) ===
             ensureTrailingSlash(this.url)) &&
-        !(await isSessionRevoked(this.#dbAdapter, session.user, session.iat));
+        !(await this.#sessionRevoked(
+          requestContext,
+          session.user,
+          session.iat,
+        ));
       return vouched ? session.user : ANONYMOUS_RENDER;
     }
     return requestContext.authenticatedUser ?? ANONYMOUS_RENDER;
@@ -16748,7 +16756,7 @@ export class Realm {
       requiredPermission,
       requestContext.permissions,
       { entry, probe, answersWithoutCredentials },
-      this.#accessDecisionHost,
+      this.#accessDecisionHost(requestContext),
     );
     for (let line of decision.log) {
       if (line.kind === 'refusal') {
@@ -16780,8 +16788,11 @@ export class Realm {
     );
   }
 
-  // What the access decision looks up of this realm (`decideAccess`).
-  get #accessDecisionHost(): AccessDecisionHost {
+  // What the access decision looks up of this realm (`decideAccess`), for one
+  // request. A request can be decided more than once (Clear decides it, and a
+  // route may ask again), and each decision of it shares the request's
+  // revocation check and its permission checker.
+  #accessDecisionHost(requestContext: RequestContext): AccessDecisionHost {
     return {
       url: this.url,
       realmServerURL: this.#realmServerURL,
@@ -16789,16 +16800,60 @@ export class Realm {
       matrixUserId: this.#matrixClientUserId,
       sameRealmSpelling: (realm) => this.#sameRealmSpelling(realm),
       isSessionRevoked: (user, iat) =>
-        isSessionRevoked(this.#dbAdapter, user, iat),
+        this.#sessionRevoked(requestContext, user, iat),
       isHostURL: (url) => isHostURLOf(this.#dbAdapter, this.url, url),
-      permissions: (rows) =>
-        new RealmPermissionChecker(
-          rows,
-          this.#dbAdapter,
-          this.#matrixClient.serverName,
-        ),
+      permissions: (rows) => {
+        let checker = this.#permissionCheckers.get(rows);
+        if (!checker) {
+          checker = new RealmPermissionChecker(
+            rows,
+            this.#dbAdapter,
+            this.#matrixClient.serverName,
+          );
+          this.#permissionCheckers.set(rows, checker);
+        }
+        return checker;
+      },
       namesPolicy: async () => (await this.getRealmPolicy()) !== undefined,
     };
+  }
+
+  // Each request's permission checker, by the rows it was made with, which
+  // every request reads afresh (`createRequestContext`).
+  #permissionCheckers = new WeakMap<RealmPermissions, RealmPermissionChecker>();
+
+  // Each request's checks of a session for revocation, by the session's user
+  // and when it was issued. A session is checked once per request, against
+  // the revocations recorded when the request checks it; the next request
+  // checks it afresh.
+  #revocationChecks = new WeakMap<
+    RequestContext,
+    Map<string, Promise<boolean>>
+  >();
+
+  #sessionRevoked(
+    requestContext: RequestContext,
+    user: string,
+    iat: number | undefined,
+  ): Promise<boolean> {
+    let checks = this.#revocationChecks.get(requestContext);
+    if (!checks) {
+      checks = new Map();
+      this.#revocationChecks.set(requestContext, checks);
+    }
+    let key = `${user} ${iat ?? ''}`;
+    let pending = checks.get(key);
+    if (!pending) {
+      pending = isSessionRevoked(this.#dbAdapter, user, iat);
+      checks.set(key, pending);
+      let settled = checks;
+      pending.catch(() => {
+        if (settled.get(key) === pending) {
+          settled.delete(key);
+        }
+      });
+    }
+    return pending;
   }
 
   // A realm in one spelling, whichever spelling it arrived in: a prefix
