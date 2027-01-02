@@ -132,7 +132,6 @@ Run `pnpm lint:realm` in `packages/choreo-gallery` after changing an export or a
 | `ChoreoHost`       | [interactive-registry](interactive-registry)             | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/registry.ts)  |
 | `choreoHostAt`     | [interactive-registry](interactive-registry)             | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/registry.ts)  |
 | `choreoHostById`   | [interactive-registry](interactive-registry)             | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/registry.ts)  |
-| `ChoreoProvider`   | [interactive-registry](interactive-registry)             | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/registry.ts)  |
 | `closestChoreo`    | [interactive-registry](interactive-registry)             | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/registry.ts)  |
 | `ChoreoRun`        | [interactive-run](interactive-run)                       | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/run.ts)       |
 | `PlanePoint`       | [spatial-coordinates](spatial-coordinates)               | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/space.ts)     |
@@ -239,7 +238,6 @@ Run `pnpm lint:realm` in `packages/choreo-gallery` after changing an export or a
 | `Flash`                  | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `inGlass`                | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `Iris`                   | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
-| `JOIN_SECS`              | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `Joins`                  | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `Luma`                   | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `Melt`                   | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
@@ -249,7 +247,6 @@ Run `pnpm lint:realm` in `packages/choreo-gallery` after changing an export or a
 | `PresentationSignature`  | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `retire`                 | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `seamShape`              | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
-| `STILL_JOINS`            | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `Wipe`                   | [film-joins](film-joins)                         | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/joins.gts)        |
 | `clamp01`                | [film-utilities](film-utilities)                 | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/math.ts)          |
 | `hex`                    | [film-utilities](film-utilities)                 | [Implementation](https://github.com/cardstack/boxel/blob/main/packages/choreo/src/film/math.ts)          |

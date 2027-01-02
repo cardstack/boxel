@@ -59,7 +59,7 @@ Give an interaction a shared timeline. Coordinate changesets, regions, semantic 
 - [The Run and Interruption](interactive-run): Own transport state and distinguish completion from replacement.
 - [Perform Commands and Backward Folding](interactive-commands): Reconstruct application state from semantic timeline actions.
 - [Creating Composite Steps](interactive-composites): Extend the vocabulary through public timeline nodes.
-- [Region Lookup and External Providers](interactive-registry): Find an owned region without treating the document as one timeline.
+- [Region Lookup](interactive-registry): Find an owned region without treating the document as one timeline.
 - [Composing a Continuous Loop](interactive-circle-loop): Keyframe timing connects cluster, field, and grid
 - [Composing Slide Changes](interactive-slides): Stable roles connect changing compositions
 - [Keeping Simulation and Choreography Separate](interactive-drift): A simulation and a transition have different responsibilities

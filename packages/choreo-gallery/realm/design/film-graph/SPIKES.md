@@ -7,6 +7,10 @@
 
 ## Spike 1 — `f.Lane`: a parent's steps, played in a child region
 
+> `f.Lane` was never built, so its door (`ChoreoHost.contribute` and
+> `ChoreoProvider`) and `lane-spike-test.gts` have been removed. The results
+> below are the record of what the spike showed.
+
 **Question.** Can a parent contribute nodes to a child region's timeline
 so that (a) the child's queries resolve in the child's changeset, (b) the
 child's run can be driven from outside and reproduces frames on a

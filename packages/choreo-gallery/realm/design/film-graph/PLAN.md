@@ -1,5 +1,11 @@
 # Making the graph the baseline
 
+> **Closed 2026-12-30.** Phases 0 to 2 landed and are the film code in
+> `packages/choreo/src/film`. Phases 3 (`f.Lane`, `f.Cue`, `f.Plane` and
+> the demos) and 4 (`Value`) were not built and are not planned. The
+> `f.Lane` spike's code has been removed; `SPIKES.md` keeps its results.
+> The rest of this file is the record as it was written.
+
 > Status: proposed, 2026-09-03. The question was "are you comfortable
 > with this refactor, and what does it take to make it the baseline —
 > engine, sample code, documentation?" This is the honest answer: where

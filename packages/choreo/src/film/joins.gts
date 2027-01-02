@@ -253,18 +253,6 @@ export const PRESENTATIONS: Record<Join, Presentation> = {
   wipe: { component: Wipe, secs: 1.15, still: true },
 };
 
-/** how long each join holds the picture, in seconds */
-export const JOIN_SECS: Record<string, number> = Object.fromEntries(
-  Object.entries(PRESENTATIONS).map(([k, p]) => [k, p.secs]),
-);
-
-/** the joins that hold a still of the outgoing shot over the incoming one */
-export const STILL_JOINS: ReadonlySet<string> = new Set(
-  Object.entries(PRESENTATIONS)
-    .filter(([, p]) => p.still)
-    .map(([k]) => k),
-);
-
 export interface JoinsSignature {
   Args: {
     /** the colour a dip passes through */
