@@ -330,8 +330,14 @@ module('Integration | tools | ai-assistant', function (hooks) {
     let roomsBefore = getRoomIds();
     let matrixService = getService('matrix-service');
     // Only skill cards go through here. The default skill is a markdown file.
-    matrixService.uploadCards = async () => {
-      throw new Error('upload failed');
+    // It fails once, so a second try would succeed.
+    let uploadCards = matrixService.uploadCards.bind(matrixService);
+    let uploads = 0;
+    matrixService.uploadCards = async (cards) => {
+      if (uploads++ === 0) {
+        throw new Error('upload failed');
+      }
+      return await uploadCards(cards);
     };
     let openedRoomId: string | undefined;
     let originalOpen = OpenAiAssistantRoomTool.prototype.execute;
@@ -346,6 +352,7 @@ module('Integration | tools | ai-assistant', function (hooks) {
         aiAssistantCommand.execute({
           roomId: 'new',
           openRoom: true,
+          prompt: 'Use the skill',
           skillCardIds: [`${testRealmURL}skill1`],
         }),
         /upload failed/,
@@ -369,6 +376,36 @@ module('Integration | tools | ai-assistant', function (hooks) {
       ),
       [skillsIndexId],
       'the room has the default skill',
+    );
+    assert.deepEqual(
+      getRoomEvents(newRoomIds[0]).filter(
+        (event) => event.type === 'm.room.message',
+      ),
+      [],
+      'the prompt is not sent without the skill',
+    );
+  });
+
+  test('does not create a second room when the first may have been made', async function (assert) {
+    let roomsBefore = getRoomIds();
+    let matrixService = getService('matrix-service');
+    let createRoom = matrixService.createRoom.bind(matrixService);
+    matrixService.createRoom = async (...args) => {
+      await createRoom(...args);
+      throw new Error('response lost');
+    };
+    let aiAssistantCommand = new UseAiAssistantTool(toolService.toolContext);
+    await assert.rejects(
+      aiAssistantCommand.execute({
+        roomId: 'new',
+        skillCardIds: [`${testRealmURL}skill1`],
+      }),
+      /response lost/,
+    );
+    assert.strictEqual(
+      getRoomIds().filter((id) => !roomsBefore.includes(id)).length,
+      1,
+      'the room is asked for once',
     );
   });
 

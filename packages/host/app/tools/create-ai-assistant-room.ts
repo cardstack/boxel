@@ -28,6 +28,14 @@ import type * as BaseToolModule from '@cardstack/base/command';
 import type { FileDef } from '@cardstack/base/file-api';
 import type * as SkillModule from '@cardstack/base/skill';
 
+// The skills could not be prepared, so the room was not asked for. Any other
+// failure can come after Matrix has made it.
+export class PrepareSkillsError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export default class CreateAiAssistantRoomTool extends HostBaseTool<
   typeof BaseToolModule.CreateAIAssistantRoomInput,
   typeof BaseToolModule.CreateAIAssistantRoomResult
@@ -165,18 +173,9 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
     };
   }
 
-  protected async run(
-    input: BaseToolModule.CreateAIAssistantRoomInput,
-  ): Promise<BaseToolModule.CreateAIAssistantRoomResult> {
+  // Uploads the skills and the definitions of their tools.
+  private async prepareSkills(enabledIds: string[], disabledIds: string[]) {
     let { matrixService } = this;
-    let userId = matrixService.userId;
-    let aiBotFullId = matrixService.aiBotUserId;
-
-    if (!userId) {
-      throw new Error('Requires userId to execute CreateAiAssistantRoomTool');
-    }
-
-    let { enabledIds, disabledIds } = this.collectSkillIds(input);
     let [enabled, disabled] = await Promise.all([
       this.resolveSkills(enabledIds),
       this.resolveSkills(disabledIds),
@@ -192,6 +191,27 @@ export default class CreateAiAssistantRoomTool extends HostBaseTool<
         matrixService.getUniqueToolDefinitions(toolDefinitionFileDefs),
       );
     }
+    return { enabled, disabled, toolFileDefs };
+  }
+
+  protected async run(
+    input: BaseToolModule.CreateAIAssistantRoomInput,
+  ): Promise<BaseToolModule.CreateAIAssistantRoomResult> {
+    let { matrixService } = this;
+    let userId = matrixService.userId;
+    let aiBotFullId = matrixService.aiBotUserId;
+
+    if (!userId) {
+      throw new Error('Requires userId to execute CreateAiAssistantRoomTool');
+    }
+
+    let { enabledIds, disabledIds } = this.collectSkillIds(input);
+    let { enabled, disabled, toolFileDefs } = await this.prepareSkills(
+      enabledIds,
+      disabledIds,
+    ).catch((e) => {
+      throw new PrepareSkillsError(e);
+    });
 
     let defaultLLMDetails = await this.getDefaultLLMDetails();
 

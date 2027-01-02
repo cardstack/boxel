@@ -4,7 +4,9 @@ import { isCardInstance } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
 
-import CreateAiAssistantRoomTool from './create-ai-assistant-room';
+import CreateAiAssistantRoomTool, {
+  PrepareSkillsError,
+} from './create-ai-assistant-room';
 import OpenAiAssistantRoomTool from './open-ai-assistant-room';
 
 import SendAiAssistantMessageTool from './send-ai-assistant-message';
@@ -64,17 +66,24 @@ export default class UseAiAssistantTool extends HostBaseTool<
         roomId = await this.createRoom(input, skillIdsToAdd);
         skillIdsToAdd = [];
       } catch (e) {
-        if (skillIdsToAdd.length === 0) {
+        // Once Matrix has been asked for the room it may exist, so only a
+        // failure before that is safe to try again.
+        if (skillIdsToAdd.length === 0 || !(e instanceof PrepareSkillsError)) {
           throw e;
         }
         // A requested skill with a broken tool, or one that can't be uploaded,
-        // must not leave the user without a room. Create it with the default
-        // skills, and add the requested ones below, where a failure still
-        // rejects the call but the room is there and opens.
+        // must not leave the user without a room. Create and open one with the
+        // default skills, then reject: the prompt isn't sent without the
+        // skills it was meant for.
         console.warn(
           `[UseAiAssistantTool] creating the room without the requested skills: ${e}`,
         );
         roomId = await this.createRoom(input, []);
+        await Promise.all([
+          this.maybeOpenRoom(input, roomId),
+          this.maybeSetActiveLLM(llm, roomId),
+        ]);
+        throw e;
       }
     }
 
