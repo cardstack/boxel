@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <!-- The boxel-ui cascade layer order, ahead of every stylesheet, as in
+         index.html. Mirrors @cardstack/boxel-ui/styles/global.css — keep the
+         two in sync. -->
+    <style>
+      @layer vendor, reset, utilities, boxelComponentL1, boxelComponentL2,
+        boxelComponentL3, boxelComponentL4;
+    </style>
+
+    <!-- The Boxel app's config meta tag: the kernel takes the realm server's
+         URL from it, never from the page's own origin. -->
+    {{content-for "head"}}
+
+    <script>
+      // Resolve dynamic-import chunk URLs against the assets URL, as in
+      // index.html (see experimental.renderBuiltUrl in vite.config.mjs).
+      (function () {
+        var meta = document.querySelector(
+          'meta[name="@cardstack/host/config/environment"]',
+        );
+        var assetsURL = '/';
+        if (meta) {
+          try {
+            var config = JSON.parse(decodeURIComponent(meta.content));
+            if (config && config.assetsURL) assetsURL = config.assetsURL;
+          } catch (e) {}
+        }
+        globalThis.__boxelAssetsURL = assetsURL;
+      })();
+    </script>
+
+    <link integrity="" rel="stylesheet" href="/@embroider/virtual/vendor.css" />
+    <link integrity="" rel="stylesheet" href="/@embroider/virtual/app.css" />
+    <link href="/boxel-favicon.png" rel="icon" type="image/x-icon" />
+
+    {{content-for "head-footer"}}
+
+    <title>Boxel</title>
+  </head>
+  <body>
+    <div id="ember-basic-dropdown-wormhole"></div>
+    <div id="boxel-kernel"></div>
+
+    <script>
+      globalThis.process = {
+        env: {},
+        browser: true,
+        version: '',
+        versions: {},
+        platform: 'browser',
+        nextTick(fn, ...args) {
+          Promise.resolve().then(() => fn(...args));
+        },
+        cwd() {
+          return '';
+        },
+      };
+      globalThis.global = globalThis;
+    </script>
+
+    <script src="/@embroider/virtual/vendor.js"></script>
+    <script type="module">
+      import { bootKernel } from './app/kernel/app';
+
+      let params = new URLSearchParams(window.location.search);
+      let root = document.getElementById('boxel-kernel');
+      bootKernel(root, {
+        cardURL: params.get('card') ?? undefined,
+        format: params.get('format') ?? undefined,
+      }).catch((e) => {
+        console.error(e);
+        let message = document.createElement('p');
+        message.setAttribute('role', 'alert');
+        message.textContent =
+          'This page could not start. Reload it to try again.';
+        root.replaceChildren(message);
+      });
+    </script>
+  </body>
+</html>
