@@ -386,6 +386,14 @@ type QueryFieldErrorDetail = {
   status?: number;
 };
 
+// What one targeted realm contributed to a query-backed field: its page of
+// rows, its match count, and its error when it didn't answer in full.
+type QueryFieldRealmOutcome = {
+  results: (CardResource<Saved> | FileMetaResource)[];
+  error?: QueryFieldErrorDetail;
+  total?: number;
+};
+
 function absolutizeInstanceURL(
   url: string,
   resourceId: string | undefined,
@@ -1626,77 +1634,36 @@ export class RealmIndexQueryEngine {
       total = (total ?? 0) + realmTotal;
     };
 
-    // Query each targeted realm and merge. A realm that errors — most often
-    // because the caller lacks permission on it — contributes its error and no
-    // results, leaving the realms that did answer intact rather than failing
-    // the whole field.
-    for (let realm of realms) {
-      let realmResults: (CardResource<Saved> | FileMetaResource)[] = [];
-      if (realm === this.realmURL.href) {
-        try {
-          // Scoped before the page is filled, so the page and the count both
-          // describe the rows this reader may have rather than the realm's.
-          let localQuery = opts?.scopeQueryField
-            ? await opts.scopeQueryField(query)
-            : query;
-          if (!localQuery) {
-            addToTotal(0);
-          } else if (
-            await this.queryTargetsFileMeta(
-              localQuery.filter,
+    // Query every targeted realm at once, then merge in the realms' own order,
+    // so the page, the dedup and the error list come out as if each realm had
+    // been asked in turn. A realm that errors — most often because the caller
+    // lacks permission on it — contributes its error and no results, leaving
+    // the realms that did answer intact rather than failing the whole field.
+    let realmOutcomes = await Promise.all(
+      realms.map((realm) =>
+        realm === this.realmURL.href
+          ? this.searchLocalRealmForField({
+              query,
+              fieldName,
+              resource,
               opts,
               fileMetaTargets,
-            )
-          ) {
-            let { files, meta } = await this.#indexQueryEngine.searchFiles(
-              this.realmURL,
-              localQuery,
+            })
+          : this.searchRemoteRealmForField({
+              realm,
+              query,
+              fieldName,
+              resource,
               opts,
-            );
-            realmResults = files.map((fileEntry) =>
-              fileResourceFromIndex(new URL(fileEntry.canonicalURL), fileEntry),
-            );
-            addToTotal(meta?.page?.total);
-          } else {
-            let collection = await this.#indexQueryEngine.searchCards(
-              this.realmURL,
-              localQuery,
-              opts,
-            );
-            realmResults = Array.isArray(collection.cards)
-              ? collection.cards
-              : [];
-            addToTotal(collection.meta?.page?.total);
-          }
-        } catch (err: unknown) {
-          let message =
-            err instanceof Error ? err.message : String(err ?? 'unknown error');
-          errors.push({
-            realm,
-            type: 'unknown',
-            message,
-          });
-          this.#log.debug(
-            `query field "${fieldName}" on ${resource.id ?? '(unsaved card)'} failed to execute local search: ${message}`,
-          );
-        }
-      } else {
-        let remoteResult = await this.fetchRemoteQueryResults(
-          realm,
-          query,
-          this.#crossRealmFetch(opts),
-        );
-        if (remoteResult.error) {
-          errors.push(remoteResult.error);
-          this.#log.debug(
-            `query field "${fieldName}" on ${resource.id ?? '(unsaved card)'} failed querying realm ${realm}: ${remoteResult.error.message}`,
-          );
-        }
-        realmResults = remoteResult.cards;
-        addToTotal(remoteResult.total);
+            }),
+      ),
+    );
+    for (let outcome of realmOutcomes) {
+      if (outcome.error) {
+        errors.push(outcome.error);
       }
-
-      for (let result of realmResults) {
+      addToTotal(outcome.total);
+      for (let result of outcome.results) {
         if (!result?.id || seen.has(result.id)) {
           continue;
         }
@@ -1737,6 +1704,102 @@ export class RealmIndexQueryEngine {
         errors.length > 0 || countMissingFromSum || total == null
           ? undefined
           : total,
+    };
+  }
+
+  // One realm's share of a query-backed field when the realm is this one:
+  // searched in-process, never throwing, so a failure becomes this realm's
+  // error rather than the field's.
+  private async searchLocalRealmForField({
+    query,
+    fieldName,
+    resource,
+    opts,
+    fileMetaTargets,
+  }: {
+    query: Query;
+    fieldName: string;
+    resource: LooseCardResource | FileMetaResource;
+    opts: Options | undefined;
+    fileMetaTargets: FileMetaTargetCache;
+  }): Promise<QueryFieldRealmOutcome> {
+    let realm = this.realmURL.href;
+    try {
+      // Scoped before the page is filled, so the page and the count both
+      // describe the rows this reader may have rather than the realm's.
+      let localQuery = opts?.scopeQueryField
+        ? await opts.scopeQueryField(query)
+        : query;
+      if (!localQuery) {
+        return { results: [], total: 0 };
+      }
+      if (
+        await this.queryTargetsFileMeta(
+          localQuery.filter,
+          opts,
+          fileMetaTargets,
+        )
+      ) {
+        let { files, meta } = await this.#indexQueryEngine.searchFiles(
+          this.realmURL,
+          localQuery,
+          opts,
+        );
+        return {
+          results: files.map((fileEntry) =>
+            fileResourceFromIndex(new URL(fileEntry.canonicalURL), fileEntry),
+          ),
+          total: meta?.page?.total,
+        };
+      }
+      let collection = await this.#indexQueryEngine.searchCards(
+        this.realmURL,
+        localQuery,
+        opts,
+      );
+      return {
+        results: Array.isArray(collection.cards) ? collection.cards : [],
+        total: collection.meta?.page?.total,
+      };
+    } catch (err: unknown) {
+      let message =
+        err instanceof Error ? err.message : String(err ?? 'unknown error');
+      this.#log.debug(
+        `query field "${fieldName}" on ${resource.id ?? '(unsaved card)'} failed to execute local search: ${message}`,
+      );
+      return { results: [], error: { realm, type: 'unknown', message } };
+    }
+  }
+
+  // One realm's share of a query-backed field when the realm is a peer,
+  // asked through its `_search` endpoint.
+  private async searchRemoteRealmForField({
+    realm,
+    query,
+    fieldName,
+    resource,
+    opts,
+  }: {
+    realm: string;
+    query: Query;
+    fieldName: string;
+    resource: LooseCardResource | FileMetaResource;
+    opts: Options | undefined;
+  }): Promise<QueryFieldRealmOutcome> {
+    let remoteResult = await this.fetchRemoteQueryResults(
+      realm,
+      query,
+      this.#crossRealmFetch(opts),
+    );
+    if (remoteResult.error) {
+      this.#log.debug(
+        `query field "${fieldName}" on ${resource.id ?? '(unsaved card)'} failed querying realm ${realm}: ${remoteResult.error.message}`,
+      );
+    }
+    return {
+      results: remoteResult.cards,
+      error: remoteResult.error,
+      total: remoteResult.total,
     };
   }
 
